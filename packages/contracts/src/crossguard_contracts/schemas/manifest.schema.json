@@ -1,0 +1,505 @@
+{
+  "$defs": {
+    "Agent": {
+      "additionalProperties": false,
+      "properties": {
+        "profiles": {
+          "additionalProperties": {
+            "$ref": "#/$defs/AgentProfile"
+          },
+          "title": "Profiles",
+          "type": "object"
+        }
+      },
+      "title": "Agent",
+      "type": "object"
+    },
+    "AgentProfile": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_tools": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Tools",
+          "type": "array"
+        },
+        "egress_allowlist": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Egress Allowlist",
+          "type": "array"
+        },
+        "mcp_servers": {
+          "items": {
+            "$ref": "#/$defs/McpServer"
+          },
+          "title": "Mcp Servers",
+          "type": "array"
+        },
+        "pr_base_repositories": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Pr Base Repositories",
+          "type": "array"
+        },
+        "protected_branches": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Protected Branches",
+          "type": "array"
+        },
+        "push_remotes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Push Remotes",
+          "type": "array"
+        },
+        "writable_paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Writable Paths",
+          "type": "array"
+        }
+      },
+      "title": "AgentProfile",
+      "type": "object"
+    },
+    "ArchRule": {
+      "additionalProperties": false,
+      "description": "A named architecture rule the verifier may cite.",
+      "properties": {
+        "description": {
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "enforce": {
+          "$ref": "#/$defs/Enforce"
+        },
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "description",
+        "enforce"
+      ],
+      "title": "ArchRule",
+      "type": "object"
+    },
+    "AutoDismiss": {
+      "additionalProperties": false,
+      "description": "Corroboration a dismissal needs, per severity. A repository may only tighten it.",
+      "properties": {
+        "critical": {
+          "items": {
+            "$ref": "#/$defs/CorroborationCheck"
+          },
+          "title": "Critical",
+          "type": "array"
+        },
+        "high": {
+          "items": {
+            "$ref": "#/$defs/CorroborationCheck"
+          },
+          "title": "High",
+          "type": "array"
+        },
+        "low": {
+          "items": {
+            "$ref": "#/$defs/CorroborationCheck"
+          },
+          "title": "Low",
+          "type": "array"
+        },
+        "medium": {
+          "items": {
+            "$ref": "#/$defs/CorroborationCheck"
+          },
+          "title": "Medium",
+          "type": "array"
+        }
+      },
+      "title": "AutoDismiss",
+      "type": "object"
+    },
+    "CorroborationCheck": {
+      "enum": [
+        "c1",
+        "c2",
+        "c3",
+        "c4"
+      ],
+      "title": "CorroborationCheck",
+      "type": "string"
+    },
+    "Enforce": {
+      "enum": [
+        "block",
+        "advise"
+      ],
+      "title": "Enforce",
+      "type": "string"
+    },
+    "EscalationTrigger": {
+      "description": "What calls for model analysis (spec 5.2 step 4).",
+      "enum": [
+        "new_sast_finding",
+        "sensitive_path",
+        "route_change",
+        "auth_change",
+        "serialization_change",
+        "new_direct_dependency",
+        "security_review_label"
+      ],
+      "title": "EscalationTrigger",
+      "type": "string"
+    },
+    "Gate": {
+      "additionalProperties": false,
+      "properties": {
+        "auto_dismiss": {
+          "$ref": "#/$defs/AutoDismiss"
+        },
+        "escalation_triggers": {
+          "items": {
+            "$ref": "#/$defs/EscalationTrigger"
+          },
+          "title": "Escalation Triggers",
+          "type": "array"
+        },
+        "limits": {
+          "$ref": "#/$defs/SizeLimits"
+        },
+        "mode": {
+          "$ref": "#/$defs/GateMode",
+          "default": "shadow"
+        },
+        "proof": {
+          "$ref": "#/$defs/Proof"
+        },
+        "waiver_approvers": {
+          "description": "Numeric GitHub user ids.",
+          "items": {
+            "type": "integer"
+          },
+          "title": "Waiver Approvers",
+          "type": "array"
+        }
+      },
+      "title": "Gate",
+      "type": "object"
+    },
+    "GateMode": {
+      "enum": [
+        "shadow",
+        "enforce"
+      ],
+      "title": "GateMode",
+      "type": "string"
+    },
+    "McpServer": {
+      "additionalProperties": false,
+      "properties": {
+        "image_digest": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "title": "Image Digest",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "tools": {
+          "additionalProperties": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "description": "Tool name to pinned descriptor hash.",
+          "title": "Tools",
+          "type": "object"
+        }
+      },
+      "required": [
+        "name",
+        "image_digest",
+        "tools"
+      ],
+      "title": "McpServer",
+      "type": "object"
+    },
+    "Proof": {
+      "additionalProperties": false,
+      "properties": {
+        "fixtures": {
+          "description": "The only fixtures a ProofTest may use.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Fixtures",
+          "type": "array"
+        }
+      },
+      "title": "Proof",
+      "type": "object"
+    },
+    "RouteRule": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "pattern": {
+          "minLength": 1,
+          "title": "Pattern",
+          "type": "string"
+        },
+        "requires": {
+          "description": "Qualified name of the auth dependency.",
+          "minLength": 1,
+          "title": "Requires",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "pattern",
+        "requires"
+      ],
+      "title": "RouteRule",
+      "type": "object"
+    },
+    "Routes": {
+      "additionalProperties": false,
+      "description": "Route rules always block; a route matching no rule is a violation.",
+      "properties": {
+        "framework": {
+          "const": "fastapi",
+          "default": "fastapi",
+          "title": "Framework",
+          "type": "string"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/RouteRule"
+          },
+          "title": "Rules",
+          "type": "array"
+        }
+      },
+      "title": "Routes",
+      "type": "object"
+    },
+    "SizeLimits": {
+      "additionalProperties": false,
+      "description": "Builder-tunable caps (spec 10). The defaults are starting values, not measured ones.",
+      "properties": {
+        "max_diff_bytes": {
+          "default": 2000000,
+          "minimum": 1,
+          "title": "Max Diff Bytes",
+          "type": "integer"
+        },
+        "max_file_bytes": {
+          "default": 1000000,
+          "minimum": 1,
+          "title": "Max File Bytes",
+          "type": "integer"
+        },
+        "max_patch_changed_lines": {
+          "default": 40,
+          "minimum": 1,
+          "title": "Max Patch Changed Lines",
+          "type": "integer"
+        },
+        "patch_window_lines": {
+          "default": 5,
+          "minimum": 0,
+          "title": "Patch Window Lines",
+          "type": "integer"
+        }
+      },
+      "title": "SizeLimits",
+      "type": "object"
+    },
+    "SurfaceClass": {
+      "enum": [
+        "production",
+        "test",
+        "tooling",
+        "docs"
+      ],
+      "title": "SurfaceClass",
+      "type": "string"
+    },
+    "SurfaceRule": {
+      "additionalProperties": false,
+      "properties": {
+        "pattern": {
+          "description": "Path glob.",
+          "minLength": 1,
+          "title": "Pattern",
+          "type": "string"
+        },
+        "surface": {
+          "$ref": "#/$defs/SurfaceClass"
+        }
+      },
+      "required": [
+        "pattern",
+        "surface"
+      ],
+      "title": "SurfaceRule",
+      "type": "object"
+    },
+    "Trust": {
+      "additionalProperties": false,
+      "description": "Which sources are trusted. Only default-branch files are, by default.",
+      "properties": {
+        "default_branch_files": {
+          "default": true,
+          "title": "Default Branch Files",
+          "type": "boolean"
+        },
+        "dependency_source": {
+          "default": false,
+          "title": "Dependency Source",
+          "type": "boolean"
+        },
+        "fork_pr_diffs": {
+          "default": false,
+          "title": "Fork Pr Diffs",
+          "type": "boolean"
+        },
+        "issue_and_pr_bodies": {
+          "default": false,
+          "title": "Issue And Pr Bodies",
+          "type": "boolean"
+        },
+        "mcp_responses": {
+          "default": false,
+          "title": "Mcp Responses",
+          "type": "boolean"
+        },
+        "web": {
+          "default": false,
+          "title": "Web",
+          "type": "boolean"
+        }
+      },
+      "title": "Trust",
+      "type": "object"
+    },
+    "TrustAnchors": {
+      "additionalProperties": false,
+      "description": "Qualified names whose default-branch definitions the pipeline hashes.",
+      "properties": {
+        "auth_dependencies": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Auth Dependencies",
+          "type": "array"
+        },
+        "trusted_sanitizers": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Trusted Sanitizers",
+          "type": "array"
+        }
+      },
+      "title": "TrustAnchors",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "agent": {
+      "$ref": "#/$defs/Agent"
+    },
+    "gate": {
+      "$ref": "#/$defs/Gate"
+    },
+    "human_approval_paths": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Human Approval Paths",
+      "type": "array"
+    },
+    "protected_files": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Protected Files",
+      "type": "array"
+    },
+    "routes": {
+      "$ref": "#/$defs/Routes"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/ArchRule"
+      },
+      "title": "Rules",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "secret_paths": {
+      "description": "Unreadable to the agent.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Secret Paths",
+      "type": "array"
+    },
+    "sensitive_paths": {
+      "description": "Changes escalate to the model.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Sensitive Paths",
+      "type": "array"
+    },
+    "surfaces": {
+      "items": {
+        "$ref": "#/$defs/SurfaceRule"
+      },
+      "title": "Surfaces",
+      "type": "array"
+    },
+    "trust": {
+      "$ref": "#/$defs/Trust"
+    },
+    "trust_anchors": {
+      "$ref": "#/$defs/TrustAnchors"
+    },
+    "untrusted_inputs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Untrusted Inputs",
+      "type": "array"
+    }
+  },
+  "title": "Manifest",
+  "type": "object"
+}

@@ -1,0 +1,115 @@
+{
+  "$defs": {
+    "CweCategory": {
+      "enum": [
+        "injection",
+        "deserialisation",
+        "command_or_code_execution",
+        "path_traversal",
+        "ssrf",
+        "missing_auth",
+        "other"
+      ],
+      "title": "CweCategory",
+      "type": "string"
+    },
+    "FindingClass": {
+      "description": "Coverage gaps are ``policy``; model net-new findings are ``sast`` with source ``llm``.",
+      "enum": [
+        "secret",
+        "sca",
+        "sast",
+        "policy"
+      ],
+      "title": "FindingClass",
+      "type": "string"
+    },
+    "Severity": {
+      "description": "Normalised severity, assigned from the severity map.",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "SeverityRule": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/CweCategory"
+        },
+        "cwe": {
+          "pattern": "^CWE-\\d+$",
+          "title": "Cwe",
+          "type": "string"
+        },
+        "finding_class": {
+          "$ref": "#/$defs/FindingClass"
+        },
+        "severity_elsewhere": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Severity"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Applies otherwise; null means the tool's rating, normalised."
+        },
+        "severity_on_production": {
+          "$ref": "#/$defs/Severity",
+          "description": "Applies when the file is on a production surface or imported by a production module."
+        }
+      },
+      "required": [
+        "cwe",
+        "category",
+        "finding_class",
+        "severity_on_production"
+      ],
+      "title": "SeverityRule",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "revision": {
+      "description": "Reported with every metric as the rule revision.",
+      "minLength": 1,
+      "title": "Revision",
+      "type": "string"
+    },
+    "rules": {
+      "items": {
+        "$ref": "#/$defs/SeverityRule"
+      },
+      "title": "Rules",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "tool_rating_fallback": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Severity"
+      },
+      "description": "Lower-cased tool rating to normalised severity, for CWEs with no rule.",
+      "title": "Tool Rating Fallback",
+      "type": "object"
+    }
+  },
+  "required": [
+    "revision",
+    "rules"
+  ],
+  "title": "SeverityMap",
+  "type": "object"
+}

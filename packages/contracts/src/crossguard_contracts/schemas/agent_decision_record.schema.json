@@ -1,0 +1,192 @@
+{
+  "$defs": {
+    "CheckResult": {
+      "additionalProperties": false,
+      "description": "A check as an agent may see it: no free text.",
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "passed"
+      ],
+      "title": "CheckResult",
+      "type": "object"
+    },
+    "LineRange": {
+      "additionalProperties": false,
+      "description": "An inclusive, 1-based range of lines in one file.",
+      "properties": {
+        "end": {
+          "minimum": 1,
+          "title": "End",
+          "type": "integer"
+        },
+        "start": {
+          "minimum": 1,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "title": "LineRange",
+      "type": "object"
+    },
+    "Location": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "minLength": 1,
+          "title": "File",
+          "type": "string"
+        },
+        "lines": {
+          "$ref": "#/$defs/LineRange"
+        }
+      },
+      "required": [
+        "file",
+        "lines"
+      ],
+      "title": "Location",
+      "type": "object"
+    },
+    "PatchProposal": {
+      "additionalProperties": false,
+      "description": "Output of a separate verifier call, made only for confirmed true positives.",
+      "properties": {
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "target_finding_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Target Finding Ids",
+          "type": "array"
+        },
+        "unified_diff": {
+          "minLength": 1,
+          "title": "Unified Diff",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_finding_ids",
+        "unified_diff"
+      ],
+      "title": "PatchProposal",
+      "type": "object"
+    },
+    "Subject": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SubjectKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "Subject",
+      "type": "object"
+    },
+    "SubjectKind": {
+      "enum": [
+        "run",
+        "finding",
+        "tool_call"
+      ],
+      "title": "SubjectKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Enums, ids, locations, check results, and an accepted patch or ``requires_person``.",
+  "properties": {
+    "accepted_patch": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PatchProposal"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "audit_event_id": {
+      "format": "uuid",
+      "title": "Audit Event Id",
+      "type": "string"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/CheckResult"
+      },
+      "title": "Checks",
+      "type": "array"
+    },
+    "decision": {
+      "minLength": 1,
+      "title": "Decision",
+      "type": "string"
+    },
+    "locations": {
+      "items": {
+        "$ref": "#/$defs/Location"
+      },
+      "title": "Locations",
+      "type": "array"
+    },
+    "requires_person": {
+      "default": false,
+      "title": "Requires Person",
+      "type": "boolean"
+    },
+    "rule_id": {
+      "minLength": 1,
+      "title": "Rule Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "subject": {
+      "$ref": "#/$defs/Subject"
+    }
+  },
+  "required": [
+    "decision",
+    "rule_id",
+    "subject",
+    "audit_event_id"
+  ],
+  "title": "AgentDecisionRecord",
+  "type": "object"
+}

@@ -1,0 +1,233 @@
+{
+  "$defs": {
+    "Disposition": {
+      "enum": [
+        "true_positive",
+        "false_positive",
+        "needs_human"
+      ],
+      "title": "Disposition",
+      "type": "string"
+    },
+    "FindingVerdict": {
+      "additionalProperties": false,
+      "properties": {
+        "cited_file": {
+          "minLength": 1,
+          "title": "Cited File",
+          "type": "string"
+        },
+        "cited_lines": {
+          "$ref": "#/$defs/LineRange"
+        },
+        "cited_symbol": {
+          "minLength": 1,
+          "title": "Cited Symbol",
+          "type": "string"
+        },
+        "cwe": {
+          "anyOf": [
+            {
+              "pattern": "^CWE-\\d+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwe"
+        },
+        "disposition": {
+          "$ref": "#/$defs/Disposition"
+        },
+        "evidence_quote": {
+          "description": "Must appear verbatim in the cited lines of the head commit.",
+          "minLength": 1,
+          "title": "Evidence Quote",
+          "type": "string"
+        },
+        "finding_id": {
+          "minLength": 1,
+          "title": "Finding Id",
+          "type": "string"
+        },
+        "manifest_rule": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of a manifest rule the claim cites.",
+          "title": "Manifest Rule"
+        },
+        "rationale": {
+          "description": "Shown to people as escaped plain text. Reaches no control flow.",
+          "maxLength": 280,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "reason_code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasonCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required when the disposition is false_positive."
+        }
+      },
+      "required": [
+        "cited_file",
+        "cited_lines",
+        "cited_symbol",
+        "evidence_quote",
+        "rationale",
+        "finding_id",
+        "disposition"
+      ],
+      "title": "FindingVerdict",
+      "type": "object"
+    },
+    "LineRange": {
+      "additionalProperties": false,
+      "description": "An inclusive, 1-based range of lines in one file.",
+      "properties": {
+        "end": {
+          "minimum": 1,
+          "title": "End",
+          "type": "integer"
+        },
+        "start": {
+          "minimum": 1,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "title": "LineRange",
+      "type": "object"
+    },
+    "NetNewFinding": {
+      "additionalProperties": false,
+      "description": "A finding only the model reported. Code assigns its id and severity.",
+      "properties": {
+        "cited_file": {
+          "minLength": 1,
+          "title": "Cited File",
+          "type": "string"
+        },
+        "cited_lines": {
+          "$ref": "#/$defs/LineRange"
+        },
+        "cited_symbol": {
+          "minLength": 1,
+          "title": "Cited Symbol",
+          "type": "string"
+        },
+        "cwe": {
+          "anyOf": [
+            {
+              "pattern": "^CWE-\\d+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwe"
+        },
+        "evidence_quote": {
+          "description": "Must appear verbatim in the cited lines of the head commit.",
+          "minLength": 1,
+          "title": "Evidence Quote",
+          "type": "string"
+        },
+        "manifest_rule": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of a manifest rule the claim cites.",
+          "title": "Manifest Rule"
+        },
+        "rationale": {
+          "description": "Shown to people as escaped plain text. Reaches no control flow.",
+          "maxLength": 280,
+          "title": "Rationale",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cited_file",
+        "cited_lines",
+        "cited_symbol",
+        "evidence_quote",
+        "rationale"
+      ],
+      "title": "NetNewFinding",
+      "type": "object"
+    },
+    "ReasonCode": {
+      "description": "Closed list of dismissal reasons; each but ``other`` is a claim code can check.",
+      "enum": [
+        "constant_input",
+        "parameterized_query",
+        "safe_api_variant",
+        "sanitized_by_trusted_function",
+        "unreachable_branch",
+        "other"
+      ],
+      "title": "ReasonCode",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The strict output of one verifier call.",
+  "properties": {
+    "insufficient_context": {
+      "default": false,
+      "description": "True is treated as needs_human for every finding in the call.",
+      "title": "Insufficient Context",
+      "type": "boolean"
+    },
+    "net_new_findings": {
+      "items": {
+        "$ref": "#/$defs/NetNewFinding"
+      },
+      "title": "Net New Findings",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "verdicts": {
+      "items": {
+        "$ref": "#/$defs/FindingVerdict"
+      },
+      "title": "Verdicts",
+      "type": "array"
+    }
+  },
+  "title": "Verdict",
+  "type": "object"
+}

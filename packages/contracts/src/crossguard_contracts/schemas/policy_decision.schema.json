@@ -1,0 +1,53 @@
+{
+  "$defs": {
+    "PolicyOutcome": {
+      "enum": [
+        "allow",
+        "deny",
+        "require_approval"
+      ],
+      "title": "PolicyOutcome",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "decision": {
+      "$ref": "#/$defs/PolicyOutcome"
+    },
+    "policy_bundle_version": {
+      "minLength": 1,
+      "title": "Policy Bundle Version",
+      "type": "string"
+    },
+    "reason": {
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "rule_id": {
+      "minLength": 1,
+      "title": "Rule Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "would_change_if": {
+      "title": "Would Change If",
+      "type": "string"
+    }
+  },
+  "required": [
+    "decision",
+    "rule_id",
+    "reason",
+    "would_change_if",
+    "policy_bundle_version"
+  ],
+  "title": "PolicyDecision",
+  "type": "object"
+}
