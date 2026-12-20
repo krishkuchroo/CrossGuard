@@ -1,0 +1,31 @@
+name: PR description
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  sections:
+    name: Required sections are filled in
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check What / Why / Upstream impact / Downstream impact
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          status=0
+          clean=$(printf '%s\n' "$BODY" | sed -e 's/<!--.*-->//g' | awk '/<!--/{skip=1} !skip{print} /-->/{skip=0}')
+          for section in "What" "Why" "Upstream impact" "Downstream impact"; do
+            text=$(printf '%s\n' "$clean" | awk -v h="## $section" '
+              $0 == h {on=1; next}
+              /^## / {on=0}
+              on {print}' | tr -d '[:space:]')
+            if [ -z "$text" ]; then
+              echo "::error::Section \"$section\" is missing or empty."
+              status=1
+            fi
+          done
+          exit $status

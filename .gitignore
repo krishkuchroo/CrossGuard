@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+dist/
+build/
+*.egg-info/
+.coverage
+htmlcov/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Local tooling and planning state (never published)
+.claude/
+CLAUDE.md
+AGENTS.md
+.planning/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
