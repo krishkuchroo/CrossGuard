@@ -1,0 +1,14 @@
+[project]
+name = "crossguard-testkit"
+version = "0.1.0"
+description = "CrossGuard shared fakes and fixtures"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = ["crossguard-contracts", "crossguard-pipeline"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/crossguard_testkit"]

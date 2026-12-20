@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "gitleaks",
+          "informationUri": "https://github.com/gitleaks/gitleaks",
+          "version": "0.0.0-placeholder",
+          "rules": [
+            {
+              "id": "generic-api-key",
+              "shortDescription": {
+                "text": "Detected a generic API key."
+              },
+              "properties": {
+                "tags": [
+                  "CWE-798"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "properties": {
+        "placeholder": true,
+        "note": "Hand-written placeholder; replace with a recording from the real tool."
+      },
+      "results": [
+        {
+          "ruleId": "generic-api-key",
+          "level": "error",
+          "message": {
+            "text": "Detected a generic API key."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "app/settings.py"
+                },
+                "region": {
+                  "startLine": 12,
+                  "endLine": 12
+                }
+              }
+            }
+          ],
+          "properties": {
+            "placeholder_secret": "PLACEHOLDER-NOT-A-REAL-KEY"
+          }
+        }
+      ]
+    }
+  ]
+}
