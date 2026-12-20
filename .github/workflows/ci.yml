@@ -13,10 +13,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  detect:
+    name: Detect Python project
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.check.outputs.python }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: |
+          if [ -f pyproject.toml ]; then
+            echo "python=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "python=false" >> "$GITHUB_OUTPUT"
+            echo "No pyproject.toml yet; Python jobs are skipped."
+          fi
+
   lint:
     name: Lint and format
     runs-on: ubuntu-latest
-    if: ${{ hashFiles('pyproject.toml') != '' }}
+    needs: detect
+    if: needs.detect.outputs.python == 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -27,7 +44,8 @@ jobs:
   types:
     name: Type check
     runs-on: ubuntu-latest
-    if: ${{ hashFiles('pyproject.toml') != '' }}
+    needs: detect
+    if: needs.detect.outputs.python == 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -37,7 +55,8 @@ jobs:
   unit:
     name: Unit tests
     runs-on: ubuntu-latest
-    if: ${{ hashFiles('pyproject.toml') != '' }}
+    needs: detect
+    if: needs.detect.outputs.python == 'true'
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
