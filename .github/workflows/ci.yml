@@ -62,3 +62,5 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --all-packages --dev
       - run: uv run pytest -q -m "not integration"
+      - name: Walking skeleton
+        run: uv run crossguard review --event packages/testkit/src/crossguard_testkit/fixtures/webhooks/pull_request_opened.json

@@ -2,7 +2,9 @@
 
 **Security checks on both sides of a coding agent: while it writes code, and when that code reaches a pull request.**
 
-> **Status: early development.** The design is complete and the build is in progress. Nothing here is released or ready for use yet. This page describes what is being built and will be updated as each part lands.
+> **Status: early development.** The design is complete and the build is in progress. Nothing here is released or ready for use.
+>
+> **What exists today:** the shared data contracts, test fakes, and a walking skeleton in which every pipeline stage is a stub. The skeleton takes a recorded webhook and reports a check conclusion against a fake GitHub; it runs no scanner, calls no model and checks nothing about the code. Everything under "What it does" below describes what is being built, not what works yet.
 
 ## Why
 
@@ -41,25 +43,24 @@ A webhook receiver, a durable workflow engine (Temporal), PostgreSQL, traces and
 
 ## Repository layout
 
-| Path | Contents |
-|---|---|
-| `packages/contracts/` | Shared data models and JSON Schemas |
-| `packages/pipeline/` | Verifier stages and the decision gate |
-| `packages/audit/` | Audit log and integrity checks |
-| `packages/testkit/` | Shared fakes and fixtures |
-| `services/` | Webhook API, workflow worker, patch sandbox |
-| `harness/` | Authoring-time controls |
-| `policy/` | Policy rules and their tests |
-| `eval/` | Benchmark runners and scoring |
-| `deploy/` | Container and observability configuration |
-
-Directories appear as each part is built.
+| Path | Contents | State |
+|---|---|---|
+| `packages/contracts/` | Shared data models and their JSON Schemas | Built; frozen, changed only through a dedicated pull request |
+| `packages/testkit/` | Shared fakes and fixtures | Built; every fixture is a hand-written placeholder |
+| `packages/pipeline/` | Verifier stages, ports and the one-shot driver | Stubs behind typed interfaces |
+| `cli/` | The `crossguard` command | `review --event` only, on fakes |
+| `packages/audit/` | Audit log and integrity checks | Not started |
+| `services/` | Webhook API, workflow worker, patch sandbox | Not started |
+| `harness/` | Authoring-time controls | Not started |
+| `policy/` | Policy rules and their tests | Not started |
+| `eval/` | Benchmark runners and scoring | Not started |
+| `deploy/` | Container and observability configuration | Not started |
 
 ## Roadmap
 
 | Milestone | Outcome |
 |---|---|
-| 0 | End-to-end skeleton: recorded event in, check conclusion out |
+| 0 | End-to-end skeleton: recorded event in, check conclusion out (done, with stub stages) |
 | 1 | Deterministic gate: scanners, manifest checks, decision records |
 | 2 | Verifier: model stage, corroboration, patch proposals |
 | 3 | Authoring harness: sandbox, policy, proxy |
@@ -69,7 +70,36 @@ Evaluation against public benchmarks follows each milestone, and results will be
 
 ## Development
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). Setup instructions will be added with milestone 0.
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/).
+
+Install the workspace:
+
+```sh
+uv sync --all-packages --dev
+```
+
+Run the skeleton on the bundled placeholder webhook:
+
+```sh
+uv run crossguard review --event packages/testkit/src/crossguard_testkit/fixtures/webhooks/pull_request_opened.json
+```
+
+It runs the twelve stages in order against the fakes and prints the conclusion. With every stage a stub the answer is `success` for any input, so the output shows only that the stages are wired together.
+
+Run the checks that gate a pull request:
+
+```sh
+uv run ruff check .
+uv run ruff format --check .
+uv run pyright
+uv run pytest -q -m "not integration"
+```
+
+After changing a model in `packages/contracts/`, regenerate the JSON Schemas (a test fails if they are out of date):
+
+```sh
+uv run python -m crossguard_contracts.export
+```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch and pull request conventions.
 
