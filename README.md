@@ -72,3 +72,7 @@ Evaluation against public benchmarks follows each milestone, and results will be
 Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). Setup instructions will be added with milestone 0.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch and pull request conventions.
+
+## Licence
+
+Copyright 2026 Krish Kuchroo. Licensed under the [Apache License 2.0](LICENSE).
