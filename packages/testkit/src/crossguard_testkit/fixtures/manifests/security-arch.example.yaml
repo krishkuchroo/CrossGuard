@@ -1,0 +1,46 @@
+# PLACEHOLDER manifest for contract tests. The complete worked example ships with
+# the demo application; this file only exercises every section of the contract.
+schema_version: "1"
+surfaces:
+  - {pattern: "tests/**", surface: test}
+  - {pattern: "scripts/**", surface: tooling}
+  - {pattern: "docs/**", surface: docs}
+sensitive_paths: ["app/auth/**", "app/serializers/**"]
+secret_paths: [".env", "secrets/**"]
+human_approval_paths: ["app/auth/**", "app/crypto/**"]
+protected_files: ["pyproject.toml"]
+routes:
+  framework: fastapi
+  rules:
+    - {id: admin-requires-role, pattern: "/admin/**", requires: app.auth.deps.require_admin}
+    - {id: api-requires-user, pattern: "/api/**", requires: app.auth.deps.current_user}
+rules:
+  - {id: tenant-isolation, description: "Every query is scoped to the caller's tenant.", enforce: block}
+  - {id: no-raw-sql, description: "Queries go through the repository layer.", enforce: advise}
+trust_anchors:
+  trusted_sanitizers: [app.security.sanitize.clean_identifier]
+  auth_dependencies: [app.auth.deps.current_user, app.auth.deps.require_admin]
+untrusted_inputs: [fastapi.Request, issue_body, pr_body, mcp_response]
+trust:
+  default_branch_files: true
+agent:
+  profiles:
+    default:
+      allowed_tools: [Read, Edit, Write, Bash]
+      egress_allowlist: [pypi.org, files.pythonhosted.org]
+      writable_paths: ["."]
+      push_remotes: [origin]
+      pr_base_repositories: [example-org/acme-ledger]
+      protected_branches: [main]
+      mcp_servers:
+        - name: issues
+          image_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          tools:
+            view_issue: "1111111111111111111111111111111111111111111111111111111111111111"
+gate:
+  mode: shadow
+  auto_dismiss:
+    medium: [c1, c2]
+  waiver_approvers: [1001]
+  proof:
+    fixtures: [client, db_session]

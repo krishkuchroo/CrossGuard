@@ -1,0 +1,137 @@
+{
+  "$defs": {
+    "NormalisedArgs": {
+      "additionalProperties": false,
+      "description": "Tool arguments after normalisation by the hook client.",
+      "properties": {
+        "argv": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For commands.",
+          "title": "Argv"
+        },
+        "params": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Other named scalar arguments of the tool, for example remote or branch.",
+          "title": "Params",
+          "type": "object"
+        },
+        "paths": {
+          "description": "Absolute, realpath-resolved paths.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Paths",
+          "type": "array"
+        },
+        "url_host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url Host"
+        }
+      },
+      "title": "NormalisedArgs",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "agent_id": {
+      "minLength": 1,
+      "title": "Agent Id",
+      "type": "string"
+    },
+    "arg_labels": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Arg Labels",
+      "type": "array"
+    },
+    "args": {
+      "$ref": "#/$defs/NormalisedArgs"
+    },
+    "args_digest": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Args Digest",
+      "type": "string"
+    },
+    "manifest_digest": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Manifest Digest",
+      "type": "string"
+    },
+    "profile": {
+      "minLength": 1,
+      "title": "Profile",
+      "type": "string"
+    },
+    "root_session": {
+      "anyOf": [
+        {
+          "minLength": 1,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Launcher-issued token; a session without one is treated as tainted.",
+      "title": "Root Session"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "seq": {
+      "description": "Per-session sequence number; a gap taints the session.",
+      "minimum": 0,
+      "title": "Seq",
+      "type": "integer"
+    },
+    "session_id": {
+      "minLength": 1,
+      "title": "Session Id",
+      "type": "string"
+    },
+    "tool": {
+      "minLength": 1,
+      "title": "Tool",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "root_session",
+    "agent_id",
+    "seq",
+    "tool",
+    "args",
+    "args_digest",
+    "profile",
+    "manifest_digest"
+  ],
+  "title": "PolicyInput",
+  "type": "object"
+}

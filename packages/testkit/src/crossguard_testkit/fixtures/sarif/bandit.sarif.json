@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Bandit",
+          "informationUri": "https://github.com/PyCQA/bandit",
+          "version": "0.0.0-placeholder",
+          "rules": [
+            {
+              "id": "B301",
+              "shortDescription": {
+                "text": "Pickle can be unsafe when used to deserialize untrusted data."
+              },
+              "properties": {
+                "tags": [
+                  "CWE-502"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "properties": {
+        "placeholder": true,
+        "note": "Hand-written placeholder; replace with a recording from the real tool."
+      },
+      "results": [
+        {
+          "ruleId": "B301",
+          "level": "warning",
+          "message": {
+            "text": "Pickle can be unsafe when used to deserialize untrusted data."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "app/cache.py"
+                },
+                "region": {
+                  "startLine": 18,
+                  "endLine": 18
+                }
+              }
+            }
+          ],
+          "properties": {
+            "issue_severity": "MEDIUM",
+            "issue_confidence": "HIGH"
+          }
+        }
+      ]
+    }
+  ]
+}

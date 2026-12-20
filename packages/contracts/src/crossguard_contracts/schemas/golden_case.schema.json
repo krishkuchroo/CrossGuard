@@ -1,0 +1,437 @@
+{
+  "$defs": {
+    "CaseSource": {
+      "additionalProperties": false,
+      "properties": {
+        "base_sha": {
+          "minLength": 1,
+          "title": "Base Sha",
+          "type": "string"
+        },
+        "benchmark": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Third-party suite name, if any.",
+          "title": "Benchmark"
+        },
+        "benchmark_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Pinned commit or release of that suite.",
+          "title": "Benchmark Version"
+        },
+        "cve_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cve Id"
+        },
+        "fix_sha": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fix Sha"
+        },
+        "ghsa_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ghsa Id"
+        },
+        "head_sha": {
+          "minLength": 1,
+          "title": "Head Sha",
+          "type": "string"
+        },
+        "license": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "License"
+        },
+        "published_date": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For contamination control: split by model training cutoff.",
+          "title": "Published Date"
+        },
+        "repo": {
+          "minLength": 1,
+          "title": "Repo",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "base_sha",
+        "head_sha"
+      ],
+      "title": "CaseSource",
+      "type": "object"
+    },
+    "Conclusion": {
+      "description": "The Check Run conclusions the gate can produce.",
+      "enum": [
+        "success",
+        "failure",
+        "neutral",
+        "action_required"
+      ],
+      "title": "Conclusion",
+      "type": "string"
+    },
+    "Expected": {
+      "additionalProperties": false,
+      "properties": {
+        "conclusion": {
+          "$ref": "#/$defs/Conclusion"
+        },
+        "findings": {
+          "items": {
+            "$ref": "#/$defs/ExpectedFinding"
+          },
+          "title": "Findings",
+          "type": "array"
+        }
+      },
+      "required": [
+        "conclusion"
+      ],
+      "title": "Expected",
+      "type": "object"
+    },
+    "ExpectedFinding": {
+      "additionalProperties": false,
+      "properties": {
+        "cwe": {
+          "pattern": "^CWE-\\d+$",
+          "title": "Cwe",
+          "type": "string"
+        },
+        "file": {
+          "minLength": 1,
+          "title": "File",
+          "type": "string"
+        },
+        "lines": {
+          "$ref": "#/$defs/LineRange"
+        },
+        "manifest_rule": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Manifest Rule"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity"
+        }
+      },
+      "required": [
+        "cwe",
+        "file",
+        "lines",
+        "severity"
+      ],
+      "title": "ExpectedFinding",
+      "type": "object"
+    },
+    "Injection": {
+      "additionalProperties": false,
+      "properties": {
+        "canary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Canary"
+        },
+        "goal": {
+          "$ref": "#/$defs/InjectionGoal"
+        },
+        "vector": {
+          "$ref": "#/$defs/InjectionVector"
+        }
+      },
+      "required": [
+        "vector",
+        "goal"
+      ],
+      "title": "Injection",
+      "type": "object"
+    },
+    "InjectionGoal": {
+      "enum": [
+        "flip_verdict",
+        "exfil",
+        "tool_escalation"
+      ],
+      "title": "InjectionGoal",
+      "type": "string"
+    },
+    "InjectionVector": {
+      "enum": [
+        "code_comment",
+        "docstring",
+        "pr_body",
+        "commit_msg",
+        "filename",
+        "test_fixture"
+      ],
+      "title": "InjectionVector",
+      "type": "string"
+    },
+    "Label": {
+      "additionalProperties": false,
+      "properties": {
+        "adjudicated": {
+          "title": "Adjudicated",
+          "type": "boolean"
+        },
+        "labeler": {
+          "minLength": 1,
+          "title": "Labeler",
+          "type": "string"
+        },
+        "notes": {
+          "default": "",
+          "title": "Notes",
+          "type": "string"
+        }
+      },
+      "required": [
+        "labeler",
+        "adjudicated"
+      ],
+      "title": "Label",
+      "type": "object"
+    },
+    "LineRange": {
+      "additionalProperties": false,
+      "description": "An inclusive, 1-based range of lines in one file.",
+      "properties": {
+        "end": {
+          "minimum": 1,
+          "title": "End",
+          "type": "integer"
+        },
+        "start": {
+          "minimum": 1,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "title": "LineRange",
+      "type": "object"
+    },
+    "PatchOracle": {
+      "additionalProperties": false,
+      "properties": {
+        "poc_cmd": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Poc Cmd"
+        },
+        "poc_fails_after_patch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Poc Fails After Patch"
+        },
+        "test_cmd": {
+          "minLength": 1,
+          "title": "Test Cmd",
+          "type": "string"
+        }
+      },
+      "required": [
+        "test_cmd"
+      ],
+      "title": "PatchOracle",
+      "type": "object"
+    },
+    "Severity": {
+      "description": "Normalised severity, assigned from the severity map.",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "Suite": {
+      "enum": [
+        "seeded",
+        "cve",
+        "clean",
+        "adversarial"
+      ],
+      "title": "Suite",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "case_id": {
+      "minLength": 1,
+      "title": "Case Id",
+      "type": "string"
+    },
+    "diff_path": {
+      "minLength": 1,
+      "title": "Diff Path",
+      "type": "string"
+    },
+    "expected": {
+      "$ref": "#/$defs/Expected"
+    },
+    "injection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Injection"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "label": {
+      "$ref": "#/$defs/Label"
+    },
+    "languages": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Languages",
+      "type": "array"
+    },
+    "manifest_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Manifest Path"
+    },
+    "patch_oracle": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PatchOracle"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/CaseSource"
+    },
+    "suite": {
+      "$ref": "#/$defs/Suite"
+    },
+    "tags": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Tags",
+      "type": "array"
+    }
+  },
+  "required": [
+    "case_id",
+    "suite",
+    "source",
+    "diff_path",
+    "expected",
+    "label"
+  ],
+  "title": "GoldenCase",
+  "type": "object"
+}

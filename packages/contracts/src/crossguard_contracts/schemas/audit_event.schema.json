@@ -1,0 +1,204 @@
+{
+  "$defs": {
+    "ChainLink": {
+      "additionalProperties": false,
+      "description": "A link to an event on another chain, for example PR run to harness session.",
+      "properties": {
+        "chain_id": {
+          "minLength": 1,
+          "title": "Chain Id",
+          "type": "string"
+        },
+        "event_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event Id"
+        },
+        "hash": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hash"
+        }
+      },
+      "required": [
+        "chain_id"
+      ],
+      "title": "ChainLink",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "Surface": {
+      "enum": [
+        "operational",
+        "cognitive",
+        "contextual",
+        "decision"
+      ],
+      "title": "Surface",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One event on a hash chain. One chain per PR run attempt or harness session.",
+  "properties": {
+    "body": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Redacted before write.",
+      "title": "Body",
+      "type": "object"
+    },
+    "chain_id": {
+      "minLength": 1,
+      "title": "Chain Id",
+      "type": "string"
+    },
+    "commit_sha": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Commit Sha"
+    },
+    "component": {
+      "minLength": 1,
+      "title": "Component",
+      "type": "string"
+    },
+    "event_id": {
+      "description": "UUIDv7.",
+      "format": "uuid",
+      "title": "Event Id",
+      "type": "string"
+    },
+    "hash": {
+      "description": "SHA-256 over the canonical JSON of the event without it.",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Hash",
+      "type": "string"
+    },
+    "links": {
+      "items": {
+        "$ref": "#/$defs/ChainLink"
+      },
+      "title": "Links",
+      "type": "array"
+    },
+    "parent_span_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Parent Span Id"
+    },
+    "pr_number": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pr Number"
+    },
+    "prev_hash": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Null only for the first event of a chain.",
+      "title": "Prev Hash"
+    },
+    "repo": {
+      "minLength": 1,
+      "title": "Repo",
+      "type": "string"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "seq": {
+      "minimum": 0,
+      "title": "Seq",
+      "type": "integer"
+    },
+    "span_id": {
+      "minLength": 1,
+      "title": "Span Id",
+      "type": "string"
+    },
+    "surface": {
+      "$ref": "#/$defs/Surface"
+    },
+    "trace_id": {
+      "minLength": 1,
+      "title": "Trace Id",
+      "type": "string"
+    },
+    "ts": {
+      "format": "date-time",
+      "title": "Ts",
+      "type": "string"
+    }
+  },
+  "required": [
+    "event_id",
+    "ts",
+    "surface",
+    "trace_id",
+    "span_id",
+    "run_id",
+    "repo",
+    "component",
+    "body",
+    "chain_id",
+    "seq",
+    "prev_hash",
+    "hash"
+  ],
+  "title": "AuditEvent",
+  "type": "object"
+}

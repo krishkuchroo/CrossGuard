@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "osv-scanner",
+          "informationUri": "https://github.com/google/osv-scanner",
+          "version": "0.0.0-placeholder",
+          "rules": [
+            {
+              "id": "GHSA-0000-0000-0000",
+              "shortDescription": {
+                "text": "Package example-lib@1.0.0 is affected by a placeholder advisory; fixed in 1.0.1."
+              }
+            }
+          ]
+        }
+      },
+      "properties": {
+        "placeholder": true,
+        "note": "Hand-written placeholder; replace with a recording from the real tool."
+      },
+      "results": [
+        {
+          "ruleId": "GHSA-0000-0000-0000",
+          "level": "error",
+          "message": {
+            "text": "Package example-lib@1.0.0 is affected by a placeholder advisory; fixed in 1.0.1."
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "requirements.txt"
+                },
+                "region": {
+                  "startLine": 3,
+                  "endLine": 3
+                }
+              }
+            }
+          ],
+          "properties": {
+            "fixed_version": "1.0.1",
+            "advisory_severity": "CRITICAL"
+          }
+        }
+      ]
+    }
+  ]
+}

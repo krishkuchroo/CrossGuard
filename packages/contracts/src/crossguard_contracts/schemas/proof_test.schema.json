@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "description": "One new test file for a net-new finding, requested without sight of any patch.",
+  "properties": {
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "target_finding_id": {
+      "minLength": 1,
+      "title": "Target Finding Id",
+      "type": "string"
+    },
+    "test_file": {
+      "minLength": 1,
+      "title": "Test File",
+      "type": "string"
+    },
+    "test_source": {
+      "minLength": 1,
+      "title": "Test Source",
+      "type": "string"
+    }
+  },
+  "required": [
+    "target_finding_id",
+    "test_file",
+    "test_source"
+  ],
+  "title": "ProofTest",
+  "type": "object"
+}

@@ -28,5 +28,5 @@ Keep descriptions short and specific. State effects on other components plainly,
 |---|---|---|
 | CI / Lint and format | every pull request | `ruff check`, `ruff format --check` |
 | CI / Type check | every pull request | `pyright` |
-| CI / Unit tests | every pull request | `pytest`, excluding integration tests |
+| CI / Unit tests | every pull request | `pytest`, excluding integration tests; then the skeleton run |
 | PR description | every pull request | required sections are filled in |

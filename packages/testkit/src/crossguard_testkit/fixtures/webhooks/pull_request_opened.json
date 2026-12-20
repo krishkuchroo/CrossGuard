@@ -1,0 +1,45 @@
+{
+  "_placeholder": "Hand-written in the shape of a GitHub pull_request delivery; replace with a recorded delivery. All ids are invented.",
+  "action": "opened",
+  "number": 7,
+  "pull_request": {
+    "number": 7,
+    "state": "open",
+    "title": "Add ledger export endpoint",
+    "draft": false,
+    "user": {
+      "login": "example-author",
+      "id": 1001
+    },
+    "labels": [],
+    "head": {
+      "ref": "feature/ledger-export",
+      "sha": "1111111111111111111111111111111111111111",
+      "repo": {
+        "id": 5001,
+        "full_name": "example-org/acme-ledger"
+      }
+    },
+    "base": {
+      "ref": "main",
+      "sha": "2222222222222222222222222222222222222222",
+      "repo": {
+        "id": 5001,
+        "full_name": "example-org/acme-ledger"
+      }
+    }
+  },
+  "repository": {
+    "id": 5001,
+    "full_name": "example-org/acme-ledger",
+    "default_branch": "main",
+    "private": false
+  },
+  "installation": {
+    "id": 9001
+  },
+  "sender": {
+    "login": "example-author",
+    "id": 1001
+  }
+}

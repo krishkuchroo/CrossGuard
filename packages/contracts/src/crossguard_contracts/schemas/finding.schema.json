@@ -1,0 +1,228 @@
+{
+  "$defs": {
+    "FindingClass": {
+      "description": "Coverage gaps are ``policy``; model net-new findings are ``sast`` with source ``llm``.",
+      "enum": [
+        "secret",
+        "sca",
+        "sast",
+        "policy"
+      ],
+      "title": "FindingClass",
+      "type": "string"
+    },
+    "FindingSource": {
+      "enum": [
+        "scanner",
+        "manifest_check",
+        "coverage",
+        "llm"
+      ],
+      "title": "FindingSource",
+      "type": "string"
+    },
+    "LineRange": {
+      "additionalProperties": false,
+      "description": "An inclusive, 1-based range of lines in one file.",
+      "properties": {
+        "end": {
+          "minimum": 1,
+          "title": "End",
+          "type": "integer"
+        },
+        "start": {
+          "minimum": 1,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "title": "LineRange",
+      "type": "object"
+    },
+    "Novelty": {
+      "enum": [
+        "new",
+        "pre_existing"
+      ],
+      "title": "Novelty",
+      "type": "string"
+    },
+    "Resolution": {
+      "enum": [
+        "blocking",
+        "needs_person",
+        "advisory",
+        "ok"
+      ],
+      "title": "Resolution",
+      "type": "string"
+    },
+    "ResolutionReason": {
+      "enum": [
+        "open",
+        "suppressed_path",
+        "dismissed",
+        "waived",
+        "approved"
+      ],
+      "title": "ResolutionReason",
+      "type": "string"
+    },
+    "Severity": {
+      "description": "Normalised severity, assigned from the severity map.",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ],
+      "title": "Severity",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "One finding from a scanner, a manifest check, the coverage ledger or the model.",
+  "properties": {
+    "class": {
+      "$ref": "#/$defs/FindingClass"
+    },
+    "cwe": {
+      "anyOf": [
+        {
+          "pattern": "^CWE-\\d+$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cwe"
+    },
+    "enclosing_function": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Enclosing Function"
+    },
+    "file": {
+      "minLength": 1,
+      "title": "File",
+      "type": "string"
+    },
+    "finding_id": {
+      "description": "Fingerprint plus occurrence index.",
+      "minLength": 1,
+      "title": "Finding Id",
+      "type": "string"
+    },
+    "fingerprint": {
+      "description": "Hash of tool + rule_id + file + normalised snippet hash.",
+      "minLength": 1,
+      "title": "Fingerprint",
+      "type": "string"
+    },
+    "lines": {
+      "$ref": "#/$defs/LineRange"
+    },
+    "novelty": {
+      "$ref": "#/$defs/Novelty"
+    },
+    "resolution": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Resolution"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Set by the gate; absent before the gate has run."
+    },
+    "resolution_reason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResolutionReason"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "rule_id": {
+      "minLength": 1,
+      "title": "Rule Id",
+      "type": "string"
+    },
+    "sarif_ref": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Reference to the stored raw SARIF result.",
+      "title": "Sarif Ref"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "severity": {
+      "$ref": "#/$defs/Severity",
+      "description": "Normalised, from the severity map."
+    },
+    "source": {
+      "$ref": "#/$defs/FindingSource"
+    },
+    "tool": {
+      "minLength": 1,
+      "title": "Tool",
+      "type": "string"
+    },
+    "tool_severity": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The tool's own rating, kept.",
+      "title": "Tool Severity"
+    }
+  },
+  "required": [
+    "fingerprint",
+    "finding_id",
+    "source",
+    "class",
+    "tool",
+    "rule_id",
+    "severity",
+    "file",
+    "lines",
+    "novelty"
+  ],
+  "title": "Finding",
+  "type": "object"
+}

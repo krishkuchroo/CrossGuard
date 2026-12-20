@@ -1,0 +1,558 @@
+{
+  "$defs": {
+    "Check": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "default": "",
+          "title": "Detail",
+          "type": "string"
+        },
+        "name": {
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "passed": {
+          "title": "Passed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "passed"
+      ],
+      "title": "Check",
+      "type": "object"
+    },
+    "Conclusion": {
+      "description": "The Check Run conclusions the gate can produce.",
+      "enum": [
+        "success",
+        "failure",
+        "neutral",
+        "action_required"
+      ],
+      "title": "Conclusion",
+      "type": "string"
+    },
+    "DecisionRecord": {
+      "additionalProperties": false,
+      "description": "Written for every gate conclusion, finding resolution and policy decision.",
+      "properties": {
+        "accepted_patch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PatchProposal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "audit_event_id": {
+          "format": "uuid",
+          "title": "Audit Event Id",
+          "type": "string"
+        },
+        "checks": {
+          "items": {
+            "$ref": "#/$defs/Check"
+          },
+          "title": "Checks",
+          "type": "array"
+        },
+        "decision": {
+          "description": "A Conclusion, Resolution or PolicyOutcome value, by subject kind.",
+          "minLength": 1,
+          "title": "Decision",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          },
+          "title": "Evidence",
+          "type": "array"
+        },
+        "model_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Id"
+        },
+        "prompt_version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompt Version"
+        },
+        "requires_person": {
+          "default": false,
+          "title": "Requires Person",
+          "type": "boolean"
+        },
+        "rule_id": {
+          "description": "The table row or policy rule that produced it.",
+          "minLength": 1,
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "subject": {
+          "$ref": "#/$defs/Subject"
+        },
+        "would_change_if": {
+          "title": "Would Change If",
+          "type": "string"
+        }
+      },
+      "required": [
+        "decision",
+        "rule_id",
+        "subject",
+        "would_change_if",
+        "audit_event_id"
+      ],
+      "title": "DecisionRecord",
+      "type": "object"
+    },
+    "Evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "minLength": 1,
+          "title": "File",
+          "type": "string"
+        },
+        "lines": {
+          "$ref": "#/$defs/LineRange"
+        },
+        "quote": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For human display only. Never set for secret findings.",
+          "title": "Quote"
+        }
+      },
+      "required": [
+        "file",
+        "lines"
+      ],
+      "title": "Evidence",
+      "type": "object"
+    },
+    "Finding": {
+      "additionalProperties": false,
+      "description": "One finding from a scanner, a manifest check, the coverage ledger or the model.",
+      "properties": {
+        "class": {
+          "$ref": "#/$defs/FindingClass"
+        },
+        "cwe": {
+          "anyOf": [
+            {
+              "pattern": "^CWE-\\d+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwe"
+        },
+        "enclosing_function": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enclosing Function"
+        },
+        "file": {
+          "minLength": 1,
+          "title": "File",
+          "type": "string"
+        },
+        "finding_id": {
+          "description": "Fingerprint plus occurrence index.",
+          "minLength": 1,
+          "title": "Finding Id",
+          "type": "string"
+        },
+        "fingerprint": {
+          "description": "Hash of tool + rule_id + file + normalised snippet hash.",
+          "minLength": 1,
+          "title": "Fingerprint",
+          "type": "string"
+        },
+        "lines": {
+          "$ref": "#/$defs/LineRange"
+        },
+        "novelty": {
+          "$ref": "#/$defs/Novelty"
+        },
+        "resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Resolution"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Set by the gate; absent before the gate has run."
+        },
+        "resolution_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResolutionReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rule_id": {
+          "minLength": 1,
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "sarif_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Reference to the stored raw SARIF result.",
+          "title": "Sarif Ref"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity",
+          "description": "Normalised, from the severity map."
+        },
+        "source": {
+          "$ref": "#/$defs/FindingSource"
+        },
+        "tool": {
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        },
+        "tool_severity": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The tool's own rating, kept.",
+          "title": "Tool Severity"
+        }
+      },
+      "required": [
+        "fingerprint",
+        "finding_id",
+        "source",
+        "class",
+        "tool",
+        "rule_id",
+        "severity",
+        "file",
+        "lines",
+        "novelty"
+      ],
+      "title": "Finding",
+      "type": "object"
+    },
+    "FindingClass": {
+      "description": "Coverage gaps are ``policy``; model net-new findings are ``sast`` with source ``llm``.",
+      "enum": [
+        "secret",
+        "sca",
+        "sast",
+        "policy"
+      ],
+      "title": "FindingClass",
+      "type": "string"
+    },
+    "FindingSource": {
+      "enum": [
+        "scanner",
+        "manifest_check",
+        "coverage",
+        "llm"
+      ],
+      "title": "FindingSource",
+      "type": "string"
+    },
+    "GateMode": {
+      "enum": [
+        "shadow",
+        "enforce"
+      ],
+      "title": "GateMode",
+      "type": "string"
+    },
+    "LineRange": {
+      "additionalProperties": false,
+      "description": "An inclusive, 1-based range of lines in one file.",
+      "properties": {
+        "end": {
+          "minimum": 1,
+          "title": "End",
+          "type": "integer"
+        },
+        "start": {
+          "minimum": 1,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "title": "LineRange",
+      "type": "object"
+    },
+    "Novelty": {
+      "enum": [
+        "new",
+        "pre_existing"
+      ],
+      "title": "Novelty",
+      "type": "string"
+    },
+    "PatchProposal": {
+      "additionalProperties": false,
+      "description": "Output of a separate verifier call, made only for confirmed true positives.",
+      "properties": {
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "target_finding_ids": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Target Finding Ids",
+          "type": "array"
+        },
+        "unified_diff": {
+          "minLength": 1,
+          "title": "Unified Diff",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_finding_ids",
+        "unified_diff"
+      ],
+      "title": "PatchProposal",
+      "type": "object"
+    },
+    "Resolution": {
+      "enum": [
+        "blocking",
+        "needs_person",
+        "advisory",
+        "ok"
+      ],
+      "title": "Resolution",
+      "type": "string"
+    },
+    "ResolutionReason": {
+      "enum": [
+        "open",
+        "suppressed_path",
+        "dismissed",
+        "waived",
+        "approved"
+      ],
+      "title": "ResolutionReason",
+      "type": "string"
+    },
+    "RunAttempt": {
+      "additionalProperties": false,
+      "description": "Identifies one run attempt: ``pr:{repo}:{pr}:{head_sha}:{attempt}``.",
+      "properties": {
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "head_sha": {
+          "minLength": 1,
+          "title": "Head Sha",
+          "type": "string"
+        },
+        "pr_number": {
+          "minimum": 1,
+          "title": "Pr Number",
+          "type": "integer"
+        },
+        "repo": {
+          "minLength": 1,
+          "title": "Repo",
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "pr_number",
+        "head_sha",
+        "attempt"
+      ],
+      "title": "RunAttempt",
+      "type": "object"
+    },
+    "Severity": {
+      "description": "Normalised severity, assigned from the severity map.",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "Subject": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SubjectKind"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "title": "Subject",
+      "type": "object"
+    },
+    "SubjectKind": {
+      "enum": [
+        "run",
+        "finding",
+        "tool_call"
+      ],
+      "title": "SubjectKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The result of one run attempt.",
+  "properties": {
+    "decisions": {
+      "items": {
+        "$ref": "#/$defs/DecisionRecord"
+      },
+      "title": "Decisions",
+      "type": "array"
+    },
+    "files_not_analysed": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Files Not Analysed",
+      "type": "array"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "title": "Findings",
+      "type": "array"
+    },
+    "gate_mode": {
+      "$ref": "#/$defs/GateMode"
+    },
+    "published_conclusion": {
+      "$ref": "#/$defs/Conclusion",
+      "description": "Differs from would_conclude only in shadow mode."
+    },
+    "run": {
+      "$ref": "#/$defs/RunAttempt"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "would_conclude": {
+      "$ref": "#/$defs/Conclusion",
+      "description": "The conclusion the gate table computes."
+    }
+  },
+  "required": [
+    "run_id",
+    "run",
+    "gate_mode",
+    "would_conclude",
+    "published_conclusion"
+  ],
+  "title": "RunRecord",
+  "type": "object"
+}

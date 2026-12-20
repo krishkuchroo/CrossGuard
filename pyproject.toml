@@ -1,0 +1,59 @@
+[project]
+name = "crossguard-workspace"
+version = "0.0.0"
+description = "CrossGuard monorepo root (not a distributable package)"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*", "cli"]
+
+[tool.uv.sources]
+crossguard-contracts = { workspace = true }
+crossguard-pipeline = { workspace = true }
+crossguard-testkit = { workspace = true }
+crossguard-cli = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "jsonschema>=4.23",
+    "pyright>=1.1.390",
+    "pytest>=8.3",
+    "ruff>=0.8",
+    "types-jsonschema>=4.23",
+    "types-pyyaml>=6.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".claude", ".planning"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "crossguard_cli",
+    "crossguard_contracts",
+    "crossguard_pipeline",
+    "crossguard_testkit",
+]
+
+[tool.pyright]
+include = ["packages", "cli"]
+exclude = ["**/__pycache__", "**/.venv", ".claude", ".planning"]
+pythonVersion = "3.12"
+typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
+
+[tool.pytest.ini_options]
+testpaths = ["packages", "cli"]
+addopts = "--import-mode=importlib --strict-markers"
+markers = [
+    "integration: needs real tools, services or the network; excluded from the build-time checks",
+]
