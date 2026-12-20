@@ -13,12 +13,14 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from .audit import AuditEvent
+from .audit import AuditEvent, AuditEventDraft
+from .commands import ReviewCommand
 from .decision import AgentDecisionRecord, DecisionRecord
-from .finding import Finding, RunRecord
+from .finding import Finding
 from .golden import GoldenCase
 from .manifest import Manifest
 from .policy import PolicyDecision, PolicyInput
+from .run import RunRecord
 from .severity import SeverityMap
 from .verdict import PatchProposal, ProofTest, Verdict, VerdictEnvelope
 
@@ -37,6 +39,8 @@ CONTRACTS: dict[str, type[BaseModel]] = {
     "policy_decision": PolicyDecision,
     "decision_record": DecisionRecord,
     "agent_decision_record": AgentDecisionRecord,
+    "review_command": ReviewCommand,
+    "audit_event_draft": AuditEventDraft,
     "audit_event": AuditEvent,
     "golden_case": GoldenCase,
 }

@@ -55,17 +55,18 @@
     }
   },
   "additionalProperties": false,
-  "description": "One event on a hash chain. One chain per PR run attempt or harness session.",
+  "description": "One event on a hash chain, as the sink wrote it.\n\n``event_id`` is minted by the sink. It is the id that\n``DecisionRecord.audit_event_id`` and ``PolicyDecision.audit_event_id``\nrefer to, so a decision's event is emitted before its record is built.",
   "properties": {
     "body": {
       "additionalProperties": {
         "$ref": "#/$defs/JsonValue"
       },
-      "description": "Redacted before write.",
+      "description": "Redacted by the sink before it is hashed.",
       "title": "Body",
       "type": "object"
     },
     "chain_id": {
+      "description": "One chain per PR run attempt or harness session.",
       "minLength": 1,
       "title": "Chain Id",
       "type": "string"
@@ -88,7 +89,7 @@
       "type": "string"
     },
     "event_id": {
-      "description": "UUIDv7.",
+      "description": "UUIDv7, minted by the audit sink.",
       "format": "uuid",
       "title": "Event Id",
       "type": "string"
@@ -185,7 +186,6 @@
     }
   },
   "required": [
-    "event_id",
     "ts",
     "surface",
     "trace_id",
@@ -195,6 +195,7 @@
     "component",
     "body",
     "chain_id",
+    "event_id",
     "seq",
     "prev_hash",
     "hash"

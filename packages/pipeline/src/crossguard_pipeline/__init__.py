@@ -1,5 +1,6 @@
 """CrossGuard verifier pipeline: stages, ports and the one-shot driver."""
 
+from .audit_chain import InMemoryAuditSink, Redactor, no_redaction
 from .oneshot import ReviewOutcome, run_review
 from .ports import (
     AuditSinkPort,
@@ -18,13 +19,16 @@ from .ports import (
 from .stages import STAGE_ORDER
 from .types import (
     CHECK_RUN_NAME,
+    ChangedFile,
     CheckRunHandle,
+    CorroboratedNetNew,
     CorroboratedVerdict,
     CorroborationResult,
     CoverageEntry,
-    Eligibility,
+    EntryPoint,
     GateResult,
     PatchVerification,
+    PullRequestLocator,
     PullRequestRef,
     ReviewContext,
     ScanResult,
@@ -38,14 +42,17 @@ __all__ = [
     "CHECK_RUN_NAME",
     "STAGE_ORDER",
     "AuditSinkPort",
+    "ChangedFile",
     "CheckRunHandle",
+    "CorroboratedNetNew",
     "CorroboratedVerdict",
     "CorroborationResult",
     "CoverageEntry",
-    "Eligibility",
     "EligibilityFacts",
+    "EntryPoint",
     "GateResult",
     "GitHubPort",
+    "InMemoryAuditSink",
     "LLMError",
     "LLMErrorKind",
     "LLMProvider",
@@ -56,7 +63,9 @@ __all__ = [
     "PatchSandboxResult",
     "PatchVerification",
     "Ports",
+    "PullRequestLocator",
     "PullRequestRef",
+    "Redactor",
     "ReviewContext",
     "ReviewOutcome",
     "ScanResult",
@@ -64,5 +73,6 @@ __all__ = [
     "TriageResult",
     "VerifyResult",
     "WebhookError",
+    "no_redaction",
     "run_review",
 ]

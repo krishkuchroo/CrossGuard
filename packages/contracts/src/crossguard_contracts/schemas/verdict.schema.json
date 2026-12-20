@@ -11,19 +11,44 @@
     },
     "FindingVerdict": {
       "additionalProperties": false,
+      "description": "The model's verdict on one finding it was given.\n\nThe citation fields are required for ``true_positive`` and\n``false_positive``, which make a claim about the code. A ``needs_human``\nverdict makes none and may leave them out; a call that reports\n``insufficient_context`` answers ``needs_human`` or gives no verdicts.",
       "properties": {
         "cited_file": {
-          "minLength": 1,
-          "title": "Cited File",
-          "type": "string"
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cited File"
         },
         "cited_lines": {
-          "$ref": "#/$defs/LineRange"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "cited_symbol": {
-          "minLength": 1,
-          "title": "Cited Symbol",
-          "type": "string"
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cited Symbol"
         },
         "cwe": {
           "anyOf": [
@@ -36,25 +61,35 @@
             }
           ],
           "default": null,
+          "description": "Never changes Finding.severity.",
           "title": "Cwe"
         },
         "disposition": {
           "$ref": "#/$defs/Disposition"
         },
         "evidence_quote": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
           "description": "Must appear verbatim in the cited lines of the head commit.",
-          "minLength": 1,
-          "title": "Evidence Quote",
-          "type": "string"
+          "title": "Evidence Quote"
         },
         "finding_id": {
-          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
           "title": "Finding Id",
           "type": "string"
         },
         "manifest_rule": {
           "anyOf": [
             {
+              "minLength": 1,
               "type": "string"
             },
             {
@@ -66,6 +101,7 @@
           "title": "Manifest Rule"
         },
         "rationale": {
+          "default": "",
           "description": "Shown to people as escaped plain text. Reaches no control flow.",
           "maxLength": 280,
           "title": "Rationale",
@@ -85,11 +121,6 @@
         }
       },
       "required": [
-        "cited_file",
-        "cited_lines",
-        "cited_symbol",
-        "evidence_quote",
-        "rationale",
         "finding_id",
         "disposition"
       ],
@@ -136,17 +167,10 @@
           "type": "string"
         },
         "cwe": {
-          "anyOf": [
-            {
-              "pattern": "^CWE-\\d+$",
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Cwe"
+          "description": "Code assigns the severity from the severity map by this.",
+          "pattern": "^CWE-\\d+$",
+          "title": "Cwe",
+          "type": "string"
         },
         "evidence_quote": {
           "description": "Must appear verbatim in the cited lines of the head commit.",
@@ -157,6 +181,7 @@
         "manifest_rule": {
           "anyOf": [
             {
+              "minLength": 1,
               "type": "string"
             },
             {
@@ -175,6 +200,7 @@
         }
       },
       "required": [
+        "cwe",
         "cited_file",
         "cited_lines",
         "cited_symbol",

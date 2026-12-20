@@ -15,7 +15,9 @@ def corroborate(
     """Stub: corroborates nothing, so no verdict can change an outcome.
 
     Final behaviour (spec 5.2 step 6): a verdict changes the outcome only as far
-    as code can back it up, and each check is recorded.
+    as code can back it up, and each check is recorded. A net-new finding comes
+    back as a ``CorroboratedNetNew``: the finding with its id and severity
+    assigned by code, its checks, and the manifest rule it cites.
     """
     del ctx, triaged, verified, llm
     return CorroborationResult()

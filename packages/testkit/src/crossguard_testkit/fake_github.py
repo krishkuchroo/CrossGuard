@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from crossguard_contracts import Conclusion
-from crossguard_pipeline import EligibilityFacts, PullRequestRef
+from crossguard_pipeline import EligibilityFacts, PullRequestLocator, PullRequestRef
 
 
 @dataclass
@@ -26,7 +26,17 @@ class FakeGitHub:
         self.check_runs: list[RecordedCheckRun] = []
         self.calls: list[tuple[str, int]] = []
         self._write_collaborator_ids = write_collaborator_ids
+        self._pull_requests: dict[tuple[str, int], PullRequestRef] = {}
         self._next_id = 1
+
+    def add_pull_request(self, pr: PullRequestRef) -> None:
+        """Make a pull request known to ``pull_request``."""
+        self._pull_requests[(pr.repo, pr.pr_number)] = pr
+
+    def pull_request(self, locator: PullRequestLocator, *, attempt: int = 1) -> PullRequestRef:
+        """The pull request added under the locator's repo and number, or ``KeyError``."""
+        known = self._pull_requests[(locator.repo, locator.pr_number)]
+        return replace(known, attempt=attempt, entry=locator.entry)
 
     def create_check_run(self, pr: PullRequestRef, name: str) -> int:
         check_run_id = self._next_id

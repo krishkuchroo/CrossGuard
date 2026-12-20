@@ -5,7 +5,7 @@
       "description": "A check as an agent may see it: no free text.",
       "properties": {
         "name": {
-          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,255}$",
           "title": "Name",
           "type": "string"
         },
@@ -20,6 +20,17 @@
       ],
       "title": "CheckResult",
       "type": "object"
+    },
+    "Conclusion": {
+      "description": "The Check Run conclusions the gate can produce.",
+      "enum": [
+        "success",
+        "failure",
+        "neutral",
+        "action_required"
+      ],
+      "title": "Conclusion",
+      "type": "string"
     },
     "LineRange": {
       "additionalProperties": false,
@@ -74,7 +85,7 @@
         },
         "target_finding_ids": {
           "items": {
-            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
             "type": "string"
           },
           "minItems": 1,
@@ -94,11 +105,40 @@
       "title": "PatchProposal",
       "type": "object"
     },
+    "PatchRelease": {
+      "description": "Who may apply an accepted patch.",
+      "enum": [
+        "agent",
+        "person_only"
+      ],
+      "title": "PatchRelease",
+      "type": "string"
+    },
+    "PolicyOutcome": {
+      "enum": [
+        "allow",
+        "deny",
+        "require_approval"
+      ],
+      "title": "PolicyOutcome",
+      "type": "string"
+    },
+    "Resolution": {
+      "enum": [
+        "blocking",
+        "needs_person",
+        "advisory",
+        "ok"
+      ],
+      "title": "Resolution",
+      "type": "string"
+    },
     "Subject": {
       "additionalProperties": false,
+      "description": "What a decision is about: a run id, a finding id or a tool-call id.",
       "properties": {
         "id": {
-          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,255}$",
           "title": "Id",
           "type": "string"
         },
@@ -150,9 +190,18 @@
       "type": "array"
     },
     "decision": {
-      "minLength": 1,
-      "title": "Decision",
-      "type": "string"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Conclusion"
+        },
+        {
+          "$ref": "#/$defs/Resolution"
+        },
+        {
+          "$ref": "#/$defs/PolicyOutcome"
+        }
+      ],
+      "title": "Decision"
     },
     "locations": {
       "items": {
@@ -161,13 +210,26 @@
       "title": "Locations",
       "type": "array"
     },
+    "patch_release": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PatchRelease"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Set when the decision has an accepted patch."
+    },
     "requires_person": {
       "default": false,
+      "description": "True exactly when the release is person_only; the patch is then absent.",
       "title": "Requires Person",
       "type": "boolean"
     },
     "rule_id": {
-      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,255}$",
       "title": "Rule Id",
       "type": "string"
     },

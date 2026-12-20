@@ -10,7 +10,7 @@
     },
     "target_finding_ids": {
       "items": {
-        "minLength": 1,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
         "type": "string"
       },
       "minItems": 1,

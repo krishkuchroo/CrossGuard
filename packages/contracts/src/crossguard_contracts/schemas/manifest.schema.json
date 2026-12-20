@@ -182,7 +182,8 @@
         },
         "mode": {
           "$ref": "#/$defs/GateMode",
-          "default": "shadow"
+          "default": "enforce",
+          "description": "A manifest that does not say is enforced; shadow must be asked for."
         },
         "proof": {
           "$ref": "#/$defs/Proof"
@@ -207,13 +208,65 @@
       "title": "GateMode",
       "type": "string"
     },
+    "McpMount": {
+      "additionalProperties": false,
+      "description": "A host directory an upstream MCP server's container may see.",
+      "properties": {
+        "read_only": {
+          "default": true,
+          "title": "Read Only",
+          "type": "boolean"
+        },
+        "source": {
+          "description": "Host path.",
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "target": {
+          "description": "Path inside the container.",
+          "minLength": 1,
+          "title": "Target",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "target"
+      ],
+      "title": "McpMount",
+      "type": "object"
+    },
     "McpServer": {
       "additionalProperties": false,
+      "description": "An upstream MCP server. The proxy starts it in a container with only what is listed.",
       "properties": {
+        "egress": {
+          "description": "Hosts the container may reach. Empty: no network.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Egress",
+          "type": "array"
+        },
+        "image": {
+          "description": "Image reference without tag or digest, for example ghcr.io/org/server.",
+          "minLength": 1,
+          "title": "Image",
+          "type": "string"
+        },
         "image_digest": {
+          "description": "The image is run as image@image_digest.",
           "pattern": "^sha256:[0-9a-f]{64}$",
           "title": "Image Digest",
           "type": "string"
+        },
+        "mounts": {
+          "items": {
+            "$ref": "#/$defs/McpMount"
+          },
+          "title": "Mounts",
+          "type": "array"
         },
         "name": {
           "minLength": 1,
@@ -232,6 +285,7 @@
       },
       "required": [
         "name",
+        "image",
         "image_digest",
         "tools"
       ],
@@ -348,8 +402,7 @@
       "additionalProperties": false,
       "properties": {
         "pattern": {
-          "description": "Path glob.",
-          "minLength": 1,
+          "description": "Path glob; see ``paths.match_path``.",
           "title": "Pattern",
           "type": "string"
         },
@@ -366,34 +419,40 @@
     },
     "Trust": {
       "additionalProperties": false,
-      "description": "Which sources are trusted. Only default-branch files are, by default.",
+      "description": "Which sources are trusted. Fixed in v1: a manifest may restate these, not change them.\n\nOnly default-branch files are trusted. A manifest that sets any other value\nis invalid.",
       "properties": {
         "default_branch_files": {
+          "const": true,
           "default": true,
           "title": "Default Branch Files",
           "type": "boolean"
         },
         "dependency_source": {
+          "const": false,
           "default": false,
           "title": "Dependency Source",
           "type": "boolean"
         },
         "fork_pr_diffs": {
+          "const": false,
           "default": false,
           "title": "Fork Pr Diffs",
           "type": "boolean"
         },
         "issue_and_pr_bodies": {
+          "const": false,
           "default": false,
           "title": "Issue And Pr Bodies",
           "type": "boolean"
         },
         "mcp_responses": {
+          "const": false,
           "default": false,
           "title": "Mcp Responses",
           "type": "boolean"
         },
         "web": {
+          "const": false,
           "default": false,
           "title": "Web",
           "type": "boolean"
@@ -426,6 +485,7 @@
     }
   },
   "additionalProperties": false,
+  "description": "The manifest. Every path list is matched with ``paths.match_path``.",
   "properties": {
     "agent": {
       "$ref": "#/$defs/Agent"

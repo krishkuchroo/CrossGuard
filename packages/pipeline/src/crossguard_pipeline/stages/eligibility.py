@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from crossguard_contracts import Eligibility, IneligibleReason
+
 from ..ports import GitHubPort
-from ..types import Eligibility, ReviewContext
+from ..types import ReviewContext
 
 
 def check_eligibility(ctx: ReviewContext, github: GitHubPort) -> Eligibility:
@@ -14,4 +16,4 @@ def check_eligibility(ctx: ReviewContext, github: GitHubPort) -> Eligibility:
     no other collaborator has write access.
     """
     github.eligibility_facts(ctx.pr)
-    return Eligibility(eligible=False, reasons=("stub: eligibility rules not built",))
+    return Eligibility(eligible=False, reasons=[IneligibleReason.NOT_EVALUATED])

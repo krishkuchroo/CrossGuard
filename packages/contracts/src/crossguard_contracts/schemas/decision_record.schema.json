@@ -9,7 +9,7 @@
           "type": "string"
         },
         "name": {
-          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,255}$",
           "title": "Name",
           "type": "string"
         },
@@ -24,6 +24,17 @@
       ],
       "title": "Check",
       "type": "object"
+    },
+    "Conclusion": {
+      "description": "The Check Run conclusions the gate can produce.",
+      "enum": [
+        "success",
+        "failure",
+        "neutral",
+        "action_required"
+      ],
+      "title": "Conclusion",
+      "type": "string"
     },
     "Evidence": {
       "additionalProperties": false,
@@ -91,7 +102,7 @@
         },
         "target_finding_ids": {
           "items": {
-            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
             "type": "string"
           },
           "minItems": 1,
@@ -111,11 +122,49 @@
       "title": "PatchProposal",
       "type": "object"
     },
+    "PatchRelease": {
+      "description": "Who may apply an accepted patch.",
+      "enum": [
+        "agent",
+        "person_only"
+      ],
+      "title": "PatchRelease",
+      "type": "string"
+    },
+    "PolicyOutcome": {
+      "enum": [
+        "allow",
+        "deny",
+        "require_approval"
+      ],
+      "title": "PolicyOutcome",
+      "type": "string"
+    },
+    "Resolution": {
+      "enum": [
+        "blocking",
+        "needs_person",
+        "advisory",
+        "ok"
+      ],
+      "title": "Resolution",
+      "type": "string"
+    },
+    "ReviewCommandKind": {
+      "description": "``approve`` resolves a needs-person finding; ``waive`` waives a blocking one.",
+      "enum": [
+        "approve",
+        "waive"
+      ],
+      "title": "ReviewCommandKind",
+      "type": "string"
+    },
     "Subject": {
       "additionalProperties": false,
+      "description": "What a decision is about: a run id, a finding id or a tool-call id.",
       "properties": {
         "id": {
-          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,255}$",
           "title": "Id",
           "type": "string"
         },
@@ -138,10 +187,43 @@
       ],
       "title": "SubjectKind",
       "type": "string"
+    },
+    "Waiver": {
+      "additionalProperties": false,
+      "description": "The accepted command behind a waived or approved resolution.",
+      "properties": {
+        "approver_id": {
+          "minimum": 1,
+          "title": "Approver Id",
+          "type": "integer"
+        },
+        "comment_id": {
+          "minimum": 1,
+          "title": "Comment Id",
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ReviewCommandKind"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "approver_id",
+        "reason",
+        "comment_id"
+      ],
+      "title": "Waiver",
+      "type": "object"
     }
   },
   "additionalProperties": false,
-  "description": "Written for every gate conclusion, finding resolution and policy decision.",
+  "description": "Written for every gate conclusion, finding resolution and policy decision.\n\n``audit_event_id`` is the id of the decision's audit event. The audit sink\nmints that id when the event is emitted, so the event is emitted first and\nthe record is built from what the sink returns.",
   "properties": {
     "accepted_patch": {
       "anyOf": [
@@ -152,9 +234,11 @@
           "type": "null"
         }
       ],
-      "default": null
+      "default": null,
+      "description": "A patch that passed every acceptance check."
     },
     "audit_event_id": {
+      "description": "Minted by the audit sink.",
       "format": "uuid",
       "title": "Audit Event Id",
       "type": "string"
@@ -167,10 +251,19 @@
       "type": "array"
     },
     "decision": {
-      "description": "A Conclusion, Resolution or PolicyOutcome value, by subject kind.",
-      "minLength": 1,
-      "title": "Decision",
-      "type": "string"
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Conclusion"
+        },
+        {
+          "$ref": "#/$defs/Resolution"
+        },
+        {
+          "$ref": "#/$defs/PolicyOutcome"
+        }
+      ],
+      "description": "A Conclusion for a run, a Resolution for a finding, a PolicyOutcome for a tool call.",
+      "title": "Decision"
     },
     "evidence": {
       "items": {
@@ -191,6 +284,18 @@
       "default": null,
       "title": "Model Id"
     },
+    "patch_release": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PatchRelease"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Required with accepted_patch, and absent without it. There is no default."
+    },
     "prompt_version": {
       "anyOf": [
         {
@@ -203,14 +308,9 @@
       "default": null,
       "title": "Prompt Version"
     },
-    "requires_person": {
-      "default": false,
-      "title": "Requires Person",
-      "type": "boolean"
-    },
     "rule_id": {
       "description": "The table row or policy rule that produced it.",
-      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,255}$",
       "title": "Rule Id",
       "type": "string"
     },
@@ -222,6 +322,30 @@
     },
     "subject": {
       "$ref": "#/$defs/Subject"
+    },
+    "suggested_patch": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PatchProposal"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "A patch with no deterministic check available: shown to people as an unverified suggestion, never copied to an agent."
+    },
+    "waiver": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Waiver"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The accepted approval or waiver. Person-written; never copied to an agent."
     },
     "would_change_if": {
       "title": "Would Change If",

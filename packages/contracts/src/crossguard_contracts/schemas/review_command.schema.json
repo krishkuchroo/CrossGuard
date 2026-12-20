@@ -1,0 +1,58 @@
+{
+  "$defs": {
+    "ReviewCommandKind": {
+      "description": "``approve`` resolves a needs-person finding; ``waive`` waives a blocking one.",
+      "enum": [
+        "approve",
+        "waive"
+      ],
+      "title": "ReviewCommandKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "``/crossguard approve|waive <finding_id> <reason>``, already parsed.\n\nThis is the comment as written, not a decision. The gate accepts it only\nwhen ``approver_id`` is in the manifest's ``gate.waiver_approvers`` and the\nfinding is one the command may resolve; a secret finding is never waived.\n``reason`` is text typed by a person: store and show it escaped, and never\npass it to an agent.",
+  "properties": {
+    "approver_id": {
+      "description": "Numeric GitHub user id of the commenter.",
+      "minimum": 1,
+      "title": "Approver Id",
+      "type": "integer"
+    },
+    "comment_id": {
+      "description": "GitHub id of the issue comment.",
+      "minimum": 1,
+      "title": "Comment Id",
+      "type": "integer"
+    },
+    "finding_id": {
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+      "title": "Finding Id",
+      "type": "string"
+    },
+    "kind": {
+      "$ref": "#/$defs/ReviewCommandKind"
+    },
+    "reason": {
+      "maxLength": 1000,
+      "minLength": 1,
+      "title": "Reason",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "kind",
+    "finding_id",
+    "approver_id",
+    "reason",
+    "comment_id"
+  ],
+  "title": "ReviewCommand",
+  "type": "object"
+}

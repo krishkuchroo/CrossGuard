@@ -4,10 +4,21 @@ from __future__ import annotations
 
 import pytest
 
-from crossguard_contracts import Conclusion, Finding, GateMode, Resolution, Surface
+from crossguard_contracts import (
+    AnalysisNotObtainedReason,
+    Conclusion,
+    Eligibility,
+    Finding,
+    GateMode,
+    IneligibleReason,
+    Resolution,
+    Surface,
+)
 from crossguard_pipeline import (
     CHECK_RUN_NAME,
     STAGE_ORDER,
+    EntryPoint,
+    PullRequestLocator,
     PullRequestRef,
     ReviewContext,
     WebhookError,
@@ -15,13 +26,13 @@ from crossguard_pipeline import (
 )
 from crossguard_pipeline.stages import gate
 from crossguard_pipeline.stages.gate import conclude
-from crossguard_pipeline.types import CorroborationResult, VerifyResult
+from crossguard_pipeline.types import CorroborationResult, TriageResult, VerifyResult
 from crossguard_testkit import FakeGitHub, FakeLLM, RecordingAuditSink, examples, skeleton_ports
 from crossguard_testkit.fixtures import load_webhook
 
 
 def _pr() -> PullRequestRef:
-    return PullRequestRef.from_webhook(load_webhook())
+    return PullRequestRef.from_pull_request_event(load_webhook())
 
 
 def test_webhook_is_parsed() -> None:
@@ -34,7 +45,7 @@ def test_webhook_is_parsed() -> None:
 @pytest.mark.parametrize("payload", [{}, {"action": "closed"}, [], {"action": "opened"}])
 def test_other_payloads_are_refused(payload: object) -> None:
     with pytest.raises(WebhookError):
-        PullRequestRef.from_webhook(payload)
+        PullRequestRef.from_pull_request_event(payload)
 
 
 def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:
@@ -56,6 +67,15 @@ def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:
 
     assert len(audit.events) == len(STAGE_ORDER)
     assert audit.chain_is_intact()
+    assert [e.seq for e in audit.events] == list(range(len(STAGE_ORDER)))
+    assert audit.head(outcome.record.run_id) == audit.events[-1].hash
+
+    record = outcome.record
+    assert record.eligibility.reasons == [IneligibleReason.NOT_EVALUATED]
+    assert record.triggers_fired == []
+    assert not record.analysis_obtained
+    assert record.analysis_not_obtained_reason is AnalysisNotObtainedReason.NOT_CALLED_FOR
+    assert STAGE_ORDER.index("request_proof") < STAGE_ORDER.index("propose_patch")
     assert [e.surface for e in audit.events].count(Surface.DECISION) == 1
 
 
@@ -68,9 +88,18 @@ def test_shadow_mode_publishes_neutral() -> None:
 
 
 def test_stub_gate_fails_closed_on_any_finding() -> None:
-    unresolved = examples.finding().model_copy(update={"resolution": None})
+    unresolved = examples.finding().model_copy(
+        update={"resolution": None, "resolution_reason": None}
+    )
     ctx = ReviewContext(pr=_pr(), manifest=None)
-    result = gate(ctx, (unresolved,), VerifyResult(), CorroborationResult(), ())
+    result = gate(
+        ctx,
+        TriageResult(findings=(unresolved,)),
+        Eligibility(eligible=False, reasons=[IneligibleReason.NOT_EVALUATED]),
+        VerifyResult(),
+        CorroborationResult(),
+        (),
+    )
     assert result.findings[0].resolution is Resolution.BLOCKING
     assert result.would_conclude is Conclusion.FAILURE
     assert result.published_conclusion is Conclusion.FAILURE
@@ -89,3 +118,25 @@ def test_conclusion_is_the_worst_resolution_present() -> None:
         conclude(with_resolution(Resolution.OK) + with_resolution(Resolution.BLOCKING))
         is Conclusion.FAILURE
     )
+
+
+def test_other_entry_points_resolve_through_the_github_port() -> None:
+    payload = {
+        "action": "rerequested",
+        "check_run": {"head_sha": "1" * 40, "pull_requests": [{"number": 7}]},
+        "repository": {"id": 5001, "full_name": "example-org/acme-ledger"},
+        "installation": {"id": 9001},
+    }
+    locator = PullRequestLocator.from_check_run_event(payload)
+    assert locator.entry is EntryPoint.CHECK_RUN_REREQUESTED
+    github = FakeGitHub()
+    github.add_pull_request(_pr())
+    pr = github.pull_request(locator, attempt=2)
+    assert (pr.pr_number, pr.attempt, pr.entry) == (7, 2, EntryPoint.CHECK_RUN_REREQUESTED)
+
+    reconciled = PullRequestLocator.for_reconciler(
+        repo="example-org/acme-ledger", repo_id=5001, pr_number=7, installation_id=9001
+    )
+    assert github.pull_request(reconciled).entry is EntryPoint.RECONCILER
+    with pytest.raises(WebhookError):
+        PullRequestLocator.from_check_run_event({"action": "created"})

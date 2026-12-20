@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 from crossguard_contracts import (
+    AnalysisNotObtainedReason,
     Check,
     Conclusion,
     DecisionRecord,
@@ -17,6 +19,7 @@ from crossguard_contracts import (
     Manifest,
     PatchProposal,
     ProofTest,
+    ReviewCommand,
     VerdictEnvelope,
 )
 
@@ -31,9 +34,103 @@ class WebhookError(ValueError):
     """The webhook payload is not one the one-shot driver can review."""
 
 
+class EntryPoint(StrEnum):
+    """What started a run attempt (spec 5.2 step 1, 5.4)."""
+
+    PULL_REQUEST_EVENT = "pull_request_event"
+    CHECK_RUN_REREQUESTED = "check_run_rerequested"
+    ISSUE_COMMENT_COMMAND = "issue_comment_command"
+    RECONCILER = "reconciler"
+
+
+@dataclass(frozen=True)
+class PullRequestLocator:
+    """Enough to find a pull request, for entry points whose payload does not describe it.
+
+    A ``pull_request`` event carries the whole pull request, so it builds a
+    ``PullRequestRef`` directly. A re-requested check run, an approval or waiver
+    comment, and the reconciler know only where the pull request is; the driver
+    turns the locator into a ``PullRequestRef`` with ``GitHubPort.pull_request``.
+    """
+
+    entry: EntryPoint
+    repo: str
+    repo_id: int
+    pr_number: int
+    installation_id: int | None
+    head_sha: str | None = None
+    """The head the entry point named, if it named one. The API's answer wins."""
+
+    @classmethod
+    def from_check_run_event(cls, payload: object) -> PullRequestLocator:
+        """Read a ``check_run`` webhook payload with action ``rerequested``.
+
+        Raises ``WebhookError`` on any other payload, and when the check run
+        lists no pull request (GitHub lists none for a fork's head).
+        """
+        try:
+            root = _mapping(payload)
+            if root["action"] != "rerequested":
+                raise WebhookError(f"unsupported check_run action: {root['action']!r}")
+            check_run = _mapping(root["check_run"])
+            pulls = cast("list[object]", check_run.get("pull_requests") or [])
+            if len(pulls) != 1:
+                raise WebhookError(f"check run lists {len(pulls)} pull requests, expected 1")
+            repo = _mapping(root["repository"])
+            installation = root.get("installation")
+            return cls(
+                entry=EntryPoint.CHECK_RUN_REREQUESTED,
+                repo=_str(repo["full_name"]),
+                repo_id=_int(repo["id"]),
+                pr_number=_int(_mapping(pulls[0])["number"]),
+                installation_id=None
+                if installation is None
+                else _int(_mapping(installation)["id"]),
+                head_sha=_str(check_run["head_sha"]),
+            )
+        except (KeyError, TypeError) as exc:
+            raise WebhookError(f"not a check_run webhook payload: {exc!r}") from exc
+
+    @classmethod
+    def from_issue_comment_event(cls, payload: object) -> PullRequestLocator:
+        """Stub: reading an ``issue_comment`` delivery belongs to the webhook API.
+
+        The same reader will produce the ``ReviewCommand`` the comment carries.
+        """
+        del payload
+        raise NotImplementedError("issue_comment deliveries are not read yet")
+
+    @classmethod
+    def for_reconciler(
+        cls,
+        *,
+        repo: str,
+        repo_id: int,
+        pr_number: int,
+        installation_id: int | None,
+        head_sha: str | None = None,
+    ) -> PullRequestLocator:
+        """An open pull request the reconciler found without a completed Check Run."""
+        return cls(
+            entry=EntryPoint.RECONCILER,
+            repo=repo,
+            repo_id=repo_id,
+            pr_number=pr_number,
+            installation_id=installation_id,
+            head_sha=head_sha,
+        )
+
+
 @dataclass(frozen=True)
 class PullRequestRef:
-    """What a run needs to know about the pull request, taken from the webhook."""
+    """What a run needs to know about the pull request.
+
+    Built from a ``pull_request`` webhook (``from_pull_request_event``) or, for
+    every other entry point, by ``GitHubPort.pull_request`` from a
+    ``PullRequestLocator``. ``base_sha`` is the tip of the base branch as the
+    source reported it; it is not the merge base (see ``ReviewContext``).
+    ``body`` is untrusted text written by the pull request's author.
+    """
 
     repo: str
     repo_id: int
@@ -46,13 +143,15 @@ class PullRequestRef:
     installation_id: int | None
     labels: tuple[str, ...] = ()
     attempt: int = 1
+    body: str = ""
+    entry: EntryPoint = EntryPoint.PULL_REQUEST_EVENT
 
     @property
     def run_id(self) -> str:
         return f"pr:{self.repo}:{self.pr_number}:{self.head_sha}:{self.attempt}"
 
     @classmethod
-    def from_webhook(cls, payload: object, *, attempt: int = 1) -> PullRequestRef:
+    def from_pull_request_event(cls, payload: object, *, attempt: int = 1) -> PullRequestRef:
         """Read a ``pull_request`` webhook payload. Raises ``WebhookError`` on anything else."""
         try:
             root = _mapping(payload)
@@ -79,6 +178,7 @@ class PullRequestRef:
                 else _int(_mapping(installation)["id"]),
                 labels=tuple(_str(_mapping(label)["name"]) for label in labels),
                 attempt=attempt,
+                body=_str(pr.get("body") or ""),
             )
         except (KeyError, TypeError) as exc:
             raise WebhookError(f"not a pull_request webhook payload: {exc!r}") from exc
@@ -112,19 +212,48 @@ class ServiceAllowlist:
 
 
 @dataclass(frozen=True)
+class ChangedFile:
+    """One file the pull request changes, relative to the merge base."""
+
+    path: str
+    status: Literal["added", "modified", "removed", "renamed"]
+    previous_path: str | None = None
+    """Set for a rename."""
+
+
+@dataclass(frozen=True)
 class ReviewContext:
     """Inputs every stage may read.
 
-    ``manifest`` and ``default_branch_dir`` come from the default branch, never
-    from the pull request. ``manifest`` is ``None`` when it is missing or invalid,
-    which is itself a blocking finding.
+    Three commits and their checkouts, which are never interchangeable:
+
+    * ``head_dir`` is the pull request's head commit, ``pr.head_sha``. Untrusted.
+    * ``merge_base_dir`` is the merge base of the head and the base branch,
+      ``merge_base_sha``. The differential compares the head against this, not
+      against the base branch's tip ``pr.base_sha``, which may have moved on.
+    * ``default_branch_dir`` is the tip of the repository's default branch.
+      Tool configuration, ``manifest``, trust-anchor definitions and the tests
+      the patch sandbox runs come from here and never from the pull request.
+
+    A directory is ``None`` when the driver has not checked that commit out;
+    ``merge_base_sha`` is ``None`` until the driver has computed it. ``manifest``
+    is ``None`` when it is missing or invalid, which is itself a blocking finding.
+
+    ``pr.body`` and ``commit_messages`` are untrusted text written by the pull
+    request's author. ``changed_files`` is the diff's file list against the
+    merge base. ``commands`` are the approval and waiver comments on the pull
+    request, as parsed; the gate decides which of them count.
     """
 
     pr: PullRequestRef
     manifest: Manifest | None
     head_dir: Path | None = None
-    base_dir: Path | None = None
+    merge_base_dir: Path | None = None
     default_branch_dir: Path | None = None
+    merge_base_sha: str | None = None
+    commit_messages: tuple[str, ...] = ()
+    changed_files: tuple[ChangedFile, ...] = ()
+    commands: tuple[ReviewCommand, ...] = ()
     allowlist: ServiceAllowlist = field(default_factory=ServiceAllowlist)
 
     @property
@@ -136,14 +265,6 @@ class ReviewContext:
 class CheckRunHandle:
     check_run_id: int
     name: str
-
-
-@dataclass(frozen=True)
-class Eligibility:
-    """Whether the model and patch-sandbox stages may run for this pull request."""
-
-    eligible: bool
-    reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -166,7 +287,12 @@ class ScanResult:
 
 @dataclass(frozen=True)
 class TriageResult:
+    """What triage decided. It records; the gate assigns resolutions."""
+
     findings: tuple[Finding, ...] = ()
+    """Every finding triage was given, unchanged, suppressed ones included."""
+    suppressed_by_path: tuple[str, ...] = ()
+    """Ids of SAST findings on a non-production surface that no production module imports."""
     escalated_finding_ids: tuple[str, ...] = ()
     triggers: tuple[EscalationTrigger, ...] = ()
 
@@ -177,9 +303,15 @@ class TriageResult:
 
 @dataclass(frozen=True)
 class VerifyResult:
+    """``not_obtained_reason`` is ``None`` exactly when ``obtained`` is true."""
+
     envelopes: tuple[VerdictEnvelope, ...] = ()
     obtained: bool = False
-    not_obtained_reason: str | None = None
+    not_obtained_reason: AnalysisNotObtainedReason | None = AnalysisNotObtainedReason.NOT_CALLED_FOR
+
+    def __post_init__(self) -> None:
+        if self.obtained == (self.not_obtained_reason is not None):
+            raise ValueError("not_obtained_reason is None exactly when obtained")
 
 
 @dataclass(frozen=True)
@@ -191,10 +323,28 @@ class CorroboratedVerdict:
 
 
 @dataclass(frozen=True)
+class CorroboratedNetNew:
+    """A grounded finding only the model reported, and what backs it.
+
+    The gate blocks on it only with C1, C3 and a cited ``enforce: block`` rule,
+    so it needs the checks and the rule next to the finding.
+    """
+
+    finding: Finding
+    checks: tuple[Check, ...] = ()
+    manifest_rule: str | None = None
+    """The manifest rule id the model cited, if any. Equal to ``finding.manifest_rule``."""
+
+
+@dataclass(frozen=True)
 class CorroborationResult:
     verdicts: tuple[CorroboratedVerdict, ...] = ()
-    net_new_findings: tuple[Finding, ...] = ()
+    net_new: tuple[CorroboratedNetNew, ...] = ()
     dropped_ungrounded: int = 0
+
+    @property
+    def net_new_findings(self) -> tuple[Finding, ...]:
+        return tuple(n.finding for n in self.net_new)
 
 
 @dataclass(frozen=True)

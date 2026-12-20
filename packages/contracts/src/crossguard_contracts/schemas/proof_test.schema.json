@@ -9,12 +9,14 @@
       "type": "string"
     },
     "target_finding_id": {
-      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
       "title": "Target Finding Id",
       "type": "string"
     },
     "test_file": {
-      "minLength": 1,
+      "description": "Repository-relative path of a new .py file; no '..', '.', or empty segment.",
+      "maxLength": 255,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]*\\.py$",
       "title": "Test File",
       "type": "string"
     },
