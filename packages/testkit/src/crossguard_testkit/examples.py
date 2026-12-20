@@ -9,17 +9,22 @@ from pydantic import BaseModel
 
 from crossguard_contracts import (
     DEFAULT_SEVERITY_MAP,
+    ArgLabel,
     AuditEvent,
+    AuditEventDraft,
     CaseSource,
     Check,
     Conclusion,
     DecisionRecord,
     Disposition,
+    Eligibility,
+    EscalationTrigger,
     Evidence,
     Expected,
     ExpectedFinding,
     Finding,
     FindingClass,
+    FindingKind,
     FindingSource,
     FindingVerdict,
     GateMode,
@@ -30,19 +35,25 @@ from crossguard_contracts import (
     Label,
     LineRange,
     Manifest,
+    MaterialRef,
     NetNewFinding,
     NormalisedArgs,
     Novelty,
     PatchOracle,
     PatchProposal,
+    PatchRelease,
     PolicyDecision,
     PolicyInput,
+    PolicyMode,
     PolicyOutcome,
+    PolicySource,
     ProofTest,
     Provider,
     ReasonCode,
     Resolution,
     ResolutionReason,
+    ReviewCommand,
+    ReviewCommandKind,
     RunAttempt,
     RunRecord,
     Severity,
@@ -52,12 +63,14 @@ from crossguard_contracts import (
     Surface,
     Verdict,
     VerdictEnvelope,
+    seal_event,
 )
 
 from .fixtures import EXAMPLE_MANIFEST
 
 _DIGEST = "ab" * 32
 _EVENT_ID = UUID("0193e4a0-7c00-7000-8000-000000000001")
+_RUN_ID = "pr:example-org/acme-ledger:7:1111111:1"
 _DIFF = (
     "--- a/app/db.py\n+++ b/app/db.py\n@@ -41 +41 @@\n"
     '-    cur.execute(f"SELECT * FROM t WHERE id = {item_id}")\n'
@@ -71,6 +84,7 @@ def finding() -> Finding:
         finding_id="3f2a9c:0",
         source=FindingSource.SCANNER,
         finding_class=FindingClass.SAST,
+        kind=FindingKind.SCANNER_FINDING,
         tool="semgrep",
         rule_id="python.sqlalchemy.security.sqlalchemy-execute-raw-query",
         cwe="CWE-89",
@@ -121,6 +135,11 @@ def verdict_envelope() -> VerdictEnvelope:
         prompt_version="verifier-0",
         input_digest=_DIGEST,
         provider=Provider.CLAUDE_SUBSCRIPTION,
+        given_finding_ids=["3f2a9c:0"],
+        given_material=[
+            MaterialRef(file="app/db.py", lines=[LineRange(start=30, end=50)]),
+            MaterialRef(file="app/routes/ledger.py", lines=[LineRange(start=1, end=40)]),
+        ],
         verdict=verdict(),
     )
 
@@ -139,16 +158,15 @@ def proof_test() -> ProofTest:
 
 def policy_input() -> PolicyInput:
     return PolicyInput(
+        source=PolicySource.PROXY,
         session_id="sess-1",
         root_session="root-1",
         agent_id="agent-1",
         seq=3,
         tool="git_push",
-        args=NormalisedArgs(
-            paths=["/work/acme-ledger"], params={"remote": "origin", "branch": "feature/export"}
-        ),
+        args=NormalisedArgs(paths=["/work/acme-ledger"], remote="origin", branch="feature/export"),
         args_digest=_DIGEST,
-        arg_labels=["untracked_file"],
+        arg_labels=[ArgLabel.DIFF_TOUCHES_PROTECTED_FILE],
         profile="default",
         manifest_digest=_DIGEST,
     )
@@ -157,16 +175,29 @@ def policy_input() -> PolicyInput:
 def policy_decision() -> PolicyDecision:
     return PolicyDecision(
         decision=PolicyOutcome.DENY,
+        effective_decision=PolicyOutcome.DENY,
+        mode=PolicyMode.ENFORCE,
         rule_id="push.remote_not_in_profile",
         reason="remote fork2 is not in the profile",
         would_change_if="the remote were one of: origin",
         policy_bundle_version="bundle-0",
+        audit_event_id=_EVENT_ID,
+    )
+
+
+def review_command() -> ReviewCommand:
+    return ReviewCommand(
+        kind=ReviewCommandKind.WAIVE,
+        finding_id="3f2a9c:0",
+        approver_id=1001,
+        reason="Accepted for the demo; tracked separately.",
+        comment_id=880001,
     )
 
 
 def decision_record() -> DecisionRecord:
     return DecisionRecord(
-        decision=Resolution.OK.value,
+        decision=Resolution.OK,
         rule_id="gate.sast_dismissed_with_corroboration",
         subject=Subject(kind=SubjectKind.FINDING, id="3f2a9c:0"),
         evidence=[
@@ -181,41 +212,48 @@ def decision_record() -> DecisionRecord:
         model_id="example-model-1",
         prompt_version="verifier-0",
         accepted_patch=patch_proposal(),
+        patch_release=PatchRelease.AGENT,
         audit_event_id=_EVENT_ID,
     )
 
 
-def audit_event() -> AuditEvent:
-    draft = AuditEvent(
-        event_id=_EVENT_ID,
+def audit_event_draft() -> AuditEventDraft:
+    return AuditEventDraft(
         ts=datetime(2026, 12, 20, 12, 0, tzinfo=UTC),
         surface=Surface.DECISION,
         trace_id="0af7651916cd43dd8448eb211c80319c",
         span_id="b7ad6b7169203331",
-        run_id="pr:example-org/acme-ledger:7:1111111:1",
+        run_id=_RUN_ID,
         repo="example-org/acme-ledger",
         pr_number=7,
         commit_sha="1111111111111111111111111111111111111111",
         component="pipeline.gate",
         body={"stage": "gate", "would_conclude": "success"},
-        chain_id="pr:example-org/acme-ledger:7:1111111:1",
-        seq=0,
-        prev_hash=None,
-        hash="0" * 64,
+        chain_id=_RUN_ID,
     )
-    return draft.model_copy(update={"hash": draft.compute_hash()})
+
+
+def audit_event() -> AuditEvent:
+    return seal_event(audit_event_draft(), seq=0, prev_hash=None, event_id=_EVENT_ID)
 
 
 def run_record() -> RunRecord:
     return RunRecord(
-        run_id="pr:example-org/acme-ledger:7:1111111:1",
+        run_id=_RUN_ID,
         run=RunAttempt(repo="example-org/acme-ledger", pr_number=7, head_sha="1111111", attempt=1),
         gate_mode=GateMode.SHADOW,
         would_conclude=Conclusion.FAILURE,
         published_conclusion=Conclusion.NEUTRAL,
+        eligibility=Eligibility(eligible=True),
+        triggers_fired=[EscalationTrigger.NEW_SAST_FINDING],
+        analysis_obtained=True,
+        analysis_not_obtained_reason=None,
+        verdict_envelopes=[verdict_envelope()],
+        ungrounded_count=1,
         findings=[finding()],
         decisions=[decision_record()],
         files_not_analysed=["web/app.js"],
+        ledger_head=_DIGEST,
     )
 
 
@@ -270,8 +308,10 @@ def all_examples() -> dict[str, BaseModel]:
         "proof_test": proof_test(),
         "policy_input": policy_input(),
         "policy_decision": policy_decision(),
+        "review_command": review_command(),
         "decision_record": record,
         "agent_decision_record": record.agent_copy(),
+        "audit_event_draft": audit_event_draft(),
         "audit_event": audit_event(),
         "golden_case": golden_case(),
     }

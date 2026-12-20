@@ -1,0 +1,171 @@
+{
+  "$defs": {
+    "ChainLink": {
+      "additionalProperties": false,
+      "description": "A link to an event on another chain, for example PR run to harness session.",
+      "properties": {
+        "chain_id": {
+          "minLength": 1,
+          "title": "Chain Id",
+          "type": "string"
+        },
+        "event_id": {
+          "anyOf": [
+            {
+              "format": "uuid",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Event Id"
+        },
+        "hash": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hash"
+        }
+      },
+      "required": [
+        "chain_id"
+      ],
+      "title": "ChainLink",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "Surface": {
+      "enum": [
+        "operational",
+        "cognitive",
+        "contextual",
+        "decision"
+      ],
+      "title": "Surface",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "An event as its author describes it, before the sink has placed it on a chain.\n\nIt has no ``event_id``, ``seq``, ``prev_hash`` or ``hash``: the sink owns those.",
+  "properties": {
+    "body": {
+      "additionalProperties": {
+        "$ref": "#/$defs/JsonValue"
+      },
+      "description": "Redacted by the sink before it is hashed.",
+      "title": "Body",
+      "type": "object"
+    },
+    "chain_id": {
+      "description": "One chain per PR run attempt or harness session.",
+      "minLength": 1,
+      "title": "Chain Id",
+      "type": "string"
+    },
+    "commit_sha": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Commit Sha"
+    },
+    "component": {
+      "minLength": 1,
+      "title": "Component",
+      "type": "string"
+    },
+    "links": {
+      "items": {
+        "$ref": "#/$defs/ChainLink"
+      },
+      "title": "Links",
+      "type": "array"
+    },
+    "parent_span_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Parent Span Id"
+    },
+    "pr_number": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Pr Number"
+    },
+    "repo": {
+      "minLength": 1,
+      "title": "Repo",
+      "type": "string"
+    },
+    "run_id": {
+      "minLength": 1,
+      "title": "Run Id",
+      "type": "string"
+    },
+    "schema_version": {
+      "const": "1",
+      "default": "1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "span_id": {
+      "minLength": 1,
+      "title": "Span Id",
+      "type": "string"
+    },
+    "surface": {
+      "$ref": "#/$defs/Surface"
+    },
+    "trace_id": {
+      "minLength": 1,
+      "title": "Trace Id",
+      "type": "string"
+    },
+    "ts": {
+      "format": "date-time",
+      "title": "Ts",
+      "type": "string"
+    }
+  },
+  "required": [
+    "ts",
+    "surface",
+    "trace_id",
+    "span_id",
+    "run_id",
+    "repo",
+    "component",
+    "body",
+    "chain_id"
+  ],
+  "title": "AuditEventDraft",
+  "type": "object"
+}

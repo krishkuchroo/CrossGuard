@@ -43,7 +43,10 @@ class ExpectedFinding(Contract):
 
 
 class Expected(Contract):
-    conclusion: Conclusion
+    conclusion: Conclusion | None = Field(
+        default=None,
+        description="Null when the source labels findings only and states no gate outcome.",
+    )
     findings: list[ExpectedFinding] = Field(default_factory=list[ExpectedFinding])
 
 

@@ -1,5 +1,13 @@
 {
   "$defs": {
+    "PolicyMode": {
+      "enum": [
+        "enforce",
+        "audit_only"
+      ],
+      "title": "PolicyMode",
+      "type": "string"
+    },
     "PolicyOutcome": {
       "enum": [
         "allow",
@@ -11,9 +19,23 @@
     }
   },
   "additionalProperties": false,
+  "description": "What the rules say, and what the caller must do.\n\n``decision`` is what the rules computed. ``effective_decision`` is what\napplies: in ``audit_only`` mode it is always ``allow``; in ``enforce`` mode\nit equals ``decision``, except that a headless session has nobody to ask, so\n``require_approval`` takes effect as ``deny``. A caller acts on\n``effective_decision`` only.",
   "properties": {
+    "audit_event_id": {
+      "description": "The decision's audit event; minted by the audit sink.",
+      "format": "uuid",
+      "title": "Audit Event Id",
+      "type": "string"
+    },
     "decision": {
+      "$ref": "#/$defs/PolicyOutcome",
+      "description": "The would-be decision: what the rules computed."
+    },
+    "effective_decision": {
       "$ref": "#/$defs/PolicyOutcome"
+    },
+    "mode": {
+      "$ref": "#/$defs/PolicyMode"
     },
     "policy_bundle_version": {
       "minLength": 1,
@@ -26,7 +48,7 @@
       "type": "string"
     },
     "rule_id": {
-      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,255}$",
       "title": "Rule Id",
       "type": "string"
     },
@@ -43,10 +65,13 @@
   },
   "required": [
     "decision",
+    "effective_decision",
+    "mode",
     "rule_id",
     "reason",
     "would_change_if",
-    "policy_bundle_version"
+    "policy_bundle_version",
+    "audit_event_id"
   ],
   "title": "PolicyDecision",
   "type": "object"

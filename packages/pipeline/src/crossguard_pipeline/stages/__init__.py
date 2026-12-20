@@ -4,6 +4,9 @@ Every stage here is a stub behind its final interface. A stub returns an empty
 result of the right type, with two exceptions that keep the skeleton honest:
 the Check Run stages call the GitHub port, and the gate treats any finding it
 has not resolved as blocking, so a stub can never turn a finding green.
+
+``request_proof`` runs before ``propose_patch``: a proof test is asked for
+before, and without sight of, any patch (spec 5.1).
 """
 
 from .check_run import conclude_check_run, create_check_run
@@ -24,8 +27,8 @@ STAGE_ORDER: tuple[str, ...] = (
     "triage",
     "verify",
     "corroborate",
-    "propose_patch",
     "request_proof",
+    "propose_patch",
     "verify_patch",
     "gate",
     "conclude_check_run",

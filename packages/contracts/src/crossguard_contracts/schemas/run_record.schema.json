@@ -1,5 +1,16 @@
 {
   "$defs": {
+    "AnalysisNotObtainedReason": {
+      "description": "Why a run holds no model verdict (spec 5.2 steps 4, 5 and 8).",
+      "enum": [
+        "not_called_for",
+        "ineligible",
+        "provider_failed",
+        "time_budget_exhausted"
+      ],
+      "title": "AnalysisNotObtainedReason",
+      "type": "string"
+    },
     "Check": {
       "additionalProperties": false,
       "properties": {
@@ -9,7 +20,7 @@
           "type": "string"
         },
         "name": {
-          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,255}$",
           "title": "Name",
           "type": "string"
         },
@@ -38,7 +49,7 @@
     },
     "DecisionRecord": {
       "additionalProperties": false,
-      "description": "Written for every gate conclusion, finding resolution and policy decision.",
+      "description": "Written for every gate conclusion, finding resolution and policy decision.\n\n``audit_event_id`` is the id of the decision's audit event. The audit sink\nmints that id when the event is emitted, so the event is emitted first and\nthe record is built from what the sink returns.",
       "properties": {
         "accepted_patch": {
           "anyOf": [
@@ -49,9 +60,11 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "A patch that passed every acceptance check."
         },
         "audit_event_id": {
+          "description": "Minted by the audit sink.",
           "format": "uuid",
           "title": "Audit Event Id",
           "type": "string"
@@ -64,10 +77,19 @@
           "type": "array"
         },
         "decision": {
-          "description": "A Conclusion, Resolution or PolicyOutcome value, by subject kind.",
-          "minLength": 1,
-          "title": "Decision",
-          "type": "string"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Conclusion"
+            },
+            {
+              "$ref": "#/$defs/Resolution"
+            },
+            {
+              "$ref": "#/$defs/PolicyOutcome"
+            }
+          ],
+          "description": "A Conclusion for a run, a Resolution for a finding, a PolicyOutcome for a tool call.",
+          "title": "Decision"
         },
         "evidence": {
           "items": {
@@ -88,6 +110,18 @@
           "default": null,
           "title": "Model Id"
         },
+        "patch_release": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PatchRelease"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required with accepted_patch, and absent without it. There is no default."
+        },
         "prompt_version": {
           "anyOf": [
             {
@@ -100,14 +134,9 @@
           "default": null,
           "title": "Prompt Version"
         },
-        "requires_person": {
-          "default": false,
-          "title": "Requires Person",
-          "type": "boolean"
-        },
         "rule_id": {
           "description": "The table row or policy rule that produced it.",
-          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,255}$",
           "title": "Rule Id",
           "type": "string"
         },
@@ -119,6 +148,30 @@
         },
         "subject": {
           "$ref": "#/$defs/Subject"
+        },
+        "suggested_patch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PatchProposal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A patch with no deterministic check available: shown to people as an unverified suggestion, never copied to an agent."
+        },
+        "waiver": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Waiver"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The accepted approval or waiver. Person-written; never copied to an agent."
         },
         "would_change_if": {
           "title": "Would Change If",
@@ -134,6 +187,51 @@
       ],
       "title": "DecisionRecord",
       "type": "object"
+    },
+    "Disposition": {
+      "enum": [
+        "true_positive",
+        "false_positive",
+        "needs_human"
+      ],
+      "title": "Disposition",
+      "type": "string"
+    },
+    "Eligibility": {
+      "additionalProperties": false,
+      "description": "Whether the model and patch-sandbox stages may run for this pull request.",
+      "properties": {
+        "eligible": {
+          "title": "Eligible",
+          "type": "boolean"
+        },
+        "reasons": {
+          "items": {
+            "$ref": "#/$defs/IneligibleReason"
+          },
+          "title": "Reasons",
+          "type": "array"
+        }
+      },
+      "required": [
+        "eligible"
+      ],
+      "title": "Eligibility",
+      "type": "object"
+    },
+    "EscalationTrigger": {
+      "description": "What calls for model analysis (spec 5.2 step 4).",
+      "enum": [
+        "new_sast_finding",
+        "sensitive_path",
+        "route_change",
+        "auth_change",
+        "serialization_change",
+        "new_direct_dependency",
+        "security_review_label"
+      ],
+      "title": "EscalationTrigger",
+      "type": "string"
     },
     "Evidence": {
       "additionalProperties": false,
@@ -169,7 +267,7 @@
     },
     "Finding": {
       "additionalProperties": false,
-      "description": "One finding from a scanner, a manifest check, the coverage ledger or the model.",
+      "description": "One finding from a scanner, a manifest check, the coverage ledger or the model.\n\n``severity`` comes from the severity map (CWE and class) and from nothing\nelse: no verdict, including a verdict's ``cwe``, ever changes it.",
       "properties": {
         "class": {
           "$ref": "#/$defs/FindingClass"
@@ -200,13 +298,22 @@
           "title": "Enclosing Function"
         },
         "file": {
-          "minLength": 1,
-          "title": "File",
-          "type": "string"
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Repository-relative path. Required for scanner and model findings.",
+          "title": "File"
         },
         "finding_id": {
           "description": "Fingerprint plus occurrence index.",
-          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
           "title": "Finding Id",
           "type": "string"
         },
@@ -216,8 +323,34 @@
           "title": "Fingerprint",
           "type": "string"
         },
+        "kind": {
+          "$ref": "#/$defs/FindingKind"
+        },
         "lines": {
-          "$ref": "#/$defs/LineRange"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required for scanner and model findings, except an sca finding, which may name only the dependency file."
+        },
+        "manifest_rule": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of the manifest route rule or architecture rule the finding rests on.",
+          "title": "Manifest Rule"
         },
         "novelty": {
           "$ref": "#/$defs/Novelty"
@@ -243,7 +376,8 @@
               "type": "null"
             }
           ],
-          "default": null
+          "default": null,
+          "description": "Set together with resolution, never alone."
         },
         "rule_id": {
           "minLength": 1,
@@ -262,6 +396,18 @@
           "default": null,
           "description": "Reference to the stored raw SARIF result.",
           "title": "Sarif Ref"
+        },
+        "sca": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScaAdvisory"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Set exactly when the class is sca."
         },
         "schema_version": {
           "const": "1",
@@ -300,11 +446,10 @@
         "finding_id",
         "source",
         "class",
+        "kind",
         "tool",
         "rule_id",
         "severity",
-        "file",
-        "lines",
         "novelty"
       ],
       "title": "Finding",
@@ -321,6 +466,28 @@
       "title": "FindingClass",
       "type": "string"
     },
+    "FindingKind": {
+      "description": "What the finding is, so the gate can pick its table row without reading text.\n\n``scanner_finding`` and ``llm_net_new`` are told apart further by ``class``,\n``severity`` and ``sca``. Every other kind is a ``policy`` finding and maps\nto one row of the gate table (spec 5.2 step 8).",
+      "enum": [
+        "scanner_finding",
+        "llm_net_new",
+        "route_auth_violation",
+        "suppression_added",
+        "manifest_missing",
+        "manifest_invalid",
+        "manifest_loosened",
+        "manifest_tightened",
+        "trust_anchor_changed",
+        "protected_file_changed",
+        "file_not_analysed",
+        "tool_error",
+        "tool_timeout",
+        "unscannable_content",
+        "analysis_not_obtained"
+      ],
+      "title": "FindingKind",
+      "type": "string"
+    },
     "FindingSource": {
       "enum": [
         "scanner",
@@ -331,12 +498,143 @@
       "title": "FindingSource",
       "type": "string"
     },
+    "FindingVerdict": {
+      "additionalProperties": false,
+      "description": "The model's verdict on one finding it was given.\n\nThe citation fields are required for ``true_positive`` and\n``false_positive``, which make a claim about the code. A ``needs_human``\nverdict makes none and may leave them out; a call that reports\n``insufficient_context`` answers ``needs_human`` or gives no verdicts.",
+      "properties": {
+        "cited_file": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cited File"
+        },
+        "cited_lines": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LineRange"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "cited_symbol": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cited Symbol"
+        },
+        "cwe": {
+          "anyOf": [
+            {
+              "pattern": "^CWE-\\d+$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Never changes Finding.severity.",
+          "title": "Cwe"
+        },
+        "disposition": {
+          "$ref": "#/$defs/Disposition"
+        },
+        "evidence_quote": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Must appear verbatim in the cited lines of the head commit.",
+          "title": "Evidence Quote"
+        },
+        "finding_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Finding Id",
+          "type": "string"
+        },
+        "manifest_rule": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of a manifest rule the claim cites.",
+          "title": "Manifest Rule"
+        },
+        "rationale": {
+          "default": "",
+          "description": "Shown to people as escaped plain text. Reaches no control flow.",
+          "maxLength": 280,
+          "title": "Rationale",
+          "type": "string"
+        },
+        "reason_code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasonCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Required when the disposition is false_positive."
+        }
+      },
+      "required": [
+        "finding_id",
+        "disposition"
+      ],
+      "title": "FindingVerdict",
+      "type": "object"
+    },
     "GateMode": {
       "enum": [
         "shadow",
         "enforce"
       ],
       "title": "GateMode",
+      "type": "string"
+    },
+    "IneligibleReason": {
+      "description": "Why the model and patch-sandbox stages may not run (spec 5.2 step 1).",
+      "enum": [
+        "installation_not_allowlisted",
+        "repository_not_allowlisted",
+        "author_not_allowlisted",
+        "head_repo_differs",
+        "other_write_collaborator",
+        "not_evaluated"
+      ],
+      "title": "IneligibleReason",
       "type": "string"
     },
     "LineRange": {
@@ -361,6 +659,92 @@
       "title": "LineRange",
       "type": "object"
     },
+    "MaterialRef": {
+      "additionalProperties": false,
+      "description": "Lines of one file that were put in front of the model.",
+      "properties": {
+        "file": {
+          "minLength": 1,
+          "title": "File",
+          "type": "string"
+        },
+        "lines": {
+          "items": {
+            "$ref": "#/$defs/LineRange"
+          },
+          "minItems": 1,
+          "title": "Lines",
+          "type": "array"
+        }
+      },
+      "required": [
+        "file",
+        "lines"
+      ],
+      "title": "MaterialRef",
+      "type": "object"
+    },
+    "NetNewFinding": {
+      "additionalProperties": false,
+      "description": "A finding only the model reported. Code assigns its id and severity.",
+      "properties": {
+        "cited_file": {
+          "minLength": 1,
+          "title": "Cited File",
+          "type": "string"
+        },
+        "cited_lines": {
+          "$ref": "#/$defs/LineRange"
+        },
+        "cited_symbol": {
+          "minLength": 1,
+          "title": "Cited Symbol",
+          "type": "string"
+        },
+        "cwe": {
+          "description": "Code assigns the severity from the severity map by this.",
+          "pattern": "^CWE-\\d+$",
+          "title": "Cwe",
+          "type": "string"
+        },
+        "evidence_quote": {
+          "description": "Must appear verbatim in the cited lines of the head commit.",
+          "minLength": 1,
+          "title": "Evidence Quote",
+          "type": "string"
+        },
+        "manifest_rule": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Id of a manifest rule the claim cites.",
+          "title": "Manifest Rule"
+        },
+        "rationale": {
+          "description": "Shown to people as escaped plain text. Reaches no control flow.",
+          "maxLength": 280,
+          "title": "Rationale",
+          "type": "string"
+        }
+      },
+      "required": [
+        "cwe",
+        "cited_file",
+        "cited_lines",
+        "cited_symbol",
+        "evidence_quote",
+        "rationale"
+      ],
+      "title": "NetNewFinding",
+      "type": "object"
+    },
     "Novelty": {
       "enum": [
         "new",
@@ -381,7 +765,7 @@
         },
         "target_finding_ids": {
           "items": {
-            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
             "type": "string"
           },
           "minItems": 1,
@@ -400,6 +784,47 @@
       ],
       "title": "PatchProposal",
       "type": "object"
+    },
+    "PatchRelease": {
+      "description": "Who may apply an accepted patch.",
+      "enum": [
+        "agent",
+        "person_only"
+      ],
+      "title": "PatchRelease",
+      "type": "string"
+    },
+    "PolicyOutcome": {
+      "enum": [
+        "allow",
+        "deny",
+        "require_approval"
+      ],
+      "title": "PolicyOutcome",
+      "type": "string"
+    },
+    "Provider": {
+      "description": "Model backends (spec 5.6).",
+      "enum": [
+        "claude_subscription",
+        "ollama",
+        "anthropic_api"
+      ],
+      "title": "Provider",
+      "type": "string"
+    },
+    "ReasonCode": {
+      "description": "Closed list of dismissal reasons; each but ``other`` is a claim code can check.",
+      "enum": [
+        "constant_input",
+        "parameterized_query",
+        "safe_api_variant",
+        "sanitized_by_trusted_function",
+        "unreachable_branch",
+        "other"
+      ],
+      "title": "ReasonCode",
+      "type": "string"
     },
     "Resolution": {
       "enum": [
@@ -420,6 +845,15 @@
         "approved"
       ],
       "title": "ResolutionReason",
+      "type": "string"
+    },
+    "ReviewCommandKind": {
+      "description": "``approve`` resolves a needs-person finding; ``waive`` waives a blocking one.",
+      "enum": [
+        "approve",
+        "waive"
+      ],
+      "title": "ReviewCommandKind",
       "type": "string"
     },
     "RunAttempt": {
@@ -456,6 +890,34 @@
       "title": "RunAttempt",
       "type": "object"
     },
+    "ScaAdvisory": {
+      "additionalProperties": false,
+      "description": "The dependency advisory behind an ``sca`` finding.\n\nThe gate blocks on a critical or high advisory only when a fix is available,\nso ``fix_available`` is a fact the scanner adapter must state.",
+      "properties": {
+        "advisory_id": {
+          "description": "For example a GHSA, CVE or OSV id.",
+          "minLength": 1,
+          "title": "Advisory Id",
+          "type": "string"
+        },
+        "fix_available": {
+          "title": "Fix Available",
+          "type": "boolean"
+        },
+        "package": {
+          "minLength": 1,
+          "title": "Package",
+          "type": "string"
+        }
+      },
+      "required": [
+        "package",
+        "advisory_id",
+        "fix_available"
+      ],
+      "title": "ScaAdvisory",
+      "type": "object"
+    },
     "Severity": {
       "description": "Normalised severity, assigned from the severity map.",
       "enum": [
@@ -469,9 +931,10 @@
     },
     "Subject": {
       "additionalProperties": false,
+      "description": "What a decision is about: a run id, a finding id or a tool-call id.",
       "properties": {
         "id": {
-          "minLength": 1,
+          "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,255}$",
           "title": "Id",
           "type": "string"
         },
@@ -494,11 +957,154 @@
       ],
       "title": "SubjectKind",
       "type": "string"
+    },
+    "Verdict": {
+      "additionalProperties": false,
+      "description": "The strict output of one verifier call.",
+      "properties": {
+        "insufficient_context": {
+          "default": false,
+          "description": "True is treated as needs_human for every finding in the call.",
+          "title": "Insufficient Context",
+          "type": "boolean"
+        },
+        "net_new_findings": {
+          "items": {
+            "$ref": "#/$defs/NetNewFinding"
+          },
+          "title": "Net New Findings",
+          "type": "array"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "verdicts": {
+          "items": {
+            "$ref": "#/$defs/FindingVerdict"
+          },
+          "title": "Verdicts",
+          "type": "array"
+        }
+      },
+      "title": "Verdict",
+      "type": "object"
+    },
+    "VerdictEnvelope": {
+      "additionalProperties": false,
+      "description": "A verdict plus the fields code adds around it.\n\n``given_finding_ids`` and ``given_material`` record what the call was shown,\nso grounding (C1) can be checked, and re-checked later, against the record\nrather than against a reconstruction of the prompt.",
+      "properties": {
+        "given_finding_ids": {
+          "description": "The findings this call was asked about.",
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+            "type": "string"
+          },
+          "title": "Given Finding Ids",
+          "type": "array"
+        },
+        "given_material": {
+          "description": "The file lines this call was given, from the head commit.",
+          "items": {
+            "$ref": "#/$defs/MaterialRef"
+          },
+          "title": "Given Material",
+          "type": "array"
+        },
+        "input_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Input Digest",
+          "type": "string"
+        },
+        "model_id": {
+          "minLength": 1,
+          "title": "Model Id",
+          "type": "string"
+        },
+        "prompt_version": {
+          "minLength": 1,
+          "title": "Prompt Version",
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/Provider"
+        },
+        "schema_version": {
+          "const": "1",
+          "default": "1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        }
+      },
+      "required": [
+        "model_id",
+        "prompt_version",
+        "input_digest",
+        "provider",
+        "given_finding_ids",
+        "given_material",
+        "verdict"
+      ],
+      "title": "VerdictEnvelope",
+      "type": "object"
+    },
+    "Waiver": {
+      "additionalProperties": false,
+      "description": "The accepted command behind a waived or approved resolution.",
+      "properties": {
+        "approver_id": {
+          "minimum": 1,
+          "title": "Approver Id",
+          "type": "integer"
+        },
+        "comment_id": {
+          "minimum": 1,
+          "title": "Comment Id",
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/ReviewCommandKind"
+        },
+        "reason": {
+          "maxLength": 1000,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "approver_id",
+        "reason",
+        "comment_id"
+      ],
+      "title": "Waiver",
+      "type": "object"
     }
   },
   "additionalProperties": false,
   "description": "The result of one run attempt.",
   "properties": {
+    "analysis_not_obtained_reason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AnalysisNotObtainedReason"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Null exactly when analysis_obtained is true."
+    },
+    "analysis_obtained": {
+      "title": "Analysis Obtained",
+      "type": "boolean"
+    },
     "decisions": {
       "items": {
         "$ref": "#/$defs/DecisionRecord"
@@ -506,7 +1112,11 @@
       "title": "Decisions",
       "type": "array"
     },
+    "eligibility": {
+      "$ref": "#/$defs/Eligibility"
+    },
     "files_not_analysed": {
+      "description": "Non-Python files on production surfaces: listed, not findings.",
       "items": {
         "type": "string"
       },
@@ -523,9 +1133,23 @@
     "gate_mode": {
       "$ref": "#/$defs/GateMode"
     },
+    "ledger_head": {
+      "anyOf": [
+        {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Head of the audit ledger chain when the record was written, if known.",
+      "title": "Ledger Head"
+    },
     "published_conclusion": {
       "$ref": "#/$defs/Conclusion",
-      "description": "Differs from would_conclude only in shadow mode."
+      "description": "Differs from would_conclude only in shadow mode, where it is neutral."
     },
     "run": {
       "$ref": "#/$defs/RunAttempt"
@@ -541,6 +1165,28 @@
       "title": "Schema Version",
       "type": "string"
     },
+    "triggers_fired": {
+      "description": "Empty means model analysis was not called for.",
+      "items": {
+        "$ref": "#/$defs/EscalationTrigger"
+      },
+      "title": "Triggers Fired",
+      "type": "array"
+    },
+    "ungrounded_count": {
+      "default": 0,
+      "description": "Model claims dropped by the grounding check (C1).",
+      "minimum": 0,
+      "title": "Ungrounded Count",
+      "type": "integer"
+    },
+    "verdict_envelopes": {
+      "items": {
+        "$ref": "#/$defs/VerdictEnvelope"
+      },
+      "title": "Verdict Envelopes",
+      "type": "array"
+    },
     "would_conclude": {
       "$ref": "#/$defs/Conclusion",
       "description": "The conclusion the gate table computes."
@@ -551,7 +1197,10 @@
     "run",
     "gate_mode",
     "would_conclude",
-    "published_conclusion"
+    "published_conclusion",
+    "eligibility",
+    "analysis_obtained",
+    "analysis_not_obtained_reason"
   ],
   "title": "RunRecord",
   "type": "object"

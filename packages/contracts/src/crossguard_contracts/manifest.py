@@ -13,6 +13,7 @@ import yaml
 from pydantic import Field, model_validator
 
 from ._base import Contract, NonEmptyStr, Sha256Hex, VersionedContract
+from .paths import PathGlob, match_any, match_path
 
 
 class SurfaceClass(StrEnum):
@@ -27,7 +28,7 @@ UNMATCHED_SURFACE = SurfaceClass.PRODUCTION
 
 
 class SurfaceRule(Contract):
-    pattern: NonEmptyStr = Field(description="Path glob.")
+    pattern: PathGlob = Field(description="Path glob; see ``paths.match_path``.")
     surface: SurfaceClass
 
 
@@ -50,9 +51,25 @@ DEFAULT_PROTECTED_FILES: tuple[str, ...] = (
     "osv-scanner.toml",
     "CLAUDE.md",
     "AGENTS.md",
+    "CLAUDE.local.md",
+    "**/CLAUDE.md",
+    "**/AGENTS.md",
+    "**/CLAUDE.local.md",
     ".claude/**",
+    "**/.claude/**",
 )
-"""Always protected, whatever the manifest lists."""
+"""Always protected, whatever the manifest lists.
+
+Agent instruction files are protected at every depth, because a nested one is
+loaded when a session works in that directory.
+"""
+
+
+def _reject_duplicates(what: str, ids: list[str]) -> None:
+    seen: set[str] = set()
+    repeated = sorted({i for i in ids if i in seen or seen.add(i)})
+    if repeated:
+        raise ValueError(f"duplicate id in {what}: {', '.join(repeated)}")
 
 
 class RouteRule(Contract):
@@ -66,6 +83,11 @@ class Routes(Contract):
 
     framework: Literal["fastapi"] = "fastapi"
     rules: list[RouteRule] = Field(default_factory=list[RouteRule])
+
+    @model_validator(mode="after")
+    def _ids_are_unique(self) -> Self:
+        _reject_duplicates("routes.rules", [rule.id for rule in self.rules])
+        return self
 
 
 class Enforce(StrEnum):
@@ -89,19 +111,42 @@ class TrustAnchors(Contract):
 
 
 class Trust(Contract):
-    """Which sources are trusted. Only default-branch files are, by default."""
+    """Which sources are trusted. Fixed in v1: a manifest may restate these, not change them.
 
-    default_branch_files: bool = True
-    fork_pr_diffs: bool = False
-    issue_and_pr_bodies: bool = False
-    web: bool = False
-    mcp_responses: bool = False
-    dependency_source: bool = False
+    Only default-branch files are trusted. A manifest that sets any other value
+    is invalid.
+    """
+
+    default_branch_files: Literal[True] = True
+    fork_pr_diffs: Literal[False] = False
+    issue_and_pr_bodies: Literal[False] = False
+    web: Literal[False] = False
+    mcp_responses: Literal[False] = False
+    dependency_source: Literal[False] = False
+
+
+class McpMount(Contract):
+    """A host directory an upstream MCP server's container may see."""
+
+    source: NonEmptyStr = Field(description="Host path.")
+    target: NonEmptyStr = Field(description="Path inside the container.")
+    read_only: bool = True
 
 
 class McpServer(Contract):
+    """An upstream MCP server. The proxy starts it in a container with only what is listed."""
+
     name: NonEmptyStr
-    image_digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    image: NonEmptyStr = Field(
+        description="Image reference without tag or digest, for example ghcr.io/org/server."
+    )
+    image_digest: str = Field(
+        pattern=r"^sha256:[0-9a-f]{64}$", description="The image is run as image@image_digest."
+    )
+    mounts: list[McpMount] = Field(default_factory=list[McpMount])
+    egress: list[str] = Field(
+        default_factory=list[str], description="Hosts the container may reach. Empty: no network."
+    )
     tools: dict[str, Sha256Hex] = Field(description="Tool name to pinned descriptor hash.")
 
 
@@ -196,7 +241,10 @@ class Proof(Contract):
 
 
 class Gate(Contract):
-    mode: GateMode = GateMode.SHADOW
+    mode: GateMode = Field(
+        default=GateMode.ENFORCE,
+        description="A manifest that does not say is enforced; shadow must be asked for.",
+    )
     auto_dismiss: AutoDismiss = Field(default_factory=AutoDismiss)
     waiver_approvers: list[int] = Field(
         default_factory=list[int], description="Numeric GitHub user ids."
@@ -209,15 +257,17 @@ class Gate(Contract):
 
 
 class Manifest(VersionedContract):
+    """The manifest. Every path list is matched with ``paths.match_path``."""
+
     surfaces: list[SurfaceRule] = Field(default_factory=list[SurfaceRule])
-    sensitive_paths: list[str] = Field(
+    sensitive_paths: list[PathGlob] = Field(
         default_factory=list[str], description="Changes escalate to the model."
     )
-    secret_paths: list[str] = Field(
+    secret_paths: list[PathGlob] = Field(
         default_factory=list[str], description="Unreadable to the agent."
     )
-    human_approval_paths: list[str] = Field(default_factory=list[str])
-    protected_files: list[str] = Field(default_factory=list[str])
+    human_approval_paths: list[PathGlob] = Field(default_factory=list[str])
+    protected_files: list[PathGlob] = Field(default_factory=list[str])
     routes: Routes = Field(default_factory=Routes)
     rules: list[ArchRule] = Field(default_factory=list[ArchRule])
     trust_anchors: TrustAnchors = Field(default_factory=TrustAnchors)
@@ -226,11 +276,57 @@ class Manifest(VersionedContract):
     agent: Agent = Field(default_factory=Agent)
     gate: Gate = Field(default_factory=Gate)
 
+    @model_validator(mode="after")
+    def _rule_ids_are_unique(self) -> Self:
+        """Rule ids are unique across ``rules`` and ``routes.rules`` together.
+
+        A finding or a verdict cites a rule by id alone, so one id must name one rule.
+        """
+        _reject_duplicates("rules", [rule.id for rule in self.rules])
+        _reject_duplicates(
+            "rules and routes.rules together",
+            [rule.id for rule in self.rules] + [rule.id for rule in self.routes.rules],
+        )
+        return self
+
     def effective_protected_files(self) -> list[str]:
         """The manifest's protected files plus the defaults that are always included."""
         seen: dict[str, None] = dict.fromkeys(DEFAULT_PROTECTED_FILES)
         seen.update(dict.fromkeys(self.protected_files))
         return list(seen)
+
+    def is_protected(self, path: str) -> bool:
+        """Whether the repository-relative ``path`` is a protected file."""
+        return match_any(self.effective_protected_files(), path)
+
+    def effective_trust_anchors(self) -> TrustAnchors:
+        """The trust anchors the pipeline hashes: those declared plus every route rule's
+        ``requires``.
+
+        A route rule's auth dependency is a trust anchor whether or not the
+        manifest repeats it under ``trust_anchors.auth_dependencies``, so
+        leaving it out cannot exempt it from the definition-change check. Read
+        trust anchors through this method, never from ``trust_anchors`` directly.
+        """
+        auth: dict[str, None] = dict.fromkeys(self.trust_anchors.auth_dependencies)
+        auth.update(dict.fromkeys(rule.requires for rule in self.routes.rules))
+        return TrustAnchors(
+            trusted_sanitizers=list(dict.fromkeys(self.trust_anchors.trusted_sanitizers)),
+            auth_dependencies=list(auth),
+        )
+
+    def surface_for(self, path: str) -> SurfaceClass:
+        """The surface of a repository-relative path.
+
+        Precedence when rules overlap: ``production`` wins over everything, so
+        no rule can take a path out of production that another rule puts
+        there; otherwise the first matching rule in manifest order decides. A
+        path matching no rule is ``production``.
+        """
+        matched = [rule.surface for rule in self.surfaces if match_path(rule.pattern, path)]
+        if not matched or SurfaceClass.PRODUCTION in matched:
+            return SurfaceClass.PRODUCTION
+        return matched[0]
 
     @classmethod
     def from_yaml(cls, text: str) -> Self:

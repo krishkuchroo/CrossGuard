@@ -34,7 +34,11 @@ agent:
       protected_branches: [main]
       mcp_servers:
         - name: issues
+          image: ghcr.io/example-org/issues-mcp
           image_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          mounts:
+            - {source: /srv/issues-cache, target: /cache, read_only: true}
+          egress: [api.github.com]
           tools:
             view_issue: "1111111111111111111111111111111111111111111111111111111111111111"
 gate:

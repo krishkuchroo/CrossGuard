@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
-from crossguard_contracts import Conclusion, Finding, GateMode, Resolution, ResolutionReason
+from crossguard_contracts import (
+    Conclusion,
+    Eligibility,
+    Finding,
+    GateMode,
+    Resolution,
+    ResolutionReason,
+)
 
-from ..types import CorroborationResult, GateResult, PatchVerification, ReviewContext, VerifyResult
+from ..types import (
+    CorroborationResult,
+    GateResult,
+    PatchVerification,
+    ReviewContext,
+    TriageResult,
+    VerifyResult,
+)
 
 
 def conclude(findings: tuple[Finding, ...]) -> Conclusion:
@@ -21,18 +35,26 @@ def conclude(findings: tuple[Finding, ...]) -> Conclusion:
 
 def gate(
     ctx: ReviewContext,
-    findings: tuple[Finding, ...],
+    triaged: TriageResult,
+    eligibility: Eligibility,
     verified: VerifyResult,
     corroborated: CorroborationResult,
     patches: tuple[PatchVerification, ...],
 ) -> GateResult:
     """Stub: applies no table row. Every finding it is handed becomes blocking.
 
-    That is the fail-closed placeholder for the table of spec 5.2 step 8: until
-    the table exists, nothing is dismissed, suppressed, waived or approved, and
-    no decision record is written.
+    The findings it resolves are ``triaged.findings`` plus
+    ``corroborated.net_new``. The table of spec 5.2 step 8 reads the rest of its
+    inputs from: ``triaged`` (path suppression, triggers fired), ``eligibility``
+    and ``verified`` (was analysis obtained, and if not, why), ``corroborated``
+    (checks per verdict and per net-new finding), ``patches``, and from ``ctx``
+    the manifest, ``changed_files`` and ``commands`` (approvals and waivers).
+
+    This stub is the fail-closed placeholder: nothing is dismissed, suppressed,
+    waived or approved, and no decision record is written.
     """
-    del verified, corroborated, patches
+    del eligibility, verified, patches
+    findings = triaged.findings + corroborated.net_new_findings
     resolved = tuple(
         f.model_copy(
             update={"resolution": Resolution.BLOCKING, "resolution_reason": ResolutionReason.OPEN}

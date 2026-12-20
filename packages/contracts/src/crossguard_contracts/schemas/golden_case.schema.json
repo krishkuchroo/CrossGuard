@@ -130,7 +130,16 @@
       "additionalProperties": false,
       "properties": {
         "conclusion": {
-          "$ref": "#/$defs/Conclusion"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Conclusion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Null when the source labels findings only and states no gate outcome."
         },
         "findings": {
           "items": {
@@ -140,9 +149,6 @@
           "type": "array"
         }
       },
-      "required": [
-        "conclusion"
-      ],
       "title": "Expected",
       "type": "object"
     },

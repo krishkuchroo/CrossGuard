@@ -1,8 +1,29 @@
 {
   "$defs": {
+    "ArgLabel": {
+      "description": "Facts the caller established about this call's arguments.\n\nThe first group is what makes a call taint the session (spec 5.3: taint is\nset before the read). The second group is what the always-on and\ntaint-dependent rules key on. The PDP may recompute any label it can derive\nfrom ``args`` and the manifest; a label can only make a decision stricter.",
+      "enum": [
+        "web_fetch",
+        "issue_or_pr_view",
+        "mcp_call",
+        "untracked_file",
+        "modified_file",
+        "dependency_file",
+        "unlisted_bash_command",
+        "secret_path",
+        "protected_file",
+        "outside_workspace",
+        "egress_not_allowlisted",
+        "diff_fails_secret_scan",
+        "diff_touches_protected_file",
+        "diff_touches_human_approval_path"
+      ],
+      "title": "ArgLabel",
+      "type": "string"
+    },
     "NormalisedArgs": {
       "additionalProperties": false,
-      "description": "Tool arguments after normalisation by the hook client.",
+      "description": "Tool arguments after normalisation by the caller.\n\nOnly the named facts below reach the policy rules. Anything else about the\ncall is covered by ``PolicyInput.args_digest``.",
       "properties": {
         "argv": {
           "anyOf": [
@@ -20,13 +41,89 @@
           "description": "For commands.",
           "title": "Argv"
         },
-        "params": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "description": "Other named scalar arguments of the tool, for example remote or branch.",
-          "title": "Params",
-          "type": "object"
+        "base_branch": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "open_pull_request.",
+          "title": "Base Branch"
+        },
+        "base_repository": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "open_pull_request: owner/name of the base repository.",
+          "title": "Base Repository"
+        },
+        "branch": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "git_push: the branch pushed.",
+          "title": "Branch"
+        },
+        "head_branch": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "open_pull_request: must be a branch pushed through git_push.",
+          "title": "Head Branch"
+        },
+        "mcp_server": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "An upstream MCP call: the server's name in the profile.",
+          "title": "Mcp Server"
+        },
+        "mcp_tool": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "An upstream MCP call.",
+          "title": "Mcp Tool"
         },
         "paths": {
           "description": "Absolute, realpath-resolved paths.",
@@ -35,6 +132,20 @@
           },
           "title": "Paths",
           "type": "array"
+        },
+        "remote": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "git_fetch, git_push.",
+          "title": "Remote"
         },
         "url_host": {
           "anyOf": [
@@ -51,6 +162,15 @@
       },
       "title": "NormalisedArgs",
       "type": "object"
+    },
+    "PolicySource": {
+      "description": "Which enforcement point is asking.",
+      "enum": [
+        "hook",
+        "proxy"
+      ],
+      "title": "PolicySource",
+      "type": "string"
     }
   },
   "additionalProperties": false,
@@ -62,7 +182,7 @@
     },
     "arg_labels": {
       "items": {
-        "type": "string"
+        "$ref": "#/$defs/ArgLabel"
       },
       "title": "Arg Labels",
       "type": "array"
@@ -115,6 +235,9 @@
       "title": "Session Id",
       "type": "string"
     },
+    "source": {
+      "$ref": "#/$defs/PolicySource"
+    },
     "tool": {
       "minLength": 1,
       "title": "Tool",
@@ -122,6 +245,7 @@
     }
   },
   "required": [
+    "source",
     "session_id",
     "root_session",
     "agent_id",

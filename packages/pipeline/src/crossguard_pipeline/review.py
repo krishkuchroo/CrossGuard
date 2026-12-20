@@ -42,7 +42,7 @@ def run(args: argparse.Namespace, make_ports: Callable[[], Ports]) -> int:
     manifest_path: Path | None = args.manifest
     try:
         payload: object = json.loads(event_path.read_text(encoding="utf-8"))
-        pr = PullRequestRef.from_webhook(payload)
+        pr = PullRequestRef.from_pull_request_event(payload)
     except (OSError, json.JSONDecodeError, WebhookError) as exc:
         print(f"crossguard review: cannot read event: {exc}", file=sys.stderr)
         return EXIT_USAGE

@@ -11,9 +11,17 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal, Protocol
 
-from crossguard_contracts import AuditEvent, Conclusion, PatchProposal, ProofTest, Provider
+from crossguard_contracts import (
+    AuditEvent,
+    AuditEventDraft,
+    Conclusion,
+    Finding,
+    PatchProposal,
+    ProofTest,
+    Provider,
+)
 
-from .types import PullRequestRef
+from .types import PullRequestLocator, PullRequestRef
 
 
 class LLMErrorKind(StrEnum):
@@ -85,12 +93,19 @@ class GitHubPort(Protocol):
 
     def eligibility_facts(self, pr: PullRequestRef) -> EligibilityFacts: ...
 
+    def pull_request(self, locator: PullRequestLocator, *, attempt: int = 1) -> PullRequestRef:
+        """Describe a pull request from the API, for entry points other than its webhook."""
+        ...
+
 
 @dataclass(frozen=True)
 class PatchSandboxRequest:
+    """``targets`` are the findings the proposal claims to fix, in full."""
+
     head_dir: Path | None
     default_branch_dir: Path | None
     proposal: PatchProposal
+    targets: tuple[Finding, ...]
     proof: ProofTest | None = None
 
 
@@ -111,7 +126,15 @@ class PatchSandboxPort(Protocol):
 
 
 class AuditSinkPort(Protocol):
-    def emit(self, event: AuditEvent) -> None: ...
+    """The sink owns chain state. Callers describe events; they never number or hash them."""
+
+    def emit(self, draft: AuditEventDraft) -> AuditEvent:
+        """Redact the draft, place it on its chain and return the finished event.
+
+        The sink mints ``event_id``, which is what ``DecisionRecord.audit_event_id``
+        refers to, and assigns ``seq``, ``prev_hash`` and ``hash``.
+        """
+        ...
 
 
 @dataclass(frozen=True)

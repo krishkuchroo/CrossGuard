@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from crossguard_contracts import PolicyDecision, PolicyInput, PolicyOutcome
+from crossguard_contracts import (
+    PolicyDecision,
+    PolicyInput,
+    PolicyMode,
+    PolicyOutcome,
+    new_event_id,
+)
 
 Rule = Callable[[PolicyInput, frozenset[str]], PolicyDecision | None]
 """Given the input and the session's labels, decide or pass (``None``)."""
@@ -50,14 +56,23 @@ class FakePDP:
 
 
 def make_decision(
-    outcome: PolicyOutcome, rule_id: str, reason: str, would_change_if: str = ""
+    outcome: PolicyOutcome,
+    rule_id: str,
+    reason: str,
+    would_change_if: str = "",
+    *,
+    mode: PolicyMode = PolicyMode.ENFORCE,
 ) -> PolicyDecision:
+    """A decision as the rules computed it. In audit-only mode nothing is denied."""
     return PolicyDecision(
         decision=outcome,
+        effective_decision=PolicyOutcome.ALLOW if mode is PolicyMode.AUDIT_ONLY else outcome,
+        mode=mode,
         rule_id=rule_id,
         reason=reason,
         would_change_if=would_change_if,
         policy_bundle_version=BUNDLE_VERSION,
+        audit_event_id=new_event_id(),
     )
 
 
