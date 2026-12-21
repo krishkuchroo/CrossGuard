@@ -89,6 +89,8 @@ framework module imported with a non-literal name.
 from __future__ import annotations
 
 import ast
+import importlib.machinery
+import os
 from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -119,6 +121,11 @@ DEPENDS: Final = frozenset(
 )
 ANNOTATED: Final = frozenset({"typing.Annotated", "typing_extensions.Annotated"})
 FRAMEWORK_MODULES: Final = frozenset({"fastapi", "starlette"})
+SHADOWABLE_MODULES: Final = frozenset(
+    {"fastapi", "starlette", "uvicorn", "typing", "typing_extensions"}
+)
+"""Top-level modules whose names the adapter resolves by text (``Depends``,
+``FastAPI``, ``CORSMiddleware``, ``uvicorn.run``, ``Annotated``)."""
 DEPENDENCY_DEPTH: Final = 16
 MAX_CHAIN_VISITS: Final = 100_000
 """Router visits per tree; an include graph larger than this stops the walk
@@ -174,6 +181,10 @@ class UnresolvableRoute(StrEnum):
     ANALYSIS_LIMIT = "analysis-limit"
     """The tree is too deeply nested to analyse (``RecursionError`` or
     ``MemoryError``); the table then holds this construct and no route."""
+    FRAMEWORK_SHADOWED = "framework-shadowed"
+    """The tree holds a module or package that would shadow a framework module
+    the adapter resolves names through (``SHADOWABLE_MODULES``); the table then
+    holds this construct and no route."""
     ANALYSIS_ERROR = "analysis-error"
     """The analysis of the tree raised an unexpected exception; the table then
     holds this construct and no route (fail closed, never an exception out of
@@ -1130,6 +1141,46 @@ class _Extractor:
                 self.construct(reason, route.scope.file, route.lines, route.qualname)
 
 
+_IMPORTABLE_SUFFIXES: Final = tuple(importlib.machinery.all_suffixes())
+
+
+def _shadowed_by(name: str, is_dir: bool) -> bool:
+    if is_dir:
+        return name in SHADOWABLE_MODULES
+    stem = name.split(".", 1)[0]
+    return stem in SHADOWABLE_MODULES and name != stem and name.endswith(_IMPORTABLE_SUFFIXES)
+
+
+def framework_shadow(tree: PythonTree) -> tuple[bool, str | None]:
+    """Whether ``tree`` holds a module or package that could shadow one of
+    ``SHADOWABLE_MODULES`` at import time, and the first such file.
+
+    Source roots are unknown (as for the resolver), so every directory that
+    could be one is looked at: the repository root and every directory with no
+    ``__init__.py`` (a directory inside a regular package is not put on the
+    import path). In it, a directory named like a framework module, or a file
+    ``fastapi.py``, ``fastapi.pyc``, ``fastapi.<abi>.so`` and so on, counts.
+    A directory that cannot be listed counts too (fail closed). The anchor is
+    the head tree's own file names: a pull request can add such a module, which
+    makes its route table unresolvable, but cannot make a table resolve.
+    """
+    root = os.fspath(tree.root)
+    found: list[tuple[str, bool]] = []
+    unreadable: list[OSError] = []
+    for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable.append):
+        dirnames[:] = sorted(d for d in dirnames if d != ".git")
+        if dirpath != root and "__init__.py" in filenames:
+            continue
+        rel = os.path.relpath(dirpath, root).replace(os.sep, "/")
+        base = "" if rel == "." else rel + "/"
+        found.extend((base + d, True) for d in dirnames if _shadowed_by(d, True))
+        found.extend((base + f, False) for f in sorted(filenames) if _shadowed_by(f, False))
+    if not found:
+        return bool(unreadable), None
+    files = sorted(path for path, is_dir in found if not is_dir)
+    return True, files[0] if files else None
+
+
 def extract_route_table(tree: PythonTree, *, is_test_path: Callable[[str], bool]) -> RouteTable:
     """Every route and every unresolvable construct of ``tree``, sorted.
 
@@ -1137,6 +1188,10 @@ def extract_route_table(tree: PythonTree, *, is_test_path: Callable[[str], bool]
     pass a router to a call (``route_check.is_test_surface``: the manifest's
     ``test`` surface outside the production import closure). Only ``ast`` over bytes the tree read
     with ``read_regular`` is used; no module is imported or executed.
+
+    A tree that could shadow a framework module (``framework_shadow``) gives
+    one ``framework-shadowed`` construct and no route: what ``Depends`` or
+    ``FastAPI`` means there is decided by the tree, not by the framework.
 
     Never raises for any file content: if the analysis exhausts the stack or
     memory, the table is one ``analysis-limit`` construct without a location
@@ -1146,6 +1201,10 @@ def extract_route_table(tree: PythonTree, *, is_test_path: Callable[[str], bool]
     """
     extractor = _Extractor(tree, is_test_path)
     try:
+        shadowed, where = framework_shadow(tree)
+        if shadowed:
+            reason = UnresolvableRoute.FRAMEWORK_SHADOWED
+            return RouteTable(routes=(), unresolvable=(RouteConstruct(reason, where, None, None),))
         extractor.load()
         extractor.scan()
         extractor.walk()

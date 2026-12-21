@@ -292,3 +292,80 @@ def test_the_stage_reports_the_imported_override_as_new(tmp_path: Path) -> None:
     assert [(f.rule_id, f.file) for f in findings] == [
         (PREFIX + "dependency-overrides", "tests/boot.py")
     ]
+
+
+# --- B4: a module that shadows the framework ------------------------------------
+
+FAKE_FASTAPI = (
+    GUARD
+    + """def Depends(x=None, **k):
+    return None
+
+
+class FastAPI:
+    pass
+
+
+class APIRouter:
+    pass
+"""
+)
+FAKE_UVICORN = GUARD + "def run(a, **k):\n    a.get('/admin/x')(lambda: 1)\n"
+FAKE_CORS = GUARD + "class CORSMiddleware:\n    pass\n"
+SERVED = MAIN + "import uvicorn\n\nuvicorn.run(app)\n"
+CORS = MAIN + (
+    "from starlette.middleware.cors import CORSMiddleware\n\napp.add_middleware(CORSMiddleware)\n"
+)
+SHADOWS = {
+    "fastapi-module": ({"fastapi.py": FAKE_FASTAPI}, "fastapi.py"),
+    "uvicorn-module": ({"uvicorn.py": FAKE_UVICORN, "zzapp/main.py": SERVED}, "uvicorn.py"),
+    "starlette-package": (
+        {"starlette/middleware/cors.py": FAKE_CORS, "zzapp/main.py": CORS},
+        None,
+    ),
+    "under-src": ({"src/fastapi/__init__.py": FAKE_FASTAPI}, None),
+    "typing-module": ({"typing.py": GUARD}, "typing.py"),
+}
+
+
+@pytest.mark.parametrize(("extra", "where"), list(SHADOWS.values()), ids=list(SHADOWS))
+def test_a_tree_that_shadows_the_framework_has_no_resolvable_route(
+    tmp_path: Path, extra: dict[str, str], where: str | None
+) -> None:
+    violations = _violations(tmp_path, {**BASE, **extra})
+    assert [(v.rule_id, v.file) for v in violations] == [(PREFIX + "framework-shadowed", where)]
+
+
+def test_a_sourceless_or_compiled_module_shadows_too(tmp_path: Path) -> None:
+    root = _write(tmp_path / "head", dict(BASE))
+    (root / "fastapi.pyc").write_bytes(b"\0")
+    tree = PythonTree.load(root, max_bytes=100_000)
+    assert fastapi_routes.framework_shadow(tree) == (True, "fastapi.pyc")
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"zzapp/__init__.py": "", "zzapp/typing.py": GUARD},
+        {"zzapp/fastapi_utils.py": GUARD},
+        {"docs/fastapi.md": "text"},
+    ],
+    ids=["inside-a-regular-package", "longer-name", "not-importable"],
+)
+def test_a_module_that_cannot_shadow_is_not_reported(tmp_path: Path, files: dict[str, str]) -> None:
+    assert _rule_ids(tmp_path, {**BASE, **files}) == set()
+
+
+def test_a_shadowing_module_on_both_sides_is_pre_existing(tmp_path: Path) -> None:
+    head = {**BASE, "fastapi.py": FAKE_FASTAPI}
+    ctx = ReviewContext(
+        pr=PullRequestRef.from_pull_request_event(load_webhook()),
+        manifest=_manifest(),
+        head_dir=_write(tmp_path / "head", head),
+        merge_base_dir=_write(tmp_path / "base", head),
+        default_branch_dir=_write(tmp_path / "default", BASE),
+        changed_files=(ChangedFile(path="zzapp/main.py", status="modified"),),
+    )
+    (finding,) = [f for f in manifest_checks(ctx) if f.kind is FindingKind.ROUTE_AUTH_VIOLATION]
+    assert finding.rule_id == PREFIX + "framework-shadowed"
+    assert finding.novelty.value == "pre_existing"
