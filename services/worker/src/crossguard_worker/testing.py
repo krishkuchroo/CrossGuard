@@ -6,7 +6,10 @@ Nothing here starts a Temporal server or touches the network.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+import threading
+from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
 
 from crossguard_api.config import AllowlistConfig, RepositoryEntry, ServiceConfig
@@ -24,10 +27,12 @@ from .messages import (
     REVIEW_ORDER,
     STAGE_OUTPUT,
     STAGE_REFS,
+    ReviewWorkflowInput,
     StageCall,
     StageResult,
 )
 from .refs import MemoryContentStore
+from .submitter import DuplicateRun
 
 REPO = "example-org/acme-ledger"
 HEAD = "a" * 40
@@ -187,3 +192,52 @@ def run_by_hand(seeded: SeededReview, *, finish: bool = True) -> list[object]:
         closing = StageResult(seeded.run_id, last, None, status)
         messages += [closing, seeded.activities["github"].finish(closing)]
     return messages
+
+
+@dataclass
+class StartedWorkflow:
+    review: ReviewWorkflowInput
+    task_queue: str
+    execution_timeout: timedelta
+
+
+@dataclass
+class FakeWorkflowClient:
+    """A ``WorkflowClient`` that records calls; no Temporal server, no network.
+
+    ``calls`` holds ``start:<id>``, ``is_running:<id>`` and ``cancel:<id>`` in order. ``running``
+    is the set of ids that count as running: ``start_review`` adds one, ``cancel`` removes it. A
+    started or known id raises ``DuplicateRun``. ``block`` (a ``threading.Event``), when set, makes
+    ``start_review`` wait for it after ``entered`` is set, without blocking the event loop.
+    """
+
+    calls: list[str] = field(default_factory=lambda: list[str]())
+    started: dict[str, StartedWorkflow] = field(
+        default_factory=lambda: dict[str, StartedWorkflow]()
+    )
+    running: set[str] = field(default_factory=lambda: set[str]())
+    entered: threading.Event = field(default_factory=threading.Event)
+    block: threading.Event | None = None
+    fail_start: bool = False
+
+    async def start_review(
+        self, review: ReviewWorkflowInput, *, task_queue: str, execution_timeout: timedelta
+    ) -> None:
+        self.calls.append(f"start:{review.run_id}")
+        self.entered.set()
+        if self.block is not None:
+            await asyncio.to_thread(self.block.wait, 10.0)
+        if review.run_id in self.started:
+            raise DuplicateRun("a workflow with this run id was already started")
+        if self.fail_start:
+            raise ConnectionError("injected failure")
+        self.started[review.run_id] = StartedWorkflow(review, task_queue, execution_timeout)
+        self.running.add(review.run_id)
+
+    async def cancel(self, workflow_id: str) -> None:
+        self.calls.append(f"cancel:{workflow_id}")
+        self.running.discard(workflow_id)
+
+    async def is_running(self, workflow_id: str) -> bool:
+        self.calls.append(f"is_running:{workflow_id}")
+        return workflow_id in self.running
