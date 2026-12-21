@@ -14,7 +14,7 @@ from typing import Final
 
 from pydantic import TypeAdapter
 
-from .cache import CacheLayout, replace_dir, staging_dir, write_atomic
+from .cache import CacheLayout, remove_dir, replace_dir, staging_dir, write_atomic
 from .errors import (
     CacheError,
     ContractGap,
@@ -100,7 +100,7 @@ def _licence_digests(pin: SuitePin, tree: Path) -> dict[str, str]:
     for licence in pin.licences:
         try:
             data = (tree / licence.path).read_bytes()
-        except FileNotFoundError:
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
             raise DataError(f"the licence file {licence.path} is not in the export") from None
         digests[licence.path] = hashlib.sha256(data).hexdigest()
     return digests
@@ -169,6 +169,7 @@ def fetch_suite(ctx: EvalContext, suite: str) -> FetchRecord:
     record_path = ctx.layout.record_path(suite, pin.commit)
     # First of all, so that a fetch that fails never leaves the record of an earlier one.
     record_path.unlink(missing_ok=True)
+    remove_dir(ctx.layout.cases_dir(suite, pin.commit))
     with staging_dir(ctx.layout.source_dir(suite, pin.commit)) as staged:
         found = _measure(ctx, pin, pin.commit, staged)
         _require_export(measured.export, found.export)
@@ -240,5 +241,8 @@ def adapt_suite(ctx: EvalContext, suite: str) -> int:
     if tools.gap is not None:
         # First, so that the answer does not depend on what was fetched.
         raise ContractGap(tools.gap)
+    commit = load_pin(suite, ctx.pins_dir).commit
+    # Before the checks, so that a refusal leaves no cases that look current.
+    remove_dir(ctx.layout.cases_dir(suite, commit))
     pin, tree = open_export(ctx, suite)
-    return write_cases(ctx.layout, suite, tools.adapt(tree, pin))
+    return write_cases(ctx.layout, suite, pin.commit, tools.adapt(tree, pin))

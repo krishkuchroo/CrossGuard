@@ -6,7 +6,6 @@ import hashlib
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Final
 
 from pydantic import TypeAdapter
@@ -14,7 +13,7 @@ from pydantic import TypeAdapter
 from crossguard_contracts import DEFAULT_SEVERITY_MAP, GoldenCase, Severity
 
 from .cache import CacheLayout, replace_dir, staging_dir
-from .errors import DataError
+from .errors import CacheError, DataError
 from .export import write_file
 from .untrusted import checked, parse_json, shown
 
@@ -77,7 +76,9 @@ def expected_severity(cwe: str, advisory_rating: str | None = None) -> Severity:
     return _ADVISORY_RATINGS.get(advisory_rating or "", Severity.MEDIUM)
 
 
-def write_cases(layout: CacheLayout, suite: str, adapted: Iterable[AdaptedCase]) -> int:
+def write_cases(
+    layout: CacheLayout, suite: str, commit: str, adapted: Iterable[AdaptedCase]
+) -> int:
     """Write the case file and its diffs together, sorted by case id; gives their number."""
     by_id: dict[str, AdaptedCase] = {}
     for item in adapted:
@@ -90,22 +91,29 @@ def write_cases(layout: CacheLayout, suite: str, adapted: Iterable[AdaptedCase])
     if not by_id:
         raise DataError(f"{suite}: no case was made")
 
-    final = layout.cases_dir(suite)
+    final = layout.cases_dir(suite, commit)
     with staging_dir(final.parent) as staged:
-        cases_dir = staged / suite
+        cases_dir = staged / commit
         lines: list[str] = []
         for case_id in sorted(by_id):
             item = by_id[case_id]
             write_file(cases_dir, item.case.diff_path, item.diff)
             lines.append(item.case.model_dump_json() + "\n")
-        write_file(cases_dir, layout.cases_path(suite).name, "".join(lines).encode())
+        write_file(cases_dir, layout.cases_path(suite, commit).name, "".join(lines).encode())
         replace_dir(cases_dir, final)
     return len(by_id)
 
 
-def read_cases(path: Path) -> list[GoldenCase]:
-    """Read a case file back. Only a line feed ends a record."""
-    records = path.read_bytes().removesuffix(b"\n").split(b"\n")
+def read_cases(layout: CacheLayout, suite: str, commit: str) -> list[GoldenCase]:
+    """The cases that were made from this commit of a suite. Only a line feed ends a record."""
+    path = layout.cases_path(suite, commit)
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        raise CacheError(
+            f"{suite} has no golden cases in the cache: run crossguard-eval adapt {suite}"
+        ) from None
+    records = data.removesuffix(b"\n").split(b"\n")
     return [
         parse_json(_CASE, record, f"{path.name} line {number}")
         for number, record in enumerate(records, start=1)

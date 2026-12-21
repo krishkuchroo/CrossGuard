@@ -8,8 +8,13 @@ from __future__ import annotations
 
 import os
 import re
+import resource
+import signal
 import subprocess
-from collections.abc import Iterable, Iterator, Sequence
+import tempfile
+import threading
+from collections.abc import Generator, Iterable, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from itertools import batched
@@ -22,6 +27,10 @@ from .untrusted import checked, shown
 LOCAL_TIMEOUT_SECONDS: Final[float] = 120
 NETWORK_TIMEOUT_SECONDS: Final[float] = 900
 READ_GROUP: Final[int] = 500
+# A list of changed or exported paths over this size is not one this package can use.
+MAX_LISTING_BYTES: Final[int] = 32 * 2**20
+# No process may write a larger file. A fetch always writes one pack, so this bounds a download.
+MAX_FILE_BYTES: Final[int] = 2**30
 
 _NAME: Final = re.compile(r"[A-Za-z0-9_.-]+")
 _OBJECT_ID: Final = re.compile(r"[0-9a-f]{40}")
@@ -94,6 +103,10 @@ class GitError(EvalError):
         self.timed_out = timed_out
 
 
+class ListingTooLong(DataError):
+    """git listed more than ``MAX_LISTING_BYTES``, and was stopped there."""
+
+
 def split_repo(repo: str) -> tuple[str, str]:
     """``owner/name`` as two plain names, each usable as one URL or path segment."""
     parts = repo.split("/")
@@ -139,6 +152,25 @@ def _subcommand(args: Sequence[str]) -> str:
     while args[at] == "-c":
         at += 2
     return args[at]
+
+
+@contextmanager
+def _file_size_limit() -> Generator[None]:
+    """A process started inside gets the limit. This process has it only for that moment."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    known = [limit for limit in (soft, hard, MAX_FILE_BYTES) if limit != resource.RLIM_INFINITY]
+    resource.setrlimit(resource.RLIMIT_FSIZE, (min(known), hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+
+
+def _end_group(process: subprocess.Popen[bytes]) -> None:
+    """End a process and all it started: git leaves a transfer to a child of its own."""
+    # On macOS a group in which every process has ended gives a permission error.
+    with suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
 
 
 class GitClient:
@@ -188,28 +220,61 @@ class GitClient:
         git_dir: Path | None = None,
         network: bool = False,
         stdin: bytes = b"",
+        max_output: int | None = None,
     ) -> bytes:
         """Standard output of a git command; anything but a normal end is a ``GitError``."""
         name = _subcommand(args)
+        command = self.command(args, git_dir=git_dir, network=network)
         environment = self.environment()
-        try:
-            done = subprocess.run(
-                self.command(args, git_dir=git_dir, network=network),
-                cwd=self._home if git_dir is None else git_dir,
-                env=environment,
-                input=stdin,
-                capture_output=True,
-                timeout=NETWORK_TIMEOUT_SECONDS if network else LOCAL_TIMEOUT_SECONDS,
-                check=False,
+        timed_out = threading.Event()
+        # Files, so that git never waits for this process to write or read while it reads or writes.
+        with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as messages:
+            given.write(stdin)
+            given.seek(0)
+            try:
+                with _file_size_limit():
+                    process = subprocess.Popen(
+                        command,
+                        cwd=self._home if git_dir is None else git_dir,
+                        env=environment,
+                        stdin=given,
+                        stdout=subprocess.PIPE,
+                        stderr=messages,
+                        # A group of its own, so that all of it can be ended.
+                        start_new_session=True,
+                    )
+            except OSError as error:
+                # No git program, or no such repository directory.
+                raise GitError(name, None, str(error)) from error
+
+            def expire() -> None:
+                timed_out.set()
+                _end_group(process)
+
+            timer = threading.Timer(
+                NETWORK_TIMEOUT_SECONDS if network else LOCAL_TIMEOUT_SECONDS, expire
             )
-        except subprocess.TimeoutExpired:
-            raise GitError(name, None, "", timed_out=True) from None
-        except OSError as error:
-            # No git program, or no such repository directory.
-            raise GitError(name, None, str(error)) from error
-        if done.returncode != 0:
-            raise GitError(name, done.returncode, done.stderr.decode("utf-8", "backslashreplace"))
-        return done.stdout
+            with process:
+                assert process.stdout is not None
+                try:
+                    timer.start()
+                    out = process.stdout.read(-1 if max_output is None else max_output + 1)
+                    if max_output is not None and len(out) > max_output:
+                        raise ListingTooLong(f"git {name} listed more than {max_output} bytes")
+                    process.wait()
+                except BaseException:
+                    # Also an interrupt from the keyboard, which does not reach the new group.
+                    _end_group(process)
+                    raise
+                finally:
+                    timer.cancel()
+            messages.seek(0)
+            stderr = messages.read().decode("utf-8", "backslashreplace")
+        if timed_out.is_set():
+            raise GitError(name, None, "", timed_out=True)
+        if process.returncode != 0:
+            raise GitError(name, process.returncode, stderr)
+        return out
 
     def new_repository(self, git_dir: Path, repo: str) -> BareRepository:
         """An empty bare repository with ``repo`` as its only remote."""
@@ -238,6 +303,10 @@ class BareRepository:
     def _run(self, *args: str, network: bool = False, stdin: bytes = b"") -> bytes:
         return self._client.run(args, git_dir=self._git_dir, network=network, stdin=stdin)
 
+    def _list(self, *args: str) -> bytes:
+        """The output of a command whose length the download decides."""
+        return self._client.run(args, git_dir=self._git_dir, max_output=MAX_LISTING_BYTES)
+
     def fetch_commit(self, commit: str, *, depth: int = 1) -> None:
         """Fetch a commit and its trees, without file contents."""
         checked_commit(commit)
@@ -264,7 +333,7 @@ class BareRepository:
 
     def list_tree(self, commit: str, paths: Sequence[str] = ()) -> list[TreeEntry]:
         """Every file entry below the paths, or of the whole tree."""
-        out = self._run("ls-tree", "-r", "-z", checked_commit(commit), "--", *paths)
+        out = self._list("ls-tree", "-r", "-z", checked_commit(commit), "--", *paths)
         entries: list[TreeEntry] = []
         for record in out.split(b"\0")[:-1]:
             match = _TREE_RECORD.fullmatch(record)
@@ -283,14 +352,14 @@ class BareRepository:
 
         Not from ``rev-list``: in a shallow repository its answer depends on what was fetched last.
         """
-        header, _, _ = self._run("cat-file", "commit", checked_commit(commit)).partition(b"\n\n")
+        header, _, _ = self._list("cat-file", "commit", checked_commit(commit)).partition(b"\n\n")
         matches = (_PARENT_HEADER.fullmatch(line) for line in header.split(b"\n"))
         return tuple(match[1].decode("ascii") for match in matches if match is not None)
 
     def changed_paths(self, old: str, new: str) -> list[ChangedPath]:
         """Every path that differs between two commits. A renamed file is two of them."""
         commits = (checked_commit(old), checked_commit(new))
-        out = self._run("diff-tree", "-r", "--no-renames", "--raw", "-z", *commits)
+        out = self._list("diff-tree", "-r", "--no-renames", "--raw", "-z", *commits)
         fields = out.split(b"\0")[:-1]
         changes: list[ChangedPath] = []
         for record, path in batched(fields, 2):
@@ -322,10 +391,11 @@ class BareRepository:
     def diff(self, old: str, new: str, paths: Sequence[str] = (), *, context: int = 3) -> bytes:
         """The unified diff between two commits, of the given paths or of all of them.
 
-        Every option that could give another text is set, so that two machines write the same.
+        Every option that could give another text is set, so that two machines write the same. It
+        holds the content of a binary file too, so it can be applied where only ``old`` is.
         """
         return self._run(
-            *("diff", "--full-index", f"-U{context}", "--no-color", "--no-ext-diff"),
+            *("diff", "--binary", "--full-index", f"-U{context}", "--no-color", "--no-ext-diff"),
             *("--no-textconv", "--no-renames", "--diff-algorithm=myers"),
             *("--src-prefix=a/", "--dst-prefix=b/"),
             *(checked_commit(old), checked_commit(new), "--", *paths),

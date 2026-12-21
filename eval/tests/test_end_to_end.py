@@ -138,7 +138,7 @@ def test_a_pinned_commit_becomes_golden_cases(
         benchmark_version=commit,
     )
     label = Label(labeler=f"{SUITE}:expectedresults-0.1.csv", adjudicated=False)
-    assert read_cases(layout.cases_path(SUITE)) == [
+    assert read_cases(layout, SUITE, commit) == [
         GoldenCase(
             case_id="owasp-bp-benchmarktest00001",
             suite=Suite.SEEDED,
@@ -179,7 +179,8 @@ def test_a_pinned_commit_becomes_golden_cases(
     ]
 
     blob = hashlib.sha1(b"blob %d\0" % len(TRAP) + TRAP, usedforsecurity=False).hexdigest()
-    assert (layout.cases_dir(SUITE) / "diffs/owasp-bp-benchmarktest00002.diff").read_bytes() == (
+    diffs = layout.cases_dir(SUITE, commit) / "diffs"
+    assert (diffs / "owasp-bp-benchmarktest00002.diff").read_bytes() == (
         b"diff --git a/testcode/BenchmarkTest00002.py b/testcode/BenchmarkTest00002.py\n"
         b"new file mode 100644\n"
         b"index " + b"0" * 40 + b".." + blob.encode() + b"\n"

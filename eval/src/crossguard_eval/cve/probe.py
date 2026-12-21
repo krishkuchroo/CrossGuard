@@ -16,7 +16,7 @@ from typing import Final
 from ..cache import staging_dir
 from ..errors import EvalError
 from ..fetching import EvalContext
-from ..git import GitError
+from ..git import GitError, ListingTooLong
 from .advisories import Candidate
 from .changes import (
     ChangeNotStored,
@@ -24,7 +24,7 @@ from .changes import (
     check_paths,
     fetch_change,
     is_modification,
-    is_python_source,
+    python_sources,
 )
 from .lock import RejectionReason, SelectionCriteria
 
@@ -122,14 +122,17 @@ class CandidateProbe:
         if len(parents) != 1:
             return RejectionReason.NOT_SINGLE_PARENT
         [parent] = parents
-        changed = repository.changed_paths(parent, fix)
+        try:
+            changed = repository.changed_paths(parent, fix)
+        except ListingTooLong:
+            return RejectionReason.CHANGE_NOT_STORED
         if len(changed) > criteria.max_changed_files:
             return RejectionReason.TOO_MANY_FILES
         try:
             changes = check_paths(changed)
         except ChangeNotStored:
             return RejectionReason.CHANGE_NOT_STORED
-        sources = [change for change in changes if is_python_source(change.path, criteria)]
+        sources = python_sources(changes, criteria)
         if not criteria.min_python_files <= len(sources) <= criteria.max_python_files:
             return RejectionReason.PYTHON_FILE_COUNT
         if not any(is_modification(change) for change in sources):

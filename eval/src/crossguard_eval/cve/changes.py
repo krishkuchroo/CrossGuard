@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -11,10 +12,12 @@ from typing import Final
 from ..errors import DataError
 from ..export import safe_path
 from ..git import BareRepository, ChangedPath
-from .lock import SelectionCriteria
+from .lock import CveEntry, SelectionCriteria
 
 # The absent side of an addition or a deletion, and a submodule, which names a commit.
 _MODES_WITHOUT_BLOB: Final = frozenset({"000000", "160000"})
+# A side of a change that is a regular file, or absent.
+_MODES_OF_A_FILE: Final = frozenset({"000000", "100644", "100755"})
 
 
 class ChangeNotStored(DataError):
@@ -64,9 +67,41 @@ def is_python_source(path: str, criteria: SelectionCriteria) -> bool:
     )
 
 
+def python_sources(changes: Sequence[FileChange], criteria: SelectionCriteria) -> list[FileChange]:
+    """The changed files that are Python source. A link or a submodule of such a name is not one."""
+    return [
+        change
+        for change in changes
+        if is_python_source(change.path, criteria)
+        and {change.old_mode, change.new_mode} <= _MODES_OF_A_FILE
+    ]
+
+
 def is_modification(change: FileChange) -> bool:
     """The file was there before with other content. A change of its mode alone is not enough."""
     return change.status == "M" and change.old_oid != change.new_oid
+
+
+def incomplete_fixes(
+    fixes: Sequence[tuple[CveEntry, Sequence[FileChange]]], criteria: SelectionCriteria
+) -> set[str]:
+    """The GHSA ids of the fixes that leave a file as another advisory of the set found it.
+
+    A later advisory can be about what an earlier fix left open. The version of a Python source file
+    that the later fix replaces is a vulnerable one, so a change that ends in it is not clean. Whole
+    versions are compared: when a commit between the two touched the file, this does not see it.
+    """
+    vulnerable: defaultdict[tuple[str, str, str], set[str]] = defaultdict(set)
+    for entry, changes in fixes:
+        for change in python_sources(changes, criteria):
+            if is_modification(change):
+                vulnerable[entry.repo, change.path, change.old_oid].add(entry.ghsa_id)
+    return {
+        entry.ghsa_id
+        for entry, changes in fixes
+        for change in changes
+        if vulnerable.get((entry.repo, change.path, change.new_oid), set()) - {entry.ghsa_id}
+    }
 
 
 def _blobs(change: FileChange) -> tuple[str | None, str | None]:

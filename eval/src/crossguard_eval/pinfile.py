@@ -83,13 +83,15 @@ class OwaspCounts(_Model):
 class CveCounts(_Model):
     kind: Literal["cve"]
     advisories: Count
-    golden_cases: Count = Field(description="Two per advisory: the fix, and the fix reverted.")
+    golden_cases: Count = Field(
+        description="Per advisory the fix reverted, and the fix itself when it is a clean change."
+    )
     packages: dict[str, Count] = Field(description="Advisories per package.")
 
     @model_validator(mode="after")
     def _adds_up(self) -> Self:
         if (
-            self.golden_cases != 2 * self.advisories
+            not self.advisories <= self.golden_cases <= 2 * self.advisories
             or sum(self.packages.values()) != self.advisories
         ):
             raise ValueError("the counts do not add up")

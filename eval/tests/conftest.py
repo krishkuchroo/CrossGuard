@@ -29,7 +29,7 @@ type MakeLock = Callable[[Sequence[Mapping[str, Any]]], CveLock]
 type SuiteTrees = dict[str, dict[str, bytes]]
 
 _NO_OBJECT = "0" * 40
-_REAL_RUN: Callable[..., Any] = subprocess.run
+_REAL_POPEN = subprocess.Popen
 
 
 @pytest.fixture(autouse=True)
@@ -39,16 +39,23 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*args: object, **kwargs: object) -> NoReturn:
         raise AssertionError("a test tried to use the network")
 
-    def guarded_run(command: Any, *args: Any, **kwargs: Any) -> Any:
+    def guarded_popen(command: Any, *args: Any, **kwargs: Any) -> Any:
         if "protocol.https.allow=always" in command:
             raise AssertionError("a test tried to start a git process that may use https")
-        return _REAL_RUN(command, *args, **kwargs)
+        return _REAL_POPEN(command, *args, **kwargs)
 
     monkeypatch.setattr(socket.socket, "connect", refuse)
     monkeypatch.setattr(socket.socket, "connect_ex", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
-    monkeypatch.setattr(subprocess, "run", guarded_run)
+    # subprocess.run uses it too.
+    monkeypatch.setattr(subprocess, "Popen", guarded_popen)
+
+
+@pytest.fixture
+def unguarded_popen() -> Callable[..., subprocess.Popen[bytes]]:
+    """For the one test of a command line that the guard refuses."""
+    return _REAL_POPEN
 
 
 @pytest.fixture

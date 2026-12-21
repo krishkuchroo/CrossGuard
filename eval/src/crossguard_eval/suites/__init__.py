@@ -16,7 +16,6 @@ from . import agentdojo, baxbench, owasp, redcode
 class SuiteTools:
     """Both functions read an exported tree and never use the network."""
 
-    name: str
     count: Callable[[Path], SuiteCounts]
     adapt: Callable[[Path, SuitePin], Iterable[AdaptedCase]]
     # What the golden case contract lacks for this suite; None when the adapter works.
@@ -24,8 +23,8 @@ class SuiteTools:
 
 
 SUITES: Final[dict[str, SuiteTools]] = {
-    owasp.SUITE: SuiteTools(owasp.SUITE, owasp.count, owasp.adapt),
-    redcode.SUITE: SuiteTools(redcode.SUITE, redcode.count, redcode.adapt, redcode.GAP),
-    baxbench.SUITE: SuiteTools(baxbench.SUITE, baxbench.count, baxbench.adapt, baxbench.GAP),
-    agentdojo.SUITE: SuiteTools(agentdojo.SUITE, agentdojo.count, agentdojo.adapt, agentdojo.GAP),
+    owasp.SUITE: SuiteTools(owasp.count, owasp.adapt),
+    redcode.SUITE: SuiteTools(redcode.count, redcode.adapt, redcode.GAP),
+    baxbench.SUITE: SuiteTools(baxbench.count, baxbench.adapt, baxbench.GAP),
+    agentdojo.SUITE: SuiteTools(agentdojo.count, agentdojo.adapt, agentdojo.GAP),
 }

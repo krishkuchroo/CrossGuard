@@ -16,7 +16,7 @@ from typing import Annotated, Final
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from .errors import DataError
+from .errors import CacheError, DataError
 from .git import BareRepository
 from .untrusted import shown
 
@@ -78,6 +78,9 @@ def write_file(root: Path, path: str, data: bytes) -> None:
     except (FileExistsError, NotADirectoryError):
         # Also two names that differ only in letter case, where the file system ignores case.
         raise DataError(f"two paths of the export are the same file: {shown(path)}") from None
+    except OSError as error:
+        # A name that is too long for this file system, or no space left.
+        raise CacheError(f"cannot write {shown(path)}: {error.strerror}") from error
 
 
 def tree_digest(files: Mapping[str, str]) -> str:

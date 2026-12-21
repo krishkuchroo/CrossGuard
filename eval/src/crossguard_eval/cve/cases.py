@@ -3,6 +3,8 @@
 The parent of the fix has the vulnerability. A pull request that takes the fix back therefore is
 the vulnerable one, and the fix is a clean one that touches the same code. The labels follow from
 the fix commit and the advisory's CWE ids alone.
+
+A fix gives no clean case when another advisory of the lock is about the version it leaves behind.
 """
 
 from __future__ import annotations
@@ -22,14 +24,15 @@ from crossguard_contracts import (
     Suite,
 )
 
+from ..cache import remove_dir
 from ..errors import DataError
 from ..fetching import EvalContext
 from ..git import BareRepository
 from ..golden import AdaptedCase, expected_severity, write_cases
 from ..untrusted import shown
-from .changes import FileChange, is_modification, is_python_source
+from .changes import FileChange, incomplete_fixes, is_modification, python_sources
 from .fetching import SUITE, naming, open_change, open_cve
-from .lock import CveEntry, SelectionCriteria
+from .lock import CveEntry, SelectionCriteria, load_lock
 
 BENCHMARK: Final = "github-advisory-database"
 
@@ -82,9 +85,7 @@ def _findings(
 ) -> list[ExpectedFinding]:
     """One per CWE id, Python source file that the fix modified, and hunk in that file."""
     paths = sorted(
-        change.path
-        for change in changes
-        if is_python_source(change.path, criteria) and is_modification(change)
+        change.path for change in python_sources(changes, criteria) if is_modification(change)
     )
     places = [
         (path, parent_lines(hunk))
@@ -139,17 +140,23 @@ def _case(
 
 def adapt_cve(ctx: EvalContext) -> int:
     """Write the cases of the fetched set to the cache; gives their number. Uses no network."""
+    # Before the checks, so that a refusal leaves no cases that look current.
+    remove_dir(ctx.layout.cases_dir(SUITE, load_lock(ctx.pins_dir).commit))
     lock, selection, _ = open_cve(ctx)
-    adapted: list[AdaptedCase] = []
+    opened: list[tuple[CveEntry, BareRepository, list[FileChange]]] = []
     for entry in selection.cases:
         with naming(entry.ghsa_id):
-            repository, changes = open_change(ctx, entry)
+            opened.append((entry, *open_change(ctx, entry)))
+    not_clean = incomplete_fixes([(entry, changes) for entry, _, changes in opened], lock.criteria)
+    adapted: list[AdaptedCase] = []
+    for entry, repository, changes in opened:
+        with naming(entry.ghsa_id):
             findings = _findings(repository, entry, changes, lock.criteria)
-            for case in (
-                _case(entry, lock.commit, findings=findings),
-                _case(entry, lock.commit, findings=None),
-            ):
+            cases = [_case(entry, lock.commit, findings=findings)]
+            if entry.ghsa_id not in not_clean:
+                cases.append(_case(entry, lock.commit, findings=None))
+            for case in cases:
                 # The diff is material for the case. Nothing is verified with its text.
                 diff = repository.diff(case.source.base_sha, case.source.head_sha)
                 adapted.append(AdaptedCase(case, diff))
-    return write_cases(ctx.layout, SUITE, adapted)
+    return write_cases(ctx.layout, SUITE, lock.commit, adapted)

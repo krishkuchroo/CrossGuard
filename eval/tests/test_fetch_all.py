@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import NoReturn
 
 import pytest
@@ -13,8 +15,9 @@ from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cli import SUITE_ORDER, main
 from crossguard_eval.cve.lock import load_lock
 from crossguard_eval.errors import DataError
-from crossguard_eval.fetching import EvalContext
-from crossguard_eval.pinfile import load_pin, write_pin
+from crossguard_eval.fetching import EvalContext, fetch_suite
+from crossguard_eval.git import GitClient
+from crossguard_eval.pinfile import FetchRecord, load_pin, write_pin
 from crossguard_eval.suites import SUITES
 
 type FetchAll = Callable[[], int]
@@ -120,3 +123,43 @@ def test_each_failure_is_one_escaped_line(
     assert captured.err.splitlines() == [
         rf"crossguard-eval: {suite}: first\nsecond \x1b[31m" for suite in SUITE_ORDER
     ]
+
+
+def test_an_error_of_the_operating_system_does_not_stop_the_others(
+    five_suites: EvalContext,
+    fetch_all: FetchAll,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def full(ctx: EvalContext, suite: str) -> FetchRecord:
+        if suite == SUITE_ORDER[0]:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return fetch_suite(ctx, suite)
+
+    monkeypatch.setattr(cli, "fetch_suite", full)
+    assert fetch_all() == 1
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == expected_lines(five_suites, without=SUITE_ORDER[0])
+    assert captured.err.count("\n") == 1
+    assert captured.err.startswith(f"crossguard-eval: {SUITE_ORDER[0]}: ")
+    assert "No space left on device" in captured.err
+
+
+@pytest.mark.parametrize("command", ["fetch", "count", "adapt"])
+@pytest.mark.parametrize("suite", ["owasp-benchmark-python", "cve"])
+def test_a_cache_that_is_a_file_is_refused_in_one_line(
+    five_suites: EvalContext,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    suite: str,
+) -> None:
+    cache = tmp_path / "file"
+    cache.write_bytes(b"")
+    git = GitClient(cache / "git-home")
+    arguments = [command, suite, "--cache-dir", str(cache)]
+    assert main(arguments, git=git, pins_dir=five_suites.pins_dir) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("crossguard-eval: ")
+    assert captured.err.count("\n") == 1

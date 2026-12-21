@@ -28,8 +28,9 @@ def test_the_layout(tmp_path: Path) -> None:
     assert layout.source_dir("some-suite", COMMIT) == source
     assert layout.tree_dir("some-suite", COMMIT) == source / "tree"
     assert layout.record_path("some-suite", COMMIT) == source / "fetch-record.json"
-    assert layout.cases_dir("some-suite") == tmp_path / "cases" / "some-suite"
-    assert layout.cases_path("some-suite") == tmp_path / "cases" / "some-suite" / "cases.jsonl"
+    cases = tmp_path / "cases" / "some-suite" / COMMIT
+    assert layout.cases_dir("some-suite", COMMIT) == cases
+    assert layout.cases_path("some-suite", COMMIT) == cases / "cases.jsonl"
 
 
 def test_the_root_comes_from_the_option_then_the_variable_then_the_source_tree() -> None:

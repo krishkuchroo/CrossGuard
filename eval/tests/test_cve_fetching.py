@@ -111,7 +111,7 @@ def test_the_set_is_fetched_from_its_lock(
     capsys.readouterr()
     assert run("fetch") == 0
     captured = capsys.readouterr()
-    assert captured.out == f"cve  {lock.commit}  3 advisories, 6 golden cases, 2 packages\n"
+    assert captured.out == f"cve  {lock.commit}  3 advisories, 5 golden cases, 2 packages\n"
 
     # Two spellings, one repository. Nothing is left of the staging directory.
     assert {path.name for path in (layout.root / "cve").iterdir()} == {"advisories", "repos"}
@@ -141,7 +141,8 @@ def test_the_set_is_fetched_from_its_lock(
     assert record["counts"] == {
         "kind": "cve",
         "advisories": 3,
-        "golden_cases": 6,
+        # The second fix replaces the file that the first one made, so the first is not clean.
+        "golden_cases": 5,
         "packages": {"django-thing": 1, "flask-thing": 2},
     }
 
@@ -157,7 +158,7 @@ def test_count_works_when_the_remotes_are_gone(
     assert run("count") == 0
     assert capsys.readouterr().out.splitlines() == [
         "advisories: 3",
-        "golden_cases: 6",
+        "golden_cases: 5",
         "kind: cve",
         "packages.django-thing: 1",
         "packages.flask-thing: 2",
@@ -374,17 +375,17 @@ def test_count_compares_the_result_with_the_record(
 def test_the_recount_reads_the_stored_files(run: Run, lock: CveLock, layout: CacheLayout) -> None:
     assert run("fetch") == 0
     stored = layout.cve_advisories(lock.commit)
-    assert recount(lock, stored).advisories == 3
+    assert recount(lock, stored, []).advisories == 3
 
     extra = stored / "advisories/unreviewed/x.json"
     extra.parent.mkdir()
     extra.write_bytes(b"{}")
     with pytest.raises(VerificationError) as caught:
-        recount(lock, stored)
+        recount(lock, stored, [])
     assert caught.value.kind is Mismatch.COUNTS
 
     extra.unlink()
     remove_advisory(stored)
     with pytest.raises(VerificationError) as caught:
-        recount(lock, stored)
+        recount(lock, stored, [])
     assert caught.value.kind is Mismatch.COUNTS

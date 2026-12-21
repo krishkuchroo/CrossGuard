@@ -16,7 +16,7 @@ from ..cache import staging_dir
 from ..errors import DataError, EvalError
 from ..fetching import EvalContext
 from ..git import BareRepository, checked_commit
-from .advisories import Candidate, ScanResult, scan_advisories
+from .advisories import MAX_ADVISORY_BYTES, Candidate, ScanResult, scan_advisories
 from .lock import (
     CRITERIA,
     CveEntry,
@@ -141,10 +141,17 @@ def _read_database(
             raise DataError(f"the licence file {path} is not in the commit")
     repository.fetch_blobs([*paths_of, *licences.values()])
 
+    sizes = repository.blob_sizes(paths_of)
+    too_large = {oid for oid, size in sizes.items() if size > MAX_ADVISORY_BYTES}
+
     def records() -> Iterator[tuple[str, bytes]]:
-        for oid, data in repository.read_blobs(paths_of):
+        for oid, data in repository.read_blobs(sizes.keys() - too_large):
             for path in paths_of[oid]:
                 yield path, data
+        for oid in too_large:
+            for path in paths_of[oid]:
+                # Its content is not read into memory. Without any it counts as unreadable.
+                yield path, b""
 
     contents = dict(repository.read_blobs(licences.values()))
     digests = {path: hashlib.sha256(contents[oid]).hexdigest() for path, oid in licences.items()}

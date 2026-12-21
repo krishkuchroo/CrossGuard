@@ -90,4 +90,4 @@ def test_adapt_names_what_the_contract_lacks(
     capsys.readouterr()
     assert run("adapt") == 1
     assert capsys.readouterr() == before
-    assert not layout.cases_dir(suite).parent.exists()
+    assert not (layout.root / "cases").exists()

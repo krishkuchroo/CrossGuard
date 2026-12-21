@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import resource
 import socket
 import subprocess
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
 from crossguard_eval import git as git_module
 from crossguard_eval.errors import CacheError, DataError, EvalError, Mismatch, VerificationError
-from crossguard_eval.git import GitClient, GitError, checked_commit, split_repo
+from crossguard_eval.git import GitClient, GitError, ListingTooLong, checked_commit, split_repo
 
 type Content = bytes | tuple[str, bytes] | None
 type FixtureGit = Callable[..., bytes]
@@ -129,7 +134,10 @@ def test_a_local_command_has_no_protocol(
 
 
 def test_a_client_without_file_remotes_refuses_a_remote_that_is_not_https(
-    tmp_path: Path, git_client: GitClient, make_remote: MakeRemote
+    tmp_path: Path,
+    git_client: GitClient,
+    make_remote: MakeRemote,
+    unguarded_popen: Callable[..., subprocess.Popen[bytes]],
 ) -> None:
     [commit] = make_remote(REPO, [{"a.txt": b"a\n"}])
     git_dir = tmp_path / "repo.git"
@@ -137,9 +145,9 @@ def test_a_client_without_file_remotes_refuses_a_remote_that_is_not_https(
     client = GitClient(tmp_path / "other-home")
     assert client.remote_url(REPO) == "https://github.com/some-owner/some.repo"
 
-    # Popen, because the guard refuses this command line in subprocess.run. The remote is a
-    # local path, so nothing leaves the machine.
-    with subprocess.Popen(
+    # Without the guard, which refuses this command line. The remote is a local path, so nothing
+    # leaves the machine.
+    with unguarded_popen(
         client.command(["fetch", "-q", "origin", commit], git_dir=git_dir, network=True),
         env=client.environment(),
         cwd=git_dir,
@@ -162,7 +170,7 @@ def never_run(*args: object, **kwargs: object) -> None:
 def test_a_bad_repository_name_is_refused_before_a_process_starts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, repo: str
 ) -> None:
-    monkeypatch.setattr(subprocess, "run", never_run)
+    monkeypatch.setattr(subprocess, "Popen", never_run)
     with pytest.raises(DataError):
         split_repo(repo)
     with pytest.raises(DataError):
@@ -177,7 +185,7 @@ def test_a_bad_commit_is_refused_before_a_process_starts(
     tmp_path: Path, git_client: GitClient, monkeypatch: pytest.MonkeyPatch, commit: str
 ) -> None:
     repository = git_client.new_repository(tmp_path / "repo.git", REPO)
-    monkeypatch.setattr(subprocess, "run", never_run)
+    monkeypatch.setattr(subprocess, "Popen", never_run)
     with pytest.raises(DataError):
         checked_commit(commit)
     with pytest.raises(DataError):
@@ -247,6 +255,42 @@ def test_a_timeout_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         GitClient(tmp_path / "home").run(["version"])
     assert caught.value.timed_out
     assert caught.value.returncode is None
+
+
+def is_running(process: int) -> bool:
+    try:
+        os.kill(process, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("ended_by", ["timeout", "interrupt"])
+def test_nothing_that_git_started_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ended_by: str
+) -> None:
+    program, note = tmp_path / "bin" / "git", tmp_path / "child"
+    program.parent.mkdir()
+    # Like a transfer: git waits for a child that has the same standard output.
+    program.write_text(f"#!/bin/sh\n/bin/sleep 30 &\necho $! > '{note}'\nwait\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(program.parent))
+    monkeypatch.setattr(git_module, "LOCAL_TIMEOUT_SECONDS", 1)
+    if ended_by == "interrupt":
+
+        def interrupt(self: threading.Timer) -> NoReturn:
+            while not (note.exists() and note.read_text().endswith("\n")):
+                time.sleep(0.01)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(threading.Timer, "start", interrupt)
+    with pytest.raises(GitError if ended_by == "timeout" else KeyboardInterrupt):
+        GitClient(tmp_path / "home").run(["version"])
+    child = int(note.read_text())
+    deadline = time.monotonic() + 5
+    while is_running(child) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not is_running(child)
 
 
 def test_a_missing_git_program_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -338,6 +382,73 @@ def test_blobs_are_read_in_groups(
     assert {entry.path.decode(): contents[entry.oid] for entry in entries} == files
 
 
+def test_a_listing_is_not_read_past_its_limit(
+    tmp_path: Path, git_client: GitClient, make_remote: MakeRemote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, new = make_remote(REPO, [{"a.txt": b"old\n"}, {"a.txt": b"new\n"}])
+    repository = git_client.new_repository(tmp_path / "repo.git", REPO)
+    repository.fetch_commit(new, depth=2)
+    tree_record = len(f"100644 blob {'0' * 40}\ta.txt\0")
+    change_record = len(f":100644 100644 {'0' * 40} {'0' * 40} M\0a.txt\0")
+
+    monkeypatch.setattr(git_module, "MAX_LISTING_BYTES", tree_record)
+    assert len(repository.list_tree(new)) == 1
+    monkeypatch.setattr(git_module, "MAX_LISTING_BYTES", change_record)
+    assert len(repository.changed_paths(old, new)) == 1
+
+    monkeypatch.setattr(git_module, "MAX_LISTING_BYTES", tree_record - 1)
+    with pytest.raises(ListingTooLong, match=f"git ls-tree listed more than {tree_record - 1}"):
+        repository.list_tree(new)
+    with pytest.raises(ListingTooLong, match="git diff-tree"):
+        repository.changed_paths(old, new)
+
+
+def test_a_download_over_the_file_limit_fails(
+    tmp_path: Path, git_client: GitClient, make_remote: MakeRemote, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # These bytes do not compress.
+    large = b"".join(hashlib.sha256(b"%d" % number).digest() for number in range(4096))
+    [commit] = make_remote(REPO, [{"large.bin": large}])
+    repository = git_client.new_repository(tmp_path / "repo.git", REPO)
+    repository.fetch_commit(commit)
+    [entry] = repository.list_tree(commit)
+    before = resource.getrlimit(resource.RLIMIT_FSIZE)
+
+    monkeypatch.setattr(git_module, "MAX_FILE_BYTES", len(large) // 2)
+    with pytest.raises(GitError):
+        repository.fetch_blobs([entry.oid])
+    files = [path for path in (tmp_path / "repo.git").rglob("*") if path.is_file()]
+    assert max(path.stat().st_size for path in files) <= len(large) // 2
+    assert resource.getrlimit(resource.RLIMIT_FSIZE) == before
+
+    monkeypatch.undo()
+    repository.fetch_blobs([entry.oid])
+    assert dict(repository.read_blobs([entry.oid])) == {entry.oid: large}
+
+
+def test_a_diff_holds_a_binary_change(
+    tmp_path: Path, git_client: GitClient, make_remote: MakeRemote, fixture_git: FixtureGit
+) -> None:
+    base = {"a.py": b"old\n", "m.mo": b"\0old"}
+    old, new = make_remote(REPO, [base, {"a.py": b"new\n", "m.mo": b"\0new"}])
+    repository = git_client.new_repository(tmp_path / "repo.git", REPO)
+    repository.fetch_commit(new, depth=2)
+    repository.fetch_blobs(
+        oid
+        for change in repository.changed_paths(old, new)
+        for oid in (change.old_oid, change.new_oid)
+    )
+    diff = repository.diff(old, new)
+
+    # A repository that has the base alone, so nothing can come from the head.
+    [other] = make_remote("acme/other", [base])
+    directory = tmp_path / "remotes" / "acme/other"
+    fixture_git(directory, "read-tree", other)
+    fixture_git(directory, "apply", "--cached", "-", stdin=diff)
+    tree = fixture_git(directory, "write-tree")
+    assert tree == fixture_git(tmp_path / "remotes" / REPO, "rev-parse", f"{new}^{{tree}}")
+
+
 def test_a_path_is_taken_literally(
     tmp_path: Path, git_client: GitClient, make_remote: MakeRemote
 ) -> None:
@@ -352,7 +463,7 @@ def test_nothing_to_fetch_starts_no_process(
     tmp_path: Path, git_client: GitClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     repository = git_client.new_repository(tmp_path / "repo.git", REPO)
-    monkeypatch.setattr(subprocess, "run", never_run)
+    monkeypatch.setattr(subprocess, "Popen", never_run)
     repository.fetch_blobs([])
 
 

@@ -95,11 +95,11 @@ def test_from_a_suite_name_to_its_record_and_its_cases(five_suites: EvalContext,
     assert found[SUITE].counts.headline().startswith("2 cases")
     assert found["cve"].counts.headline().startswith("1 advisories")
 
-    assert [case.case_id for case in read_cases(layout.cases_path(SUITE))] == [
+    assert [case.case_id for case in read_cases(layout, SUITE, found[SUITE].commit)] == [
         "owasp-bp-benchmarktest00001",
         "owasp-bp-benchmarktest00002",
     ]
-    assert [case.case_id for case in read_cases(layout.cases_path("cve"))] == [
+    assert [case.case_id for case in read_cases(layout, "cve", found["cve"].commit)] == [
         "cve-2026-1234-fix",
         "cve-2026-1234-revert",
     ]

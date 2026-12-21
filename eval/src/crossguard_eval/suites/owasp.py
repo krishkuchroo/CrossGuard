@@ -46,7 +46,7 @@ def _read_table(tree: Path) -> list[_Row]:
     """The rows of the table. Every test file has one row and every row one test file."""
     try:
         text = (tree / TABLE).read_bytes().decode("utf-8")
-    except FileNotFoundError:
+    except (FileNotFoundError, IsADirectoryError):
         raise DataError(f"{TABLE} is missing") from None
     except UnicodeDecodeError:
         raise DataError(f"{TABLE} is not UTF-8") from None

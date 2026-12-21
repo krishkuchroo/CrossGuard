@@ -12,7 +12,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -25,7 +25,7 @@ from .cve.select import build_lock
 from .errors import EvalError
 from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite, pin_suite
 from .git import GitClient
-from .pinfile import SuitePin, default_pins_dir, flat_counts, load_pin
+from .pinfile import LicenceRef, SuitePin, default_pins_dir, flat_counts, load_pin
 from .suites import SUITES
 from .untrusted import shown
 
@@ -125,18 +125,33 @@ def _print_suites(pins_dir: Path) -> None:
     print("\n".join(lines))
 
 
+def _report_licences(
+    licences: Sequence[LicenceRef], before: Mapping[str, str], after: Mapping[str, str]
+) -> None:
+    """Only the digest of a licence is measured. Its name in the pin is what a person wrote."""
+    for licence in licences:
+        if before.get(licence.path) != after.get(licence.path):
+            print(f"{licence.path} has another text: check that it still is {licence.spdx}")
+
+
 def _pin(ctx: EvalContext, suite: str, commit: str) -> None:
     old = load_pin(suite, ctx.pins_dir)
     new = pin_suite(ctx, suite, commit)
     if old.measured is not None:
         print(f"{suite} was: {old.commit}  {_recorded_counts(old)}")
     print(f"{suite} now: {new.commit}  {_recorded_counts(new)}")
+    if old.measured is not None and new.measured is not None:
+        before, after = old.measured.licence_sha256, new.measured.licence_sha256
+        _report_licences(new.licences, before, after)
 
 
 def _select_cves(ctx: EvalContext, commit: str) -> None:
+    old = load_lock(ctx.pins_dir).selection
     lock = build_lock(ctx, commit)
     write_lock(lock, ctx.pins_dir)
     print(_cve_line(lock))
+    if old is not None and lock.selection is not None:
+        _report_licences(lock.licences, old.licence_sha256, lock.selection.licence_sha256)
 
 
 def _fetch(ctx: EvalContext, suite: str) -> None:
@@ -156,7 +171,7 @@ def _fetch_all(ctx: EvalContext) -> int:
     for suite in SUITE_ORDER:
         try:
             _fetch(ctx, suite)
-        except EvalError as error:
+        except (EvalError, OSError) as error:
             status = _refused(f"{suite}: {error}")
     return status
 
@@ -200,5 +215,6 @@ def main(
     args = _parser().parse_args(argv)
     try:
         return _run(args, git, default_pins_dir() if pins_dir is None else pins_dir)
-    except EvalError as error:
+    except (EvalError, OSError) as error:
+        # The cache can be unreadable, or the disk full, at almost any step.
         return _refused(str(error))

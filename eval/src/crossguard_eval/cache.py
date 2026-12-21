@@ -47,11 +47,11 @@ class CacheLayout:
         owner, name = split_repo(repo)
         return self.cve_repos / f"{owner}__{name}.git"
 
-    def cases_dir(self, suite: str) -> Path:
-        return self.root / "cases" / suite
+    def cases_dir(self, suite: str, commit: str) -> Path:
+        return self.root / "cases" / suite / commit
 
-    def cases_path(self, suite: str) -> Path:
-        return self.cases_dir(suite) / "cases.jsonl"
+    def cases_path(self, suite: str, commit: str) -> Path:
+        return self.cases_dir(suite, commit) / "cases.jsonl"
 
 
 def resolve_cache_root(option: Path | None, environ: Mapping[str, str]) -> Path:
@@ -92,6 +92,13 @@ def staging_dir(parent: Path) -> Generator[Path]:
     finally:
         if staged.exists():
             shutil.rmtree(staged)
+
+
+def remove_dir(path: Path) -> None:
+    """Remove a directory, if it is there, in one step for whoever reads it."""
+    if path.exists():
+        with staging_dir(path.parent) as aside:
+            path.rename(aside / "old")
 
 
 def replace_dir(staged: Path, final: Path) -> None:

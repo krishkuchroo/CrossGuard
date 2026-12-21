@@ -8,19 +8,19 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter, defaultdict
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Final, Literal
 
-from ..cache import CacheLayout, replace_dir, staging_dir
+from ..cache import CacheLayout, remove_dir, replace_dir, staging_dir
 from ..errors import DataError, EvalError, Mismatch, PinNotMeasured, VerificationError
 from ..export import ExportStats, digest_tree, tree_digest, write_file
 from ..fetching import EvalContext, read_record, require, require_counts, write_record
 from ..git import BareRepository
 from ..pinfile import CveCounts, FetchRecord
 from ..untrusted import shown
-from .changes import FileChange, change_digest, check_paths, fetch_change
+from .changes import FileChange, change_digest, check_paths, fetch_change, incomplete_fixes
 from .lock import CveEntry, CveLock, CveSelection, load_lock
 
 SUITE: Final[Literal["cve"]] = "cve"
@@ -89,7 +89,9 @@ def _require_change(repository: BareRepository, entry: CveEntry, changes: list[F
     require(Mismatch.CHANGE, entry.change_sha256, change_digest(repository, changes))
 
 
-def recount(lock: CveLock, advisories: Path) -> CveCounts:
+def recount(
+    lock: CveLock, advisories: Path, fixes: Sequence[tuple[CveEntry, Sequence[FileChange]]]
+) -> CveCounts:
     """Count the advisory files stored below a directory, which have to be those of the lock.
 
     The lock checks its own sums when it loads, so comparing its numbers again would show nothing.
@@ -108,7 +110,7 @@ def recount(lock: CveLock, advisories: Path) -> CveCounts:
     return CveCounts(
         kind=SUITE,
         advisories=len(stored),
-        golden_cases=2 * len(stored),
+        golden_cases=2 * len(stored) - len(incomplete_fixes(fixes, lock.criteria)),
         packages=dict(sorted(packages.items())),
     )
 
@@ -125,6 +127,8 @@ def fetch_cve(ctx: EvalContext) -> FetchRecord:
 
     # First of all, so that a fetch that fails never leaves the record of an earlier one.
     ctx.layout.record_path(SUITE, lock.commit).unlink(missing_ok=True)
+    remove_dir(ctx.layout.cases_dir(SUITE, lock.commit))
+    fixes: list[tuple[CveEntry, list[FileChange]]] = []
     with staging_dir(ctx.layout.root / "cve") as staged:
         # The same paths as in the cache, below another root.
         new = CacheLayout(staged)
@@ -139,7 +143,8 @@ def fetch_cve(ctx: EvalContext) -> FetchRecord:
                     changes = _changes(repository, entry)
                     fetch_change(repository, changes, lock.criteria)
                     _require_change(repository, entry, changes)
-        counts = recount(lock, stored)
+                fixes.append((entry, changes))
+        counts = recount(lock, stored, fixes)
         replace_dir(stored, ctx.layout.cve_advisories(lock.commit))
         replace_dir(new.cve_repos, ctx.layout.cve_repos)
     return write_record(
@@ -179,9 +184,11 @@ def open_change(ctx: EvalContext, entry: CveEntry) -> tuple[BareRepository, list
 def count_cve(ctx: EvalContext) -> CveCounts:
     """Check the stored set against the lock, count it again and compare that with the record."""
     lock, selection, record = open_cve(ctx)
+    fixes: list[tuple[CveEntry, list[FileChange]]] = []
     for entry in selection.cases:
         with naming(entry.ghsa_id):
-            open_change(ctx, entry)
-    counts = recount(lock, ctx.layout.cve_advisories(lock.commit))
+            _, changes = open_change(ctx, entry)
+        fixes.append((entry, changes))
+    counts = recount(lock, ctx.layout.cve_advisories(lock.commit), fixes)
     require_counts(record.counts, counts)
     return counts

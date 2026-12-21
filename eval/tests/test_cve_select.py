@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,7 +21,7 @@ from crossguard_eval.cve.advisories import Candidate
 from crossguard_eval.cve.lock import CRITERIA, RejectionReason, load_lock, write_lock
 from crossguard_eval.cve.probe import Accepted, SelectionStopped
 from crossguard_eval.cve.select import SelectionOutcome, select_cases
-from crossguard_eval.git import GitClient
+from crossguard_eval.git import BareRepository, GitClient
 
 type Content = bytes | tuple[str, bytes] | None
 type FixtureGit = Callable[..., bytes]
@@ -362,3 +362,32 @@ def test_a_database_without_its_licence_file_is_refused(
 def test_a_bad_commit_is_refused(select: Select, capsys: pytest.CaptureFixture[str]) -> None:
     assert select("HEAD") == 1
     assert "commit id" in capsys.readouterr().err
+
+
+def test_an_advisory_over_the_limit_is_counted_and_not_read(
+    make_database: Callable[[Mapping[str, bytes]], str],
+    make_remote: MakeRemote,
+    select: Select,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fix = make_remote("acme/thing", [{"app.py": b"old\n"}, {"app.py": b"new\n"}])[1]
+    good = advisory(1, f"https://github.com/acme/thing/commit/{fix}")
+    large = advisory(2, "https://example.invalid", details="x" * len(good))
+    commit = make_database({path_of(ghsa_id(1)): good, path_of(ghsa_id(2)): large})
+    monkeypatch.setattr(select_module, "MAX_ADVISORY_BYTES", len(good))
+    read: list[bytes] = []
+    read_blobs = BareRepository.read_blobs
+
+    def noted(self: BareRepository, oids: Iterable[str]) -> Iterator[tuple[str, bytes]]:
+        for oid, data in read_blobs(self, oids):
+            read.append(data)
+            yield oid, data
+
+    monkeypatch.setattr(BareRepository, "read_blobs", noted)
+    assert select(commit) == 0
+    assert good in read
+    assert large not in read
+    err = capsys.readouterr().err
+    assert "reviewed_scanned: 2\n" in err
+    assert "unreadable.record: 1\n" in err

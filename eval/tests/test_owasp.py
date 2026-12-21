@@ -189,9 +189,9 @@ def test_two_runs_write_the_same_bytes_in_the_order_of_the_ids(
 ) -> None:
     second = CacheLayout(tmp_path / "second")
     for each in (layout, second):
-        assert write_cases(each, SUITE, adapt(tree, PIN)) == len(ROWS)
-    data = layout.cases_path(SUITE).read_bytes()
-    assert data == second.cases_path(SUITE).read_bytes()
+        assert write_cases(each, SUITE, PIN.commit, adapt(tree, PIN)) == len(ROWS)
+    data = layout.cases_path(SUITE, PIN.commit).read_bytes()
+    assert data == second.cases_path(SUITE, PIN.commit).read_bytes()
     ids = [GoldenCase.model_validate_json(line).case_id for line in data.splitlines()]
     assert ids == [f"owasp-bp-benchmarktest0000{number}" for number in range(1, 6)]
 

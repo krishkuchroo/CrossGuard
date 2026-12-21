@@ -21,13 +21,15 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 Two commands are for maintainers. They change the pin files of this package:
 
 - `uv run crossguard-eval pin <suite> --commit <sha>` measures a commit and records it as the pin.
+  When the text of a licence file changed, it says so: the name of the licence is not measured.
 - `uv run crossguard-eval cve-select --advisory-db-commit <sha>` chooses the CVE cases again.
 
 Exit codes: 0 done, 1 refused (one line on standard error says why), 2 usage error. `fetch all`
 ends with 1 when any suite was refused.
 
 Downloads and generated cases go to `eval/.cache`. To use another directory, pass
-`--cache-dir DIR` or set `CROSSGUARD_EVAL_CACHE`. The whole set takes about 35 MB.
+`--cache-dir DIR` or set `CROSSGUARD_EVAL_CACHE`. The whole set takes about 35 MB. A command that
+is killed can leave a directory named `.staging-…` there; nothing reads it, and it can be deleted.
 
 ## Suites and pins
 
@@ -85,13 +87,22 @@ advisories that were looked at and, for each reason, how many were rejected.
 
 ## Golden cases
 
-`adapt` writes `cases/<suite>/cases.jsonl` and one diff per case below the cache directory.
+`adapt` writes `cases/<suite>/<commit>/cases.jsonl` and one diff per case below the cache
+directory. A new `fetch` or `adapt` of that commit first removes them. After an edit of a pin file
+that keeps the commit, run both again.
 
 - `owasp-benchmark-python`: one case per test, as a pull request that adds one file. The benchmark
   labels a file and not a line, so the expected lines are the whole file. No such pull request
   exists, so base and head are both the pinned commit, and the tag `pr:synthetic-add-file` says so.
-- `cve`: two cases per advisory, the fix and the fix reverted. The expected findings of the
-  reverted fix are alternative places of one vulnerability, tagged `expected:any-of`.
+- `cve`: per advisory one case that takes the fix back, and one with the fix itself as a clean
+  change.
+  - The expected findings of a reverted fix are all the places in Python source files that the fix
+    changed, for each CWE id of the advisory. They are alternatives, tagged `expected:any-of`. Some
+    are an import, a comment or the line before an insertion.
+  - "Clean" means that no other advisory of the set is about what the fix left behind. Where the
+    fix ends in the very version of a file that another listed fix replaces, there is no clean
+    case. That gives 56 cases for the 30 advisories. Other vulnerabilities in the same files are
+    not known to this tool, and a file that was changed again between the two fixes is not matched.
 - The benchmarks state no severity per finding. It is filled in by rule: from CrossGuard's severity
   map, then from the advisory's own rating, else medium.
 

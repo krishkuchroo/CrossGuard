@@ -199,7 +199,7 @@ def test_a_fetch_stopped_before_the_record_leaves_no_record(
 
     source_dir = layout.source_dir(SUITE, pin["commit"])
     with monkeypatch.context() as patch:
-        patch.setitem(SUITES, SUITE, SuiteTools(SUITE, stop, SUITES[SUITE].adapt))
+        patch.setitem(SUITES, SUITE, SuiteTools(stop, SUITES[SUITE].adapt))
         with pytest.raises(KeyboardInterrupt):
             run("fetch", pin)
     assert list(source_dir.iterdir()) == []
@@ -283,7 +283,7 @@ def test_count_compares_what_the_counter_finds_now(
         assert isinstance(counts, OwaspCounts)
         return counts.model_copy(update={"cwes": counts.cwes - 1})
 
-    monkeypatch.setitem(SUITES, SUITE, SuiteTools(SUITE, count_less, tools.adapt))
+    monkeypatch.setitem(SUITES, SUITE, SuiteTools(count_less, tools.adapt))
     capsys.readouterr()
     assert run("count", pin) == 1
     assert "expected cwes=2, got cwes=1" in capsys.readouterr().err

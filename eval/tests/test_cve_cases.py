@@ -145,7 +145,7 @@ def cases(
     capsys.readouterr()
     assert run("adapt") == 0
     assert capsys.readouterr().out == "4\n"
-    return {case.case_id: case for case in read_cases(layout.cases_path("cve"))}
+    return {case.case_id: case for case in read_cases(layout, "cve", lock.commit)}
 
 
 def findings_of(case: GoldenCase) -> list[tuple[str, str, int, int]]:
@@ -227,11 +227,15 @@ def test_what_holds_for_every_case_of_a_kind(cases: dict[str, GoldenCase]) -> No
 
 
 def test_a_diff_turns_the_base_into_the_head(
-    cases: dict[str, GoldenCase], layout: CacheLayout, moved: Path, fixture_git: FixtureGit
+    cases: dict[str, GoldenCase],
+    lock: CveLock,
+    layout: CacheLayout,
+    moved: Path,
+    fixture_git: FixtureGit,
 ) -> None:
     repository = moved / REPO
     for case in cases.values():
-        diff = (layout.cases_dir("cve") / case.diff_path).read_bytes()
+        diff = (layout.cases_dir("cve", lock.commit) / case.diff_path).read_bytes()
         fixture_git(repository, "read-tree", case.source.base_sha)
         fixture_git(repository, "apply", "--cached", "-", stdin=diff)
         tree = fixture_git(repository, "write-tree")
@@ -240,10 +244,11 @@ def test_a_diff_turns_the_base_into_the_head(
 
 
 def test_a_second_run_writes_the_same_bytes(
-    run: Run, cases: dict[str, GoldenCase], layout: CacheLayout
+    run: Run, cases: dict[str, GoldenCase], lock: CveLock, layout: CacheLayout
 ) -> None:
     def written() -> dict[str, bytes]:
-        files = (path for path in layout.cases_dir("cve").rglob("*") if path.is_file())
+        directory = layout.cases_dir("cve", lock.commit)
+        files = (path for path in directory.rglob("*") if path.is_file())
         return {path.name: path.read_bytes() for path in files}
 
     before = written()
@@ -270,7 +275,7 @@ def no_python_sources(data: dict[str, Any]) -> None:
         (no_python_sources, "GHSA-2222-3333-4442: the fix gives no expected finding"),
     ],
 )
-def test_a_set_that_cannot_be_labelled_writes_no_case(
+def test_a_set_that_cannot_be_labelled_leaves_no_case(
     run: Run,
     cve_context: EvalContext,
     capsys: pytest.CaptureFixture[str],
@@ -278,10 +283,55 @@ def test_a_set_that_cannot_be_labelled_writes_no_case(
     message: str,
 ) -> None:
     assert run("fetch") == 0
+    assert run("adapt") == 0
     path = cve_context.pins_dir / "cve.json"
     data = json.loads(path.read_bytes())
     change(data)
     path.write_text(json.dumps(data))
     assert run("adapt") == 1
     assert message in capsys.readouterr().err
-    assert not cve_context.layout.cases_dir("cve").exists()
+    # Nor one of the run before, which would look as if it were made from this lock.
+    assert list(cve_context.layout.root.glob("cases/cve/*")) == []
+
+
+# --- a fix that is not clean ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("between", "clean"),
+    [
+        # The second fix replaces the very file that the first one made.
+        ([], ["cve-2026-1235-fix"]),
+        # Whole files are compared, so a commit between the two hides the relation.
+        ([{"src/app.py": b"one\nTWO\n"}], ["cve-2026-1234-fix", "cve-2026-1235-fix"]),
+        # Another file changed in between does not.
+        ([{"README.txt": b"other\n"}], ["cve-2026-1235-fix"]),
+    ],
+)
+def test_a_fix_that_a_later_advisory_calls_vulnerable_is_no_clean_case(
+    run: Run,
+    make_remote: MakeRemote,
+    make_lock: MakeLock,
+    layout: CacheLayout,
+    capsys: pytest.CaptureFixture[str],
+    between: list[dict[str, bytes]],
+    clean: list[str],
+) -> None:
+    first, second = {"src/app.py": b"one\nTWO\n\n"}, {"src/app.py": b"one\nTWO!\n"}
+    ids = make_remote(REPO, [BEFORE, first, *between, second])
+    lock = make_lock([{"repo": REPO, "commit": ids[1]}, {"repo": REPO, "commit": ids[-1]}])
+    capsys.readouterr()
+
+    assert run("fetch") == 0
+    count = 2 + len(clean)
+    assert f"2 advisories, {count} golden cases" in capsys.readouterr().out
+    assert run("count") == 0
+    assert f"golden_cases: {count}\n" in capsys.readouterr().out
+    assert run("adapt") == 0
+    assert capsys.readouterr().out == f"{count}\n"
+    cases = read_cases(layout, "cve", lock.commit)
+    assert [case.case_id for case in cases if case.suite is Suite.CLEAN] == clean
+    assert [case.case_id for case in cases if case.suite is Suite.CVE] == [
+        "cve-2026-1234-revert",
+        "cve-2026-1235-revert",
+    ]

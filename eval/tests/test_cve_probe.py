@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from crossguard_eval import git as git_module
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cve.advisories import Candidate
 from crossguard_eval.cve.lock import CRITERIA, RejectionReason, SelectionCriteria
@@ -176,6 +177,8 @@ BASE: Files = {
     "README.md": b"old\n",
     "tests/test_app.py": b"old\n",
     "src/data.py": b"a\0b\n",
+    "src/link.py": ("120000", b"m0.py"),
+    "src/module.py": ("160000", b"1" * 40),
 }
 FIX: Files = {"src/m0.py": b"new\n"}
 
@@ -267,6 +270,15 @@ def test_a_change_at_every_limit_is_accepted(make_remote: MakeRemote, probe: Pro
             {"src/data.py": b"a\0c\n"}, RejectionReason.TOO_MANY_PYTHON_LINES, id="binary"
         ),
         pytest.param(FIX | {"a\\b.txt": b"x\n"}, RejectionReason.CHANGE_NOT_STORED, id="path"),
+        # By their names these two are Python files.
+        pytest.param(
+            {"src/link.py": ("120000", b"m1.py")}, RejectionReason.PYTHON_FILE_COUNT, id="link"
+        ),
+        pytest.param(
+            {"src/module.py": ("160000", b"2" * 40)},
+            RejectionReason.PYTHON_FILE_COUNT,
+            id="submodule",
+        ),
         # The number of files is looked at first.
         pytest.param(
             FIX | {"a\\b.txt": b"x\n"} | texts(19), RejectionReason.TOO_MANY_FILES, id="21 and path"
@@ -278,6 +290,15 @@ def test_one_property_of_the_change_rejects(
 ) -> None:
     _, commit = make_remote(REPO, [BASE, fix])
     assert probe(commit) is reason
+
+
+def test_a_change_that_is_too_long_to_list_is_not_stored(
+    make_remote: MakeRemote, probe: Probe, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, commit = make_remote(REPO, [BASE, FIX | texts(15)])
+    # The commit itself is shorter than that, and the list of its 16 files is longer.
+    monkeypatch.setattr(git_module, "MAX_LISTING_BYTES", 1000)
+    assert probe(commit) is RejectionReason.CHANGE_NOT_STORED
 
 
 def test_exactly_one_parent_is_needed(

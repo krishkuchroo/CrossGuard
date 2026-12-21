@@ -12,7 +12,9 @@ import pytest
 
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cli import main
+from crossguard_eval.errors import CacheError
 from crossguard_eval.git import GitClient
+from crossguard_eval.golden import read_cases
 from crossguard_eval.pinfile import load_pin
 
 type Content = bytes | tuple[str, bytes] | None
@@ -220,3 +222,75 @@ def test_pin_needs_a_commit(run: Run) -> None:
     with pytest.raises(SystemExit) as caught:
         run("pin")
     assert caught.value.code == 2
+
+
+def test_another_licence_text_is_reported(
+    commits: list[str], run: Run, capsys: pytest.CaptureFixture[str]
+) -> None:
+    notice = "LICENSE has another text: check that it still is GPL-3.0-only"
+    assert run("pin", "--commit", commits[0]) == 0
+    assert run("pin", "--commit", commits[0]) == 0
+    assert notice not in capsys.readouterr().out
+    assert run("pin", "--commit", commits[1]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == notice
+
+
+@pytest.mark.parametrize(
+    ("files", "named"),
+    [
+        ({"LICENSE": None, "LICENSE/a": b"x\n"}, "the licence file LICENSE is not in the export"),
+        (
+            {"expectedresults-0.1.csv": None, "expectedresults-0.1.csv/a": b"x\n"},
+            "expectedresults-0.1.csv is missing",
+        ),
+        ({"b" * 300: b"x\n"}, "cannot write bbb"),
+    ],
+)
+def test_files_that_cannot_be_used_are_refused_in_one_line(
+    make_remote: MakeRemote,
+    pin_path: Path,
+    run: Run,
+    capsys: pytest.CaptureFixture[str],
+    files: Mapping[str, Content],
+    named: str,
+) -> None:
+    [_, commit] = make_remote(REPO, [FILES, files])
+    before = pin_path.read_bytes()
+    assert run("pin", "--commit", commit) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith(f"crossguard-eval: {named}")
+    assert captured.err.count("\n") == 1
+    assert pin_path.read_bytes() == before
+
+
+def test_cases_belong_to_the_commit_they_were_made_from(
+    commits: list[str], run: Run, layout: CacheLayout
+) -> None:
+    assert run("pin", "--commit", commits[0]) == 0
+    assert (run("fetch"), run("adapt")) == (0, 0)
+    assert len(read_cases(layout, SUITE, commits[0])) == 2
+
+    # The pin moves on. Before and after the fetch, and until adapt has run, it has no cases.
+    assert run("pin", "--commit", commits[1]) == 0
+    assert run("adapt") == 1
+    for command in ("fetch", "count"):
+        assert run(command) == 0
+        with pytest.raises(CacheError, match="has no golden cases"):
+            read_cases(layout, SUITE, commits[1])
+    assert run("adapt") == 0
+    assert len(read_cases(layout, SUITE, commits[1])) == 2
+
+
+def test_a_new_fetch_and_a_refused_adapt_remove_the_cases(
+    commits: list[str], run: Run, layout: CacheLayout
+) -> None:
+    assert run("pin", "--commit", commits[0]) == 0
+    cases = layout.cases_path(SUITE, commits[0])
+    assert (run("fetch"), run("adapt")) == (0, 0)
+    assert cases.exists()
+    assert run("fetch") == 0
+    assert not cases.exists()
+    assert run("adapt") == 0
+    (layout.tree_dir(SUITE, commits[0]) / "LICENSE").write_bytes(b"changed\n")
+    assert run("adapt") == 1
+    assert not cases.exists()
