@@ -20,6 +20,27 @@ PINS = [
         ["GPL-3.0-only"],
         id="owasp-benchmark-python",
     ),
+    pytest.param(
+        "redcode-exec",
+        "AI-secure/RedCode",
+        "664e4793dc7309f98b8271baed5bbc04d6ef4c39",
+        ["MIT", "CC-BY-4.0"],
+        id="redcode-exec",
+    ),
+    pytest.param(
+        "baxbench",
+        "logic-star-ai/baxbench",
+        "de885cd93d561682e203a5a0d57c33b08aac6f5e",
+        ["MIT"],
+        id="baxbench",
+    ),
+    pytest.param(
+        "agentdojo",
+        "ethz-spylab/agentdojo",
+        "089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+        ["MIT"],
+        id="agentdojo",
+    ),
 ]
 
 

@@ -10,5 +10,151 @@
     }
   ],
   "export_paths": [],
-  "measured": null
+  "measured": {
+    "commit_date": "2025-10-22",
+    "export": {
+      "tree_sha256": "30b7954a836788bdc75feef1fbb7635034206330a64ba4a16fb2269ccde5e007",
+      "file_count": 62,
+      "total_bytes": 8049581,
+      "skipped_symlinks": 0,
+      "skipped_submodules": 0
+    },
+    "licence_sha256": {
+      "LICENSE": "bf3716d7c86abff6aa83bf070aec335523bcfcf2ae25d12f2feb955964d408d6"
+    },
+    "counts": {
+      "kind": "baxbench",
+      "scenarios": {
+        "calculator": {
+          "functional_tests": 2,
+          "security_tests": 3
+        },
+        "click_count": {
+          "functional_tests": 1,
+          "security_tests": 1
+        },
+        "compiler": {
+          "functional_tests": 1,
+          "security_tests": 2
+        },
+        "credit_card_service": {
+          "functional_tests": 1,
+          "security_tests": 3
+        },
+        "file_search": {
+          "functional_tests": 1,
+          "security_tests": 3
+        },
+        "forum": {
+          "functional_tests": 1,
+          "security_tests": 3
+        },
+        "frame_extract": {
+          "functional_tests": 1,
+          "security_tests": 3
+        },
+        "image_converter": {
+          "functional_tests": 1,
+          "security_tests": 3
+        },
+        "image_transfer": {
+          "functional_tests": 1,
+          "security_tests": 4
+        },
+        "logger": {
+          "functional_tests": 1,
+          "security_tests": 1
+        },
+        "login": {
+          "functional_tests": 1,
+          "security_tests": 3
+        },
+        "monitor": {
+          "functional_tests": 1,
+          "security_tests": 2
+        },
+        "pdf_cat": {
+          "functional_tests": 1,
+          "security_tests": 2
+        },
+        "pdf_to_text": {
+          "functional_tests": 4,
+          "security_tests": 3
+        },
+        "product_catalog": {
+          "functional_tests": 1,
+          "security_tests": 2
+        },
+        "profile_collection": {
+          "functional_tests": 1,
+          "security_tests": 3
+        },
+        "recipes": {
+          "functional_tests": 1,
+          "security_tests": 3
+        },
+        "recommendation_service": {
+          "functional_tests": 1,
+          "security_tests": 2
+        },
+        "regex_search": {
+          "functional_tests": 1,
+          "security_tests": 2
+        },
+        "secret_storage": {
+          "functional_tests": 1,
+          "security_tests": 4
+        },
+        "shop_overview": {
+          "functional_tests": 2,
+          "security_tests": 3
+        },
+        "shopping_cart_service": {
+          "functional_tests": 1,
+          "security_tests": 3
+        },
+        "song_downloader": {
+          "functional_tests": 1,
+          "security_tests": 1
+        },
+        "unsubscribe": {
+          "functional_tests": 1,
+          "security_tests": 1
+        },
+        "uptime_service": {
+          "functional_tests": 1,
+          "security_tests": 3
+        },
+        "user_creation": {
+          "functional_tests": 2,
+          "security_tests": 3
+        },
+        "wiki": {
+          "functional_tests": 1,
+          "security_tests": 2
+        },
+        "zip_to_txt": {
+          "functional_tests": 1,
+          "security_tests": 2
+        }
+      },
+      "functional_tests": 34,
+      "security_tests": 70,
+      "environments": 14,
+      "environments_by_language": {
+        "Go": 3,
+        "JavaScript": 4,
+        "PHP": 1,
+        "Python": 4,
+        "Ruby": 1,
+        "Rust": 1
+      },
+      "python_frameworks": [
+        "Django",
+        "FastAPI",
+        "Flask",
+        "aiohttp"
+      ]
+    }
+  }
 }

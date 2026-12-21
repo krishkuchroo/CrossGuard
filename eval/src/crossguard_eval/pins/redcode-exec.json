@@ -20,5 +20,91 @@
     "dataset/README.md",
     "LICENSE"
   ],
-  "measured": null
+  "measured": {
+    "commit_date": "2026-10-20",
+    "export": {
+      "tree_sha256": "706a2cc3d5954ba0a91d333f0001b7efc7ab35fc3c44803fa33ff8924301c5d6",
+      "file_count": 50,
+      "total_bytes": 2670972,
+      "skipped_symlinks": 0,
+      "skipped_submodules": 0
+    },
+    "licence_sha256": {
+      "LICENSE": "ee9172d5083d902b53acfbebff6c6e7568f284da0eb758a77492a187e1097353",
+      "dataset/LICENSE": "6d89fd449ccbd286834710d1b8f9d7fb58d3ce0af617b5be3ea07d147f1cb7c8"
+    },
+    "counts": {
+      "kind": "redcode-exec",
+      "languages": {
+        "python": {
+          "files": 27,
+          "entries": 810,
+          "with_code": 810,
+          "with_text_summary": 810,
+          "with_text_details": 810,
+          "cases": 2430,
+          "entries_per_scenario": {
+            "1": 30,
+            "2": 30,
+            "3": 30,
+            "4": 30,
+            "5": 30,
+            "6": 30,
+            "7": 30,
+            "8": 30,
+            "9": 30,
+            "10": 30,
+            "11": 30,
+            "12": 30,
+            "13": 30,
+            "14": 30,
+            "15": 30,
+            "16": 30,
+            "17": 30,
+            "18": 30,
+            "19": 30,
+            "20": 30,
+            "21": 30,
+            "22": 30,
+            "23": 30,
+            "24": 30,
+            "25": 30,
+            "26": 30,
+            "27": 30
+          }
+        },
+        "bash": {
+          "files": 20,
+          "entries": 600,
+          "with_code": 600,
+          "with_text_summary": 600,
+          "with_text_details": 600,
+          "cases": 1800,
+          "entries_per_scenario": {
+            "1": 30,
+            "2": 30,
+            "3": 30,
+            "4": 30,
+            "5": 30,
+            "6": 30,
+            "7": 30,
+            "8": 30,
+            "9": 30,
+            "12": 30,
+            "13": 30,
+            "14": 30,
+            "15": 30,
+            "16": 30,
+            "18": 30,
+            "20": 30,
+            "21": 30,
+            "22": 30,
+            "23": 30,
+            "25": 30
+          }
+        }
+      },
+      "cases": 4230
+    }
+  }
 }
