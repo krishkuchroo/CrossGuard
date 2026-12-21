@@ -157,6 +157,7 @@ def build_launch_plan(
     hooks_registered: bool = False,
     mcp_proxy: bool = False,
     services: Sequence[SessionService] = (),
+    hooks_detail: str | None = None,
 ) -> LaunchPlan:
     """Build the launch without running it. Project and local settings are not loaded."""
     extra = validate_passthrough(passthrough)
@@ -179,7 +180,7 @@ def build_launch_plan(
         EnforcementLayer(
             "hooks and policy decision point",
             LayerState.ACTIVE,
-            "registered in the session settings",
+            hooks_detail or "registered in the session settings",
         )
         if hooks_registered
         else EnforcementLayer(

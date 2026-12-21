@@ -23,6 +23,7 @@ from .base import HarnessError, HarnessModel
 from .environment import SCRUBBED_EXACT_NAMES
 from .install import SessionDir
 from .paths import AbsGlob, write_private_file
+from .policy_session import hook_registration_shape
 from .profile import FsRuleKind, PermissionForm, ProfileExpansion, SandboxProfile
 
 GENERATOR_VERSION = "1"
@@ -226,6 +227,7 @@ def compute_digests(profile: SandboxProfile) -> ProfileDigests:
         canonical_json(
             {
                 "generator": GENERATOR_VERSION,
+                "hooks": hook_registration_shape(),
                 "intent": profile.intent.model_dump(mode="json"),
                 "settings": _dump(render_settings(bare, probe=False)),
             }

@@ -14,9 +14,13 @@ from pathlib import Path
 
 import pytest
 
+from crossguard_harness.base import HarnessError
 from crossguard_harness.claude import ClaudeBinary
 from crossguard_harness.cli import HarnessDeps
-from crossguard_harness.launch import LaunchPlan, execute_launch
+from crossguard_harness.launch import LaunchPlan, SessionService, execute_launch
+from crossguard_harness.policy_bundle import default_policy_dir
+from crossguard_harness.policy_engine import locate_opa
+from crossguard_harness.policy_session import PdpService, PdpServiceSpec
 from crossguard_harness.probes import (
     Expectation,
     Measure,
@@ -215,6 +219,28 @@ class FakeChild:
         raise AssertionError("no signal is expected")
 
 
+class FakePdpService:
+    """Stands in for the policy decision point: records when it starts and stops."""
+
+    name = "policy decision point"
+
+    def __init__(self, spec: PdpServiceSpec, events: list[str], *, fails: bool) -> None:
+        self.spec = spec
+        self._events = events
+        self._fails = fails
+
+    def start(self) -> None:
+        self._events.append("pdp:start")
+        if self._fails:
+            raise HarnessError(
+                "the policy decision point exited with status 3 before it listened",
+                remedy="fix the cause shown in pdp.log, then run again",
+            )
+
+    def stop(self) -> None:
+        self._events.append("pdp:stop")
+
+
 @dataclass
 class Wired:
     deps: HarnessDeps
@@ -223,6 +249,8 @@ class Wired:
     runner: ScriptedRunner
     claude: ClaudeBinary
     spawned: list[LaunchPlan]
+    services: list[FakePdpService]
+    events: list[str]
 
 
 WiredFactory = Callable[..., Wired]
@@ -248,6 +276,10 @@ def wired(
         claude_path: str | None = None,
         environ: Mapping[str, str] | None = None,
         child_status: int = 0,
+        real_pdp: bool = False,
+        opa_found: bool = True,
+        pdp_fails: bool = False,
+        on_child: Callable[[LaunchPlan], None] | None = None,
     ) -> Wired:
         used = ScriptedRunner(fail=fail, skip=skip, issues=issues)
         binary = ClaudeBinary(
@@ -256,10 +288,20 @@ def wired(
         )
         out, err = io.StringIO(), io.StringIO()
         spawned: list[LaunchPlan] = []
+        services: list[FakePdpService] = []
+        events: list[str] = []
 
         def child(plan: LaunchPlan) -> FakeChild:
             spawned.append(plan)
+            events.append("child")
+            if on_child is not None:
+                on_child(plan)
             return FakeChild(child_status)
+
+        def fake_service(spec: PdpServiceSpec) -> SessionService:
+            service = FakePdpService(spec, events, fails=pdp_fails)
+            services.append(service)
+            return service
 
         def spawn(plan: LaunchPlan) -> int:
             """The real supervision code with a fake child, so the layer list reaches ``err``."""
@@ -275,9 +317,16 @@ def wired(
             reachability=AllReachable() if reachable else NoneReachable(),
             locate_claude=lambda _env, _workspace: binary,
             spawn=spawn,
+            locate_opa=(
+                locate_opa
+                if real_pdp
+                else (lambda _env, _workspace: "/opt/fake/opa" if opa_found else None)
+            ),
+            pdp_service=PdpService.from_spec if real_pdp else fake_service,
+            policy_dir=default_policy_dir(),
             stdout=out,
             stderr=err,
         )
-        return Wired(deps, out, err, used, binary, spawned)
+        return Wired(deps, out, err, used, binary, spawned, services, events)
 
     return make
