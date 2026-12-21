@@ -1,0 +1,24 @@
+{
+ "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+ "version": "2.1.0",
+ "runs": [
+  {
+   "tool": {
+    "driver": {
+     "name": "gitleaks",
+     "semanticVersion": "v8.0.0",
+     "informationUri": "https://github.com/gitleaks/gitleaks",
+     "rules": [
+      {
+       "id": "1password-secret-key",
+       "shortDescription": {
+        "text": "Uncovered a possible 1Password secret key, potentially compromising access to secrets in vaults."
+       }
+      }
+     ]
+    }
+   },
+   "results": []
+  }
+ ]
+}

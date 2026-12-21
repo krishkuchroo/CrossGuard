@@ -1,0 +1,8 @@
+{
+  "changed_files": [
+    {"path": "config/app.cfg", "status": "modified"},
+    {"path": "first_line.txt", "status": "added"},
+    {"path": "keys/deploy.pem", "status": "added"},
+    {"path": "notes/allowed.md", "status": "added"}
+  ]
+}

@@ -1,0 +1,473 @@
+{
+ "runs": [
+  {
+   "tool": {
+    "driver": {
+     "name": "Bandit",
+     "organization": "PyCQA",
+     "rules": [
+      {
+       "id": "B403",
+       "name": "blacklist",
+       "properties": {
+        "tags": [
+         "security",
+         "external/cwe/cwe-502"
+        ],
+        "precision": "high"
+       },
+       "helpUri": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b403-import-pickle"
+      },
+      {
+       "id": "B301",
+       "name": "blacklist",
+       "properties": {
+        "tags": [
+         "security",
+         "external/cwe/cwe-502"
+        ],
+        "precision": "high"
+       },
+       "helpUri": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b301-pickle"
+      }
+     ],
+     "version": "1.9.4",
+     "semanticVersion": "1.9.4"
+    }
+   },
+   "invocations": [
+    {
+     "executionSuccessful": true,
+     "endTimeUtc": "1970-01-01T00:00:00Z",
+     "toolConfigurationNotifications": [
+      {
+       "message": {
+        "text": "syntax error while parsing AST from file"
+       },
+       "level": "error",
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "tree/syntax/broken.py"
+          }
+         }
+        }
+       ]
+      },
+      {
+       "message": {
+        "text": "syntax error while parsing AST from file"
+       },
+       "level": "error",
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "tree/syntax/lazy.py"
+          }
+         }
+        }
+       ]
+      },
+      {
+       "message": {
+        "text": "syntax error while parsing AST from file"
+       },
+       "level": "error",
+       "locations": [
+        {
+         "physicalLocation": {
+          "artifactLocation": {
+           "uri": "tree/syntax/tstring.py"
+          }
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ],
+   "properties": {
+    "metrics": {
+     "_totals": {
+      "loc": 26,
+      "nosec": 0,
+      "skipped_tests": 0,
+      "SEVERITY.UNDEFINED": 0,
+      "CONFIDENCE.UNDEFINED": 0,
+      "SEVERITY.LOW": 4,
+      "CONFIDENCE.LOW": 0,
+      "SEVERITY.MEDIUM": 4,
+      "CONFIDENCE.MEDIUM": 0,
+      "SEVERITY.HIGH": 0,
+      "CONFIDENCE.HIGH": 8
+     },
+     "./tree/.eggs/b.py": {
+      "loc": 3,
+      "nosec": 0,
+      "skipped_tests": 0,
+      "SEVERITY.UNDEFINED": 0,
+      "SEVERITY.LOW": 1,
+      "SEVERITY.MEDIUM": 1,
+      "SEVERITY.HIGH": 0,
+      "CONFIDENCE.UNDEFINED": 0,
+      "CONFIDENCE.LOW": 0,
+      "CONFIDENCE.MEDIUM": 0,
+      "CONFIDENCE.HIGH": 2
+     },
+     "./tree/.tox/a.py": {
+      "loc": 3,
+      "nosec": 0,
+      "skipped_tests": 0,
+      "SEVERITY.UNDEFINED": 0,
+      "SEVERITY.LOW": 1,
+      "SEVERITY.MEDIUM": 1,
+      "SEVERITY.HIGH": 0,
+      "CONFIDENCE.UNDEFINED": 0,
+      "CONFIDENCE.LOW": 0,
+      "CONFIDENCE.MEDIUM": 0,
+      "CONFIDENCE.HIGH": 2
+     },
+     "./tree/scripts/runner": {
+      "loc": 3,
+      "nosec": 0,
+      "skipped_tests": 0,
+      "SEVERITY.UNDEFINED": 0,
+      "SEVERITY.LOW": 1,
+      "SEVERITY.MEDIUM": 1,
+      "SEVERITY.HIGH": 0,
+      "CONFIDENCE.UNDEFINED": 0,
+      "CONFIDENCE.LOW": 0,
+      "CONFIDENCE.MEDIUM": 0,
+      "CONFIDENCE.HIGH": 2
+     },
+     "./tree/scripts/tool.pyw": {
+      "loc": 3,
+      "nosec": 0,
+      "skipped_tests": 0,
+      "SEVERITY.UNDEFINED": 0,
+      "SEVERITY.LOW": 1,
+      "SEVERITY.MEDIUM": 1,
+      "SEVERITY.HIGH": 0,
+      "CONFIDENCE.UNDEFINED": 0,
+      "CONFIDENCE.LOW": 0,
+      "CONFIDENCE.MEDIUM": 0,
+      "CONFIDENCE.HIGH": 2
+     },
+     "./tree/syntax/broken.py": {
+      "loc": 5,
+      "nosec": 0,
+      "skipped_tests": 0
+     },
+     "./tree/syntax/lazy.py": {
+      "loc": 4,
+      "nosec": 0,
+      "skipped_tests": 0
+     },
+     "./tree/syntax/tstring.py": {
+      "loc": 5,
+      "nosec": 0,
+      "skipped_tests": 0
+     }
+    }
+   },
+   "results": [
+    {
+     "message": {
+      "text": "Consider possible security implications associated with pickle module."
+     },
+     "level": "note",
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "import pickle\n"
+         },
+         "endColumn": 14,
+         "endLine": 1,
+         "startColumn": 1,
+         "startLine": 1
+        },
+        "artifactLocation": {
+         "uri": "tree/.eggs/b.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "import pickle\n\n\n"
+         },
+         "endLine": 3,
+         "startLine": 1
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "LOW"
+     },
+     "ruleId": "B403",
+     "ruleIndex": 0
+    },
+    {
+     "message": {
+      "text": "Pickle and modules that wrap it can be unsafe when used to deserialize untrusted data, possible security issue."
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "    return pickle.loads(blob)\n"
+         },
+         "endColumn": 30,
+         "endLine": 5,
+         "startColumn": 12,
+         "startLine": 5
+        },
+        "artifactLocation": {
+         "uri": "tree/.eggs/b.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "def restore(blob):\n    return pickle.loads(blob)\n"
+         },
+         "endLine": 5,
+         "startLine": 4
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "MEDIUM"
+     },
+     "ruleId": "B301",
+     "ruleIndex": 1
+    },
+    {
+     "message": {
+      "text": "Consider possible security implications associated with pickle module."
+     },
+     "level": "note",
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "import pickle\n"
+         },
+         "endColumn": 14,
+         "endLine": 1,
+         "startColumn": 1,
+         "startLine": 1
+        },
+        "artifactLocation": {
+         "uri": "tree/.tox/a.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "import pickle\n\n\n"
+         },
+         "endLine": 3,
+         "startLine": 1
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "LOW"
+     },
+     "ruleId": "B403",
+     "ruleIndex": 0
+    },
+    {
+     "message": {
+      "text": "Pickle and modules that wrap it can be unsafe when used to deserialize untrusted data, possible security issue."
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "    return pickle.loads(blob)\n"
+         },
+         "endColumn": 30,
+         "endLine": 5,
+         "startColumn": 12,
+         "startLine": 5
+        },
+        "artifactLocation": {
+         "uri": "tree/.tox/a.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "def restore(blob):\n    return pickle.loads(blob)\n"
+         },
+         "endLine": 5,
+         "startLine": 4
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "MEDIUM"
+     },
+     "ruleId": "B301",
+     "ruleIndex": 1
+    },
+    {
+     "message": {
+      "text": "Consider possible security implications associated with pickle module."
+     },
+     "level": "note",
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "import pickle\n"
+         },
+         "endColumn": 14,
+         "endLine": 2,
+         "startColumn": 1,
+         "startLine": 2
+        },
+        "artifactLocation": {
+         "uri": "tree/scripts/runner"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "#!/usr/bin/env python3\nimport pickle\n\n"
+         },
+         "endLine": 3,
+         "startLine": 1
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "LOW"
+     },
+     "ruleId": "B403",
+     "ruleIndex": 0
+    },
+    {
+     "message": {
+      "text": "Pickle and modules that wrap it can be unsafe when used to deserialize untrusted data, possible security issue."
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "    return pickle.loads(blob)\n"
+         },
+         "endColumn": 30,
+         "endLine": 6,
+         "startColumn": 12,
+         "startLine": 6
+        },
+        "artifactLocation": {
+         "uri": "tree/scripts/runner"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "def restore(blob):\n    return pickle.loads(blob)\n"
+         },
+         "endLine": 6,
+         "startLine": 5
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "MEDIUM"
+     },
+     "ruleId": "B301",
+     "ruleIndex": 1
+    },
+    {
+     "message": {
+      "text": "Consider possible security implications associated with pickle module."
+     },
+     "level": "note",
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "import pickle\n"
+         },
+         "endColumn": 14,
+         "endLine": 1,
+         "startColumn": 1,
+         "startLine": 1
+        },
+        "artifactLocation": {
+         "uri": "tree/scripts/tool.pyw"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "import pickle\n\n\n"
+         },
+         "endLine": 3,
+         "startLine": 1
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "LOW"
+     },
+     "ruleId": "B403",
+     "ruleIndex": 0
+    },
+    {
+     "message": {
+      "text": "Pickle and modules that wrap it can be unsafe when used to deserialize untrusted data, possible security issue."
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "    return pickle.loads(blob)\n"
+         },
+         "endColumn": 30,
+         "endLine": 5,
+         "startColumn": 12,
+         "startLine": 5
+        },
+        "artifactLocation": {
+         "uri": "tree/scripts/tool.pyw"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "def restore(blob):\n    return pickle.loads(blob)\n"
+         },
+         "endLine": 5,
+         "startLine": 4
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "MEDIUM"
+     },
+     "ruleId": "B301",
+     "ruleIndex": 1
+    }
+   ]
+  }
+ ],
+ "version": "2.1.0",
+ "$schema": "https://json.schemastore.org/sarif-2.1.0.json"
+}

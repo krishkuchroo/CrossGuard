@@ -1,0 +1,8 @@
+{
+  "manifest": "manifest.yaml",
+  "changed_files": [
+    {"path": "app/handlers.py", "status": "modified"},
+    {"path": "tests/helper.py", "status": "added"},
+    {"path": "tests/shared.py", "status": "added"}
+  ]
+}

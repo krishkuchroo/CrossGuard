@@ -1,0 +1,170 @@
+{
+  "case": "osv_bump",
+  "tools": {
+    "gitleaks": "8.30.1",
+    "osv-scanner": "2.4.0"
+  },
+  "generated_by": "packages/pipeline/tests/recordings/record.py",
+  "trimmed_rules": true,
+  "recorded_on": "2026-12-21",
+  "bandit_python": "python version = 3.13.14 (main, Jul 23 2026, 14:48:16) [Clang 22.1.3 ]",
+  "calls": [
+    {
+      "argv": [
+        "gitleaks",
+        "dir",
+        "--no-banner",
+        "--no-color",
+        "--log-level",
+        "error",
+        "--redact",
+        "--ignore-gitleaks-allow",
+        "--exit-code",
+        "2",
+        "--config",
+        "{RUN}/trusted/gitleaks.toml",
+        "--gitleaks-ignore-path",
+        "{RUN}/trusted/gitleaks-ignore",
+        "--report-format",
+        "sarif",
+        "--report-path",
+        "{RUN}/out/base-gitleaks.sarif.json",
+        "."
+      ],
+      "exit_code": 0,
+      "outputs": {
+        "sarif": "calls/base-gitleaks.sarif.json"
+      }
+    },
+    {
+      "argv": [
+        "gitleaks",
+        "dir",
+        "--no-banner",
+        "--no-color",
+        "--log-level",
+        "error",
+        "--redact",
+        "--ignore-gitleaks-allow",
+        "--exit-code",
+        "2",
+        "--config",
+        "{RUN}/trusted/gitleaks.toml",
+        "--gitleaks-ignore-path",
+        "{RUN}/trusted/gitleaks-ignore",
+        "--report-format",
+        "sarif",
+        "--report-path",
+        "{RUN}/out/head-gitleaks.sarif.json",
+        "."
+      ],
+      "exit_code": 0,
+      "outputs": {
+        "sarif": "calls/head-gitleaks.sarif.json"
+      }
+    },
+    {
+      "argv": [
+        "gitleaks",
+        "version"
+      ],
+      "exit_code": 0,
+      "stdout": "8.30.1\n",
+      "outputs": {}
+    },
+    {
+      "argv": [
+        "osv-scanner",
+        "scan",
+        "source",
+        "-r",
+        "--no-resolve",
+        "--no-ignore",
+        "--verbosity",
+        "error",
+        "--config",
+        "{RUN}/trusted/osv-scanner.toml",
+        "--all-packages",
+        "--format",
+        "json",
+        "--output-file",
+        "{RUN}/out/base-osv.json",
+        "tree"
+      ],
+      "exit_code": 0,
+      "outputs": {
+        "json": "calls/base-osv.json"
+      }
+    },
+    {
+      "argv": [
+        "osv-scanner",
+        "scan",
+        "source",
+        "-r",
+        "--no-resolve",
+        "--no-ignore",
+        "--verbosity",
+        "error",
+        "--config",
+        "{RUN}/trusted/osv-scanner.toml",
+        "--all-packages",
+        "--format",
+        "json",
+        "--output-file",
+        "{RUN}/out/head-osv.json",
+        "tree"
+      ],
+      "exit_code": 1,
+      "outputs": {
+        "json": "calls/head-osv.json"
+      }
+    },
+    {
+      "argv": [
+        "osv-scanner",
+        "scan",
+        "source",
+        "-r",
+        "--no-resolve",
+        "--no-ignore",
+        "--verbosity",
+        "error",
+        "--config",
+        "{RUN}/trusted/osv-scanner.toml",
+        "--format",
+        "sarif",
+        "--output-file",
+        "{RUN}/out/base-osv.sarif.json",
+        "tree"
+      ],
+      "exit_code": 0,
+      "outputs": {
+        "sarif": "calls/base-osv.sarif.json"
+      }
+    },
+    {
+      "argv": [
+        "osv-scanner",
+        "scan",
+        "source",
+        "-r",
+        "--no-resolve",
+        "--no-ignore",
+        "--verbosity",
+        "error",
+        "--config",
+        "{RUN}/trusted/osv-scanner.toml",
+        "--format",
+        "sarif",
+        "--output-file",
+        "{RUN}/out/head-osv.sarif.json",
+        "tree"
+      ],
+      "exit_code": 1,
+      "outputs": {
+        "sarif": "calls/head-osv.sarif.json"
+      }
+    }
+  ]
+}

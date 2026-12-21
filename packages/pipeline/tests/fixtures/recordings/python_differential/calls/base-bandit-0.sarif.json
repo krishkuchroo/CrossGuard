@@ -1,0 +1,189 @@
+{
+ "runs": [
+  {
+   "tool": {
+    "driver": {
+     "name": "Bandit",
+     "organization": "PyCQA",
+     "rules": [
+      {
+       "id": "B403",
+       "name": "blacklist",
+       "properties": {
+        "tags": [
+         "security",
+         "external/cwe/cwe-502"
+        ],
+        "precision": "high"
+       },
+       "helpUri": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b403-import-pickle"
+      },
+      {
+       "id": "B301",
+       "name": "blacklist",
+       "properties": {
+        "tags": [
+         "security",
+         "external/cwe/cwe-502"
+        ],
+        "precision": "high"
+       },
+       "helpUri": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b301-pickle"
+      }
+     ],
+     "version": "1.9.4",
+     "semanticVersion": "1.9.4"
+    }
+   },
+   "invocations": [
+    {
+     "executionSuccessful": true,
+     "endTimeUtc": "1970-01-01T00:00:00Z"
+    }
+   ],
+   "properties": {
+    "metrics": {
+     "_totals": {
+      "loc": 6,
+      "nosec": 0,
+      "skipped_tests": 0,
+      "SEVERITY.UNDEFINED": 0,
+      "CONFIDENCE.UNDEFINED": 0,
+      "SEVERITY.LOW": 1,
+      "CONFIDENCE.LOW": 0,
+      "SEVERITY.MEDIUM": 2,
+      "CONFIDENCE.MEDIUM": 0,
+      "SEVERITY.HIGH": 0,
+      "CONFIDENCE.HIGH": 3
+     },
+     "./tree/app/codec.py": {
+      "loc": 6,
+      "nosec": 0,
+      "skipped_tests": 0,
+      "SEVERITY.UNDEFINED": 0,
+      "SEVERITY.LOW": 1,
+      "SEVERITY.MEDIUM": 2,
+      "SEVERITY.HIGH": 0,
+      "CONFIDENCE.UNDEFINED": 0,
+      "CONFIDENCE.LOW": 0,
+      "CONFIDENCE.MEDIUM": 0,
+      "CONFIDENCE.HIGH": 3
+     }
+    }
+   },
+   "results": [
+    {
+     "message": {
+      "text": "Consider possible security implications associated with pickle module."
+     },
+     "level": "note",
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "import pickle\n"
+         },
+         "endColumn": 14,
+         "endLine": 1,
+         "startColumn": 1,
+         "startLine": 1
+        },
+        "artifactLocation": {
+         "uri": "tree/app/codec.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "import pickle\n\n\n"
+         },
+         "endLine": 3,
+         "startLine": 1
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "LOW"
+     },
+     "ruleId": "B403",
+     "ruleIndex": 0
+    },
+    {
+     "message": {
+      "text": "Pickle and modules that wrap it can be unsafe when used to deserialize untrusted data, possible security issue."
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "    return pickle.loads(data)\n"
+         },
+         "endColumn": 30,
+         "endLine": 5,
+         "startColumn": 12,
+         "startLine": 5
+        },
+        "artifactLocation": {
+         "uri": "tree/app/codec.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "def load_a(data):\n    return pickle.loads(data)\n\n"
+         },
+         "endLine": 6,
+         "startLine": 4
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "MEDIUM"
+     },
+     "ruleId": "B301",
+     "ruleIndex": 1
+    },
+    {
+     "message": {
+      "text": "Pickle and modules that wrap it can be unsafe when used to deserialize untrusted data, possible security issue."
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "    return pickle.loads(data)\n"
+         },
+         "endColumn": 30,
+         "endLine": 10,
+         "startColumn": 12,
+         "startLine": 10
+        },
+        "artifactLocation": {
+         "uri": "tree/app/codec.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "    data = bytes(data)\n    return pickle.loads(data)\n"
+         },
+         "endLine": 10,
+         "startLine": 9
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "MEDIUM"
+     },
+     "ruleId": "B301",
+     "ruleIndex": 1
+    }
+   ]
+  }
+ ],
+ "version": "2.1.0",
+ "$schema": "https://json.schemastore.org/sarif-2.1.0.json"
+}

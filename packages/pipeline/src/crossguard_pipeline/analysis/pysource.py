@@ -1,0 +1,148 @@
+"""Python source helpers: which files are Python, and which scope holds a line.
+
+Every input here is pull-request content. Parsing never raises: a source that
+CPython rejects, or that exhausts the parser, gives ``None``. Scope spans are
+collected with an explicit stack, so a deeply nested source does not reach
+Python's recursion limit.
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import warnings
+from collections.abc import Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Final
+
+PYTHON_SUFFIXES: Final = (".py", ".pyi", ".pyw")
+PYTHON_SHEBANG: Final[re.Pattern[bytes]] = re.compile(rb"^#![^\r\n]*(?:python|pypy)")
+"""Deliberately wide: a file treated as Python must then show evidence from
+both Python tools, so a false match costs a coverage finding, not a gap."""
+
+
+def is_python_file(path: str, head: bytes) -> bool:
+    """Whether ``path`` is a Python source (spec 5.2 step 2).
+
+    True for a ``.py``, ``.pyi`` or ``.pyw`` suffix (any case), or for a file
+    with no suffix whose first bytes ``head`` start with a Python shebang.
+    """
+    name = path.rsplit("/", 1)[-1]
+    lowered = name.lower()
+    if lowered.endswith(PYTHON_SUFFIXES):
+        return True
+    stem = name.lstrip(".")
+    if "." in stem:
+        return False
+    return PYTHON_SHEBANG.match(head) is not None
+
+
+def split_lines(data: bytes, *, python: bool = True) -> list[bytes]:
+    """Lines as the tools count them.
+
+    Python sources use ``bytes.splitlines()``; other files split on ``\\n``
+    only, without the empty element after a final newline.
+    """
+    if python:
+        return data.splitlines()
+    lines = data.split(b"\n")
+    if lines and lines[-1] == b"":
+        lines.pop()
+    return lines
+
+
+def parse_module(data: bytes) -> ast.Module | None:
+    """The module's tree, or None when CPython cannot parse it here."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return ast.parse(data)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+
+
+class ScopeKind(StrEnum):
+    FUNCTION = "function"
+    CLASS = "class"
+    MODULE = "module"
+
+
+@dataclass(frozen=True)
+class Scope:
+    """A function or class definition: its qualified name and line span.
+
+    ``start`` includes the decorators, so a change to a decorator touches the
+    definition. Lines are 1-based and inclusive.
+    """
+
+    qualname: str
+    kind: ScopeKind
+    start: int
+    end: int
+
+
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def scope_spans(tree: ast.Module) -> tuple[Scope, ...]:
+    """Every function, method and class at any depth, in visiting order."""
+    spans: list[Scope] = []
+    stack: list[tuple[ast.AST, str]] = [(tree, "")]
+    while stack:
+        node, prefix = stack.pop()
+        child_prefix = prefix
+        if isinstance(node, _DEFS):
+            qualname = f"{prefix}.{node.name}" if prefix else node.name
+            kind = ScopeKind.CLASS if isinstance(node, ast.ClassDef) else ScopeKind.FUNCTION
+            start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+            end = node.end_lineno if node.end_lineno is not None else node.lineno
+            spans.append(Scope(qualname=qualname, kind=kind, start=start, end=end))
+            child_prefix = qualname
+        children = list(ast.iter_child_nodes(node))
+        stack.extend((child, child_prefix) for child in reversed(children))
+    return tuple(spans)
+
+
+def _innermost(spans: Sequence[Scope], kind: ScopeKind, line: int) -> Scope | None:
+    best: Scope | None = None
+    for span in spans:
+        if span.kind is not kind or not span.start <= line <= span.end:
+            continue
+        if best is None or (span.start, -span.end) > (best.start, -best.end):
+            best = span
+    return best
+
+
+def enclosing_function(spans: Sequence[Scope], line: int) -> str | None:
+    """The innermost function or method holding ``line``; None at module level
+    and in a class body outside every method."""
+    span = _innermost(spans, ScopeKind.FUNCTION, line)
+    return None if span is None else span.qualname
+
+
+@dataclass(frozen=True)
+class ScopeRef:
+    """The scope a line belongs to. For MODULE, ``qualname`` is None and the
+    scope is every line outside all spans; ``start`` and ``end`` are unused."""
+
+    kind: ScopeKind
+    qualname: str | None
+    start: int
+    end: int
+
+
+def enclosing_scope(spans: Sequence[Scope], line: int) -> ScopeRef:
+    """The innermost function; else the innermost class; else module level."""
+    for kind in (ScopeKind.FUNCTION, ScopeKind.CLASS):
+        span = _innermost(spans, kind, line)
+        if span is not None:
+            return ScopeRef(kind=kind, qualname=span.qualname, start=span.start, end=span.end)
+    return ScopeRef(kind=ScopeKind.MODULE, qualname=None, start=1, end=0)
+
+
+def in_scope(spans: Sequence[Scope], ref: ScopeRef, line: int) -> bool:
+    """Whether ``line`` lies in the scope ``ref`` names."""
+    if ref.kind is ScopeKind.MODULE:
+        return not any(span.start <= line <= span.end for span in spans)
+    return ref.start <= line <= ref.end
