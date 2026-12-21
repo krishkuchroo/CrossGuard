@@ -3,7 +3,8 @@
 Only ``fetch``, ``pin`` and ``cve-select`` use the network. What they download stays in the cache
 directory.
 
-Exit codes: 0 done, 1 refused (one line on standard error says why), 2 usage error.
+Exit codes: 0 done, 1 refused (one line on standard error says why), 2 usage error. ``fetch all``
+goes on after a refusal, has one such line per refused suite, and then also ends with 1.
 """
 
 from __future__ import annotations
@@ -31,6 +32,10 @@ from .untrusted import shown
 EXIT_OK: Final = 0
 EXIT_REFUSED: Final = 1
 
+# In the order of their rank: what matters most is fetched and listed first.
+SUITE_ORDER: Final = ("owasp-benchmark-python", "cve", "redcode-exec", "baxbench", "agentdojo")
+ALL: Final = "all"
+
 
 def _suite_to_pin(name: str) -> str:
     if name == CVE_SUITE:
@@ -55,6 +60,12 @@ def _parser() -> argparse.ArgumentParser:
         description="Fetch third-party evaluation suites at pinned commits and adapt them.",
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    choices: dict[str, Sequence[str]] = {
+        "fetch": (*SUITE_ORDER, ALL),
+        "count": SUITE_ORDER,
+        "adapt": SUITE_ORDER,
+        "pin": tuple(SUITES),
+    }
     text = "list the suites with their pins, licences and recorded counts"
     commands.add_parser("suites", help=text, description=text)
     for name, text in (
@@ -67,8 +78,8 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "suite",
             type=_suite_to_pin if name == "pin" else str,
-            choices=sorted(SUITES if name == "pin" else [*SUITES, CVE_SUITE]),
-            help="the suite",
+            choices=choices[name],
+            help=f"the suite, or {ALL}" if name == "fetch" else "the suite",
         )
         _add_cache_option(command)
         if name == "pin":
@@ -105,9 +116,13 @@ def _suite_line(pin: SuitePin) -> str:
 
 
 def _print_suites(pins_dir: Path) -> None:
-    lines = [_cve_line(load_lock(pins_dir))]
-    lines += [_suite_line(load_pin(suite, pins_dir)) for suite in SUITES]
-    print("\n".join(sorted(lines)))
+    lines = [
+        _cve_line(load_lock(pins_dir))
+        if suite == CVE_SUITE
+        else _suite_line(load_pin(suite, pins_dir))
+        for suite in SUITE_ORDER
+    ]
+    print("\n".join(lines))
 
 
 def _pin(ctx: EvalContext, suite: str, commit: str) -> None:
@@ -124,10 +139,32 @@ def _select_cves(ctx: EvalContext, commit: str) -> None:
     print(_cve_line(lock))
 
 
-def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> None:
+def _fetch(ctx: EvalContext, suite: str) -> None:
+    record = fetch_cve(ctx) if suite == CVE_SUITE else fetch_suite(ctx, suite)
+    # At once, so that a long run shows where it is.
+    print(f"{suite}  {record.commit}  {record.counts.headline()}", flush=True)
+
+
+def _refused(message: str) -> int:
+    # Escaped as a whole: one line, whatever a path or a message holds.
+    print(f"crossguard-eval: {ascii(message)[1:-1]}", file=sys.stderr)
+    return EXIT_REFUSED
+
+
+def _fetch_all(ctx: EvalContext) -> int:
+    status = EXIT_OK
+    for suite in SUITE_ORDER:
+        try:
+            _fetch(ctx, suite)
+        except EvalError as error:
+            status = _refused(f"{suite}: {error}")
+    return status
+
+
+def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> int:
     if args.command == "suites":
         _print_suites(pins_dir)
-        return
+        return EXIT_OK
     layout = CacheLayout(resolve_cache_root(args.cache_dir, os.environ))
     ctx = EvalContext(
         layout=layout,
@@ -136,11 +173,12 @@ def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> Non
     )
     if args.command == "cve-select":
         _select_cves(ctx, args.advisory_db_commit)
-        return
+        return EXIT_OK
     suite: str = args.suite
     if args.command == "fetch":
-        record = fetch_cve(ctx) if suite == CVE_SUITE else fetch_suite(ctx, suite)
-        print(f"{suite}: {record.counts.headline()}")
+        if suite == ALL:
+            return _fetch_all(ctx)
+        _fetch(ctx, suite)
     elif args.command == "count":
         counts = count_cve(ctx) if suite == CVE_SUITE else count_suite(ctx, suite)
         for key, value in sorted(flat_counts(counts).items()):
@@ -149,6 +187,7 @@ def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> Non
         _pin(ctx, suite, args.commit)
     else:
         print(adapt_cve(ctx) if suite == CVE_SUITE else adapt_suite(ctx, suite))
+    return EXIT_OK
 
 
 def main(
@@ -160,9 +199,6 @@ def main(
     """Run one command. ``git`` and ``pins_dir`` are for the tests; no option sets them."""
     args = _parser().parse_args(argv)
     try:
-        _run(args, git, default_pins_dir() if pins_dir is None else pins_dir)
+        return _run(args, git, default_pins_dir() if pins_dir is None else pins_dir)
     except EvalError as error:
-        # Escaped as a whole: one line, whatever a path or a message holds.
-        print(f"crossguard-eval: {ascii(str(error))[1:-1]}", file=sys.stderr)
-        return EXIT_REFUSED
-    return EXIT_OK
+        return _refused(str(error))

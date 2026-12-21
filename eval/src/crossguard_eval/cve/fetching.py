@@ -160,7 +160,8 @@ def open_cve(ctx: EvalContext) -> tuple[CveLock, CveSelection, FetchRecord]:
     """
     lock = load_lock(ctx.pins_dir)
     selection = _selection(lock)
-    record = read_record(ctx.layout, suite=SUITE, repo=lock.repo, commit=lock.commit)
+    record = read_record(ctx.layout, SUITE, lock.commit)
+    require(Mismatch.REPOSITORY, lock.repo, record.repo)
     pinned = {case.advisory_path: case.advisory_sha256 for case in selection.cases}
     found, _, _ = digest_tree(ctx.layout.cve_advisories(lock.commit))
     require(Mismatch.TREE, tree_digest({**pinned, **selection.licence_sha256}), found)

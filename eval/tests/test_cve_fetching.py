@@ -111,7 +111,7 @@ def test_the_set_is_fetched_from_its_lock(
     capsys.readouterr()
     assert run("fetch") == 0
     captured = capsys.readouterr()
-    assert captured.out == "cve: 3 advisories, 6 golden cases, 2 packages\n"
+    assert captured.out == f"cve  {lock.commit}  3 advisories, 6 golden cases, 2 packages\n"
 
     # Two spellings, one repository. Nothing is left of the staging directory.
     assert {path.name for path in (layout.root / "cve").iterdir()} == {"advisories", "repos"}

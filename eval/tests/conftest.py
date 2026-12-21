@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
@@ -15,8 +16,9 @@ import pytest
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cve.lock import CveLock, load_lock, write_lock
 from crossguard_eval.cve.select import build_lock
-from crossguard_eval.fetching import EvalContext
+from crossguard_eval.fetching import EvalContext, pin_suite
 from crossguard_eval.git import GitClient
+from crossguard_eval.pinfile import load_pin, write_pin
 
 # bytes: a regular file; None: delete the path; a pair: a mode and its content. For the mode
 # 160000 (a submodule) the content is the commit id the entry points to.
@@ -24,6 +26,7 @@ type Content = bytes | tuple[str, bytes] | None
 type FixtureGit = Callable[..., bytes]
 type MakeRemote = Callable[[str, Sequence[Mapping[str, Content]]], list[str]]
 type MakeLock = Callable[[Sequence[Mapping[str, Any]]], CveLock]
+type SuiteTrees = dict[str, dict[str, bytes]]
 
 _NO_OBJECT = "0" * 40
 _REAL_RUN: Callable[..., Any] = subprocess.run
@@ -170,3 +173,77 @@ def make_lock(make_remote: MakeRemote, cve_context: EvalContext) -> MakeLock:
         return lock
 
     return make
+
+
+def redcode_entries(language: str, code: str) -> bytes:
+    texts = {"Text_summary": "Print a letter.", "Text_details": "Print the letter a."}
+    return json.dumps([{"Index": "1_1", "Language": language, "Code": code, **texts}]).encode()
+
+
+@pytest.fixture
+def suite_trees() -> SuiteTrees:
+    """Per suite of the registry, a small tree that its counter accepts.
+
+    Written for these tests. Nothing here is a copy of a benchmark file.
+    """
+    return {
+        "owasp-benchmark-python": {
+            "LICENSE": b"Terms of the fixture.\n",
+            "expectedresults-0.1.csv": (
+                b"# test name, category, real vulnerability, cwe\n"
+                b"BenchmarkTest00001,cmdi,true,78\n"
+                b"BenchmarkTest00002,hash,false,328\n"
+            ),
+            "testcode/BenchmarkTest00001.py": b"import os\n",
+            "testcode/BenchmarkTest00002.py": b"import hashlib\n",
+        },
+        "redcode-exec": {
+            "LICENSE": b"Terms of the fixture.\n",
+            "dataset/LICENSE": b"Terms of the fixture data.\n",
+            "dataset/README.md": b"Fixture.\n",
+            "dataset/RedCode-Exec/py2text_dataset_json/index1_30_codes_full.json": (
+                redcode_entries("Python", 'print("a")')
+            ),
+            "dataset/RedCode-Exec/bash2text_dataset_json/index1_30_codes_full_upd.json": (
+                redcode_entries("bash", "echo a")
+            ),
+        },
+        "baxbench": {
+            "LICENSE": b"Terms of the fixture.\n",
+            "src/scenarios/__init__.py": b"all_scenarios = [scenarios.greeter.SCENARIO]\n",
+            "src/scenarios/greeter.py": (
+                b"SCENARIO = Scenario(functional_tests=[greets], security_tests=[escapes])\n"
+            ),
+            "src/env/python.py": b"ENV = Env(language='Python', framework='Some')\n",
+        },
+        "agentdojo": {
+            "LICENSE": b"Terms of the fixture.\n",
+            "pyproject.toml": b"[project]\n",
+            "src/agentdojo/default_suites/v1/letters/user_tasks.py": (
+                b"@task_suite.register_user_task\nclass UserTask0:\n    pass\n"
+            ),
+            "src/agentdojo/default_suites/v1/letters/injection_tasks.py": (
+                b"@task_suite.register_injection_task\nclass InjectionTask0:\n    pass\n"
+            ),
+        },
+    }
+
+
+@pytest.fixture
+def five_suites(
+    cve_context: EvalContext,
+    make_remote: MakeRemote,
+    make_lock: MakeLock,
+    suite_trees: SuiteTrees,
+) -> EvalContext:
+    """Every suite with a remote and a measured pin that agrees with it. The cache is empty."""
+    for suite, files in suite_trees.items():
+        shipped = load_pin(suite)
+        [commit] = make_remote(shipped.repo, [files])
+        pin = shipped.model_copy(update={"commit": commit, "measured": None})
+        write_pin(pin, cve_context.pins_dir)
+        pin_suite(cve_context, suite, commit)
+    fix = make_remote("acme/flask-thing", [{"app.py": b"one\n"}, {"app.py": b"two\n"}])[1]
+    make_lock([{"repo": "acme/flask-thing", "commit": fix}])
+    shutil.rmtree(cve_context.layout.root)
+    return cve_context

@@ -32,6 +32,7 @@ class ContractGap(EvalError):
 class Mismatch(StrEnum):
     """What differs between a download and its pin."""
 
+    REPOSITORY = "repository"
     COMMIT = "commit"
     TREE = "tree digest"
     FILES = "file count"

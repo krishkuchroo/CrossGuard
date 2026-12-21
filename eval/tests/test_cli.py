@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from crossguard_eval.cache import CACHE_VARIABLE
-from crossguard_eval.cli import main
+from crossguard_eval.cli import SUITE_ORDER, main
 from crossguard_eval.cve.lock import load_lock, write_lock
 from crossguard_eval.pinfile import default_pins_dir
 from crossguard_eval.suites import SUITES
@@ -54,6 +54,9 @@ def write_pin_file(pins_dir: Path, measured: dict[str, Any] | None) -> None:
         ["fetch", "nonsense"],
         ["count", "nonsense"],
         ["adapt", "nonsense"],
+        ["count", "all"],
+        ["adapt", "all"],
+        ["pin", "all", "--commit", COMMIT],
         ["fetch", SUITE, "--unknown"],
         ["suites", SUITE],
         ["suites", "--cache-dir", "somewhere"],
@@ -81,10 +84,9 @@ def suites_lines(pins_dir: Path, capsys: pytest.CaptureFixture[str]) -> dict[str
     """What ``suites`` prints, one line per suite, by the name of the suite."""
     assert main(["suites"], pins_dir=pins_dir) == 0
     printed = capsys.readouterr().out.splitlines()
-    assert printed == sorted(printed)
     lines = {line.split("  ")[0]: line for line in printed}
     assert len(lines) == len(printed)
-    assert lines.keys() == SUITES.keys() | {"cve"}
+    assert tuple(lines) == SUITE_ORDER
     return lines
 
 

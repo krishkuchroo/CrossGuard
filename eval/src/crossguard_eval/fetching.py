@@ -146,8 +146,11 @@ def write_record(
     return record
 
 
-def read_record(layout: CacheLayout, *, suite: str, repo: str, commit: str) -> FetchRecord:
-    """The record of the fetch of this commit. Without one the suite counts as not fetched."""
+def read_record(layout: CacheLayout, suite: str, commit: str) -> FetchRecord:
+    """The record of the fetch of this commit. Without one the suite counts as not fetched.
+
+    It is read as it is; ``crossguard-eval count`` compares it with the pin and the files.
+    """
     try:
         data = layout.record_path(suite, commit).read_bytes()
     except FileNotFoundError:
@@ -155,8 +158,8 @@ def read_record(layout: CacheLayout, *, suite: str, repo: str, commit: str) -> F
             f"{suite} is not in the cache: run crossguard-eval fetch {suite}"
         ) from None
     record = parse_json(_RECORD, data, f"fetch record of {suite}")
-    if (record.suite, record.repo, record.commit) != (suite, repo, commit):
-        raise DataError(f"the fetch record of {suite} is not one of its pin")
+    if (record.suite, record.commit) != (suite, commit):
+        raise DataError(f"the fetch record of {suite} is one of another suite or commit")
     return record
 
 
@@ -208,7 +211,8 @@ def pin_suite(ctx: EvalContext, suite: str, commit: str) -> SuitePin:
 def open_export(ctx: EvalContext, suite: str) -> tuple[SuitePin, Path]:
     """The exported tree of a suite, when it still is what was fetched. Uses no network."""
     pin, measured = _measured_pin(ctx, suite)
-    record = read_record(ctx.layout, suite=suite, repo=pin.repo, commit=pin.commit)
+    record = read_record(ctx.layout, suite, pin.commit)
+    require(Mismatch.REPOSITORY, pin.repo, record.repo)
     _require_export(measured.export, record.export)
     _require_licences(measured.licence_sha256, record.licence_sha256)
     require_counts(measured.counts, record.counts)
