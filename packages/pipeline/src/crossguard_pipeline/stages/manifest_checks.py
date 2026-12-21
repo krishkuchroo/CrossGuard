@@ -119,6 +119,12 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     ``include_router`` adds no edge, so its routes are unreachable constructs;
     the contract has no way to mark a route public other than a rule whose
     ``requires`` names a marker dependency.
+
+    Known bypasses of route auth (each has a strict expected-fail test): a
+    router reached without naming it (``sys.modules[...]``, ``gc``,
+    ``globals()``), and a framework module imported with a non-literal name;
+    every other use of a known router outside the forms
+    ``conformance.fastapi_routes`` reads is a violation.
     """
     manifest = ctx.manifest or Manifest()
     pending: list[PendingFinding] = []

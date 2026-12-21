@@ -35,10 +35,53 @@ cannot be read, or that mentions ``fastapi`` or ``starlette`` and does not
 parse. A route whose chain holds a non-literal value is a construct at its
 handler with that reason, as well as the construct at the value's own site.
 
+Router uses (fail closed). Every reference to a known router object (a name,
+or a dotted name through an import, that resolves to a router the adapter
+tracks) must be one of the forms the adapter reads; any other reference is a
+construct. The understood forms are:
+
+* ``@R.<route method>(...)`` (or a Starlette ``route`` / ``websocket_route``
+  decorator, itself a construct) directly in a ``def``'s decorator list;
+* ``R.include_router(...)``, and ``R`` as the router argument of an
+  ``include_router`` call;
+* ``R.add_*(...)`` and ``R.mount(...)`` calls (themselves constructs);
+* ``R.dependency_overrides`` (judged by the test-surface rule above) and
+  ``R.state``;
+* ``R.add_middleware(C, ...)`` with ``C`` one of a closed list of framework
+  middleware classes that cannot answer a request themselves (CORS, GZip,
+  TrustedHost, HTTPSRedirect);
+* ``return R``; ``uvicorn.run(R, ...)``; and in a test-surface file, ``R`` as
+  an argument of any call (``TestClient(app)``).
+
+Anything else is a construct with a reason: a route method used other than as
+a decorator on a ``def`` (``app.get(p)(fn)``, ``g = app.get(p)``)
+``route-method-not-decorator``; ``.routes`` / ``.router`` / ``.route_class``
+``router-internals``; middleware, exception handlers, startup or lifespan
+hooks ``router-hook``; ``getattr`` / ``setattr`` / ``delattr`` / ``vars`` /
+``hasattr`` on it ``dynamic-attribute``; binding it to another name
+``router-aliased``; passing it to another call ``router-passed-to-call``; any
+use inside a ``lambda`` or any other use ``router-used-in-unknown-way``.
+Besides: a ``FastAPI`` / ``APIRouter`` call that does not bind one tracked
+name is ``untracked-router``; its ``routes=`` keyword is ``routes-argument``
+and its ``middleware=``, ``exception_handlers=``, ``on_startup=``,
+``on_shutdown=``, ``lifespan=``, ``default=``, ``route_class=`` or
+``dependency_overrides_provider=`` keyword is ``router-hook``; constructing a
+Starlette or FastAPI route or application object (``APIRoute``, ``Route``,
+``WebSocketRoute``, ``Mount``, ``Host``, ``Router``, ``Starlette``) is
+``route-object`` (by resolved name, and by the last name segment in a file
+that imports ``fastapi`` or ``starlette``); subclassing one is
+``router-subclass``; ``getattr`` on a ``fastapi`` / ``starlette`` module is
+``dynamic-attribute``, and ``importlib.import_module`` / ``__import__`` of a
+literal ``fastapi`` / ``starlette`` name is ``dynamic-framework-import``.
+
 Stated gaps (each gives constructs, not routes): routers re-exported through a
 package ``__init__`` are unresolved; conditional includes add no edge;
 Starlette routing is not modelled; routers built by a factory function and
 returned are not tracked through the call.
+
+Stated gaps that give no construct (each has an expected-fail test): a router
+reached without naming it (``sys.modules[...]``, ``gc``, ``globals()``), and a
+framework module imported with a non-literal name.
 """
 
 from __future__ import annotations
@@ -115,6 +158,17 @@ class UnresolvableRoute(StrEnum):
     DEPENDENCY_OVERRIDES = "dependency-overrides"
     UNPARSABLE_MODULE = "unparsable-module"
     NO_HEAD_CHECKOUT = "no-head-checkout"
+    ROUTE_METHOD_NOT_DECORATOR = "route-method-not-decorator"
+    ROUTER_INTERNALS = "router-internals"
+    ROUTER_HOOK = "router-hook"
+    ROUTES_ARGUMENT = "routes-argument"
+    ROUTE_OBJECT = "route-object"
+    DYNAMIC_ATTRIBUTE = "dynamic-attribute"
+    DYNAMIC_FRAMEWORK_IMPORT = "dynamic-framework-import"
+    ROUTER_ALIASED = "router-aliased"
+    ROUTER_PASSED = "router-passed-to-call"
+    UNTRACKED_ROUTER = "untracked-router"
+    ROUTER_UNKNOWN_USE = "router-used-in-unknown-way"
 
 
 _ADD_CALLS: Final = {
@@ -125,6 +179,74 @@ _ADD_CALLS: Final = {
     "mount": UnresolvableRoute.MOUNT,
 }
 _STARLETTE_DECORATORS: Final = frozenset({"route", "websocket_route"})
+_DECORATOR_METHODS: Final = ROUTE_METHODS | _STARLETTE_DECORATORS
+_PLAIN_ATTRIBUTES: Final = frozenset({"state", "dependency_overrides"})
+"""Router attributes whose every use the adapter accepts (``dependency_overrides``
+is judged by the test-surface rule)."""
+_INTERNAL_ATTRIBUTES: Final = frozenset({"routes", "router", "route_class"})
+_HOOK_ATTRIBUTES: Final = frozenset(
+    {
+        "middleware",
+        "add_middleware",
+        "user_middleware",
+        "middleware_stack",
+        "build_middleware_stack",
+        "exception_handler",
+        "add_exception_handler",
+        "exception_handlers",
+        "on_event",
+        "add_event_handler",
+        "on_startup",
+        "on_shutdown",
+        "lifespan_context",
+        "router_lifespan",
+        "default",
+    }
+)
+"""Router attributes through which code can answer a request, or change the
+route table at run time, without any route dependency running."""
+_HOOK_KEYWORDS: Final = frozenset(
+    {
+        "middleware",
+        "exception_handlers",
+        "on_startup",
+        "on_shutdown",
+        "lifespan",
+        "default",
+        "route_class",
+        "dependency_overrides_provider",
+    }
+)
+"""``FastAPI(...)`` / ``APIRouter(...)`` keywords of the same kind."""
+_KNOWN_MIDDLEWARE: Final = frozenset(
+    f"{package}.middleware.{module}.{name}"
+    for package in FRAMEWORK_MODULES
+    for module, name in (
+        ("cors", "CORSMiddleware"),
+        ("gzip", "GZipMiddleware"),
+        ("trustedhost", "TrustedHostMiddleware"),
+        ("httpsredirect", "HTTPSRedirectMiddleware"),
+    )
+)
+"""Middleware classes that cannot answer a request with application content."""
+_ROUTE_OBJECTS: Final = frozenset(
+    {
+        "fastapi.routing.APIRoute",
+        "fastapi.routing.APIWebSocketRoute",
+        "starlette.routing.Route",
+        "starlette.routing.WebSocketRoute",
+        "starlette.routing.Mount",
+        "starlette.routing.Host",
+        "starlette.routing.Router",
+        "starlette.routing.BaseRoute",
+        "starlette.applications.Starlette",
+        "starlette.Starlette",
+    }
+)
+_ROUTE_OBJECT_NAMES: Final = frozenset(name.rpartition(".")[2] for name in _ROUTE_OBJECTS)
+_DYNAMIC_BUILTINS: Final = frozenset({"getattr", "setattr", "delattr", "vars", "hasattr"})
+_DYNAMIC_IMPORTS: Final = frozenset({"importlib.import_module"})
+_SERVERS: Final = frozenset({"uvicorn.run"})
 
 
 @dataclass(frozen=True)
@@ -212,6 +334,34 @@ def _own_nodes(scope: _Scope) -> Iterable[tuple[ast.AST, bool]]:
             continue
         inner = conditional or isinstance(node, _CONDITIONAL)
         stack.extend((child, inner) for child in reversed(list(ast.iter_child_nodes(node))))
+
+
+def _evaluated_nodes(scope: _Scope) -> Iterable[tuple[ast.AST, bool]]:
+    """Every node evaluated in ``scope`` or in a ``lambda`` written there, and
+    whether it sits in a ``lambda`` body. Like ``_own_nodes``, nested function
+    and class bodies are skipped; their decorators, defaults, annotations,
+    bases and keywords are yielded here."""
+    stack: list[tuple[ast.AST, bool]] = [(stmt, False) for stmt in reversed(scope.body)]
+    while stack:
+        node, deferred = stack.pop()
+        yield node, deferred
+        outer: list[ast.AST]
+        if isinstance(node, _FUNCTIONS):
+            args = node.args
+            params = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+            params.extend(a for a in (args.vararg, args.kwarg) if a is not None)
+            outer = [*node.decorator_list, *args.defaults, *node.type_params]
+            outer.extend(d for d in args.kw_defaults if d is not None)
+            outer.extend(p.annotation for p in params if p.annotation is not None)
+            if node.returns is not None:
+                outer.append(node.returns)
+        elif isinstance(node, ast.ClassDef):
+            outer = [*node.decorator_list, *node.bases, *node.keywords, *node.type_params]
+        else:
+            inner = deferred or isinstance(node, ast.Lambda)
+            stack.extend((child, inner) for child in reversed(list(ast.iter_child_nodes(node))))
+            continue
+        stack.extend((child, deferred) for child in reversed(outer))
 
 
 def _dotted(expr: ast.AST) -> list[str] | None:
@@ -303,6 +453,12 @@ class _Extractor:
         self.routes: set[Route] = set()
         self._sub_dependencies: dict[Symbol, frozenset[Symbol]] = {}
         self._handler_dependencies: dict[int, frozenset[Symbol]] = {}
+        self._parents: dict[int, ast.AST] = {}
+        self._factory_calls: set[int] = set()
+        """``id`` of every ``FastAPI(...)`` / ``APIRouter(...)`` call that binds
+        one router name (tracked, or reported as rebound)."""
+        self._router_names: set[str] = set()
+        self._value_cache: dict[str, Symbol | None] = {}
 
     def construct(
         self,
@@ -325,6 +481,8 @@ class _Extractor:
                 continue
             self._build_scopes(rel, module)
             for node in ast.walk(module):
+                for child in ast.iter_child_nodes(node):
+                    self._parents[id(child)] = node
                 names: list[str] = []
                 if isinstance(node, ast.Import):
                     names = [alias.name for alias in node.names]
@@ -364,7 +522,7 @@ class _Extractor:
     def _find_routers(self, scope: _Scope) -> None:
         for node, _ in _own_nodes(scope):
             if isinstance(node, ast.ClassDef):
-                factories = APP_FACTORIES | ROUTER_FACTORIES
+                factories = APP_FACTORIES | ROUTER_FACTORIES | _ROUTE_OBJECTS
                 if any(self._qualified(scope, base) in factories for base in node.bases):
                     self.construct(
                         UnresolvableRoute.ROUTER_SUBCLASS, scope.file, _lines(node), scope.qualname
@@ -381,6 +539,7 @@ class _Extractor:
             factory = self._qualified(scope, value.func)
             if factory not in APP_FACTORIES | ROUTER_FACTORIES:
                 continue
+            self._factory_calls.add(id(value))
             lines = _lines(node)
             if len(bindings_of(scope.bindings, target.id)) != 1:
                 self.construct(UnresolvableRoute.ROUTER_REBOUND, scope.file, lines, scope.qualname)
@@ -390,6 +549,7 @@ class _Extractor:
                 self.construct(poison, scope.file, lines, scope.qualname)
             key = (scope.file, scope.qualname, target.id)
             self.routers[key] = _Router(key, factory in APP_FACTORIES, prefix, dependencies, poison)
+            self._router_names.add(target.id)
 
     def _router_options(
         self, scope: _Scope, call: ast.Call
@@ -472,9 +632,15 @@ class _Extractor:
             if local is not None:
                 return local
         if binding.kind is BindingKind.IMPORT and binding.target is not None:
-            found = resolve_module_value(self.tree, ".".join([binding.target, *parts[1:]]))
-            if isinstance(found, Symbol):
-                return self.routers.get((found.file, "", found.name))
+            qualname = ".".join([binding.target, *parts[1:]])
+            if qualname.rpartition(".")[2] not in self._router_names:
+                return None
+            if qualname not in self._value_cache:
+                found = resolve_module_value(self.tree, qualname)
+                self._value_cache[qualname] = found if isinstance(found, Symbol) else None
+            symbol = self._value_cache[qualname]
+            if symbol is not None:
+                return self.routers.get((symbol.file, "", symbol.name))
         return None
 
     # Dependencies.
@@ -596,6 +762,142 @@ class _Extractor:
                     ):
                         reason = UnresolvableRoute.DEPENDENCY_OVERRIDES
                         self.construct(reason, rel, _lines(node), scope.qualname)
+                for node, deferred in _evaluated_nodes(scope):
+                    if isinstance(node, ast.Call):
+                        self._framework_call(scope, node)
+                    elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                        self._router_reference(scope, node, deferred)
+
+    # Router uses (fail closed).
+
+    def _statement_lines(self, node: ast.AST) -> tuple[int, int]:
+        """The lines of the outermost expression around ``node`` below its
+        statement (a decorator, a call statement, an assigned value)."""
+        while True:
+            parent = self._parents.get(id(node))
+            if parent is None or isinstance(parent, ast.stmt):
+                return _lines(node)
+            node = parent
+
+    def _framework_call(self, scope: _Scope, call: ast.Call) -> None:
+        """Router factories not bound to one tracked name, their hook keywords,
+        route objects and dynamic access to the framework."""
+        func = self._qualified(scope, call.func)
+        lines = self._statement_lines(call)
+        if func in APP_FACTORIES | ROUTER_FACTORIES:
+            if id(call) not in self._factory_calls:
+                self.construct(
+                    UnresolvableRoute.UNTRACKED_ROUTER, scope.file, lines, scope.qualname
+                )
+            for keyword in call.keywords:
+                if keyword.arg == "routes":
+                    reason = UnresolvableRoute.ROUTES_ARGUMENT
+                    self.construct(reason, scope.file, lines, scope.qualname)
+                elif keyword.arg in _HOOK_KEYWORDS:
+                    self.construct(UnresolvableRoute.ROUTER_HOOK, scope.file, lines, scope.qualname)
+            return
+        parts = _dotted(call.func)
+        last = parts[-1] if parts else None
+        if func in _ROUTE_OBJECTS or (
+            scope.file in self.framework_files and last in _ROUTE_OBJECT_NAMES
+        ):
+            self.construct(UnresolvableRoute.ROUTE_OBJECT, scope.file, lines, scope.qualname)
+            return
+        first: ast.expr | None = None
+        if call.args and not isinstance(call.args[0], ast.Starred):
+            first = call.args[0]
+        builtin = (
+            call.func.id
+            if isinstance(call.func, ast.Name) and self._lookup(scope, call.func.id) is None
+            else None
+        )
+        if func in _DYNAMIC_IMPORTS or builtin == "__import__":
+            name = _string(first if first is not None else _keyword(call, "name"))
+            if name is not None and name.split(".")[0] in FRAMEWORK_MODULES:
+                reason = UnresolvableRoute.DYNAMIC_FRAMEWORK_IMPORT
+                self.construct(reason, scope.file, lines, scope.qualname)
+            return
+        if builtin in _DYNAMIC_BUILTINS and first is not None:
+            target = self._qualified(scope, first)
+            if target is not None and target.split(".")[0] in FRAMEWORK_MODULES:
+                reason = UnresolvableRoute.DYNAMIC_ATTRIBUTE
+                self.construct(reason, scope.file, lines, scope.qualname)
+
+    def _router_reference(self, scope: _Scope, name: ast.Name, deferred: bool) -> None:
+        """A construct unless this reference to a known router is an understood form."""
+        expr: ast.expr = name
+        while self._router_for(scope, expr) is None:
+            parent = self._parents.get(id(expr))
+            if not isinstance(parent, ast.Attribute) or parent.value is not expr:
+                return
+            expr = parent
+        reason = UnresolvableRoute.ROUTER_UNKNOWN_USE if deferred else self._use_reason(scope, expr)
+        if reason is not None:
+            self.construct(reason, scope.file, self._statement_lines(expr), scope.qualname)
+
+    def _use_reason(self, scope: _Scope, ref: ast.expr) -> UnresolvableRoute | None:
+        parent = self._parents.get(id(ref))
+        if isinstance(parent, ast.Attribute):
+            return self._attribute_reason(scope, parent)
+        if isinstance(parent, ast.Return):
+            return None
+        call: ast.Call | None = None
+        if isinstance(parent, ast.keyword):
+            above = self._parents.get(id(parent))
+            call = above if isinstance(above, ast.Call) else None
+        elif isinstance(parent, ast.Call) and any(arg is ref for arg in parent.args):
+            call = parent
+        if call is not None and parent is not None:
+            return self._argument_reason(scope, call, ref, parent)
+        if isinstance(parent, ast.Assign | ast.AnnAssign | ast.NamedExpr) and parent.value is ref:
+            return UnresolvableRoute.ROUTER_ALIASED
+        return UnresolvableRoute.ROUTER_UNKNOWN_USE
+
+    def _argument_reason(
+        self, scope: _Scope, call: ast.Call, ref: ast.expr, parent: ast.AST
+    ) -> UnresolvableRoute | None:
+        func = call.func
+        child = (call.args and call.args[0] is ref) or (
+            isinstance(parent, ast.keyword) and parent.arg == "router"
+        )
+        if isinstance(func, ast.Attribute) and func.attr == "include_router" and child:
+            return None
+        if isinstance(func, ast.Name) and func.id in _DYNAMIC_BUILTINS:
+            return UnresolvableRoute.DYNAMIC_ATTRIBUTE
+        if self._qualified(scope, func) in _SERVERS:
+            return None
+        if self.is_test_path(scope.file):
+            return None
+        return UnresolvableRoute.ROUTER_PASSED
+
+    def _attribute_reason(
+        self, scope: _Scope, attribute: ast.Attribute
+    ) -> UnresolvableRoute | None:
+        name = attribute.attr
+        above = self._parents.get(id(attribute))
+        call = above if isinstance(above, ast.Call) and above.func is attribute else None
+        if name in _DECORATOR_METHODS:
+            holder = None if call is None else self._parents.get(id(call))
+            if isinstance(holder, _FUNCTIONS) and any(d is call for d in holder.decorator_list):
+                return None
+            return UnresolvableRoute.ROUTE_METHOD_NOT_DECORATOR
+        if name == "include_router" or name in _ADD_CALLS:
+            return None if call is not None else UnresolvableRoute.ROUTER_UNKNOWN_USE
+        if name in _PLAIN_ATTRIBUTES:
+            return None
+        if name == "add_middleware" and call is not None:
+            first: ast.expr | None = None
+            if call.args and not isinstance(call.args[0], ast.Starred):
+                first = call.args[0]
+            else:
+                first = _keyword(call, "middleware_class")
+            if first is not None and self._qualified(scope, first) in _KNOWN_MIDDLEWARE:
+                return None
+        if name in _HOOK_ATTRIBUTES:
+            return UnresolvableRoute.ROUTER_HOOK
+        if name in _INTERNAL_ATTRIBUTES:
+            return UnresolvableRoute.ROUTER_INTERNALS
+        return UnresolvableRoute.ROUTER_UNKNOWN_USE
 
     def _decorators(
         self,
