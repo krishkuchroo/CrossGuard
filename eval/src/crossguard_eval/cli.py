@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Final
 
 from .cache import CACHE_VARIABLE, CacheLayout, resolve_cache_root
+from .cve.cases import adapt_cve
 from .cve.fetching import SUITE as CVE_SUITE
 from .cve.fetching import count_cve, fetch_cve
 from .cve.lock import CveLock, load_lock, write_lock
@@ -66,7 +67,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "suite",
             type=_suite_to_pin if name == "pin" else str,
-            choices=sorted([*SUITES, CVE_SUITE] if name in {"fetch", "count"} else SUITES),
+            choices=sorted(SUITES if name == "pin" else [*SUITES, CVE_SUITE]),
             help="the suite",
         )
         _add_cache_option(command)
@@ -146,7 +147,7 @@ def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> Non
     elif args.command == "pin":
         _pin(ctx, suite, args.commit)
     else:
-        print(adapt_suite(ctx, suite))
+        print(adapt_cve(ctx) if suite == CVE_SUITE else adapt_suite(ctx, suite))
 
 
 def main(

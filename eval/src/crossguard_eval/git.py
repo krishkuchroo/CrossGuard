@@ -319,6 +319,18 @@ class BareRepository:
                 return None if b"-" in (added, deleted) else int(added) + int(deleted)
         raise DataError(f"git counted no lines for {shown(path)}")
 
+    def diff(self, old: str, new: str, paths: Sequence[str] = (), *, context: int = 3) -> bytes:
+        """The unified diff between two commits, of the given paths or of all of them.
+
+        Every option that could give another text is set, so that two machines write the same.
+        """
+        return self._run(
+            *("diff", "--full-index", f"-U{context}", "--no-color", "--no-ext-diff"),
+            *("--no-textconv", "--no-renames", "--diff-algorithm=myers"),
+            *("--src-prefix=a/", "--dst-prefix=b/"),
+            *(checked_commit(old), checked_commit(new), "--", *paths),
+        )
+
     def fetch_blobs(self, oids: Iterable[str]) -> None:
         """Fetch all the given blobs in one request."""
         wanted = _distinct(oids)

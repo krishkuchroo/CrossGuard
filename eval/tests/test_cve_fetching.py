@@ -254,7 +254,7 @@ def test_a_lock_that_cannot_be_used_starts_no_git_process(
     assert not layout.record_path("cve", lock.commit).exists()
 
 
-@pytest.mark.parametrize("command", ["fetch", "count"])
+@pytest.mark.parametrize("command", ["fetch", "count", "adapt"])
 def test_a_lock_without_a_selection_names_the_command_that_makes_one(
     run: Run,
     lock: CveLock,
@@ -285,8 +285,9 @@ def test_a_fetch_that_stops_leaves_no_record(
     assert LAST in capsys.readouterr().err
     assert not layout.record_path("cve", lock.commit).exists()
     assert {path.name for path in (layout.root / "cve").iterdir()} == {"advisories", "repos"}
-    assert run("count") == 1
-    assert "crossguard-eval fetch cve" in capsys.readouterr().err
+    for command in ("count", "adapt"):
+        assert run(command) == 1
+        assert "crossguard-eval fetch cve" in capsys.readouterr().err
 
 
 # --- the cache after a fetch ---------------------------------------------------------------------
