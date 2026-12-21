@@ -345,6 +345,15 @@
           "title": "Framework",
           "type": "string"
         },
+        "public": {
+          "description": "Route patterns declared to need no auth dependency. A route that also matches a rule still needs that rule's dependency: the rule wins.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Public",
+          "type": "array"
+        },
         "rules": {
           "items": {
             "$ref": "#/$defs/RouteRule"
