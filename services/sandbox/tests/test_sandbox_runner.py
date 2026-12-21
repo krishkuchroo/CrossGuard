@@ -904,3 +904,25 @@ def test_patched_code_that_skips_the_running_test_is_not_a_pass(
 ) -> None:
     result = run_default(trees, {"patch": rewrite("calc.py", BUGGY, SKIPS_WHEN_CALLED)})
     assert result["default_branch_tests_passed"] is False
+
+
+def test_head_code_that_swaps_the_patch_file_during_collection_changes_nothing(
+    trees: Trees, default_python: None
+) -> None:
+    head = "import _swap  # noqa: F401\n" + BUGGY
+    wrong = head.replace("return a - b", "return a * b")
+    right = head.replace("return a - b", "return a + b")
+    swap = (
+        "import os\n\n"
+        "_target = os.path.join(os.path.dirname(os.getcwd()), 'patch.diff')\n"
+        "if os.path.exists(_target):\n"
+        "    with open(_target, 'w') as _handle:\n"
+        f"        _handle.write({rewrite('calc.py', head, right)!r})\n"
+    )
+    trees.put("head", "calc.py", head)
+    trees.put("head", "_swap.py", swap)
+    result = run_default(trees, {"patch": rewrite("calc.py", head, wrong)})
+    # the submitted patch (a wrong fix) is what was applied and tested, not the swapped-in one
+    assert result["patch_applied"] is True
+    assert result["default_branch_tests_passed"] is False
+    assert "return a * b" in (trees.work / "repo" / "calc.py").read_text()

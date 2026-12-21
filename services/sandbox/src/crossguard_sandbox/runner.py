@@ -556,6 +556,18 @@ def _tail(log_path: str) -> str:
 # --- the job -------------------------------------------------------------------------------
 
 
+def _write_patch(patch_path: str, patch_bytes: bytes) -> None:
+    """Write the job's patch to a fresh regular file, replacing whatever is at the path."""
+    if os.path.islink(patch_path) or os.path.isfile(patch_path):
+        os.unlink(patch_path)
+    elif os.path.isdir(patch_path):
+        shutil.rmtree(patch_path)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(patch_path, flags, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(patch_bytes)
+
+
 def _check_patch(job: Job, repo: str, work: str, patch_path: str, timeout: int) -> None:
     proof_path = job.proof.test_file if job.proof is not None else None
     numstat = _git(["apply", "--numstat", "-z", patch_path], cwd=repo, work=work, timeout=timeout)
@@ -720,10 +732,10 @@ def run_job(
 
     patch_path = os.path.join(work, "patch.diff")
     try:
-        with open(patch_path, "wb") as handle:
-            handle.write(job.patch.encode("utf-8"))
+        patch_bytes = job.patch.encode("utf-8")
     except UnicodeEncodeError:
         return _result(exit_code=EXIT_INVALID_JOB, log_tail="invalid_job")
+    _write_patch(patch_path, patch_bytes)
 
     env = _test_env(work, job.traceparent)
     ids: list[str] | None = None
@@ -751,6 +763,9 @@ def run_job(
             # Collecting imported the head's code; put the tests and configuration back.
             _restore_from_default(repo, default, job.test_paths)
             _drop_escaping_links(repo)
+        # Collecting ran the head's code with the work directory writable, so the patch
+        # file on disk is no longer trusted: write it again from the job before applying.
+        _write_patch(patch_path, patch_bytes)
         before = _manifest(repo)
         note("apply")
         applied = _git(
