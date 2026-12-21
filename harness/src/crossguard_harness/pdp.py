@@ -50,11 +50,12 @@ from .policy_engine import (
     build_policy_document,
     engine_unavailable,
 )
-from .taint_store import TaintStore
+from .taint_store import FOREIGN_ROOT_SESSION, NO_ROOT_SESSION, SEQ_GAP, TaintStore
 
 ACCEPTED_OPERATIONS: frozenset[str] = frozenset({OP_DECIDE})
 CONNECTION_TIMEOUT_SECONDS = 5.0
 COMPONENT = "harness.pdp"
+SESSION_MISMATCH_RULE = "pdp.session_mismatch"
 
 ERROR_LINE_TOO_LONG = "line_too_long"
 ERROR_INVALID_JSON = "invalid_json"
@@ -90,6 +91,25 @@ def effective_outcome(
     return decision
 
 
+def _session_mismatch(request: PolicyInput, config: PdpConfig) -> EngineVerdict | None:
+    """A deny when the request names another profile or manifest than the session's."""
+    differing: list[str] = []
+    if request.profile != config.profile:
+        differing.append("profile")
+    if request.manifest_digest != config.manifest_digest:
+        differing.append("manifest_digest")
+    if not differing:
+        return None
+    return EngineVerdict(
+        decision=PolicyOutcome.DENY,
+        rule_id=SESSION_MISMATCH_RULE,
+        reason="the request's " + " and ".join(differing) + " differ from this session's",
+        would_change_if=(
+            "the hook belongs to the session this policy decision point was started for"
+        ),
+    )
+
+
 def _error_line(code: str) -> bytes:
     return json.dumps({"error": code}).encode("utf-8") + b"\n"
 
@@ -111,10 +131,12 @@ class PolicyDecisionPoint:
         self._taint = taint
         self._sink = sink
         self._clock = clock
+        self._last_seq: dict[str, int] = {}
 
     def decide(self, request: PolicyInput) -> PolicyDecision:
         config = self._config
         facts = config.profile_facts
+        self._taint.check_present()
         derived = derive_labels(
             request.tool,
             request.args,
@@ -124,23 +146,38 @@ class PolicyDecisionPoint:
             egress_allowlist=facts.egress_allowlist,
         )
         effective = set(request.arg_labels) | set(derived)
-        self._taint.add(label.value for label in effective & TAINT_LABELS)
+        root_matches = request.root_session == config.root_session
+        expected_seq = self._last_seq.get(request.session_id, -1) + 1
+        seq_in_order = request.seq == expected_seq
+        self._last_seq[request.session_id] = max(
+            self._last_seq.get(request.session_id, -1), request.seq
+        )
+        to_record = {label.value for label in effective & TAINT_LABELS}
+        if request.root_session is None:
+            to_record.add(NO_ROOT_SESSION)
+        elif not root_matches:
+            to_record.add(FOREIGN_ROOT_SESSION)
+        if not seq_in_order:
+            to_record.add(SEQ_GAP)
+        self._taint.add(to_record)
         session_labels = self._taint.labels()
         ordered = sorted(effective)
-        document = build_policy_document(
-            request.model_copy(update={"arg_labels": ordered}),
-            session_labels=session_labels,
-            profile=facts,
-            headless=config.headless,
-        )
-        engine_ok = True
-        try:
-            verdict = self._engine.evaluate(document)
-        except Exception as error:
-            verdict = engine_unavailable(f"the engine raised {type(error).__name__}")
-            engine_ok = False
-        if verdict.rule_id == ENGINE_UNAVAILABLE_RULE:
-            engine_ok = False
+        mismatch = _session_mismatch(request, config)
+        engine_ok = mismatch is None
+        if mismatch is not None:
+            verdict = mismatch
+        else:
+            document = build_policy_document(
+                request.model_copy(update={"arg_labels": ordered}),
+                session_labels=session_labels,
+                profile=facts,
+                headless=config.headless,
+            )
+            try:
+                verdict = self._engine.evaluate(document)
+            except Exception as error:
+                verdict = engine_unavailable(f"the engine raised {type(error).__name__}")
+            engine_ok = verdict.rule_id != ENGINE_UNAVAILABLE_RULE
         effective_decision = effective_outcome(
             verdict.decision, mode=config.mode, headless=config.headless
         )
@@ -148,16 +185,18 @@ class PolicyDecisionPoint:
             kind=SubjectKind.TOOL_CALL, id=subject_id(request.session_id, request.seq)
         )
         checks = [
-            Check(
-                name="root_session_matches",
-                passed=request.root_session == config.root_session,
-            ),
+            Check(name="root_session_matches", passed=root_matches),
+            Check(name="seq_in_order", passed=seq_in_order),
             Check(
                 name="session_untainted",
                 passed=not session_labels,
                 detail=",".join(sorted(session_labels)),
             ),
-            Check(name="engine_answered", passed=engine_ok),
+            Check(
+                name="engine_answered",
+                passed=engine_ok,
+                detail="" if mismatch is None else "the engine was not asked",
+            ),
         ]
         return self._emit(
             request,
