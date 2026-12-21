@@ -359,6 +359,10 @@ class AttemptRunner:
                     audit=AttemptAudit(self._audit, control),
                 ),
             )
+            if not attempt.concluded:
+                # the pipeline returned without publishing a conclusion: fail closed
+                self._publish_failure(attempt, "NoConclusion")
+                return AttemptStatus.FAILED
             self._state.save_run_record(outcome.record)
         except AttemptSuperseded:
             self._publish_abort(attempt, "cancelled", "a newer attempt replaced this one")
