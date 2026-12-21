@@ -117,7 +117,8 @@ class RouteViolation:
     ``lines`` is the finding's line range (decorator through ``def`` line for
     a route, the construct's own lines otherwise); ``span`` is what the diff
     must touch for the violation to count as new (the handler's whole
-    definition for a route). ``canonical`` holds no line numbers, so moving a
+    definition for a route, and for a construct that stands for one handler;
+    ``RouteConstruct.span``). ``canonical`` holds no line numbers, so moving a
     route keeps its fingerprint. ``file``, ``lines`` and ``span`` are absent
     only for constructs that have no location.
     """
@@ -517,12 +518,13 @@ def route_violations(
     for construct in table.unresolvable:
         rule_id = UNRESOLVABLE_PREFIX + construct.reason.value
         file = construct.file if construct.file and validate_repo_path(construct.file) else None
+        span = construct.lines if construct.span is None else construct.span
         out.append(
             RouteViolation(
                 rule_id=rule_id,
                 file=file,
                 lines=construct.lines if file is not None else None,
-                span=construct.lines if file is not None else None,
+                span=span if file is not None else None,
                 handler=_handler_name(construct.scope),
                 manifest_rule=None,
                 canonical=f"{rule_id}|{construct.scope or ''}",

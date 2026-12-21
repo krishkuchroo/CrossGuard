@@ -352,14 +352,41 @@ def test_a_sourceless_or_compiled_module_shadows_too(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "files",
     [
-        {"zzapp/__init__.py": "", "zzapp/typing.py": GUARD},
         {"zzapp/fastapi_utils.py": GUARD},
         {"docs/fastapi.md": "text"},
     ],
-    ids=["inside-a-regular-package", "longer-name", "not-importable"],
+    ids=["longer-name", "not-importable"],
 )
 def test_a_module_that_cannot_shadow_is_not_reported(tmp_path: Path, files: dict[str, str]) -> None:
     assert _rule_ids(tmp_path, {**BASE, **files}) == set()
+
+
+@pytest.mark.parametrize(
+    ("module", "where", "lines"),
+    [
+        ("zzapp/typing.py", "zzapp/typing.py", (1, 1)),
+        ("zzapp/fastapi/__init__.py", "zzapp/fastapi/__init__.py", (1, 1)),
+        ("zzapp/typing/notes.txt", None, None),
+    ],
+    ids=["module", "package", "directory-without-init"],
+)
+def test_a_framework_module_inside_a_regular_package_is_its_own_violation(
+    tmp_path: Path, module: str, where: str | None, lines: tuple[int, int] | None
+) -> None:
+    files = {**BASE, "zzapp/__init__.py": "", module: GUARD}
+    violations = _violations(tmp_path / "guarded", files)
+    assert [(v.rule_id, v.file, v.lines) for v in violations] == [
+        (PREFIX + "framework-module-in-package", where, lines)
+    ]
+    tree = PythonTree.load(tmp_path / "guarded" / "head", max_bytes=100_000)
+    table = fastapi_routes.extract_route_table(tree, is_test_path=lambda path: False)
+    assert [r.path for r in table.routes] == ["/admin/users"]
+    # The table is still read, so a route without its dependency is still found.
+    admin = ADMIN.replace("user=Depends(require_admin)", "")
+    assert _rule_ids(tmp_path / "unguarded", {**files, "zzapp/routes/admin.py": admin}) == {
+        PREFIX + "framework-module-in-package",
+        "route-auth.missing-dependency",
+    }
 
 
 def test_a_shadowing_module_on_both_sides_is_pre_existing(tmp_path: Path) -> None:

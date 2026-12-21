@@ -106,7 +106,10 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     Checks: the manifest status, changed protected files, the field-by-field
     comparison of a changed ``security-arch.yaml``, changed trust anchors
     (D-14), and FastAPI route auth with default deny over the head and
-    merge-base trees, marked new or pre-existing (D-17..D-21).
+    merge-base trees, marked new or pre-existing (D-17..D-21). Which routes need
+    no dependency is ``routes.public`` of the judging manifest, so a pull request
+    cannot make its own routes public; its change to that list is a finding of
+    the comparison.
 
     All pending findings go through one ``build_findings`` call, so finding ids
     are assigned over the whole stage.
@@ -116,19 +119,21 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     are outside an anchor's hash, so an edit to an imported helper's body does
     not change the anchor; a dependency re-exported through a package
     ``__init__`` is unresolvable; a conditional ``include_router`` adds no
-    edge, so its routes are unreachable constructs; a decorated handler and a
-    tree that could shadow ``fastapi``, ``starlette``, ``uvicorn`` or
-    ``typing`` are constructs; the contract has no way to mark a route public
-    other than a rule whose ``requires`` names a marker dependency.
+    edge, so its routes are unreachable constructs; a decorated handler is a
+    construct as well as a route, so its dependency is still checked; a tree
+    that could shadow ``fastapi``, ``starlette``, ``uvicorn`` or ``typing`` is
+    one construct and no route, while a module of such a name inside a regular
+    package is a violation of its own and the routes are still read.
 
     Known bypasses (each has a strict expected-fail test; the stage reports
-    nothing for them):
+    nothing, or nothing new, for them):
 
     * route auth, a router the adapter does not track, used in call form or
       through ``add_*`` / ``mount`` / ``.router.routes``: bound by a star
       import, re-exported through a package ``__init__`` (a decorator on it is
-      a construct, the call form is not), imported in two places, returned by
-      a function (``get_app().get(...)``, ``.add_api_route``, ``.mount``,
+      a construct, the call form is not), imported in two places, bound inside
+      an ``if``, ``with`` or ``try`` of another module, returned by a function
+      (``get_app().get(...)``, ``.add_api_route``, ``.mount``,
       ``.router.routes.append``, ``.add_middleware``, or passed on to a
       helper), made from an aliased base class, with ``FastAPI.__new__`` or
       ``type(...)``, reached through a non-literal ``import_module``, or a
@@ -137,6 +142,12 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
       ``gc``, ``globals()``, ``importlib.import_module('m').app``,
       ``__import__``, ``exec`` and ``eval`` of a string;
     * route auth, a framework module imported with a non-literal name;
+    * route auth, a use added through a place that is not followed (a class
+      attribute, the module-level name of a ``global``, a container item, a kept
+      ``app.routes``, a refused alias, an import of a rebound router), of a
+      router whose own finding is pre-existing;
+    * route auth, a change to the definition of a decorator in another place:
+      the finding of the handler it decorates stays pre-existing;
     * trust anchors, another module mutating or rebinding an anchor or a
       global it reads (``deps.ROLES.add(...)``, ``deps.require_admin = ...``),
       which is outside the anchor's digest;

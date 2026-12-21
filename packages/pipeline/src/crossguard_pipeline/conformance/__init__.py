@@ -20,6 +20,7 @@ from .fastapi_routes import (
     RouteTable,
     UnresolvableRoute,
     extract_route_table,
+    framework_modules_in_packages,
 )
 from .manifest_diff import (
     DOCUMENT,
@@ -111,6 +112,7 @@ __all__ = [
     "definition_lines",
     "definition_node",
     "extract_route_table",
+    "framework_modules_in_packages",
     "is_test_surface",
     "load_manifest",
     "manifest_check_pending",

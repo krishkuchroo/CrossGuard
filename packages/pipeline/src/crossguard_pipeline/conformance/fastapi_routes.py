@@ -36,6 +36,15 @@ cannot be read, or that mentions ``fastapi`` or ``starlette`` and does not
 parse; and a tree too deeply nested to analyse (``analysis-limit``, the
 whole table). A route whose chain holds a non-literal value is a construct at its
 handler with that reason, as well as the construct at the value's own site.
+A module or package named like a framework module inside a regular package
+(``zzapp/typing.py``) is ``framework-module-in-package``: it shadows only when a
+file of that directory is run as a script, so the table is still read.
+
+What makes a construct new. The differential asks whether the diff touches the
+construct's lines, or its ``span`` when it has one. A construct that stands for
+one route handler has the handler's whole definition as its span, and a ``for``
+over ``R.routes`` that is a violation has its whole function (outside a
+function, the whole ``for``), because its loop name may be used anywhere there.
 
 Router uses (fail closed). Every reference to a known router object (a name,
 or a dotted name through an import, that resolves to a router the adapter
@@ -45,9 +54,10 @@ construct. The list is closed. The understood forms are:
 * ``@R.<route method>(...)`` (or a Starlette ``route`` / ``websocket_route``
   decorator, itself a construct) directly in a ``def``'s decorator list; a
   handler that also carries any other decorator, above or below, gives a
-  ``handler-decorated`` construct instead of its routes (fail closed: a
+  ``handler-decorated`` construct as well as its routes (fail closed: a
   decorator can replace the handler, and ``functools.wraps`` is not told
-  apart);
+  apart; the routes are kept so that a dependency missing from the ``def``
+  itself is still found);
 * ``R.include_router(...)``, and ``R`` as the router argument of an
   ``include_router`` call;
 * ``R.add_*(...)`` and ``R.mount(...)`` calls (themselves constructs);
@@ -130,8 +140,8 @@ re-exported through a package ``__init__``, or on a router returned by a
 function, is ``unresolved-router``.
 
 Known bypasses that give no construct (each has a strict expected-fail test,
-``test_known_bypasses.py``, ``test_router_uses.py`` or ``test_router_forms.py``
-under ``tests/conformance``):
+``test_known_bypasses.py``, ``test_router_uses.py``, ``test_router_forms.py`` or
+the file named, under ``tests/conformance``):
 
 * the call form (``X.get(p)(fn)``), ``X.add_*`` / ``X.mount`` and
   ``X.router.routes`` on a router the adapter does not track: bound by a star
@@ -150,7 +160,9 @@ under ``tests/conformance``):
   ``exec`` and ``eval`` of a string. The same holds inside a loop over
   ``R.routes`` that is accepted: ``exec``, ``locals()``, a frame or a closure
   cell, and a replaced builtin reach the route without naming T;
-* a framework module imported with a non-literal name.
+* a framework module imported with a non-literal name;
+* a change to the definition of a decorator in another place: the route's
+  ``handler-decorated`` finding stays pre-existing (``test_handler_span.py``).
 """
 
 from __future__ import annotations
@@ -166,6 +178,7 @@ from enum import StrEnum
 from typing import Final, Literal
 
 from ..analysis.imports import package_of
+from ..analysis.pysource import split_lines
 from .pytree import (
     Binding,
     BindingKind,
@@ -265,10 +278,14 @@ class UnresolvableRoute(StrEnum):
     """The tree holds a module or package that would shadow a framework module
     the adapter resolves names through (``SHADOWABLE_MODULES``); the table then
     holds this construct and no route."""
+    FRAMEWORK_MODULE_IN_PACKAGE = "framework-module-in-package"
+    """A module or package named like one of ``SHADOWABLE_MODULES`` inside a
+    regular package. It shadows the framework only when a file of that
+    directory is run as a script, so the routes are still read."""
     HANDLER_DECORATED = "handler-decorated"
     """The handler carries a decorator other than route decorators of known
     routers (above or below them); it may replace the function whose
-    parameters the adapter read."""
+    parameters the adapter read. The handler's routes are in the table too."""
     ANALYSIS_ERROR = "analysis-error"
     """The analysis of the tree raised an unexpected exception; the table then
     holds this construct and no route (fail closed, never an exception out of
@@ -420,6 +437,9 @@ class RouteConstruct:
     file: str | None
     lines: tuple[int, int] | None
     scope: str | None
+    span: tuple[int, int] | None = None
+    """The span the differential uses; the handler's whole definition for a
+    construct that stands for one handler; ``None`` means use ``lines``."""
 
 
 @dataclass(frozen=True)
@@ -527,6 +547,12 @@ def _lines(node: ast.AST) -> tuple[int, int]:
     start = start if isinstance(start, int) and start >= 1 else 1
     end = getattr(node, "end_lineno", None)
     return start, end if isinstance(end, int) and end >= start else start
+
+
+def _definition_span(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, int]:
+    """The first decorator through the last line of the body."""
+    start = min([fn.lineno, *(d.lineno for d in fn.decorator_list)])
+    return start, fn.end_lineno if fn.end_lineno is not None else fn.lineno
 
 
 def _keyword(call: ast.Call, name: str) -> ast.expr | None:
@@ -651,8 +677,10 @@ class _Extractor:
         file: str | None,
         lines: tuple[int, int] | None,
         scope: str | None,
+        *,
+        span: tuple[int, int] | None = None,
     ) -> None:
-        self.constructs.add(RouteConstruct(reason, file, lines, scope or None))
+        self.constructs.add(RouteConstruct(reason, file, lines, scope or None, span))
 
     # Pass 1: scopes and routers.
 
@@ -1170,7 +1198,21 @@ class _Extractor:
                         break
         reason = UnresolvableRoute.ROUTER_UNKNOWN_USE if deferred else self._use_reason(scope, expr)
         if reason is not None:
-            self.construct(reason, scope.file, self._statement_lines(expr), scope.qualname)
+            lines = self._statement_lines(expr)
+            span = self._loop_span(scope, expr)
+            self.construct(reason, scope.file, lines, scope.qualname, span=span)
+
+    def _loop_span(self, scope: _Scope, ref: ast.expr) -> tuple[int, int] | None:
+        """For ``ref.routes`` as the iterable of a ``for`` statement, all the
+        lines its loop name may be used on: the enclosing function, or outside a
+        function the statement itself."""
+        attribute = self._parents.get(id(ref))
+        if not isinstance(attribute, ast.Attribute) or attribute.attr != "routes":
+            return None
+        loop = self._parents.get(id(attribute))
+        if not isinstance(loop, ast.For | ast.AsyncFor) or loop.iter is not attribute:
+            return None
+        return _definition_span(scope.node) if isinstance(scope.node, _FUNCTIONS) else _lines(loop)
 
     def _use_reason(self, scope: _Scope, ref: ast.expr) -> UnresolvableRoute | None:
         parent = self._parents.get(id(ref))
@@ -1410,13 +1452,12 @@ class _Extractor:
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> None:
         qualname = f"{scope.qualname}.{fn.name}" if scope.qualname else fn.name
-        start = min([fn.lineno, *(d.lineno for d in fn.decorator_list)])
-        lines = (start, fn.lineno)
-        span = (start, fn.end_lineno if fn.end_lineno is not None else fn.lineno)
+        span = _definition_span(fn)
+        lines = (span[0], fn.lineno)
         # Any decorator other than a route decorator of a known router may
         # replace the handler (below the route decorator it runs first), so
         # the parameters read from the ``def`` may not be the ones FastAPI
-        # sees: every route of such a handler is a construct.
+        # sees: every route of such a handler is a construct as well.
         decorated = any(
             not (
                 isinstance(d, ast.Call)
@@ -1431,15 +1472,15 @@ class _Extractor:
                 continue
             attr = decorator.func.attr
             if attr in _STARLETTE_DECORATORS:
-                self.construct(
-                    UnresolvableRoute.STARLETTE_ROUTE_DECORATOR, scope.file, lines, qualname
-                )
+                reason = UnresolvableRoute.STARLETTE_ROUTE_DECORATOR
+                self.construct(reason, scope.file, lines, qualname, span=span)
                 continue
             if attr not in ROUTE_METHODS:
                 continue
             router = self._router_for(scope, decorator.func.value)
             if router is None:
-                self.construct(UnresolvableRoute.UNRESOLVED_ROUTER, scope.file, lines, qualname)
+                reason = UnresolvableRoute.UNRESOLVED_ROUTER
+                self.construct(reason, scope.file, lines, qualname, span=span)
                 continue
             route = self._route_def(scope, fn, decorator, qualname, lines, span)
             if decorated and route.poison is None:
@@ -1546,8 +1587,11 @@ class _Extractor:
         file = route.scope.file
         reason = poison or route.poison
         if reason is not None:
-            self.construct(reason, file, route.lines, route.qualname)
-            return
+            self.construct(reason, file, route.lines, route.qualname, span=route.span)
+            if reason is not UnresolvableRoute.HANDLER_DECORATED:
+                return
+            # What the ``def`` declares is still read: a dependency missing
+            # there is missing whatever the decorator does.
         attached = self._closure(
             dependencies | route.dependencies | self._handler_dependencies_of(route)
         )
@@ -1605,7 +1649,8 @@ class _Extractor:
                 continue
             for route in router.routes:
                 reason = UnresolvableRoute.UNREACHABLE_ROUTER
-                self.construct(reason, route.scope.file, route.lines, route.qualname)
+                file = route.scope.file
+                self.construct(reason, file, route.lines, route.qualname, span=route.span)
 
 
 _IMPORTABLE_SUFFIXES: Final = tuple(importlib.machinery.all_suffixes())
@@ -1618,6 +1663,33 @@ def _shadowed_by(name: str, is_dir: bool) -> bool:
     return stem in SHADOWABLE_MODULES and name != stem and name.endswith(_IMPORTABLE_SUFFIXES)
 
 
+@dataclass(frozen=True)
+class _FrameworkNames:
+    """Where a tree holds a name that ``_shadowed_by`` accepts, as (path,
+    whether it is a directory)."""
+
+    in_source_roots: tuple[tuple[str, bool], ...]
+    in_packages: tuple[tuple[str, bool], ...]
+    unreadable: bool
+    """Whether some directory could not be listed."""
+
+
+def _framework_names(tree: PythonTree) -> _FrameworkNames:
+    root = os.fspath(tree.root)
+    in_source_roots: list[tuple[str, bool]] = []
+    in_packages: list[tuple[str, bool]] = []
+    unreadable: list[OSError] = []
+    for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable.append):
+        dirnames[:] = sorted(d for d in dirnames if d != ".git")
+        rel = os.path.relpath(dirpath, root).replace(os.sep, "/")
+        base = "" if rel == "." else rel + "/"
+        package = dirpath != root and "__init__.py" in filenames
+        found = in_packages if package else in_source_roots
+        found.extend((base + d, True) for d in dirnames if _shadowed_by(d, True))
+        found.extend((base + f, False) for f in sorted(filenames) if _shadowed_by(f, False))
+    return _FrameworkNames(tuple(in_source_roots), tuple(in_packages), bool(unreadable))
+
+
 def framework_shadow(tree: PythonTree) -> tuple[bool, str | None]:
     """Whether ``tree`` holds a module or package that could shadow one of
     ``SHADOWABLE_MODULES`` at import time, and the first such file.
@@ -1625,27 +1697,55 @@ def framework_shadow(tree: PythonTree) -> tuple[bool, str | None]:
     Source roots are unknown (as for the resolver), so every directory that
     could be one is looked at: the repository root and every directory with no
     ``__init__.py`` (a directory inside a regular package is not put on the
-    import path). In it, a directory named like a framework module, or a file
+    import path; ``framework_modules_in_packages`` reports those). In it, a
+    directory named like a framework module, or a file
     ``fastapi.py``, ``fastapi.pyc``, ``fastapi.<abi>.so`` and so on, counts.
     A directory that cannot be listed counts too (fail closed). The anchor is
     the head tree's own file names: a pull request can add such a module, which
     makes its route table unresolvable, but cannot make a table resolve.
     """
-    root = os.fspath(tree.root)
-    found: list[tuple[str, bool]] = []
-    unreadable: list[OSError] = []
-    for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable.append):
-        dirnames[:] = sorted(d for d in dirnames if d != ".git")
-        if dirpath != root and "__init__.py" in filenames:
-            continue
-        rel = os.path.relpath(dirpath, root).replace(os.sep, "/")
-        base = "" if rel == "." else rel + "/"
-        found.extend((base + d, True) for d in dirnames if _shadowed_by(d, True))
-        found.extend((base + f, False) for f in sorted(filenames) if _shadowed_by(f, False))
-    if not found:
-        return bool(unreadable), None
-    files = sorted(path for path, is_dir in found if not is_dir)
+    return _shadow(_framework_names(tree))
+
+
+def _shadow(names: _FrameworkNames) -> tuple[bool, str | None]:
+    if not names.in_source_roots:
+        return names.unreadable, None
+    files = sorted(path for path, is_dir in names.in_source_roots if not is_dir)
     return True, files[0] if files else None
+
+
+def framework_modules_in_packages(tree: PythonTree) -> tuple[RouteConstruct, ...]:
+    """One ``framework-module-in-package`` construct for every module or package
+    named like one of ``SHADOWABLE_MODULES`` inside a regular package.
+
+    It stands at the module's file, or a package's ``__init__.py``, over the
+    whole file, with lines counted as the differential counts them; a directory
+    with no ``__init__.py`` has no location. The anchor is the head tree's own
+    file names: a pull request can add such a module, which gates through the
+    differential, but cannot make a table resolve, and the routes are read all
+    the same.
+    """
+    return _in_packages(tree, _framework_names(tree))
+
+
+def _in_packages(tree: PythonTree, names: _FrameworkNames) -> tuple[RouteConstruct, ...]:
+    found: list[RouteConstruct] = []
+    for path, is_dir in names.in_packages:
+        file: str | None = path
+        # A link to a directory is one file of the repository.
+        if is_dir and not os.path.islink(tree.root / path):
+            file = f"{path}/__init__.py"
+            init = tree.root / file
+            if not (os.path.isfile(init) or os.path.islink(init)):
+                file = None
+        lines: tuple[int, int] | None = None
+        if file is not None:
+            source = tree.source(file)
+            count = 1 if source is None else len(split_lines(source, python=True))
+            lines = (1, max(1, count))
+        reason = UnresolvableRoute.FRAMEWORK_MODULE_IN_PACKAGE
+        found.append(RouteConstruct(reason, file, lines, None, lines))
+    return tuple(found)
 
 
 def extract_route_table(tree: PythonTree, *, is_test_path: Callable[[str], bool]) -> RouteTable:
@@ -1658,7 +1758,10 @@ def extract_route_table(tree: PythonTree, *, is_test_path: Callable[[str], bool]
 
     A tree that could shadow a framework module (``framework_shadow``) gives
     one ``framework-shadowed`` construct and no route: what ``Depends`` or
-    ``FastAPI`` means there is decided by the tree, not by the framework.
+    ``FastAPI`` means there is decided by the tree, not by the framework. A
+    framework-named module inside a regular package
+    (``framework_modules_in_packages``) adds a construct, and the routes are read
+    all the same.
 
     Never raises for any file content: if the analysis exhausts the stack or
     memory, the table is one ``analysis-limit`` construct without a location
@@ -1668,10 +1771,12 @@ def extract_route_table(tree: PythonTree, *, is_test_path: Callable[[str], bool]
     """
     extractor = _Extractor(tree, is_test_path)
     try:
-        shadowed, where = framework_shadow(tree)
+        names = _framework_names(tree)
+        shadowed, where = _shadow(names)
         if shadowed:
             reason = UnresolvableRoute.FRAMEWORK_SHADOWED
             return RouteTable(routes=(), unresolvable=(RouteConstruct(reason, where, None, None),))
+        extractor.constructs.update(_in_packages(tree, names))
         extractor.load()
         extractor.scan()
         extractor.walk()
@@ -1686,7 +1791,13 @@ def extract_route_table(tree: PythonTree, *, is_test_path: Callable[[str], bool]
         unresolvable=tuple(
             sorted(
                 extractor.constructs,
-                key=lambda c: (c.reason.value, c.file or "", c.lines or (0, 0), c.scope or ""),
+                key=lambda c: (
+                    c.reason.value,
+                    c.file or "",
+                    c.lines or (0, 0),
+                    c.scope or "",
+                    c.span or (0, 0),
+                ),
             )
         ),
     )
