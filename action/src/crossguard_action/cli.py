@@ -38,7 +38,7 @@ from crossguard_pipeline import (
 )
 
 from .ports import AdvisoryGitHub, CheckRunReporter, NeverCalledLLM, NeverCalledSandbox
-from .report import render_summary, untrusted, write_step_summary
+from .report import CheckRunClient, render_summary, untrusted, write_step_summary
 
 EXIT_OK: Final = 0
 EXIT_FAILED: Final = 1
@@ -47,6 +47,7 @@ EXIT_USAGE: Final = 2
 FAIL_ON_CHOICES: Final = ("failure", "never")
 PULL_REQUEST: Final = "pull_request"
 BASE_TRIGGER: Final = "pull_request_target"
+DEFAULT_API_URL: Final = "https://api.github.com"
 _BLOCKING: Final = frozenset({Conclusion.FAILURE, Conclusion.ACTION_REQUIRED})
 
 
@@ -94,8 +95,15 @@ def choose_reporting(
     pr: PullRequestRef, environ: Mapping[str, str], transport: httpx.BaseTransport | None
 ) -> tuple[CheckRunReporter | None, str]:
     """The Check Run client when one may be used, and the reason when none is."""
-    del pr, environ, transport
-    return None, "check run posting is not enabled"
+    if pr.head_repo_id != pr.repo_id:
+        return None, "fork pull request: the workflow's token cannot write checks"
+    token = environ.get("GITHUB_TOKEN", "")
+    if not token:
+        return None, "no GITHUB_TOKEN"
+    api_url = environ.get("GITHUB_API_URL") or DEFAULT_API_URL
+    if not api_url.startswith("https://"):
+        return None, "GITHUB_API_URL is not an https URL"
+    return CheckRunClient(api_url.rstrip("/"), token, transport), ""
 
 
 def _audit_path(environ: Mapping[str, str]) -> Path:
@@ -123,7 +131,10 @@ def advise(
     store = SqliteChainStore(_audit_path(environ))
     sink = LedgerAuditSink(store)
 
-    outcome = run_review(ctx, Ports(llm=llm, github=github, sandbox=sandbox, audit=sink))
+    try:
+        outcome = run_review(ctx, Ports(llm=llm, github=github, sandbox=sandbox, audit=sink))
+    finally:
+        github.close()
     sink.finish_open_chains()
     report = verify_store(store)
 

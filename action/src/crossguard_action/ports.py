@@ -8,7 +8,7 @@ pipeline's eligibility stage cannot answer "eligible".
 
 from __future__ import annotations
 
-from typing import Final, Protocol
+from typing import Protocol
 
 from crossguard_contracts import Conclusion, Provider
 from crossguard_pipeline import (
@@ -23,8 +23,16 @@ from crossguard_pipeline import (
     PullRequestRef,
 )
 
-ADVISORY_CHECK_NAME: Final = "CrossGuard (advisory)"
-"""Never the pipeline's ``CHECK_RUN_NAME``: this check must not stand in for the App's."""
+from .report import ADVISORY_CHECK_NAME, CheckRunRefused, render_summary
+
+__all__ = [
+    "ADVISORY_CHECK_NAME",
+    "AdvisoryGitHub",
+    "CheckRunRefused",
+    "CheckRunReporter",
+    "NeverCalledLLM",
+    "NeverCalledSandbox",
+]
 
 
 class NeverCalledLLM:
@@ -64,34 +72,59 @@ class CheckRunReporter(Protocol):
         self, repo: str, check_run_id: int, conclusion: Conclusion, summary: str
     ) -> None: ...
 
+    def close(self) -> None: ...
+
 
 class AdvisoryGitHub:
     """The GitHub port for the Action: no API reads, an optional advisory Check Run.
 
     ``client`` is ``None`` when the result goes to the step summary only; ``reason`` says why.
-    ``reporting`` is one line saying where the result went.
+    ``reporting`` is one line saying where the result went. A refusal from GitHub drops the
+    client and falls back to the step summary; it never raises and never changes the exit code.
     """
 
     def __init__(self, client: CheckRunReporter | None, reason: str) -> None:
         self._client = client
+        self._repo = ""
         self.check_run_id = 0
         self.conclusion: Conclusion | None = None
         self.pipeline_summary = ""
-        self.reporting = f"step summary only ({reason})" if client is None else "not yet posted"
-        self._repo = ""
+        self.reporting = f"step summary only ({reason})"
 
     def create_check_run(self, pr: PullRequestRef, name: str) -> int:
         del name  # the pipeline's name is ignored on purpose: see ADVISORY_CHECK_NAME
         self._repo = pr.repo
         if self._client is None:
             return 0
-        self.check_run_id = self._client.create(pr.repo, pr.head_sha)
+        try:
+            self.check_run_id = self._client.create(pr.repo, pr.head_sha)
+        except CheckRunRefused as exc:
+            self._client = None
+            self.reporting = f"step summary only (check run not created: {exc})"
+            return 0
+        self.reporting = f"check run {self.check_run_id} created, not yet concluded"
         return self.check_run_id
 
     def conclude_check_run(self, check_run_id: int, conclusion: Conclusion, summary: str) -> None:
         self.conclusion = conclusion
         self.pipeline_summary = summary
-        del check_run_id
+        if self._client is None or not check_run_id:
+            return
+        try:
+            self._client.conclude(
+                self._repo,
+                check_run_id,
+                conclusion,
+                render_summary(conclusion, summary, ()),
+            )
+        except CheckRunRefused as exc:
+            self.reporting = f"step summary only (check run not concluded: {exc})"
+        else:
+            self.reporting = f"check run {check_run_id} posted as {ADVISORY_CHECK_NAME}"
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
 
     def eligibility_facts(self, pr: PullRequestRef) -> EligibilityFacts:
         return EligibilityFacts(
