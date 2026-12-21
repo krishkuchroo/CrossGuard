@@ -1,0 +1,77 @@
+{
+  "suite": "cve",
+  "repo": "github/advisory-database",
+  "commit": "2e3be021709ecda2174689c4cd1799ac758151a4",
+  "licences": [
+    {
+      "spdx": "CC-BY-4.0",
+      "path": "LICENSE.md",
+      "covers": "advisories"
+    }
+  ],
+  "criteria": {
+    "advisory_directory": "advisories/github-reviewed",
+    "advisory_rule": "not withdrawn; at least one CWE id; the first CVE alias in sorted order",
+    "ecosystem": "PyPI",
+    "packages": [
+      "aiohttp",
+      "bottle",
+      "cherrypy",
+      "django",
+      "djangorestframework",
+      "falcon",
+      "fastapi",
+      "flask",
+      "jinja2",
+      "litestar",
+      "pyramid",
+      "quart",
+      "sanic",
+      "starlette",
+      "tornado",
+      "werkzeug"
+    ],
+    "package_prefixes": [
+      "django-",
+      "flask-",
+      "fastapi-",
+      "starlette-",
+      "aiohttp-",
+      "sanic-",
+      "pyramid-"
+    ],
+    "package_rule": "names normalised as in PEP 503; the first matching name in sorted order",
+    "reference_pattern": "^https://github\\.com/(?P<repo>(?!-|\\.\\.?/)[A-Za-z0-9_.-]+/(?!-|\\.\\.?/)[A-Za-z0-9_.-]+)/(?:pull/[0-9]+/)?commits?/(?P<commit>[0-9a-f]{40})$",
+    "reference_rule": "exactly one distinct commit; owner and name compared in lower case",
+    "order_rule": "newest publication instant first, equal instants by GHSA id",
+    "max_accepted_per_package": 3,
+    "max_accepted": 30,
+    "parent_rule": "the fix commit has exactly one parent",
+    "max_changed_files": 20,
+    "min_python_files": 1,
+    "max_python_files": 5,
+    "max_python_changed_lines": 300,
+    "python_file_suffix": ".py",
+    "excluded_directories": [
+      "tests",
+      "test",
+      "testing",
+      "docs",
+      "doc",
+      "examples",
+      "example"
+    ],
+    "excluded_file_names": [
+      "test_*.py",
+      "*_test.py",
+      "conftest.py"
+    ],
+    "modification_rule": "at least one Python source file has status M and two different blobs; a change of the file mode alone is not a modification",
+    "duplicate_rule": "a CVE id or a fix commit that was accepted before; the commit id alone decides, whatever the repository is called",
+    "storage_rule": "a change with a refused path (absolute, '..', '.git', control character, backslash, not UTF-8) or with blobs over the size limits is not stored and rejects the candidate",
+    "max_blob_bytes": 67108864,
+    "max_change_bytes": 536870912,
+    "failure_rule": "a repository or commit that the server does not give, or objects that git's own check refuses, reject the candidate; any other failure stops the selection"
+  },
+  "selection": null
+}
