@@ -7,6 +7,13 @@ request := input.request
 
 args := input.request.args
 
+file_tools := {"Read", "Edit", "Write", "NotebookEdit", "Grep", "Glob"}
+
+edit_tools := {"Edit", "Write", "NotebookEdit"}
+
+# The harness's own MCP proxy; its tools are decided again when the proxy asks.
+harness_mcp_server := "crossguard"
+
 labels := {l | some l in input.request.arg_labels}
 
 tainted if input.session.tainted == true
@@ -30,17 +37,6 @@ well_formed if {
 }
 
 # Hits are objects {"order", "rule_id", "reason", "would_change_if"}; rule files add to these sets.
-# Task 1 placeholders for the sets that rule files do not fill yet.
-approvals contains hit if {
-	false
-	hit := {}
-}
-
-allows contains hit if {
-	false
-	hit := {}
-}
-
 default decision := {
 	"decision": "deny",
 	"rule_id": "policy.default_deny",
@@ -92,16 +88,3 @@ quoted_list(items) := concat(", ", [sprintf("`%s`", [i]) | some i in sort(items)
 shown(value) := "(none)" if value == null
 
 shown(value) := value if is_string(value)
-
-# The tracer rule; the full rule set replaces it.
-denies contains hit if {
-	request.tool == "git_push"
-	remote := object.get(args, "remote", null)
-	not remote in input.profile.push_remotes
-	hit := {
-		"order": 40,
-		"rule_id": "deny.push_remote_not_in_profile",
-		"reason": sprintf("push denied: remote `%s` is not a push remote of the profile", [shown(remote)]),
-		"would_change_if": sprintf("remote `%s` not in profile; allowed: %s", [shown(remote), quoted_list(input.profile.push_remotes)]),
-	}
-}
