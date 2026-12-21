@@ -8,6 +8,7 @@ Generation is deterministic: every collection is sorted and de-duplicated.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -47,6 +48,18 @@ BUILTIN_TOOLCHAIN_DIRS: tuple[str, ...] = (
 )
 MAX_LITERAL_ENTRIES = 2000
 UNTRANSLATABLE_GLOB_CHARS = frozenset("[]{}()\\")
+
+GITHUB_ROOTS: tuple[str, ...] = ("github.com", "githubusercontent.com")
+GITHUB_DENIED_DOMAINS: tuple[str, ...] = (
+    "github.com",
+    "*.github.com",
+    "githubusercontent.com",
+    "*.githubusercontent.com",
+)
+EGRESS_HOST_PATTERN = re.compile(
+    r"^(\*\.)?[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]{1,5})?$"
+)
+TOOL_NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 _LINUX_MISSING = "linux: a deny for a path that does not exist yet hides nothing"
 _LINUX_GLOB = "linux: globs in sandbox lists cover only paths that exist when the command starts"
@@ -486,6 +499,62 @@ def _writable_complement(
     )
 
 
+def _egress_host(entry: str) -> str:
+    host = entry.strip().lower().rstrip(".")
+    head, separator, port = host.rpartition(":")
+    if separator and port.isdigit() and ":" not in head:
+        host = head
+    return host.rstrip(".")
+
+
+def covers_github(entry: str) -> bool:
+    """Whether an egress entry is, sits under, or is a wildcard covering a GitHub domain."""
+    host = _egress_host(entry)
+    if host == "*":
+        return True
+    suffix = host[2:] if host.startswith("*.") else None
+    for root in GITHUB_ROOTS:
+        if suffix is None:
+            if host == root or host.endswith("." + root):
+                return True
+        elif root == suffix or root.endswith("." + suffix) or suffix.endswith("." + root):
+            return True
+    return False
+
+
+def check_egress_entry(entry: str) -> str:
+    """The lower-cased entry, or a refusal naming it (GitHub first, then host syntax)."""
+    if covers_github(entry):
+        raise HarnessError(
+            f"egress_allowlist entry {entry} would give the session a network route to GitHub; "
+            "the session has no route to GitHub (spec 5.3)",
+            remedy="remove it; GitHub is reached only through the harness's own tools",
+        )
+    lowered = entry.lower()
+    if not EGRESS_HOST_PATTERN.fullmatch(lowered):
+        raise HarnessError(
+            f"egress_allowlist entry {entry!r} is not a host name, a *.host wildcard or "
+            "host:port; a pattern such as example.* matches nothing in the sandbox",
+            remedy="write an exact host (pypi.org), a subdomain wildcard (*.pythonhosted.org) "
+            "or a host with a port (pypi.org:443)",
+        )
+    return lowered
+
+
+def check_allowed_tools(tools: Iterable[str]) -> tuple[str, ...]:
+    """Bare built-in tool names only: no rule syntax, no MCP names (their meaning comes later)."""
+    checked: set[str] = set()
+    for tool in tools:
+        if tool.startswith("mcp__") or not TOOL_NAME_PATTERN.fullmatch(tool):
+            raise HarnessError(
+                f"allowed_tools entry {tool!r} is not a bare tool name",
+                remedy="list tool names such as Read, Edit or Bash; rules like Bash(git *) "
+                "and MCP tool names are not accepted in this profile",
+            )
+        checked.add(tool)
+    return tuple(sorted(checked))
+
+
 def discover_toolchain_dirs(*, user_home: str, extra: Sequence[str], fs: FsView) -> tuple[str, ...]:
     """The built-in toolchain locations that exist plus every ``--toolchain-dir``, resolved."""
     found: set[str] = set()
@@ -772,9 +841,11 @@ def build_profile(
         toolchain_dirs=tuple(sorted(set(inputs.toolchain_dirs))),
         git_dir=inputs.git_dir,
         git_common_dir=inputs.git_common_dir,
-        allowed_tools=tuple(sorted(set(chosen.allowed_tools))),
-        allowed_domains=tuple(sorted(set(chosen.egress_allowlist))),
-        denied_domains=(),
+        allowed_tools=check_allowed_tools(chosen.allowed_tools),
+        allowed_domains=tuple(
+            sorted({check_egress_entry(item) for item in chosen.egress_allowlist})
+        ),
+        denied_domains=tuple(sorted(GITHUB_DENIED_DOMAINS)),
         fs_rules=tuple(sorted(rules, key=lambda rule: rule.rule_id.value)),
     )
     expansion = ProfileExpansion(
