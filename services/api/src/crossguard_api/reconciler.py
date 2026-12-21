@@ -38,6 +38,9 @@ class ReconcileReport:
     """(repository full name, exception type name) for each repository that failed."""
 
 
+_ABORTED_CONCLUSIONS = frozenset({"cancelled", "timed_out"})
+
+
 def reconcile_once(
     config: ServiceConfig,
     github: ServiceGitHub,
@@ -66,7 +69,10 @@ def reconcile_once(
                 for run in stale:
                     github.abort_check_run(run.check_run_id, "cancelled", _STALE_SUMMARY)
                     aborted.append(run.check_run_id)
-                if stale or not runs:
+                # an aborted run is not a result: a restart or a superseded attempt that
+                # was never replaced would otherwise leave the head without a conclusion
+                unfinished = [run for run in runs if run.conclusion in _ABORTED_CONCLUSIONS]
+                if stale or unfinished or not runs:
                     started.append(
                         runner.submit(
                             PullRequestLocator.for_reconciler(

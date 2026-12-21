@@ -142,3 +142,21 @@ def test_one_repository_failing_does_not_stop_the_next(
     assert len(report.started) == 1
     assert report.started[0].startswith(f"pr:{OTHER_REPO}:3:")
     assert runner.wait(report.started[0], WAIT) is AttemptStatus.COMPLETED
+
+
+@pytest.mark.parametrize("conclusion", ["cancelled", "timed_out"])
+def test_a_head_whose_latest_check_run_was_aborted_gets_a_fresh_attempt(
+    make_runner: RunnerFactory,
+    config: ServiceConfig,
+    github: FakeServiceGitHub,
+    state: MemoryStateStore,
+    pr: PullRequestRef,
+    conclusion: str,
+) -> None:
+    github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", conclusion)
+    runner = make_runner()
+    report = reconcile_once(config, github, state, runner)
+    assert report.aborted == ()
+    assert len(report.started) == 1
+    assert runner.wait(report.started[0], WAIT) is AttemptStatus.COMPLETED
+    assert github.in_progress == []
