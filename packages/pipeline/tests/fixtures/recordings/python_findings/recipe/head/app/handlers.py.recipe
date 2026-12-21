@@ -1,0 +1,28 @@
+import pickle
+import subprocess
+
+import yaml
+
+from tests import shared
+
+PASSWORD = "@@SECRET:password@@"
+
+
+def load(data):
+    return pickle.loads(data)
+
+
+def run(cmd):
+    return subprocess.call(cmd, shell=True)  # nosec
+
+
+def evaluate(expr):
+    return eval(expr)  # nosemgrep
+
+
+def parse(text):
+    return yaml.load(text)
+
+
+def load_shared(data):
+    return shared.load(data)

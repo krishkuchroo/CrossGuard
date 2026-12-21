@@ -1,0 +1,6 @@
+schema_version: "1"
+surfaces:
+  - {pattern: "tests/**", surface: test}
+gate:
+  limits:
+    max_file_bytes: 4096

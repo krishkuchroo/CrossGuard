@@ -151,11 +151,18 @@ class RawResult:
 
 @dataclass(frozen=True)
 class FileEvidence:
-    """Whether a tool analysed one target. ``reason`` is written by this package."""
+    """Whether a tool analysed one target.
+
+    ``reason`` is a code written by this package (for example
+    ``semgrep-skipped``, ``bandit-parse-error``, ``over-size-cap``). ``detail``
+    is a tool-reported reason word kept only when it matches
+    ``^[a-z_]{1,64}$``, else "".
+    """
 
     path: str
     analysed: bool
     reason: str = ""
+    detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -164,7 +171,8 @@ class ToolRun:
 
     ``reason`` is "" when ``status`` is OK, else one of ``binary-not-found``,
     ``timeout``, ``exit-code``, ``no-output``, ``unparsable-output``,
-    ``no-rules-loaded``, ``result-outside-targets``, ``internal-error``.
+    ``no-rules-loaded``, ``result-outside-targets``, ``scan-error``,
+    ``internal-error``.
     ``version`` is what the tool reported for itself, None when it reported nothing usable.
     """
 

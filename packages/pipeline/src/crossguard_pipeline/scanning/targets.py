@@ -68,13 +68,21 @@ def classify_changed(ctx: ReviewContext) -> tuple[ChangedEntry, ...]:
     return tuple(entries)
 
 
-def _gitleaks_targets(entries: Sequence[ChangedEntry], side: Side) -> list[Target]:
+PYTHON_TARGET_SCANNERS = frozenset({Scanner.SEMGREP})
+"""Scanners given the changed Python files (D-13)."""
+
+
+def _side_targets(
+    entries: Sequence[ChangedEntry], side: Side, *, python_only: bool
+) -> list[Target]:
     targets: list[Target] = []
     for entry in entries:
         change = entry.change
         if not entry.valid or change.status == "removed":
             continue
         if entry.head_kind is not PathKind.REGULAR:
+            continue
+        if python_only and (not entry.is_python or entry.is_notebook):
             continue
         if side is Side.HEAD:
             targets.append(Target(change.path, change.path))
@@ -92,11 +100,16 @@ def targets_for(
 ) -> tuple[Target, ...]:
     """The targets ``scanner`` gets on ``side``, sorted by path.
 
-    ``max_file_bytes`` applies to the Python scanners (later plans); Gitleaks
-    targets are not capped.
+    Gitleaks: every changed regular file. Semgrep and Bandit: the changed
+    regular Python files that are not notebooks. On the merge-base side a
+    modified or renamed file is read from its previous path. ``max_file_bytes``
+    is not applied here: an over-cap Python file stays a target and the copy
+    into the workspace refuses it, so its evidence says why (D-32).
     """
     del max_file_bytes
     found: list[Target] = []
     if scanner is Scanner.GITLEAKS:
-        found = _gitleaks_targets(entries, side)
+        found = _side_targets(entries, side, python_only=False)
+    elif scanner in PYTHON_TARGET_SCANNERS:
+        found = _side_targets(entries, side, python_only=True)
     return tuple(sorted(found, key=lambda t: t.path))

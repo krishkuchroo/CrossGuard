@@ -31,7 +31,7 @@ from crossguard_contracts import (
 )
 
 from ..scanning.differential import mark_novelty
-from ..scanning.execute import run_scanner
+from ..scanning.execute import OVER_SIZE_CAP, run_scanner
 from ..scanning.findings import PendingFinding, build_findings, policy_pending, severity_for
 from ..scanning.fs import PathKind
 from ..scanning.ledger import base_failure, build_ledger, gitleaks_allowlist_gaps
@@ -135,8 +135,17 @@ def _scan_one(ctx: ReviewContext, scanner: Scanner, config: ScanConfig) -> Scann
         default_branch_dir=ctx.default_branch_dir,
         max_file_bytes=max_bytes,
     )
+    cap_skipped = tuple(
+        e.path for e in head.evidence if not e.analysed and e.reason == OVER_SIZE_CAP
+    )
     if ctx.merge_base_dir is None:
-        return ScannerRun(scanner=scanner, head=head, base=None, base_unavailable=NO_MERGE_BASE)
+        return ScannerRun(
+            scanner=scanner,
+            head=head,
+            base=None,
+            base_unavailable=NO_MERGE_BASE,
+            cap_skipped=cap_skipped,
+        )
     base_targets = targets_for(scanner, entries, side=Side.BASE, max_file_bytes=max_bytes)
     base = None
     if base_targets:
@@ -150,7 +159,7 @@ def _scan_one(ctx: ReviewContext, scanner: Scanner, config: ScanConfig) -> Scann
             default_branch_dir=ctx.default_branch_dir,
             max_file_bytes=max_bytes,
         )
-    return ScannerRun(scanner=scanner, head=head, base=base)
+    return ScannerRun(scanner=scanner, head=head, base=base, cap_skipped=cap_skipped)
 
 
 def _on_production(ctx: ReviewContext, path: str) -> bool:

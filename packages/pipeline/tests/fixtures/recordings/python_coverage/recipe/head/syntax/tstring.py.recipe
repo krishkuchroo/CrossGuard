@@ -1,0 +1,8 @@
+name = "x"
+greeting = t"hello {name}"
+
+import pickle
+
+
+def restore(blob):
+    return pickle.loads(blob)

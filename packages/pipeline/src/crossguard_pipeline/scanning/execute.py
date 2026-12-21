@@ -11,15 +11,16 @@ later stage can use it on a patched tree.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from crossguard_contracts import FindingClass
 
-from .findings import digest_bytes, fingerprint
+from ..analysis.pysource import Scope, enclosing_function, parse_module, scope_spans, split_lines
+from . import gitleaks, semgrep
+from .findings import digest_bytes, fingerprint, snippet_digest
 from .fs import RunDirs, copy_targets, make_run_dirs, remove_run_dirs, store_artifact
 from .gitleaks import (
-    SUCCESS_EXIT_CODES,
     gitleaks_calls,
     gitleaks_region,
     gitleaks_version,
@@ -38,11 +39,15 @@ from .model import (
     ToolRun,
 )
 from .runner import RunResult
+from .semgrep import parse_semgrep, prepare_semgrep_rules, semgrep_calls
 
 TREE_PREFIX = "tree/"
 GITLEAKS_CWE = "CWE-798"
 GITLEAKS_RATING = "warning"
 """Gitleaks SARIF has no ``level``; SARIF's default is ``warning``."""
+OVER_SIZE_CAP = "over-size-cap"
+"""Evidence reason for a Python file over ``max_file_bytes``: never handed to the tool (D-32)."""
+PYTHON_SCANNERS = frozenset({Scanner.SEMGREP, Scanner.BANDIT})
 
 
 @dataclass(frozen=True)
@@ -55,6 +60,7 @@ class _Request:
     config: ScanConfig
     artifact_dir: Path
     default_branch_dir: Path | None
+    max_file_bytes: int
 
 
 class _RunFailure(Exception):
@@ -108,7 +114,7 @@ def _run_gitleaks(req: _Request) -> ToolRun:
             timeout_s=req.config.timeout_s,
         ):
             outcome = req.config.runner(call)
-            _check_result(outcome, SUCCESS_EXIT_CODES)
+            _check_result(outcome, gitleaks.SUCCESS_EXIT_CODES)
             raw = _read_output(call.outputs["sarif"])
             sarif_ref = store_artifact(req.artifact_dir, raw, ".sarif.json")
             sarif_refs.append(sarif_ref)
@@ -172,8 +178,165 @@ def _run_gitleaks(req: _Request) -> ToolRun:
     )
 
 
+@dataclass
+class _PythonSources:
+    """Lines and scope spans of the workspace copies, read once per file."""
+
+    tree: Path
+    _lines: dict[str, list[bytes]] = field(default_factory=dict[str, list[bytes]])
+    _spans: dict[str, tuple[Scope, ...] | None] = field(
+        default_factory=dict[str, tuple[Scope, ...] | None]
+    )
+
+    def _data(self, path: str) -> bytes:
+        return self.tree.joinpath(*path.split("/")).read_bytes()
+
+    def lines(self, path: str) -> list[bytes]:
+        if path not in self._lines:
+            self._lines[path] = split_lines(self._data(path), python=True)
+        return self._lines[path]
+
+    def function_at(self, path: str, line: int) -> str | None:
+        if path not in self._spans:
+            tree = parse_module(self._data(path))
+            self._spans[path] = None if tree is None else scope_spans(tree)
+        spans = self._spans[path]
+        return None if spans is None else enclosing_function(spans, line)
+
+
+def _sast_result(
+    scanner: Scanner,
+    sources: _PythonSources,
+    *,
+    rule_id: str,
+    path: str,
+    lines: tuple[int, int],
+    column: int,
+    cwes: tuple[str, ...],
+    rating: str,
+    sarif_ref: str,
+) -> RawResult:
+    """A SAST result on a Python file: fingerprint from the result's own lines
+    of the workspace copy (D-25), enclosing function from ``ast`` (D-28)."""
+    file_lines = sources.lines(path)
+    start, end = lines
+    snippet = file_lines[max(start, 1) - 1 : max(end, start)]
+    return RawResult(
+        scanner=scanner,
+        rule_id=rule_id,
+        finding_class=FindingClass.SAST,
+        file=path,
+        lines=lines,
+        column=column,
+        cwes=cwes,
+        tool_rating=rating,
+        fingerprint=fingerprint(scanner.value, rule_id, path, snippet_digest(snippet)),
+        sarif_ref=sarif_ref,
+        enclosing_function=sources.function_at(path, start),
+    )
+
+
+def _chunks(targets: Sequence[Target], size: int) -> list[tuple[Target, ...]]:
+    step = max(1, size)
+    return [tuple(targets[i : i + step]) for i in range(0, len(targets), step)]
+
+
+def _repo_evidence(items: Iterable[FileEvidence]) -> list[FileEvidence]:
+    return [
+        FileEvidence(e.path.removeprefix(TREE_PREFIX), e.analysed, e.reason, e.detail)
+        for e in items
+    ]
+
+
+def _decode(data: bytes) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _RunFailure(RunStatus.TOOL_ERROR, "unparsable-output") from None
+
+
+def _run_semgrep(req: _Request) -> ToolRun:
+    dirs = req.dirs
+    rule_dirs = prepare_semgrep_rules(dirs, req.default_branch_dir, req.config.semgrep_rule_dirs)
+    sources = _PythonSources(dirs.tree)
+    version: str | None = None
+    sarif_refs: list[str] = []
+    artifact_refs: list[str] = []
+    results: list[RawResult] = []
+    evidence: list[FileEvidence] = list(req.refused)
+    try:
+        for index, chunk in enumerate(_chunks(req.targets, req.config.max_targets_per_call)):
+            names = [TREE_PREFIX + t.path for t in chunk]
+            call = semgrep_calls(
+                dirs,
+                names,
+                side=req.side,
+                rule_dirs=rule_dirs,
+                max_file_bytes=req.max_file_bytes,
+                timeout_s=req.config.timeout_s,
+                chunk=index,
+            )
+            _check_result(req.config.runner(call), semgrep.SUCCESS_EXIT_CODES)
+            raw_json = _read_output(call.outputs["json"])
+            raw_sarif = _read_output(call.outputs["sarif"])
+            sarif_ref = store_artifact(req.artifact_dir, raw_sarif, ".sarif.json")
+            sarif_refs.append(sarif_ref)
+            artifact_refs.append(store_artifact(req.artifact_dir, raw_json, ".json"))
+            try:
+                parsed = parse_semgrep(_decode(raw_json), _decode(raw_sarif), targets=names)
+            except AdapterError:
+                raise _RunFailure(RunStatus.TOOL_ERROR, "unparsable-output") from None
+            if parsed.scan_error:
+                raise _RunFailure(RunStatus.TOOL_ERROR, "scan-error")
+            version = version or parsed.version
+            evidence.extend(_repo_evidence(parsed.evidence))
+            allowed = {t.path for t in chunk}
+            for item in parsed.results:
+                path = _head_path(item.path, allowed)
+                ref = sarif_ref
+                if item.sarif_index is not None:
+                    ref = f"{sarif_ref}#/runs/0/results/{item.sarif_index}"
+                results.append(
+                    _sast_result(
+                        Scanner.SEMGREP,
+                        sources,
+                        rule_id=item.rule_id,
+                        path=path,
+                        lines=(item.start_line, item.end_line),
+                        column=item.column,
+                        cwes=item.cwes,
+                        rating=item.rating,
+                        sarif_ref=ref,
+                    )
+                )
+    except _RunFailure as failure:
+        return _failed(
+            req.scanner,
+            req.side,
+            req.targets,
+            failure.status,
+            failure.reason,
+            version=version,
+            evidence=req.refused,
+            sarif_refs=tuple(sarif_refs),
+        )
+    return ToolRun(
+        scanner=req.scanner,
+        side=req.side,
+        status=RunStatus.OK,
+        reason="",
+        version=version,
+        targets=tuple(t.path for t in req.targets),
+        results=tuple(results),
+        evidence=tuple(evidence),
+        sarif_refs=tuple(sarif_refs),
+        artifact_refs=tuple(artifact_refs),
+    )
+
+
 _ADAPTERS: dict[Scanner, Callable[[_Request], ToolRun]] = {
     Scanner.GITLEAKS: _run_gitleaks,
+    Scanner.SEMGREP: _run_semgrep,
 }
 
 
@@ -215,15 +378,21 @@ def run_scanner(
 
     A target that cannot be copied (symlink, not a regular file, missing) is
     left out of ``ToolRun.targets`` and listed in ``ToolRun.evidence`` as not
-    analysed, with the refusal reason.
+    analysed, with the refusal reason. For Semgrep and Bandit a target over
+    ``max_file_bytes`` is refused the same way with reason ``over-size-cap``,
+    so the tool never sees it (D-32); Gitleaks targets are not capped.
     """
-    del max_file_bytes  # Gitleaks targets are not capped; the Python scanners use it.
     dirs: RunDirs | None = None
     try:
         dirs = make_run_dirs(f"crossguard-{scanner}-{side}-")
-        copied, refused = copy_targets(source_root, targets, dirs.tree, max_bytes=None)
+        cap = max_file_bytes if scanner in PYTHON_SCANNERS else None
+        copied, refused = copy_targets(source_root, targets, dirs.tree, max_bytes=cap)
         evidence = tuple(
-            FileEvidence(path=path, analysed=False, reason=reason)
+            FileEvidence(
+                path=path,
+                analysed=False,
+                reason=OVER_SIZE_CAP if reason == "too-large" else reason,
+            )
             for path, reason in sorted(refused.items())
         )
         adapter = _ADAPTERS.get(scanner)
@@ -240,7 +409,15 @@ def run_scanner(
                 evidence=evidence,
             )
         request = _Request(
-            scanner, dirs, copied, evidence, side, config, artifact_dir, default_branch_dir
+            scanner,
+            dirs,
+            copied,
+            evidence,
+            side,
+            config,
+            artifact_dir,
+            default_branch_dir,
+            max_file_bytes,
         )
         return adapter(request)
     except Exception:

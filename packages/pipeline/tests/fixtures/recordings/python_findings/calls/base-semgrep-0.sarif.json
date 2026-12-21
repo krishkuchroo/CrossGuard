@@ -1,0 +1,77 @@
+{
+ "version": "2.1.0",
+ "runs": [
+  {
+   "invocations": [
+    {
+     "executionSuccessful": true,
+     "toolExecutionNotifications": []
+    }
+   ],
+   "results": [
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/handlers.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 30,
+         "endLine": 5,
+         "snippet": {
+          "text": "    return pickle.loads(data)"
+         },
+         "startColumn": 12,
+         "startLine": 5
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "Deserialising bytes with pickle, marshal or dill can run code chosen by whoever wrote the bytes."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.pickle-deserialisation"
+    }
+   ],
+   "tool": {
+    "driver": {
+     "name": "Semgrep OSS",
+     "rules": [
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "fullDescription": {
+        "text": "Deserialising bytes with pickle, marshal or dill can run code chosen by whoever wrote the bytes."
+       },
+       "help": {
+        "markdown": "Deserialising bytes with pickle, marshal or dill can run code chosen by whoever wrote the bytes.",
+        "text": "Deserialising bytes with pickle, marshal or dill can run code chosen by whoever wrote the bytes."
+       },
+       "id": "crossguard.python.pickle-deserialisation",
+       "name": "crossguard.python.pickle-deserialisation",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-502: Deserialization of Untrusted Data",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: crossguard.python.pickle-deserialisation"
+       }
+      }
+     ],
+     "semanticVersion": "1.190.0"
+    }
+   }
+  }
+ ],
+ "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json"
+}

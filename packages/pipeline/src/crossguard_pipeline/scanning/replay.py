@@ -5,9 +5,9 @@ A recorded case is a directory holding a recipe tree (``recipe/head``,
 ``case.json`` that lists the changed files, and what ``record_case`` wrote:
 ``meta.json`` (tool versions, the script that made it, the date and every call
 with its argv and exit code) and ``calls/*`` (each output file the tool wrote).
-Gitleaks SARIF is the one recorded output that is not the tool's bytes: its
-222-entry rule table is cut to the rules the results name
-(``"trimmed_rules": true`` in ``meta.json``).
+Recorded SARIF is not the tool's bytes in one respect: its rule table is cut
+to the rules the results name (``"trimmed_rules": true`` in ``meta.json``).
+For Gitleaks that table has 222 entries that are the same for every run.
 
 Recipe files hold markers such as ``@@SECRET:github_pat@@`` instead of
 secret-shaped values. ``expand_markers`` turns a marker into a value built at
@@ -39,7 +39,16 @@ from crossguard_contracts import Manifest
 
 from ..types import ChangedFile, PullRequestRef, ReviewContext
 from .gitleaks import trim_gitleaks_rules
-from .model import ScanConfig, as_int, as_list, as_mapping, as_str, load_json, opt_str
+from .model import (
+    AdapterError,
+    ScanConfig,
+    as_int,
+    as_list,
+    as_mapping,
+    as_str,
+    load_json,
+    opt_str,
+)
 from .runner import RunResult, SubprocessRunner, ToolCall, ToolRunner
 
 RUN_PLACEHOLDER = "{RUN}"
@@ -311,6 +320,21 @@ def _is_version_call(argv: tuple[str, ...]) -> bool:
     return argv[1:] in (("version",), ("--version",))
 
 
+def _output_version(tool: str, outputs: dict[str, bytes]) -> str | None:
+    """The version a Semgrep or Bandit run wrote into its own output."""
+    try:
+        if tool == "semgrep" and "json" in outputs:
+            report = as_mapping(load_json(outputs["json"].decode("utf-8")))
+            return as_str(report["version"])
+        if tool == "bandit" and "sarif" in outputs:
+            root = as_mapping(load_json(outputs["sarif"].decode("utf-8")))
+            run = as_mapping(as_list(root["runs"])[0])
+            return as_str(as_mapping(as_mapping(run["tool"])["driver"])["version"])
+    except (AdapterError, KeyError, IndexError, UnicodeDecodeError):
+        return None
+    return None
+
+
 def record_case(case_dir: Path, *, runner: ToolRunner | None = None) -> Path:
     """Run the scan over the case with real tools and rewrite its recording.
 
@@ -345,9 +369,13 @@ def record_case(case_dir: Path, *, runner: ToolRunner | None = None) -> Path:
             stdout = captured.result.stdout.decode("utf-8", errors="replace")
             entry["stdout"] = stdout
             tools[argv[0]] = stdout.strip()
+        else:
+            version = _output_version(argv[0], captured.outputs)
+            if version is not None:
+                tools[argv[0]] = version
         outputs: dict[str, str] = {}
         for name, data in sorted(captured.outputs.items()):
-            if argv[0] == "gitleaks" and name == "sarif":
+            if name == "sarif":
                 data = trim_gitleaks_rules(data)
                 trimmed = True
             file_name = captured.call.outputs[name].name
