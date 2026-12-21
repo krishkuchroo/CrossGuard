@@ -883,3 +883,24 @@ def test_patched_code_that_forges_the_junit_file_is_not_a_pass(
 ) -> None:
     result = run_default(trees, {"patch": rewrite("calc.py", BUGGY, FORGED_JUNIT)})
     assert result["default_branch_tests_passed"] is False
+
+
+SKIPS_WHEN_CALLED = (
+    "import pytest\n\n\ndef add(a: int, b: int) -> int:\n"
+    "    pytest.skip('not today')\n    return a - b\n"
+)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "known gap: a skipped test counts as present, so patched code that calls pytest.skip "
+        "while a test runs turns a failing test into a pass; lane V's patch acceptance checks "
+        "(no new imports) bound this"
+    ),
+)
+def test_patched_code_that_skips_the_running_test_is_not_a_pass(
+    trees: Trees, default_python: None
+) -> None:
+    result = run_default(trees, {"patch": rewrite("calc.py", BUGGY, SKIPS_WHEN_CALLED)})
+    assert result["default_branch_tests_passed"] is False
