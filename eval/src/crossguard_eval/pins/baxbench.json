@@ -1,0 +1,14 @@
+{
+  "suite": "baxbench",
+  "repo": "logic-star-ai/baxbench",
+  "commit": "de885cd93d561682e203a5a0d57c33b08aac6f5e",
+  "licences": [
+    {
+      "spdx": "MIT",
+      "path": "LICENSE",
+      "covers": "the whole repository"
+    }
+  ],
+  "export_paths": [],
+  "measured": null
+}

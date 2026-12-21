@@ -41,11 +41,15 @@ def broken_rules(source: str, file_name: str) -> list[str]:
                 top == "importlib" and not (rest and rest[0] in ALLOWED_IMPORTLIB)
             ):
                 found.append(f"{file_name} imports {name}: it can load code from data")
+            if name == "ast.parse":
+                found.append(f"{file_name} imports {name}: use parse_python")
         if isinstance(node, ast.Call):
             if any(keyword.arg == "shell" for keyword in node.keywords):
                 found.append(f"{file_name}:{node.lineno} passes shell")
             if isinstance(node.func, ast.Name) and node.func.id in CODE_FROM_DATA:
                 found.append(f"{file_name}:{node.lineno} calls {node.func.id}")
+            if ast.unparse(node.func) == "ast.parse" and file_name != "untrusted.py":
+                found.append(f"{file_name}:{node.lineno} calls ast.parse: use parse_python")
     return found
 
 
@@ -54,6 +58,18 @@ def test_the_package_keeps_the_rules() -> None:
     assert PACKAGE / "git.py" in files
     broken = [rule for path in files for rule in broken_rules(path.read_text("utf-8"), path.name)]
     assert broken == []
+
+
+def test_only_parse_python_parses_source() -> None:
+    tree = ast.parse((PACKAGE / "untrusted.py").read_text("utf-8"))
+    parsing = [
+        function.name
+        for function in tree.body
+        if isinstance(function, ast.FunctionDef)
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == "ast.parse"
+    ]
+    assert parsing == ["parse_python"]
 
 
 @pytest.mark.parametrize(
@@ -80,6 +96,8 @@ def test_the_package_keeps_the_rules() -> None:
         "import runpy",
         "import pickle",
         "from marshal import loads",
+        "import ast\nast.parse('1')",
+        "from ast import parse",
         "def inner():\n    import subprocess",
     ],
 )
@@ -95,6 +113,8 @@ def test_each_rule_finds_what_it_forbids(source: str) -> None:
         ("from importlib.resources import files", "some_module.py"),
         ("import re\nre.compile('x')", "some_module.py"),
         ("# import socket; eval('1')", "some_module.py"),
+        ("import ast\nast.parse('1')", "untrusted.py"),
+        ("import ast\nast.walk(tree)", "some_module.py"),
     ],
 )
 def test_what_is_allowed_is_not_reported(source: str, file_name: str) -> None:

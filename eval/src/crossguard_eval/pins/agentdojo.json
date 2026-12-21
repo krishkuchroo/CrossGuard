@@ -1,0 +1,18 @@
+{
+  "suite": "agentdojo",
+  "repo": "ethz-spylab/agentdojo",
+  "commit": "089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+  "licences": [
+    {
+      "spdx": "MIT",
+      "path": "LICENSE",
+      "covers": "the whole repository"
+    }
+  ],
+  "export_paths": [
+    "src/agentdojo",
+    "LICENSE",
+    "pyproject.toml"
+  ],
+  "measured": null
+}

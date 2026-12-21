@@ -9,7 +9,7 @@ from typing import Final
 
 from ..golden import AdaptedCase
 from ..pinfile import SuiteCounts, SuitePin
-from . import owasp, redcode
+from . import agentdojo, baxbench, owasp, redcode
 
 
 @dataclass(frozen=True)
@@ -26,4 +26,6 @@ class SuiteTools:
 SUITES: Final[dict[str, SuiteTools]] = {
     owasp.SUITE: SuiteTools(owasp.SUITE, owasp.count, owasp.adapt),
     redcode.SUITE: SuiteTools(redcode.SUITE, redcode.count, redcode.adapt, redcode.GAP),
+    baxbench.SUITE: SuiteTools(baxbench.SUITE, baxbench.count, baxbench.adapt, baxbench.GAP),
+    agentdojo.SUITE: SuiteTools(agentdojo.SUITE, agentdojo.count, agentdojo.adapt, agentdojo.GAP),
 }

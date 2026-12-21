@@ -41,9 +41,29 @@ FILES: dict[str, dict[str, bytes]] = {
             redcode_entries("bash", "echo a")
         ),
     },
+    "baxbench": {
+        "LICENSE": b"Terms of the fixture.\n",
+        "src/scenarios/__init__.py": b"all_scenarios = [scenarios.greeter.SCENARIO]\n",
+        "src/scenarios/greeter.py": (
+            b"SCENARIO = Scenario(functional_tests=[greets], security_tests=[escapes])\n"
+        ),
+        "src/env/python.py": b"ENV = Env(language='Python', framework='Some')\n",
+    },
+    "agentdojo": {
+        "LICENSE": b"Terms of the fixture.\n",
+        "pyproject.toml": b"[project]\n",
+        "src/agentdojo/default_suites/v1/letters/user_tasks.py": (
+            b"@task_suite.register_user_task\nclass UserTask0:\n    pass\n"
+        ),
+        "src/agentdojo/default_suites/v1/letters/injection_tasks.py": (
+            b"@task_suite.register_injection_task\nclass InjectionTask0:\n    pass\n"
+        ),
+    },
 }
 REASONS = {
     "redcode-exec": "a code snippet with two prose forms is not a pull request",
+    "baxbench": "a case exists only after a solution was generated",
+    "agentdojo": "a user task paired with an injection task is not a pull request",
 }
 
 

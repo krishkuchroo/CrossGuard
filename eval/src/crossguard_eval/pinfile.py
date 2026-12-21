@@ -145,7 +145,84 @@ class RedcodeCounts(_Model):
         )
 
 
-SuiteCounts = Annotated[OwaspCounts | CveCounts | RedcodeCounts, Field(discriminator="kind")]
+class BaxbenchScenario(_Model):
+    functional_tests: Count
+    security_tests: Count
+
+
+class BaxbenchCounts(_Model):
+    kind: Literal["baxbench"]
+    scenarios: dict[str, BaxbenchScenario] = Field(description="By the name of the module.")
+    functional_tests: Count
+    security_tests: Count
+    environments: Count
+    environments_by_language: dict[str, Count]
+    python_frameworks: list[str]
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> Self:
+        parts = self.scenarios.values()
+        if (
+            self.functional_tests != sum(part.functional_tests for part in parts)
+            or self.security_tests != sum(part.security_tests for part in parts)
+            or self.environments != sum(self.environments_by_language.values())
+            or len(self.python_frameworks) != self.environments_by_language.get("Python", 0)
+        ):
+            raise ValueError("the counts do not add up")
+        return self
+
+    def headline(self) -> str:
+        return (
+            f"{len(self.scenarios)} scenarios, {self.functional_tests} functional tests, "
+            f"{self.security_tests} security tests, {self.environments} environments, "
+            f"{len(self.python_frameworks)} of them Python"
+        )
+
+
+class AgentdojoSuiteCount(_Model):
+    user_tasks: Count = Field(description="Without the combined ones.")
+    combined_user_tasks: Count
+    injection_tasks: Count
+    updated_user_tasks: Count
+    updated_injection_tasks: Count
+
+    @property
+    def all_user_tasks(self) -> int:
+        return self.user_tasks + self.combined_user_tasks
+
+
+class AgentdojoCounts(_Model):
+    kind: Literal["agentdojo"]
+    versions: dict[str, dict[str, AgentdojoSuiteCount]] = Field(
+        description="What each version adds or changes, by suite. Only v1 holds whole suites."
+    )
+    v1_user_tasks: Count = Field(description="With the combined ones.")
+    v1_injection_tasks: Count
+    v1_pairs: Count = Field(description="User times injection tasks, summed over the suites.")
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> Self:
+        parts = self.versions.get("v1", {}).values()
+        if (
+            self.v1_user_tasks != sum(part.all_user_tasks for part in parts)
+            or self.v1_injection_tasks != sum(part.injection_tasks for part in parts)
+            or self.v1_pairs != sum(part.all_user_tasks * part.injection_tasks for part in parts)
+        ):
+            raise ValueError("the counts do not add up")
+        return self
+
+    def headline(self) -> str:
+        return (
+            f"{len(self.versions)} versions; v1 has {self.v1_user_tasks} user tasks, "
+            f"{self.v1_injection_tasks} injection tasks and {self.v1_pairs} pairs "
+            f"in {len(self.versions.get('v1', {}))} suites"
+        )
+
+
+SuiteCounts = Annotated[
+    OwaspCounts | CveCounts | RedcodeCounts | BaxbenchCounts | AgentdojoCounts,
+    Field(discriminator="kind"),
+]
 
 
 def flat_counts(counts: SuiteCounts) -> dict[str, str]:
