@@ -11,7 +11,9 @@ from __future__ import annotations
 import hashlib
 import re
 import threading
-from typing import Final, Protocol
+from typing import Final, LiteralString, Protocol
+
+from crossguard_api.db import Database
 
 from .messages import DIGEST_RE
 
@@ -77,3 +79,44 @@ class MemoryContentStore:
         if found is None:
             raise ContentMissing("no content is stored under this digest")
         return verify_body(digest, found[1])
+
+
+_SCHEMA: Final[LiteralString] = (
+    "CREATE TABLE IF NOT EXISTS run_blobs ("
+    "digest TEXT PRIMARY KEY, "
+    "kind TEXT NOT NULL, "
+    "body TEXT NOT NULL)"
+)
+_INSERT: Final[LiteralString] = (
+    "INSERT INTO run_blobs (digest, kind, body) VALUES (?, ?, ?) ON CONFLICT (digest) DO NOTHING"
+)
+_SELECT: Final[LiteralString] = "SELECT body FROM run_blobs WHERE digest = ?"
+
+
+class SqlContentStore:
+    """A ``ContentStore`` over any ``Database``. Call ``ensure_schema`` once at startup."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    def ensure_schema(self) -> None:
+        with self._db.transaction() as tx:
+            tx.execute(_SCHEMA)
+
+    def put(self, kind: str, body: str) -> str:
+        check_kind(kind)
+        digest = digest_of(body)
+        with self._db.transaction() as tx:
+            tx.execute(_INSERT, (digest, kind, body))
+        return digest
+
+    def get(self, digest: str) -> str:
+        check_digest(digest)
+        with self._db.transaction() as tx:
+            row = tx.fetchone(_SELECT, (digest,))
+        if row is None:
+            raise ContentMissing("no content is stored under this digest")
+        body = row[0]
+        if not isinstance(body, str):
+            raise TypeError("unexpected column type in the run_blobs table")
+        return verify_body(digest, body)
