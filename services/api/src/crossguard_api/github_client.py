@@ -39,8 +39,9 @@ from .github_port import (
     GitHubError,
     IssueComment,
     OpenPullRequest,
+    TreeRefusedError,
 )
-from .tarball import MAX_BYTES, extract_tarball
+from .tarball import MAX_BYTES, TreeEntry, extract_tarball
 
 _log = logging.getLogger(__name__)
 
@@ -588,22 +589,69 @@ class GitHubAppClient:
                 for item in _arr(page)
             )
 
+    def _branch_tip(self, repo: str, branch: str, token: str) -> str:
+        template = "/repos/{repo}/git/ref/heads/{branch}"
+        path = f"/repos/{repo}/git/ref/heads/{_quote_path(_check_ref(branch))}"
+        data = self._get_json(template, path, token)
+        with _shape("GET", template):
+            target = _obj(_obj(data).get("object"))
+            if _obj(data).get("ref") != f"refs/heads/{branch}" or target.get("type") != "commit":
+                raise _ShapeError
+            return _sha(target.get("sha"))
+
+    def _tree_entries(self, repo: str, commit: str, token: str) -> dict[str, TreeEntry]:
+        """Every file and symbolic link of ``commit``, by path, from its tree objects.
+
+        Anchored on the commit id: it names one tree, and that tree's id names every path, mode
+        and content. Nothing a commit contains, ``.gitattributes`` included, changes the answer.
+        Submodules are left out, since their content is never downloaded.
+        """
+        template = "/repos/{repo}/git/commits/{sha}"
+        data = self._get_json(template, f"/repos/{repo}/git/commits/{commit}", token)
+        with _shape("GET", template):
+            if _obj(data).get("sha") != commit:
+                raise _ShapeError
+            tree = _sha(_obj(_obj(data).get("tree")).get("sha"))
+        template = "/repos/{repo}/git/trees/{sha}"
+        data = self._get_json(template, f"/repos/{repo}/git/trees/{tree}", token, {"recursive": 1})
+        entries: dict[str, TreeEntry] = {}
+        with _shape("GET", template):
+            listing = _obj(data)
+            if listing.get("truncated") is True:
+                raise TreeRefusedError(f"GET {template}: the file list is truncated")
+            if listing.get("truncated") is not False or listing.get("sha") != tree:
+                raise _ShapeError
+            for item in _arr(listing.get("tree")):
+                entry = _obj(item)
+                kind = _str(entry.get("type"))
+                if kind in {"tree", "commit"}:
+                    continue
+                path = _str(entry.get("path"))
+                if kind != "blob" or path in entries:
+                    raise _ShapeError
+                entries[path] = TreeEntry(_str(entry.get("mode")), _sha(entry.get("sha")))
+        return entries
+
     def download_tree(self, repo: str, sha: str, dest: Path) -> Path:
         """Download the tree at ``sha`` (a commit sha or a branch name) into the new ``dest``.
+
+        A branch name is looked up once, and the listing and the archive are both of the commit
+        found. ``dest`` appears only when the archive is exactly the commit's tree.
 
         The API answers with one redirect to a download host. That hop is taken by hand: the
         second request is built fresh, carries none of the installation token, and is only
         made for an ``https`` location.
         """
         repo = check_repo(repo)
-        # a commit sha, or a branch name for the default branch's tip
-        target = sha if _SHA_RE.fullmatch(sha) else _quote_path(_check_ref(sha))
+        token = self._token(repo)
+        commit = sha if _SHA_RE.fullmatch(sha) else self._branch_tip(repo, sha, token)
+        expected = self._tree_entries(repo, commit, token)
         template = "/repos/{repo}/tarball/{ref}"
         first = self._call(
             "GET",
             template,
-            f"/repos/{repo}/tarball/{target}",
-            self._token(repo),
+            f"/repos/{repo}/tarball/{commit}",
+            token,
             also_ok=frozenset({302}),
         )
         if first.status != 302 or first.location is None:
@@ -617,7 +665,7 @@ class GitHubAppClient:
         try:
             with os.fdopen(handle, "wb") as out:
                 self._stream_to(template, first.location, out)
-            return extract_tarball(archive, dest)
+            return extract_tarball(archive, dest, expected=expected)
         finally:
             archive.unlink(missing_ok=True)
 
@@ -631,7 +679,7 @@ class GitHubAppClient:
                 for chunk in r.iter_bytes():
                     total += len(chunk)
                     if total > MAX_BYTES:
-                        raise GitHubError(f"GET {template}: download too large")
+                        raise TreeRefusedError(f"GET {template}: download too large")
                     out.write(chunk)
         except (httpx.HTTPError, httpx.InvalidURL):
             raise GitHubError(f"GET {template}: transport error during download") from None

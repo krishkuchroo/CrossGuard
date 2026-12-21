@@ -13,6 +13,7 @@ from temporalio.converter import DataConverter
 from temporalio.exceptions import ApplicationError
 
 from crossguard_api.context import attempt_dir
+from crossguard_api.github_port import TreeRefusedError
 from crossguard_api.state import AttemptStatus
 from crossguard_audit import LedgerAuditSink
 from crossguard_contracts import AuditEvent, AuditEventDraft, Conclusion
@@ -378,6 +379,37 @@ def test_a_github_failure_stays_retryable_and_leaks_nothing(tmp_path: Path) -> N
     assert error.type == "GitHubError"
     assert not error.non_retryable
     assert "injected failure" not in failure_text(error)
+
+
+def test_a_refused_tree_ends_the_check_run_and_is_not_downloaded_again(tmp_path: Path) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+
+    def mismatch(method: str) -> None:
+        if method == "download_tree":
+            raise TreeRefusedError(MARKER)
+
+    seeded.github.hook = mismatch
+    call = StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
+    error = application_error(seeded.activities["github"].prepare, call)
+    assert error.type == "TreeRefusedError"
+    assert error.non_retryable
+    assert MARKER not in failure_text(error)
+    seeded.activities["github"].abort(StageResult(seeded.run_id, "prepare", None, "failed"))
+    # one finished result for this commit, so the reconciler does not start the head again
+    (run,) = seeded.github.check_run_list
+    assert (run.status, run.conclusion) == ("completed", "failure")
+    assert run.external_id == seeded.run_id
+    assert not attempt_dir(seeded.checkouts_root, seeded.run_id).exists()
+
+
+def test_a_download_that_fails_on_the_way_is_retried_without_a_check_run(tmp_path: Path) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    seeded.github.fail_on("download_tree")
+    call = StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
+    error = application_error(seeded.activities["github"].prepare, call)
+    assert error.type == "GitHubError"
+    assert not error.non_retryable
+    assert seeded.github.check_run_list == []
 
 
 def test_a_call_for_another_stage_or_without_its_refs_is_refused(tmp_path: Path) -> None:

@@ -129,6 +129,7 @@ NON_RETRYABLE_TYPES: tuple[str, ...] = (
     "CodecError",
     "PortNotAvailable",
     "StageInputError",
+    "TreeRefusedError",
 )
 """Exception class names an activity reports as non-retryable."""
 

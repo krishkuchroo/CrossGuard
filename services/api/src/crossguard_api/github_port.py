@@ -17,6 +17,14 @@ class GitHubError(Exception):
     """A GitHub call failed, or its answer could not be trusted. Nothing is guessed."""
 
 
+class TreeRefusedError(GitHubError):
+    """A commit's tree cannot be used: its archive is unsafe, too large or not exactly the tree.
+
+    It depends only on the commit, so asking again gives the same answer. A caller reports it as
+    the result for that commit and does not retry.
+    """
+
+
 @dataclass(frozen=True)
 class OpenPullRequest:
     number: int
@@ -82,5 +90,9 @@ class ServiceGitHub(GitHubPort, Protocol):
         ...
 
     def download_tree(self, repo: str, sha: str, dest: Path) -> Path:
-        """Extract the repository at ``sha`` (a commit sha or a branch name) into ``dest``."""
+        """Extract the repository at ``sha`` (a commit sha or a branch name) into ``dest``.
+
+        Raises ``TreeRefusedError`` when the archive is unsafe, too large or not exactly that
+        commit's tree.
+        """
         ...
