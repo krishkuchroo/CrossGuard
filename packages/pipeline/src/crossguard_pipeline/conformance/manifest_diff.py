@@ -355,7 +355,7 @@ def compare_manifests(base: Manifest, head: Manifest) -> tuple[ManifestChange, .
 def _parse(data: bytes) -> Manifest | None:
     try:
         return Manifest.from_yaml(data.decode("utf-8"))
-    except (ValueError, yaml.YAMLError, RecursionError):
+    except (ValueError, yaml.YAMLError, RecursionError, MemoryError):
         return None
 
 
@@ -365,10 +365,14 @@ def compare_manifest_sources(base: bytes | None, head: bytes | None) -> tuple[Ma
     ``base`` is the merge-base file (``None``: absent); one that does not parse
     or validate compares as ``Manifest()``. ``head`` that is ``None`` (removed)
     or does not decode as UTF-8, parse or validate gives exactly one loosening
-    at ``document``.
+    at ``document``, and so does a comparison that exhausts the stack or
+    memory (never an exception).
     """
     head_manifest = None if head is None else _parse(head)
     if head_manifest is None:
         return (ManifestChange(DOCUMENT, _L),)
     base_manifest = (None if base is None else _parse(base)) or Manifest()
-    return compare_manifests(base_manifest, head_manifest)
+    try:
+        return compare_manifests(base_manifest, head_manifest)
+    except (RecursionError, MemoryError):
+        return (ManifestChange(DOCUMENT, _L),)

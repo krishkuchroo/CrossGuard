@@ -62,14 +62,18 @@ def definition_digest(tree: PythonTree, symbol: Symbol) -> str | None:
     """SHA-256 over the anchor's dotted name and the ``ast`` of its whole
     module, without positions or formatting.
 
-    None when the definition cannot be found again as exactly one ``def`` or
-    ``class``.
+    None ("changed") when the definition cannot be found again as exactly
+    one ``def`` or ``class``, or when the module is too deeply nested to dump
+    (``RecursionError`` or ``MemoryError``).
     """
-    anchor = definition_node(tree, symbol)
-    module = tree.module(symbol.file)
-    if anchor is None or module is None:
+    try:
+        anchor = definition_node(tree, symbol)
+        module = tree.module(symbol.file)
+        if anchor is None or module is None:
+            return None
+        dumps = [symbol.name, ast.dump(module, include_attributes=False)]
+    except (RecursionError, MemoryError):
         return None
-    dumps = [symbol.name, ast.dump(module, include_attributes=False)]
     return hashlib.sha256(json.dumps(dumps).encode("utf-8")).hexdigest()
 
 

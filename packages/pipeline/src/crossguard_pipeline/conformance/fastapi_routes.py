@@ -32,7 +32,8 @@ not resolve or that sits inside an ``if``, ``try``, loop, ``with`` or
 scope; a class derived from a router class; an include cycle; any
 ``dependency_overrides`` in a file that is not a test file; a module that
 cannot be read, or that mentions ``fastapi`` or ``starlette`` and does not
-parse. A route whose chain holds a non-literal value is a construct at its
+parse; and a tree too deeply nested to analyse (``analysis-limit``, the
+whole table). A route whose chain holds a non-literal value is a construct at its
 handler with that reason, as well as the construct at the value's own site.
 
 Router uses (fail closed). Every reference to a known router object (a name,
@@ -169,6 +170,9 @@ class UnresolvableRoute(StrEnum):
     ROUTER_PASSED = "router-passed-to-call"
     UNTRACKED_ROUTER = "untracked-router"
     ROUTER_UNKNOWN_USE = "router-used-in-unknown-way"
+    ANALYSIS_LIMIT = "analysis-limit"
+    """The tree is too deeply nested to analyse (``RecursionError`` or
+    ``MemoryError``); the table then holds this construct and no route."""
 
 
 _ADD_CALLS: Final = {
@@ -365,12 +369,17 @@ def _evaluated_nodes(scope: _Scope) -> Iterable[tuple[ast.AST, bool]]:
 
 
 def _dotted(expr: ast.AST) -> list[str] | None:
-    if isinstance(expr, ast.Name):
-        return [expr.id]
-    if isinstance(expr, ast.Attribute):
-        base = _dotted(expr.value)
-        return None if base is None else [*base, expr.attr]
-    return None
+    """``a.b.c`` as ``["a", "b", "c"]``; None for anything else. Iterative, so
+    a long attribute chain cannot exhaust the stack."""
+    parts: list[str] = []
+    while isinstance(expr, ast.Attribute):
+        parts.append(expr.attr)
+        expr = expr.value
+    if not isinstance(expr, ast.Name):
+        return None
+    parts.append(expr.id)
+    parts.reverse()
+    return parts
 
 
 def _lines(node: ast.AST) -> tuple[int, int]:
@@ -632,16 +641,18 @@ class _Extractor:
             if local is not None:
                 return local
         if binding.kind is BindingKind.IMPORT and binding.target is not None:
-            qualname = ".".join([binding.target, *parts[1:]])
-            if qualname.rpartition(".")[2] not in self._router_names:
-                return None
-            if qualname not in self._value_cache:
-                found = resolve_module_value(self.tree, qualname)
-                self._value_cache[qualname] = found if isinstance(found, Symbol) else None
-            symbol = self._value_cache[qualname]
-            if symbol is not None:
-                return self.routers.get((symbol.file, "", symbol.name))
+            return self._imported_router(".".join([binding.target, *parts[1:]]))
         return None
+
+    def _imported_router(self, qualname: str) -> _Router | None:
+        """The module-level router ``qualname`` names, if it is a tracked one."""
+        if qualname.rpartition(".")[2] not in self._router_names:
+            return None
+        if qualname not in self._value_cache:
+            found = resolve_module_value(self.tree, qualname)
+            self._value_cache[qualname] = found if isinstance(found, Symbol) else None
+        symbol = self._value_cache[qualname]
+        return None if symbol is None else self.routers.get((symbol.file, "", symbol.name))
 
     # Dependencies.
 
@@ -826,11 +837,24 @@ class _Extractor:
     def _router_reference(self, scope: _Scope, name: ast.Name, deferred: bool) -> None:
         """A construct unless this reference to a known router is an understood form."""
         expr: ast.expr = name
-        while self._router_for(scope, expr) is None:
-            parent = self._parents.get(id(expr))
-            if not isinstance(parent, ast.Attribute) or parent.value is not expr:
+        if self._router_for(scope, name) is None:
+            # Only a name bound by an import can lead to a router through
+            # attributes (``m.app``); the chain is extended one part at a time.
+            hit = self._lookup(scope, name.id)
+            if hit is None or len(hit[1]) != 1:
                 return
-            expr = parent
+            binding = hit[1][0]
+            if binding.kind is not BindingKind.IMPORT or binding.target is None:
+                return
+            qualname = binding.target
+            while True:
+                parent = self._parents.get(id(expr))
+                if not isinstance(parent, ast.Attribute) or parent.value is not expr:
+                    return
+                expr = parent
+                qualname = f"{qualname}.{parent.attr}"
+                if self._imported_router(qualname) is not None:
+                    break
         reason = UnresolvableRoute.ROUTER_UNKNOWN_USE if deferred else self._use_reason(scope, expr)
         if reason is not None:
             self.construct(reason, scope.file, self._statement_lines(expr), scope.qualname)
@@ -1093,11 +1117,19 @@ def extract_route_table(tree: PythonTree, *, is_test_path: Callable[[str], bool]
     ``is_test_path`` says which files may use ``dependency_overrides``
     (the manifest's ``test`` surface). Only ``ast`` over bytes the tree read
     with ``read_regular`` is used; no module is imported or executed.
+
+    Never raises for any file content: if the analysis exhausts the stack or
+    memory, the table is one ``analysis-limit`` construct without a location
+    and no route (fail closed).
     """
     extractor = _Extractor(tree, is_test_path)
-    extractor.load()
-    extractor.scan()
-    extractor.walk()
+    try:
+        extractor.load()
+        extractor.scan()
+        extractor.walk()
+    except (RecursionError, MemoryError):
+        limit = RouteConstruct(UnresolvableRoute.ANALYSIS_LIMIT, None, None, None)
+        return RouteTable(routes=(), unresolvable=(limit,))
     return RouteTable(
         routes=tuple(sorted(extractor.routes, key=Route.sort_key)),
         unresolvable=tuple(
