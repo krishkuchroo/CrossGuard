@@ -221,6 +221,7 @@ name = "crossguard-cli"
 version = "0.1.0"
 source = { editable = "cli" }
 dependencies = [
+    { name = "crossguard-api" },
     { name = "crossguard-audit" },
     { name = "crossguard-contracts" },
     { name = "crossguard-pipeline" },
@@ -229,6 +230,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "crossguard-api", editable = "services/api" },
     { name = "crossguard-audit", editable = "packages/audit" },
     { name = "crossguard-contracts", editable = "packages/contracts" },
     { name = "crossguard-pipeline", editable = "packages/pipeline" },

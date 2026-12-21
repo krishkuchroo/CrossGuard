@@ -95,11 +95,17 @@ def _check_combinations(config: ServiceConfig) -> None:
         )
 
 
+def config_path(path: Path | None = None, environ: Mapping[str, str] = os.environ) -> Path:
+    """The configuration file to read: ``path``, else ``CROSSGUARD_CONFIG``, else the default."""
+    if path is not None:
+        return path
+    named = environ.get(CONFIG_ENV)
+    return Path(named) if named else DEFAULT_CONFIG_PATH.expanduser()
+
+
 def load_config(path: Path | None = None, environ: Mapping[str, str] = os.environ) -> ServiceConfig:
     """Read the configuration from ``path``, else ``CROSSGUARD_CONFIG``, else the default."""
-    if path is None:
-        named = environ.get(CONFIG_ENV)
-        path = Path(named) if named else DEFAULT_CONFIG_PATH.expanduser()
+    path = config_path(path, environ)
     try:
         raw = path.read_bytes()
     except OSError:

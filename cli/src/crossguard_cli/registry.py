@@ -37,6 +37,11 @@ SUBCOMMANDS: tuple[Subcommand, ...] = (
         "crossguard_cli.review_cmd",
     ),
     Subcommand("audit", "verify, anchor or show the audit ledger", "crossguard_audit.cli"),
+    Subcommand(
+        "serve",
+        "run the GitHub App webhook API and the in-process review driver",
+        "crossguard_api.cli",
+    ),
     # --- other lanes: add subcommands below, one line each (lane H: why, harness) ---
     # Subcommand("why", "<one-line help>", "<dotted.module.path>"),
     # Subcommand("harness", "<one-line help>", "<dotted.module.path>"),
