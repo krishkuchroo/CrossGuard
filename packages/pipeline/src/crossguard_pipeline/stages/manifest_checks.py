@@ -26,6 +26,7 @@ from ..conformance.protected import (
     protected_file_pending,
 )
 from ..conformance.pytree import PythonTree
+from ..conformance.route_check import route_auth_pending, route_tables
 from ..scanning.findings import PendingFinding, build_findings
 from ..scanning.fs import PathKind, classify_path, read_regular
 from ..types import ReviewContext
@@ -102,9 +103,10 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     defaults: default protected files, every path production, no route rules).
     The pull request's own ``security-arch.yaml`` is never used to judge.
 
-    Implemented so far: the manifest status, changed protected files, the
-    field-by-field comparison of a changed ``security-arch.yaml``, and changed
-    trust anchors (D-14). Not yet implemented: route auth.
+    Checks: the manifest status, changed protected files, the field-by-field
+    comparison of a changed ``security-arch.yaml``, changed trust anchors
+    (D-14), and FastAPI route auth with default deny over the head and
+    merge-base trees, marked new or pre-existing (D-17..D-21).
 
     All pending findings go through one ``build_findings`` call, so finding ids
     are assigned over the whole stage.
@@ -116,13 +118,18 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
         pending.append(status)
     pending.extend(protected_file_pending(manifest, ctx.changed_files))
     pending.extend(manifest_change_pending(ctx, manifest))
+    if not ctx.changed_files and ctx.head_dir is None:
+        return build_findings(pending)
+    limit = manifest.gate.limits.max_file_bytes
+    head_tree = _load_tree(ctx.head_dir, limit)
+    reference_dir = reference_root(ctx)
+    base_tree = _load_tree(ctx.merge_base_dir, limit)
+    reference_tree = (
+        base_tree if reference_dir == ctx.merge_base_dir else _load_tree(reference_dir, limit)
+    )
     if ctx.changed_files:
-        # The trees are kept for the route-auth check, which runs over the same
-        # head and reference trees. With no head checkout every anchor is
-        # unresolvable at the head, so every anchor is a finding (fail closed).
-        limit = manifest.gate.limits.max_file_bytes
-        head_tree = _load_tree(ctx.head_dir, limit)
-        reference_tree = _load_tree(reference_root(ctx), limit)
+        # With no head checkout every anchor is unresolvable at the head, so
+        # every anchor is a finding (fail closed).
         states = anchor_states(ctx, manifest, head=head_tree, reference=reference_tree)
         pending.extend(
             trust_anchor_pending(
@@ -131,5 +138,11 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
                 lambda symbol: definition_lines(head_tree, symbol),
             )
         )
-        # Route-auth violations are appended here, before build_findings.
+    # Route auth runs whenever there is a head checkout, so pre-existing
+    # violations are reported as pre_existing; with no head checkout and
+    # changed files it is one no-head-checkout finding.
+    tables = route_tables(
+        ctx, manifest, head_tree=head_tree, base_tree=base_tree, reference_tree=reference_tree
+    )
+    pending.extend(route_auth_pending(ctx, manifest, tables))
     return build_findings(pending)
