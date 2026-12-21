@@ -17,11 +17,13 @@ What it does, in order:
 3. checks the patch with ``git apply --numstat -z`` and ``--summary`` and refuses it when it
    names a test path, ``.git``, one of the configuration files above, the proof file, a path that
    leaves the tree, or a symbolic link or submodule mode;
-4. writes the proof test (when given) and runs it against the unpatched tree;
+4. runs the proof test (when given) against the unpatched tree, in a throwaway copy, so a proof
+   can never change the tree the default branch's tests run in;
 5. applies the patch, then compares the tree before and after, by content, and refuses the patch
    if the change touched a path the rules above forbid (this is what catches the source side of a
    rename, which ``git apply --numstat`` does not print);
-6. runs the proof again, removes it, and runs the default branch's tests.
+6. runs the proof again on a fresh copy of the patched tree, then runs the default branch's tests
+   in the patched tree itself.
 
 Test processes get only ``PATH``, ``HOME``, ``PYTHONDONTWRITEBYTECODE`` and ``TRACEPARENT``, no
 standard input, their own session and a time limit that is killed as a group. The per-command
@@ -534,6 +536,27 @@ def _write_proof(repo: str, proof: Proof) -> None:
         handle.write(proof.test_source.encode("utf-8", errors="replace"))
 
 
+def _run_proof(
+    job: Job, proof: Proof, repo: str, work: str, env: dict[str, str], timeout: int, label: str
+) -> bool:
+    """Run the proof test in a throwaway copy of ``repo`` so it cannot change the tree that the
+    default branch's tests then run in. True when it passes."""
+    scratch = os.path.join(work, "scratch-" + label)
+    shutil.copytree(repo, scratch, symlinks=True)
+    try:
+        _write_proof(scratch, proof)
+        code = _run_logged(
+            [*job.test_command, proof.test_file],
+            cwd=scratch,
+            env=env,
+            timeout=timeout,
+            log_path=os.path.join(work, "logs", f"proof-{label}.log"),
+        )
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return code == 0
+
+
 def run_job(
     job: Job, *, src: str, default: str, work: str, command_timeout: int
 ) -> dict[str, object]:
@@ -559,15 +582,11 @@ def run_job(
     try:
         _check_patch(job, repo, work, patch_path, command_timeout)
         if job.proof is not None:
-            _write_proof(repo, job.proof)
-            code = _run_logged(
-                [*job.test_command, job.proof.test_file],
-                cwd=repo,
-                env=env,
-                timeout=command_timeout,
-                log_path=os.path.join(logs, "proof-before.log"),
+            if os.path.lexists(os.path.join(repo, job.proof.test_file)):
+                raise Refused("proof_exists")
+            proof_failed_before = not _run_proof(
+                job, job.proof, repo, work, env, command_timeout, "before"
             )
-            proof_failed_before = code != 0
         before = _manifest(repo)
         applied = _git(
             ["apply", "--whitespace=nowarn", patch_path],
@@ -590,15 +609,7 @@ def run_job(
 
     proof_passed_after: bool | None = None
     if job.proof is not None:
-        code = _run_logged(
-            [*job.test_command, job.proof.test_file],
-            cwd=repo,
-            env=env,
-            timeout=command_timeout,
-            log_path=os.path.join(logs, "proof-after.log"),
-        )
-        proof_passed_after = code == 0
-        _remove(os.path.join(repo, job.proof.test_file))
+        proof_passed_after = _run_proof(job, job.proof, repo, work, env, command_timeout, "after")
     log_path = os.path.join(logs, "tests.log")
     code = _run_logged(
         list(job.test_command), cwd=repo, env=env, timeout=command_timeout, log_path=log_path
