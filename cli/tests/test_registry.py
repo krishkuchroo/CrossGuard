@@ -68,3 +68,15 @@ def test_review_without_a_store_writes_no_database(
     monkeypatch.chdir(tmp_path)
     assert main(["review", "--event", str(PULL_REQUEST_OPENED)]) == 0
     assert list(tmp_path.iterdir()) == []
+
+
+def test_every_registered_subcommand_resolves_and_shows_help(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert {"serve", "harness"} <= {subcommand.name for subcommand in SUBCOMMANDS}
+    for subcommand in SUBCOMMANDS:
+        assert not isinstance(load(subcommand), str), subcommand.name
+        with pytest.raises(SystemExit) as stopped:
+            main([subcommand.name, "--help"])
+        assert stopped.value.code == 0
+    capsys.readouterr()

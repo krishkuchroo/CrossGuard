@@ -1,0 +1,35 @@
+# Example CrossGuard service configuration. Every id below is invented.
+# Secrets are referenced by file path only: the files hold the secret, this file never does.
+
+app_id = 123456
+private_key_file = "/run/secrets/crossguard_app_key"
+webhook_secret_file = "/run/secrets/crossguard_webhook_secret"
+workdir = "/var/lib/crossguard/work"
+
+max_payload_bytes = 2097152
+reconcile_interval_seconds = 300
+run_timeout_seconds = 960
+max_concurrent_runs = 1
+
+# Durable state and audit stores. Set at most one of each pair; omit both for in-memory state.
+# A durable audit store needs a durable state store.
+state_db = "/var/lib/crossguard/state.db"
+# state_dsn_file = "/run/secrets/crossguard_state_dsn"
+audit_db = "/var/lib/crossguard/audit.db"
+# audit_dsn_file = "/run/secrets/crossguard_audit_dsn"
+
+# Directory of the ledger-head anchor repository; omit to disable anchoring.
+anchors_dir = "/var/lib/crossguard/anchors"
+anchor_interval_seconds = 3600
+
+listen_host = "127.0.0.1"
+listen_port = 8080
+github_api_url = "https://api.github.com"
+
+[allowlist]
+installation_ids = [9001]
+user_ids = [1001]
+
+[[allowlist.repositories]]
+id = 5001
+full_name = "example-org/acme-ledger"
