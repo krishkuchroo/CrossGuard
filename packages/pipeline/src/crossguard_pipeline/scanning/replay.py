@@ -29,7 +29,7 @@ import shutil
 import string
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -335,10 +335,23 @@ def _output_version(tool: str, outputs: dict[str, bytes]) -> str | None:
     return None
 
 
-def record_case(case_dir: Path, *, runner: ToolRunner | None = None) -> Path:
+_END_TIME_RE = re.compile(rb'"endTimeUtc": "[^"]*"')
+FIXED_END_TIME = b'"endTimeUtc": "1970-01-01T00:00:00Z"'
+
+
+def record_case(
+    case_dir: Path,
+    *,
+    runner: ToolRunner | None = None,
+    extra_meta: Mapping[str, str] | None = None,
+) -> Path:
     """Run the scan over the case with real tools and rewrite its recording.
 
-    Returns the path of the ``meta.json`` written.
+    ``extra_meta`` entries (for example ``bandit_python``, the interpreter
+    Bandit runs on, which decides what it can parse) are written into
+    ``meta.json``. A SARIF ``endTimeUtc`` is set to a fixed value so a
+    re-recording changes only what the tools changed. Returns the path of
+    the ``meta.json`` written.
     """
     from ..stages.scan import scan  # the stage imports this package
 
@@ -377,6 +390,7 @@ def record_case(case_dir: Path, *, runner: ToolRunner | None = None) -> Path:
         for name, data in sorted(captured.outputs.items()):
             if name == "sarif":
                 data = trim_gitleaks_rules(data)
+                data = _END_TIME_RE.sub(FIXED_END_TIME, data)
                 trimmed = True
             file_name = captured.call.outputs[name].name
             (calls_dir / file_name).write_bytes(_scrub(data, root))
@@ -390,6 +404,7 @@ def record_case(case_dir: Path, *, runner: ToolRunner | None = None) -> Path:
         "generated_by": GENERATED_BY,
         "trimmed_rules": trimmed,
         "recorded_on": datetime.now(UTC).date().isoformat(),
+        **dict(sorted((extra_meta or {}).items())),
         "calls": entries,
     }
     meta_path = case_dir / "meta.json"

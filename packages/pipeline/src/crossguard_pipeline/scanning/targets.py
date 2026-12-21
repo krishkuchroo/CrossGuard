@@ -68,7 +68,7 @@ def classify_changed(ctx: ReviewContext) -> tuple[ChangedEntry, ...]:
     return tuple(entries)
 
 
-PYTHON_TARGET_SCANNERS = frozenset({Scanner.SEMGREP})
+PYTHON_TARGET_SCANNERS = frozenset({Scanner.SEMGREP, Scanner.BANDIT})
 """Scanners given the changed Python files (D-13)."""
 
 

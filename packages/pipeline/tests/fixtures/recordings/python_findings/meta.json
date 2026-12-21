@@ -1,13 +1,57 @@
 {
   "case": "python_findings",
   "tools": {
+    "bandit": "1.9.4",
     "gitleaks": "8.30.1",
     "semgrep": "1.190.0"
   },
   "generated_by": "packages/pipeline/tests/recordings/record.py",
   "trimmed_rules": true,
   "recorded_on": "2026-12-21",
+  "bandit_python": "python version = 3.13.14 (main, Jul 23 2026, 14:48:16) [Clang 22.1.3 ]",
   "calls": [
+    {
+      "argv": [
+        "bandit",
+        "-q",
+        "-f",
+        "sarif",
+        "--ignore-nosec",
+        "-x",
+        "/nonexistent-crossguard-exclude",
+        "--ini",
+        "{RUN}/trusted/bandit.ini",
+        "-o",
+        "{RUN}/out/base-bandit-0.sarif.json",
+        "tree/app/handlers.py"
+      ],
+      "exit_code": 1,
+      "outputs": {
+        "sarif": "calls/base-bandit-0.sarif.json"
+      }
+    },
+    {
+      "argv": [
+        "bandit",
+        "-q",
+        "-f",
+        "sarif",
+        "--ignore-nosec",
+        "-x",
+        "/nonexistent-crossguard-exclude",
+        "--ini",
+        "{RUN}/trusted/bandit.ini",
+        "-o",
+        "{RUN}/out/head-bandit-0.sarif.json",
+        "tree/app/handlers.py",
+        "tree/tests/helper.py",
+        "tree/tests/shared.py"
+      ],
+      "exit_code": 1,
+      "outputs": {
+        "sarif": "calls/head-bandit-0.sarif.json"
+      }
+    },
     {
       "argv": [
         "gitleaks",

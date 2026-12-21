@@ -17,7 +17,8 @@ from pathlib import Path
 from crossguard_contracts import FindingClass
 
 from ..analysis.pysource import Scope, enclosing_function, parse_module, scope_spans, split_lines
-from . import gitleaks, semgrep
+from . import bandit, gitleaks, semgrep
+from .bandit import bandit_calls, bandit_skips, parse_bandit
 from .findings import digest_bytes, fingerprint, snippet_digest
 from .fs import RunDirs, copy_targets, make_run_dirs, remove_run_dirs, store_artifact
 from .gitleaks import (
@@ -334,9 +335,80 @@ def _run_semgrep(req: _Request) -> ToolRun:
     )
 
 
+def _run_bandit(req: _Request) -> ToolRun:
+    dirs = req.dirs
+    skips = bandit_skips(req.default_branch_dir)
+    sources = _PythonSources(dirs.tree)
+    version: str | None = None
+    sarif_refs: list[str] = []
+    results: list[RawResult] = []
+    evidence: list[FileEvidence] = list(req.refused)
+    try:
+        for index, chunk in enumerate(_chunks(req.targets, req.config.max_targets_per_call)):
+            names = [TREE_PREFIX + t.path for t in chunk]
+            call = bandit_calls(
+                dirs,
+                names,
+                side=req.side,
+                skips=skips,
+                timeout_s=req.config.timeout_s,
+                chunk=index,
+            )
+            _check_result(req.config.runner(call), bandit.SUCCESS_EXIT_CODES)
+            raw = _read_output(call.outputs["sarif"])
+            sarif_ref = store_artifact(req.artifact_dir, raw, ".sarif.json")
+            sarif_refs.append(sarif_ref)
+            try:
+                parsed = parse_bandit(_decode(raw), targets=names)
+            except AdapterError:
+                raise _RunFailure(RunStatus.TOOL_ERROR, "unparsable-output") from None
+            if parsed.scan_error:
+                raise _RunFailure(RunStatus.TOOL_ERROR, "scan-error")
+            version = version or parsed.version
+            evidence.extend(_repo_evidence(parsed.evidence))
+            allowed = {t.path for t in chunk}
+            for item in parsed.results:
+                results.append(
+                    _sast_result(
+                        Scanner.BANDIT,
+                        sources,
+                        rule_id=item.rule_id,
+                        path=_head_path(item.uri, allowed),
+                        lines=(item.start_line, item.end_line),
+                        column=item.column,
+                        cwes=item.cwes,
+                        rating=item.rating,
+                        sarif_ref=f"{sarif_ref}#/runs/0/results/{item.index}",
+                    )
+                )
+    except _RunFailure as failure:
+        return _failed(
+            req.scanner,
+            req.side,
+            req.targets,
+            failure.status,
+            failure.reason,
+            version=version,
+            evidence=req.refused,
+            sarif_refs=tuple(sarif_refs),
+        )
+    return ToolRun(
+        scanner=req.scanner,
+        side=req.side,
+        status=RunStatus.OK,
+        reason="",
+        version=version,
+        targets=tuple(t.path for t in req.targets),
+        results=tuple(results),
+        evidence=tuple(evidence),
+        sarif_refs=tuple(sarif_refs),
+    )
+
+
 _ADAPTERS: dict[Scanner, Callable[[_Request], ToolRun]] = {
     Scanner.GITLEAKS: _run_gitleaks,
     Scanner.SEMGREP: _run_semgrep,
+    Scanner.BANDIT: _run_bandit,
 }
 
 
