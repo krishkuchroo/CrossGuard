@@ -53,12 +53,15 @@ def _is_production(manifest: Manifest) -> Callable[[str], bool]:
 
 
 def _suppression_candidate(manifest: Manifest, finding: Finding) -> bool:
+    """Only a Python file (by suffix: the import closure is Python-only, and
+    an empty head makes ``is_python_file`` ignore shebangs) can be suppressed."""
     file = finding.file
     return (
         finding.finding_class is FindingClass.SAST
         and finding.source is FindingSource.SCANNER
         and file is not None
         and validate_repo_path(file)
+        and is_python_file(file, b"")
         and manifest.surface_for(file) is not SurfaceClass.PRODUCTION
     )
 
@@ -77,9 +80,9 @@ def _production_closure(head_dir: Path | None, manifest: Manifest) -> frozenset[
 def _suppressed_by_path(
     ctx: ReviewContext, manifest: Manifest, findings: tuple[Finding, ...]
 ) -> tuple[str, ...]:
-    """Ids of SAST scanner findings on a non-production surface outside the
-    production import closure. Without a manifest, or when the closure cannot
-    be built, nothing is suppressed."""
+    """Ids of SAST scanner findings in a Python file on a non-production
+    surface outside the production import closure. Without a manifest, or
+    when the closure cannot be built, nothing is suppressed."""
     if ctx.manifest is None:
         return ()
     candidates = [f for f in findings if _suppression_candidate(manifest, f)]
@@ -239,11 +242,15 @@ def triage(ctx: ReviewContext, findings: tuple[Finding, ...]) -> TriageResult:
     finding and never writes a resolution (the gate does).
 
     Path suppression: a finding with class ``sast`` and source ``scanner``
-    whose file is on a non-production surface and is not in the static import
-    closure of the head's production modules has its id listed in
-    ``suppressed_by_path``. Secret, dependency and policy findings are never
-    listed. With no manifest, no head checkout, or an import graph that cannot
-    be built, nothing is suppressed.
+    whose file is a Python file (``.py``, ``.pyi`` or ``.pyw``), is on a
+    non-production surface and is not in the static import closure of the
+    head's production modules has its id listed in ``suppressed_by_path``.
+    The closure is Python-only, so a finding in any other file (a ``.js`` test
+    helper, a suffix-less script) is never listed. Secret, dependency and
+    policy findings are never listed. With no manifest, no head checkout, or
+    an import graph that cannot be built, nothing is suppressed. A non-literal
+    dynamic import is not followed (``analysis.imports``), so a file loaded
+    only that way can be suppressed.
 
     Triggers: only those enabled in ``manifest.gate.escalation_triggers`` (all
     of them when there is no manifest) are evaluated, and those that fire are

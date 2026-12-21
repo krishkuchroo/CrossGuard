@@ -144,6 +144,28 @@ def test_test_helper_a_production_module_imports_is_not_suppressed(tmp_path: Pat
     assert result.suppressed_by_path == ()
 
 
+def test_a_non_python_finding_on_a_test_surface_is_never_suppressed(tmp_path: Path) -> None:
+    head = _tree(
+        tmp_path / "head",
+        {
+            "app/main.py": "import os\n",
+            "src/app.js": "require('../tests/helper.js');\n",
+            "tests/helper.js": "eval(process.argv[2]);\n",
+            "tests/run": "#!/usr/bin/env python3\nimport subprocess\n",
+            "tests/helper.py": "import subprocess\n",
+        },
+    )
+    findings = (
+        _sast("tests/helper.js", "a" * 32 + "-0"),
+        _sast("tests/run", "b" * 32 + "-0"),
+        _sast("tests/helper.py", "c" * 32 + "-0"),
+    )
+    ctx = ReviewContext(pr=_pr(), manifest=_manifest(), head_dir=head)
+    result = triage(ctx, findings)
+    assert result.findings == findings
+    assert result.suppressed_by_path == ("c" * 32 + "-0",)
+
+
 def test_nothing_is_suppressed_without_a_manifest_or_a_head(tmp_path: Path) -> None:
     head = _tree(tmp_path / "head", {"tests/helper.py": "import subprocess\n"})
     findings = (_sast("tests/helper.py", "a" * 32 + "-0"),)
