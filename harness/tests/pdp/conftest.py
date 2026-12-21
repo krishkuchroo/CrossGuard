@@ -148,7 +148,7 @@ def make_pdp(pdp_config: PdpConfig, pdp_session_dir: str) -> MakePdp:
             chosen,
             engine=fake,
             taint=TaintStore.open(pdp_session_dir, chosen.root_session, clock=lambda: FIXED_TIME),
-            sink=SessionAuditSink(os.path.join(pdp_session_dir, AUDIT_LOG_NAME)),
+            sink=SessionAuditSink.open(os.path.join(pdp_session_dir, AUDIT_LOG_NAME)),
             clock=lambda: FIXED_TIME,
         )
         return BuiltPdp(pdp=pdp, engine=fake, config=chosen, session_dir=pdp_session_dir)

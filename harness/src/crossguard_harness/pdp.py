@@ -10,13 +10,18 @@ the decision names that event.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
+import signal
 import socket
 import socketserver
-from collections.abc import Callable
+import stat
+import sys
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from types import FrameType
 from typing import cast
 from uuid import UUID
 
@@ -38,14 +43,23 @@ from crossguard_contracts import (
     new_event_id,
 )
 
-from .audit_sink import AuditSink
-from .install import workspace_id
+from .audit_sink import AUDIT_LOG_NAME, AuditSink, SessionAuditSink
+from .base import HarnessError
+from .install import SOCKET_NAME, workspace_id
 from .labels import TAINT_LABELS, derive_labels
 from .pdp_client import MAX_LINE_BYTES, OP_DECIDE, read_line
-from .pdp_config import PdpConfig
+from .pdp_config import PdpConfig, read_pdp_config
+from .policy_bundle import (
+    SNAPSHOT_DIR_NAME,
+    bundle_version,
+    check_policy_dir,
+    default_policy_dir,
+    snapshot_bundle,
+)
 from .policy_engine import (
     ENGINE_UNAVAILABLE_RULE,
     EngineVerdict,
+    OpaEngine,
     PolicyEngine,
     build_policy_document,
     engine_unavailable,
@@ -326,12 +340,46 @@ class _PdpHandler(socketserver.BaseRequestHandler):
             return
 
 
+def bind_socket(listener: socket.socket, socket_path: str) -> None:
+    """Bind ``listener`` to ``socket_path`` as a private unix socket, or refuse.
+
+    The directory must be mode 0700 and owned by this user. An existing socket file is
+    replaced; anything else at the path is refused. The socket ends up mode 0600.
+    """
+    parent = os.path.dirname(socket_path)
+    info = os.stat(parent)
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise HarnessError(
+            f"the session directory {parent!r} is not private (mode 0700, owned by this user)",
+            remedy="create the session directory through the launcher",
+        )
+    try:
+        existing = os.lstat(socket_path)
+    except FileNotFoundError:
+        pass
+    else:
+        if not stat.S_ISSOCK(existing.st_mode):
+            raise HarnessError(f"{socket_path!r} exists and is not a socket")
+        os.unlink(socket_path)
+    previous = os.umask(0o177)
+    try:
+        listener.bind(socket_path)
+    finally:
+        os.umask(previous)
+    os.chmod(socket_path, 0o600)
+    if stat.S_IMODE(os.lstat(socket_path).st_mode) != 0o600:
+        raise HarnessError(f"{socket_path!r} is not mode 0600")
+
+
 class PdpServer(socketserver.UnixStreamServer):
-    """Serves one connection at a time on a unix socket."""
+    """Serves one connection at a time on a unix socket; there is no other listener."""
 
     def __init__(self, socket_path: str, pdp: PolicyDecisionPoint) -> None:
         self.pdp = pdp
         super().__init__(socket_path, _PdpHandler)
+
+    def server_bind(self) -> None:
+        bind_socket(self.socket, str(self.server_address))
 
     def handle_error(self, request: object, client_address: object) -> None:
         return None
@@ -351,5 +399,78 @@ def serve(
         server.serve_forever()
     finally:
         server.server_close()
-        if os.path.exists(socket_path):
+        if os.path.lexists(socket_path):
             os.unlink(socket_path)
+
+
+class _StopRequested(BaseException):
+    """Raised by the signal handler to leave ``serve_forever``."""
+
+
+def _raise_stop(signum: int, frame: FrameType | None) -> None:
+    raise _StopRequested
+
+
+def _refuse(message: str) -> HarnessError:
+    return HarnessError(message, remedy="start the policy decision point through the launcher")
+
+
+def _run(session_dir: str, policy_dir_option: str | None) -> None:
+    if not os.path.isabs(session_dir):
+        raise _refuse(f"--session-dir {session_dir!r} is not an absolute path")
+    config = read_pdp_config(session_dir)
+    policy_dir = check_policy_dir(
+        policy_dir_option if policy_dir_option is not None else default_policy_dir(),
+        workspace_root=config.workspace_root,
+    )
+    if policy_dir != os.path.realpath(config.policy_dir):
+        raise _refuse(
+            f"the policy directory {policy_dir!r} is not the one this session recorded, "
+            f"{config.policy_dir!r}"
+        )
+    found = bundle_version(policy_dir)
+    if found != config.policy_bundle_version:
+        raise _refuse(
+            f"the policy bundle is {found}, but this session recorded "
+            f"{config.policy_bundle_version}"
+        )
+    snapshot = os.path.join(session_dir, SNAPSHOT_DIR_NAME)
+    copied = snapshot_bundle(policy_dir, snapshot)
+    if copied != config.policy_bundle_version:
+        raise _refuse(
+            f"the copied policy bundle is {copied}, but this session recorded "
+            f"{config.policy_bundle_version}"
+        )
+    pdp = PolicyDecisionPoint(
+        config,
+        engine=OpaEngine(config.opa_path, snapshot),
+        taint=TaintStore.open(session_dir, config.root_session, clock=_utc_now),
+        sink=SessionAuditSink.open(os.path.join(session_dir, AUDIT_LOG_NAME)),
+    )
+    signal.signal(signal.SIGTERM, _raise_stop)
+    signal.signal(signal.SIGINT, _raise_stop)
+    serve(pdp, os.path.join(session_dir, SOCKET_NAME))
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="crossguard_harness.pdp")
+    parser.add_argument("--session-dir", required=True)
+    parser.add_argument("--policy-dir", default=None)
+    args = parser.parse_args(argv)
+    try:
+        _run(str(args.session_dir), None if args.policy_dir is None else str(args.policy_dir))
+    except _StopRequested:
+        return 0
+    except HarnessError as error:
+        print(f"crossguard pdp: {error.message}", file=sys.stderr)
+        if error.remedy:
+            print(f"crossguard pdp: {error.remedy}", file=sys.stderr)
+        return 2
+    except OSError as error:
+        print(f"crossguard pdp: {error.strerror or type(error).__name__}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
