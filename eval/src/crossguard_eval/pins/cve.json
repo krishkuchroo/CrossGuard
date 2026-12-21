@@ -73,5 +73,531 @@
     "max_change_bytes": 536870912,
     "failure_rule": "a repository or commit that the server does not give, or objects that git's own check refuses, reject the candidate; any other failure stops the selection"
   },
-  "selection": null
+  "selection": {
+    "commit_date": "2026-12-21",
+    "licence_sha256": {
+      "LICENSE.md": "9e5f1b3c610b9c2da5c313bf81d577a7d1acec686bdb0384edefa6df0f90cd94"
+    },
+    "counts": {
+      "reviewed_scanned": 38685,
+      "unreadable": 0,
+      "pypi": 6806,
+      "package_match": 472,
+      "candidates": 181,
+      "considered": 81,
+      "probed": 38,
+      "accepted": 30,
+      "rejected": {
+        "package_cap": 43,
+        "duplicate_cve": 0,
+        "duplicate_fix_commit": 0,
+        "repository_unavailable": 0,
+        "commit_unavailable": 0,
+        "objects_refused": 0,
+        "not_single_parent": 7,
+        "too_many_files": 0,
+        "change_not_stored": 0,
+        "python_file_count": 1,
+        "no_python_modification": 0,
+        "too_many_python_lines": 0
+      }
+    },
+    "cases": [
+      {
+        "ghsa_id": "GHSA-vwcw-r26r-22cc",
+        "cve_id": "CVE-2026-149038",
+        "package": "django-cms",
+        "repo": "django-cms/django-cms",
+        "fix_sha": "be0baa565572d82ca1290b22bb3ad5eb8129a347",
+        "parent_sha": "80be8078925f2ff61824b8dfc1622dc51c43f298",
+        "published": "2026-12-09",
+        "cwe_ids": [
+          "CWE-269"
+        ],
+        "severity": "HIGH",
+        "advisory_path": "advisories/github-reviewed/2026/12/GHSA-vwcw-r26r-22cc/GHSA-vwcw-r26r-22cc.json",
+        "advisory_sha256": "74f09837cb3aba22a76f5961e6273c8ce90dcec599da86d342cb1a2ee54de71a",
+        "change_sha256": "1ec3c00029b363650efec9282456532e53f2f7a4cc59716e4eb7bb52dc31aff2"
+      },
+      {
+        "ghsa_id": "GHSA-r4j5-9xpp-3985",
+        "cve_id": "CVE-2026-115927",
+        "package": "tornado",
+        "repo": "tornadoweb/tornado",
+        "fix_sha": "ceab33581489751a66fba8566ad6d5960d4b01c8",
+        "parent_sha": "d283047127c72466f98dcb3714470f26fb99699f",
+        "published": "2026-10-28",
+        "cwe_ids": [
+          "CWE-400",
+          "CWE-770"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2026/10/GHSA-r4j5-9xpp-3985/GHSA-r4j5-9xpp-3985.json",
+        "advisory_sha256": "d2f0a63c1b7fdaf5ef89e6544f98aa8ba3755443a689da3d3f26e2cd605367a4",
+        "change_sha256": "1c4442058515afe6789829c1be57b723c88d40b154135d5978d5147473bb2bd6"
+      },
+      {
+        "ghsa_id": "GHSA-pcg2-g6cj-q92c",
+        "cve_id": "CVE-2026-116577",
+        "package": "tornado",
+        "repo": "tornadoweb/tornado",
+        "fix_sha": "1b7a1dc9f340f52de929852e8125aa12f25297c9",
+        "parent_sha": "80ec6222be073c7de359332c860371bbae6971dc",
+        "published": "2026-10-28",
+        "cwe_ids": [
+          "CWE-407",
+          "CWE-770"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2026/10/GHSA-pcg2-g6cj-q92c/GHSA-pcg2-g6cj-q92c.json",
+        "advisory_sha256": "f1b83b2b2c8e2e541db7842cf467e7109fae6e69897478b371134861eb2f57c3",
+        "change_sha256": "a0e3b7674445091633c7330c77713022f66a2fbc3e0486ba541973af770a52cc"
+      },
+      {
+        "ghsa_id": "GHSA-xw6w-gcfp-cf8m",
+        "cve_id": "CVE-2026-114137",
+        "package": "djangorestframework",
+        "repo": "encode/django-rest-framework",
+        "fix_sha": "af3fabfd517307fbc5d500fba1ab8f6e25f220b0",
+        "parent_sha": "3c2634599b26a9f789b03045118dbc276117611a",
+        "published": "2026-10-22",
+        "cwe_ids": [
+          "CWE-390",
+          "CWE-613"
+        ],
+        "severity": "HIGH",
+        "advisory_path": "advisories/github-reviewed/2026/10/GHSA-xw6w-gcfp-cf8m/GHSA-xw6w-gcfp-cf8m.json",
+        "advisory_sha256": "dd432e2119832dc28933dc1725daee0fa4132427d0736ad8c7640f8787491fab",
+        "change_sha256": "82f105622efe1ea1520bf5cb55e59a3b03ffa0891589a1f4bed778bb121722cc"
+      },
+      {
+        "ghsa_id": "GHSA-33wh-fxxf-88vv",
+        "cve_id": "CVE-2026-114138",
+        "package": "djangorestframework",
+        "repo": "encode/django-rest-framework",
+        "fix_sha": "148ab6523922d5a0c110f76615935e5220b63029",
+        "parent_sha": "3d18900ead34e9491f94597617a12fdd47161e97",
+        "published": "2026-10-22",
+        "cwe_ids": [
+          "CWE-400",
+          "CWE-407"
+        ],
+        "severity": "HIGH",
+        "advisory_path": "advisories/github-reviewed/2026/10/GHSA-33wh-fxxf-88vv/GHSA-33wh-fxxf-88vv.json",
+        "advisory_sha256": "4ced7eb8b4be87254080deedbec57b2f1ac8d99c18af70caf364434321ab66b9",
+        "change_sha256": "024239d8e7cd02bd7e66a842421e8e04c7ee317f9c776ffa22a1e41f8c016446"
+      },
+      {
+        "ghsa_id": "GHSA-3547-9m27-7rxg",
+        "cve_id": "CVE-2026-114136",
+        "package": "djangorestframework",
+        "repo": "encode/django-rest-framework",
+        "fix_sha": "3c2634599b26a9f789b03045118dbc276117611a",
+        "parent_sha": "148ab6523922d5a0c110f76615935e5220b63029",
+        "published": "2026-10-22",
+        "cwe_ids": [
+          "CWE-409",
+          "CWE-770"
+        ],
+        "severity": "HIGH",
+        "advisory_path": "advisories/github-reviewed/2026/10/GHSA-3547-9m27-7rxg/GHSA-3547-9m27-7rxg.json",
+        "advisory_sha256": "c29aa787d8578cdb4f927bb744766420106ae6093c0a73eac23c796b6eb8d34e",
+        "change_sha256": "188ead2222f2ee4008107e813c7b45074539115681ead08667f150a9a12423cb"
+      },
+      {
+        "ghsa_id": "GHSA-f9xw-jh8m-3mwq",
+        "cve_id": "CVE-2026-111748",
+        "package": "aiohttp",
+        "repo": "aio-libs/aiohttp",
+        "fix_sha": "6d4e7b01f9b951aa084a75d7356e907d4ee80411",
+        "parent_sha": "f24e547664d08386726e75362b781a4a62bab067",
+        "published": "2026-10-20",
+        "cwe_ids": [
+          "CWE-807"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2026/10/GHSA-f9xw-jh8m-3mwq/GHSA-f9xw-jh8m-3mwq.json",
+        "advisory_sha256": "1c90cd6956a746b7f267ecd3c38b48afa1f561ef297f5be823dbd9b0be22afac",
+        "change_sha256": "bb7f405bd73e69e200a66193947f69dc633561ac9be441b9d22906ad8fa78f2d"
+      },
+      {
+        "ghsa_id": "GHSA-gx76-c99x-2c96",
+        "cve_id": "CVE-2026-111749",
+        "package": "aiohttp",
+        "repo": "aio-libs/aiohttp",
+        "fix_sha": "6a07c171ef9f3be583e2907dcd1931372efca8d6",
+        "parent_sha": "9b27347e61454d9f8ca2055f4c67a37dee336e83",
+        "published": "2026-10-20",
+        "cwe_ids": [
+          "CWE-565"
+        ],
+        "severity": "LOW",
+        "advisory_path": "advisories/github-reviewed/2026/10/GHSA-gx76-c99x-2c96/GHSA-gx76-c99x-2c96.json",
+        "advisory_sha256": "d53a4f5062c8993bc25aba5e75e81b8b1d3accec5326628ec7b30b69a3ff2450",
+        "change_sha256": "f2f11219a569e82a040447a474d0f1cf86aec90fa281be4a9d66f1100c7db4f9"
+      },
+      {
+        "ghsa_id": "GHSA-6cjc-53gc-5rqm",
+        "cve_id": "CVE-2026-111065",
+        "package": "aiohttp",
+        "repo": "aio-libs/aiohttp",
+        "fix_sha": "9dd8eaf4e31f1237ef2c1574a8c82a739fca5805",
+        "parent_sha": "6a07c171ef9f3be583e2907dcd1931372efca8d6",
+        "published": "2026-10-20",
+        "cwe_ids": [
+          "CWE-770"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2026/10/GHSA-6cjc-53gc-5rqm/GHSA-6cjc-53gc-5rqm.json",
+        "advisory_sha256": "4820ee828c35aa087f71df6a86f89edd0fbfc5fc78bdea0cde11bada63bdd28b",
+        "change_sha256": "da01292723466dae9e8d44da71f89752c11102f28fc92787667f6c3aff3a8169"
+      },
+      {
+        "ghsa_id": "GHSA-mpf4-983q-p7j4",
+        "cve_id": "CVE-2026-82397",
+        "package": "tornado",
+        "repo": "tornadoweb/tornado",
+        "fix_sha": "8d6363ed7b69d5f0da806efe34d256627a2191de",
+        "parent_sha": "de85b3f87446e323e881bbaa3d5a74f4b76e5f05",
+        "published": "2026-09-02",
+        "cwe_ids": [
+          "CWE-1284",
+          "CWE-400"
+        ],
+        "severity": "HIGH",
+        "advisory_path": "advisories/github-reviewed/2026/09/GHSA-mpf4-983q-p7j4/GHSA-mpf4-983q-p7j4.json",
+        "advisory_sha256": "5b3b5c44cb1e44398fb4759dc5d1d44a821beb6606086406751fbbbcd769b5c7",
+        "change_sha256": "80b1c1cd4b79d5f584c7840f66fda3a22a9caf74162af94ba263dfab176c7454"
+      },
+      {
+        "ghsa_id": "GHSA-8jj7-4v57-frf5",
+        "cve_id": "CVE-2026-54623",
+        "package": "django-cms",
+        "repo": "django-cms/django-cms",
+        "fix_sha": "7642a98ab3170793c0b27b4125dd1f3d318b8a1c",
+        "parent_sha": "1b164a4887768809d771828950517fc70291f683",
+        "published": "2026-08-24",
+        "cwe_ids": [
+          "CWE-674",
+          "CWE-835"
+        ],
+        "severity": "HIGH",
+        "advisory_path": "advisories/github-reviewed/2026/08/GHSA-8jj7-4v57-frf5/GHSA-8jj7-4v57-frf5.json",
+        "advisory_sha256": "64225490f71cd2ec31933b56392bf70824035f6f5a145c1bd77ccf94fc52f581",
+        "change_sha256": "ba32245b47e0b0ccfdd132d0e3aacad5704d39ac62ddb8f4bd6e90839513ba9b"
+      },
+      {
+        "ghsa_id": "GHSA-8qj2-c6q4-f399",
+        "cve_id": "CVE-2026-61663",
+        "package": "django-cms",
+        "repo": "django-cms/django-cms",
+        "fix_sha": "9c82abfeb25471583e23906ea1ebef9202527b04",
+        "parent_sha": "2b5de9f19b698005f55f57a90019412f99ce1a07",
+        "published": "2026-08-20",
+        "cwe_ids": [
+          "CWE-639",
+          "CWE-862"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2026/08/GHSA-8qj2-c6q4-f399/GHSA-8qj2-c6q4-f399.json",
+        "advisory_sha256": "5aa2dc35cb126d5d44a99a8e04c57346b80a48795cca03281d3e9c063022e065",
+        "change_sha256": "e7dd5dc81f0bdb7019a214c96ee62d9a1290f9610005b4a7561e935a202cb443"
+      },
+      {
+        "ghsa_id": "GHSA-937x-gpqr-72gg",
+        "cve_id": "CVE-2026-54567",
+        "package": "flask-reuploaded",
+        "repo": "jugmac00/flask-reuploaded",
+        "fix_sha": "5ded76092429c6eb8a4af941b14fbde40a38fff4",
+        "parent_sha": "17509f0bf9436566085a10ad49946c5e5022d3c1",
+        "published": "2026-07-17",
+        "cwe_ids": [
+          "CWE-178",
+          "CWE-434"
+        ],
+        "severity": "HIGH",
+        "advisory_path": "advisories/github-reviewed/2026/07/GHSA-937x-gpqr-72gg/GHSA-937x-gpqr-72gg.json",
+        "advisory_sha256": "7333cf1041f0c2e20d993aafd047608028ae0b4dbf4db89563407482d42b050f",
+        "change_sha256": "e5416e5726e9ddd51bf9fc611708712ab308ab2d353822314f505cbbb40ad271"
+      },
+      {
+        "ghsa_id": "GHSA-3qmc-cj7q-62hv",
+        "cve_id": "CVE-2026-48061",
+        "package": "litestar",
+        "repo": "litestar-org/litestar",
+        "fix_sha": "6930a20ceb543912cd651b42deae5b9f3637a262",
+        "parent_sha": "299a5845d2e9a067ed7fb716fecf518cfed8b67b",
+        "published": "2026-06-10",
+        "cwe_ids": [
+          "CWE-348",
+          "CWE-807"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2026/06/GHSA-3qmc-cj7q-62hv/GHSA-3qmc-cj7q-62hv.json",
+        "advisory_sha256": "334362544617413e0bac15260beb034824c72f028bfcc647c2f45e5d3bcac79f",
+        "change_sha256": "434cc7ab67cf574e215beabc50d42c332baf0693e3b163611e65573927bd098f"
+      },
+      {
+        "ghsa_id": "GHSA-86qp-5c8j-p5mr",
+        "cve_id": "CVE-2026-48710",
+        "package": "starlette",
+        "repo": "kludex/starlette",
+        "fix_sha": "764dab0dcfb9033d75442d7a359645c9f94648c6",
+        "parent_sha": "19d08115ce56da8d4da2838ecdd9c5882cb2b365",
+        "published": "2026-06-04",
+        "cwe_ids": [
+          "CWE-1289",
+          "CWE-444"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2026/06/GHSA-86qp-5c8j-p5mr/GHSA-86qp-5c8j-p5mr.json",
+        "advisory_sha256": "e88aa2ee63254223c243949698656635753ceb08aefcb9cfe6be9fac7409b9b9",
+        "change_sha256": "3e0186c9cf4b2c290fc21aeadcc9b793a125f2e73a8cc28af8c43884c4e3fd1e"
+      },
+      {
+        "ghsa_id": "GHSA-p44q-vqpr-4xmg",
+        "cve_id": "CVE-2026-34531",
+        "package": "flask-httpauth",
+        "repo": "miguelgrinberg/flask-httpauth",
+        "fix_sha": "b15ffe9e50e110d7174ccd944f642079e1dcf9ee",
+        "parent_sha": "bc689124a25960f6e481ea308d3ccf03bbfaec5e",
+        "published": "2026-03-31",
+        "cwe_ids": [
+          "CWE-287"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2026/03/GHSA-p44q-vqpr-4xmg/GHSA-p44q-vqpr-4xmg.json",
+        "advisory_sha256": "b819a3b7e73347b8fa0f438c6de855f39651808abf6ca95eb285ffed81a0f904",
+        "change_sha256": "c010dcddd1f430909e3c1e0bc680d0ef2389c0c8eeb3c1ea41b3f14e4fafb62b"
+      },
+      {
+        "ghsa_id": "GHSA-65mp-fq8v-56jr",
+        "cve_id": "CVE-2026-27641",
+        "package": "flask-reuploaded",
+        "repo": "jugmac00/flask-reuploaded",
+        "fix_sha": "d64c6b2f71cb73734fc38baa0e3e156926361288",
+        "parent_sha": "9e813e919c4f8d9ef17c7fe8ecc0c2efa8fee118",
+        "published": "2026-02-25",
+        "cwe_ids": [
+          "CWE-1336",
+          "CWE-22"
+        ],
+        "severity": "CRITICAL",
+        "advisory_path": "advisories/github-reviewed/2026/02/GHSA-65mp-fq8v-56jr/GHSA-65mp-fq8v-56jr.json",
+        "advisory_sha256": "06f788cf5ce26cb0a035636324a7f27a6bf627bb63ee42b6666e475f41c4af88",
+        "change_sha256": "51e59f80d0cf235aef5275594c1925699ee0a368476d7e7dc57f18a0d32e43b7"
+      },
+      {
+        "ghsa_id": "GHSA-vxqx-rh46-q2pg",
+        "cve_id": "CVE-2026-25480",
+        "package": "litestar",
+        "repo": "litestar-org/litestar",
+        "fix_sha": "85db6183a76f8a6b3fd6ee3c88d860b9f37a2cca",
+        "parent_sha": "f57e5088a73938ad08f53a96c07525ad605ac972",
+        "published": "2026-02-09",
+        "cwe_ids": [
+          "CWE-176",
+          "CWE-20"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2026/02/GHSA-vxqx-rh46-q2pg/GHSA-vxqx-rh46-q2pg.json",
+        "advisory_sha256": "22c622fe8f08aab8becee879306b301bcf66c8f09366b67bb31a5afb5ce6e4a5",
+        "change_sha256": "a587d70db91b91500f3b318e249e0793f431883bdf1b7128f6d16462f1fa5088"
+      },
+      {
+        "ghsa_id": "GHSA-93ph-p7v4-hwh4",
+        "cve_id": "CVE-2026-25479",
+        "package": "litestar",
+        "repo": "litestar-org/litestar",
+        "fix_sha": "06b36f481d1bfea6f19995cfb4f203aba45c4ace",
+        "parent_sha": "eb87703b309efcc0d1b087dcb12784e76b003d5a",
+        "published": "2026-02-09",
+        "cwe_ids": [
+          "CWE-185"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2026/02/GHSA-93ph-p7v4-hwh4/GHSA-93ph-p7v4-hwh4.json",
+        "advisory_sha256": "ba9be6d5e2c3c0f54d8cb7cb8b9c8f04e7e6523289e52224f8e3a4c68248f6cd",
+        "change_sha256": "b3c8869c9741d043f420c10ca682bff9b6c717964a109b2942c60b63b1bb1d5d"
+      },
+      {
+        "ghsa_id": "GHSA-gvg8-93h5-g6qq",
+        "cve_id": "CVE-2026-1287",
+        "package": "django",
+        "repo": "django/django",
+        "fix_sha": "e891a84c7ef9962bfcc3b4685690219542f86a22",
+        "parent_sha": "a33540b3e20b5d759aa8b2e4b9ca0e8edd285344",
+        "published": "2026-02-03",
+        "cwe_ids": [
+          "CWE-89"
+        ],
+        "severity": "HIGH",
+        "advisory_path": "advisories/github-reviewed/2026/02/GHSA-gvg8-93h5-g6qq/GHSA-gvg8-93h5-g6qq.json",
+        "advisory_sha256": "08a8dbeadaa0f9e93dd223dacb9cb52dfdd53a60d4b04c9348d4d57c048b27b0",
+        "change_sha256": "9607fb481c02c34f0590a94be3db947d33ed225e052113ea041331031532e833"
+      },
+      {
+        "ghsa_id": "GHSA-33mw-q7rj-mjwj",
+        "cve_id": "CVE-2025-14550",
+        "package": "django",
+        "repo": "django/django",
+        "fix_sha": "eb22e1d6d643360e952609ef562c139a100ea4eb",
+        "parent_sha": "3eb814e02a4c336866d4189fa0c24fd1875863ed",
+        "published": "2026-02-03",
+        "cwe_ids": [
+          "CWE-407"
+        ],
+        "severity": "LOW",
+        "advisory_path": "advisories/github-reviewed/2026/02/GHSA-33mw-q7rj-mjwj/GHSA-33mw-q7rj-mjwj.json",
+        "advisory_sha256": "93295ae4aa9a7dba80d856950bf145135ac7668f4ba4ef6907a848a576764ec0",
+        "change_sha256": "471a13744cd3cab867e1523939ee4b9c00fa2e412ad2018fe06238f0d05e9f25"
+      },
+      {
+        "ghsa_id": "GHSA-4rrr-2h4v-f3j9",
+        "cve_id": "CVE-2026-1285",
+        "package": "django",
+        "repo": "django/django",
+        "fix_sha": "a33540b3e20b5d759aa8b2e4b9ca0e8edd285344",
+        "parent_sha": "81aa5292967cd09319c45fe2c1a525ce7b6684d8",
+        "published": "2026-02-03",
+        "cwe_ids": [
+          "CWE-407"
+        ],
+        "severity": "LOW",
+        "advisory_path": "advisories/github-reviewed/2026/02/GHSA-4rrr-2h4v-f3j9/GHSA-4rrr-2h4v-f3j9.json",
+        "advisory_sha256": "3a65aa54a3417f363f1910f7da4e9c78cb019da37b2c2c627b1c7d209a3264e1",
+        "change_sha256": "ebb6dc78ff3c0510646b60c076988430e03b55904cf8df8859423df4e1866ea5"
+      },
+      {
+        "ghsa_id": "GHSA-95c6-p277-p87g",
+        "cve_id": "CVE-2026-23996",
+        "package": "fastapi-api-key",
+        "repo": "athroniaeth/fastapi-api-key",
+        "fix_sha": "310b2c5c77305f38c63c0b917539a0344071dfd8",
+        "parent_sha": "7c2c719058478f430e250ba59725b174d494ea71",
+        "published": "2026-01-21",
+        "cwe_ids": [
+          "CWE-208"
+        ],
+        "severity": "LOW",
+        "advisory_path": "advisories/github-reviewed/2026/01/GHSA-95c6-p277-p87g/GHSA-95c6-p277-p87g.json",
+        "advisory_sha256": "5761474c9eb69116241045cb5a354a4f970c1388c9ca2ff3552b09bca0c415e5",
+        "change_sha256": "a9bfd8b77c03fa69f73973f46ef228a3efd868cb6dbaba0f3353e656f9e7f45c"
+      },
+      {
+        "ghsa_id": "GHSA-5j53-63w8-8625",
+        "cve_id": "CVE-2025-68481",
+        "package": "fastapi-users",
+        "repo": "fastapi-users/fastapi-users",
+        "fix_sha": "7cf413cd766b9cb0ab323ce424ddab2c0d235932",
+        "parent_sha": "bcee8c9b884de31decb5d799aead3974a0b5b158",
+        "published": "2025-12-19",
+        "cwe_ids": [
+          "CWE-285",
+          "CWE-352"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2025/12/GHSA-5j53-63w8-8625/GHSA-5j53-63w8-8625.json",
+        "advisory_sha256": "6e557e98ec805883b38ffc1cd7d5024067d45e0c1ba8fa5ba67792f53569e0c3",
+        "change_sha256": "fd196649c5a1dfc83dd952764c7ac5b969bdfe7594548a580ec887646925fcb7"
+      },
+      {
+        "ghsa_id": "GHSA-hp6r-r9vc-q8wx",
+        "cve_id": "CVE-2025-14546",
+        "package": "fastapi-sso",
+        "repo": "tomasvotava/fastapi-sso",
+        "fix_sha": "6117d1a5ad498ba57d671e8a059ebe20db5abe02",
+        "parent_sha": "da63c19bca7db0fe8a7e66d03fdf07154ec7182a",
+        "published": "2025-12-19",
+        "cwe_ids": [
+          "CWE-285"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2025/12/GHSA-hp6r-r9vc-q8wx/GHSA-hp6r-r9vc-q8wx.json",
+        "advisory_sha256": "4c9fd9793086c531e832a4f8a17c52a614962ef293100464fa22af8ca284ef6f",
+        "change_sha256": "7a3abe51f5f440e4b5e053345267aa791f7143ec66214a339e5bc5c5d1dcac89"
+      },
+      {
+        "ghsa_id": "GHSA-8m3c-c723-h4p4",
+        "cve_id": "CVE-2025-65431",
+        "package": "django-allauth",
+        "repo": "pennersr/django-allauth",
+        "fix_sha": "8feef46e0e07b25fc5594c8f268afa247ebc3412",
+        "parent_sha": "8942c09561219d0bae9323425b3962f15d66ac57",
+        "published": "2025-12-15",
+        "cwe_ids": [
+          "CWE-287"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2025/12/GHSA-8m3c-c723-h4p4/GHSA-8m3c-c723-h4p4.json",
+        "advisory_sha256": "8be4bf1f247b424299703c21043fc09b30ddb89102ceb0aaa2cd0665ba0ef8e6",
+        "change_sha256": "785574a367fefd332798af902a5152a19c8d57f2a8ecae9097a1133fd3fabfe2"
+      },
+      {
+        "ghsa_id": "GHSA-765j-9r45-w2q2",
+        "cve_id": "CVE-2025-58065",
+        "package": "flask-appbuilder",
+        "repo": "dpgaspar/flask-appbuilder",
+        "fix_sha": "a942a9cc5775752f9a02f97fd8198dd288fa93ee",
+        "parent_sha": "5d43c96689cbca38364124e29227d90457c9200f",
+        "published": "2025-09-11",
+        "cwe_ids": [
+          "CWE-287"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2025/09/GHSA-765j-9r45-w2q2/GHSA-765j-9r45-w2q2.json",
+        "advisory_sha256": "4d14fb1d0f8366d4cccc5a7a3b06af0b0a1e14312f9ad464c8fc3d5dd32b667d",
+        "change_sha256": "7d8c8403ac82a41c126171cdd279277a33b2c7517693a913fd75a94eedbf7b6e"
+      },
+      {
+        "ghsa_id": "GHSA-2c2j-9gv5-cj73",
+        "cve_id": "CVE-2025-54121",
+        "package": "starlette",
+        "repo": "encode/starlette",
+        "fix_sha": "9f7ec2eb512fcc3fe90b43cb9dd9e1d08696bec1",
+        "parent_sha": "540ff5f076468eb69f827e76cb020e21fb39b3ca",
+        "published": "2025-07-21",
+        "cwe_ids": [
+          "CWE-770"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2025/07/GHSA-2c2j-9gv5-cj73/GHSA-2c2j-9gv5-cj73.json",
+        "advisory_sha256": "a88e142430049b357b86415922bc4aec95fa63ffcbc6e13c50b3df01bf329c53",
+        "change_sha256": "f8bce3f2e6230975d390eea90860db215fd6307257be2fc772755c78a52dde4f"
+      },
+      {
+        "ghsa_id": "GHSA-j47q-rc62-w448",
+        "cve_id": "CVE-2025-53539",
+        "package": "fastapi-guard",
+        "repo": "rennf93/fastapi-guard",
+        "fix_sha": "d9d50e8130b7b434cdc1b001b8cfd03a06729f7f",
+        "parent_sha": "1e6c2873bfc7866adcbe5fc4da72f2d79ea552e7",
+        "published": "2025-07-07",
+        "cwe_ids": [
+          "CWE-1333"
+        ],
+        "severity": "MODERATE",
+        "advisory_path": "advisories/github-reviewed/2025/07/GHSA-j47q-rc62-w448/GHSA-j47q-rc62-w448.json",
+        "advisory_sha256": "2f9999bf502031cec0b271a774e9d1379f7d51e4641edc54349525a2fe6a79cc",
+        "change_sha256": "7cb5fbf0ca934a0c6ab513ff304a97cbf005725331067a098dcb7bd3c9fa9e06"
+      },
+      {
+        "ghsa_id": "GHSA-wjrh-hj83-3wh7",
+        "cve_id": "CVE-2025-48383",
+        "package": "django-select2",
+        "repo": "codingjoe/django-select2",
+        "fix_sha": "e5f41e6edba004d35f94915ff5e2559f44853412",
+        "parent_sha": "e92e0902caa5976a6132b6d2fc5efbc2eeb0b48c",
+        "published": "2025-05-27",
+        "cwe_ids": [
+          "CWE-402",
+          "CWE-918"
+        ],
+        "severity": "HIGH",
+        "advisory_path": "advisories/github-reviewed/2025/05/GHSA-wjrh-hj83-3wh7/GHSA-wjrh-hj83-3wh7.json",
+        "advisory_sha256": "a4f9ff3f6d3250b750fa906b6f09d10f0f6c24334529ea35ead03f36546f2aee",
+        "change_sha256": "7dc896a46f3865de87ab02ce74072d5279502b389b92c2c920e6acf08583d2d8"
+      }
+    ]
+  }
 }

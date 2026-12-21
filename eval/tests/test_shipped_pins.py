@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from crossguard_eval.cve.lock import CRITERIA, load_lock
 from crossguard_eval.pinfile import default_pins_dir, load_pin
 
 MAX_PIN_BYTES = 64 * 1024
@@ -32,3 +33,13 @@ def test_a_shipped_pin_is_measured_at_the_decided_commit(
     assert [licence.spdx for licence in pin.licences] == spdx
     assert pin.measured is not None
     assert (default_pins_dir() / f"{suite}.json").stat().st_size < MAX_PIN_BYTES
+
+
+def test_the_shipped_cve_lock_has_a_selection_at_the_decided_commit() -> None:
+    lock = load_lock()
+    assert lock.repo == "github/advisory-database"
+    assert lock.commit == "2e3be021709ecda2174689c4cd1799ac758151a4"
+    assert [licence.spdx for licence in lock.licences] == ["CC-BY-4.0"]
+    assert lock.criteria == CRITERIA
+    assert lock.selection is not None
+    assert (default_pins_dir() / "cve.json").stat().st_size < MAX_PIN_BYTES
