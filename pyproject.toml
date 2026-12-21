@@ -21,6 +21,7 @@ crossguard-api = { workspace = true }
 crossguard-harness = { workspace = true }
 crossguard-action = { workspace = true }
 crossguard-sandbox = { workspace = true }
+crossguard-worker = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -51,6 +52,7 @@ known-first-party = [
     "crossguard_pipeline",
     "crossguard_sandbox",
     "crossguard_testkit",
+    "crossguard_worker",
 ]
 
 [tool.pyright]
