@@ -369,3 +369,49 @@ def test_a_shadowing_module_on_both_sides_is_pre_existing(tmp_path: Path) -> Non
     (finding,) = [f for f in manifest_checks(ctx) if f.kind is FindingKind.ROUTE_AUTH_VIOLATION]
     assert finding.rule_id == PREFIX + "framework-shadowed"
     assert finding.novelty.value == "pre_existing"
+
+
+# --- B5: a handler with another decorator ----------------------------------------
+
+STRIP = """
+
+def strip(f):
+    def w(*a, **k):
+        return f()
+
+    return w
+"""
+
+
+@pytest.mark.parametrize(
+    ("decorators", "expected"),
+    [
+        ('@router.get("/users")\n@strip\n', {PREFIX + "handler-decorated"}),
+        ('@strip\n@router.get("/users")\n', {PREFIX + "handler-decorated"}),
+        ('@router.get("/users")\n@router.post("/users")\n', set[str]()),
+        ('@router.get("/users")\n', set[str]()),
+    ],
+    ids=["below", "above", "two-route-decorators", "undecorated"],
+)
+def test_a_handler_with_another_decorator_is_a_construct(
+    tmp_path: Path, decorators: str, expected: set[str]
+) -> None:
+    admin = ADMIN.replace('@router.get("/users")\n', STRIP + "\n\n" + decorators)
+    assert _rule_ids(tmp_path, {**BASE, "zzapp/routes/admin.py": admin}) == expected
+
+
+def test_an_existing_decorated_handler_is_pre_existing(tmp_path: Path) -> None:
+    admin = ADMIN.replace('@router.get("/users")\n', STRIP + '\n\n@router.get("/users")\n@strip\n')
+    tree = {**BASE, "zzapp/routes/admin.py": admin}
+    ctx = ReviewContext(
+        pr=PullRequestRef.from_pull_request_event(load_webhook()),
+        manifest=_manifest(),
+        head_dir=_write(tmp_path / "head", {**tree, "zzapp/extra.py": GUARD}),
+        merge_base_dir=_write(tmp_path / "base", tree),
+        default_branch_dir=_write(tmp_path / "default", BASE),
+        changed_files=(ChangedFile(path="zzapp/extra.py", status="added"),),
+    )
+    (finding,) = [f for f in manifest_checks(ctx) if f.kind is FindingKind.ROUTE_AUTH_VIOLATION]
+    assert finding.rule_id == PREFIX + "handler-decorated"
+    assert finding.novelty.value == "pre_existing"
+    assert finding.enclosing_function == "list_users"

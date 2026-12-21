@@ -42,7 +42,11 @@ tracks) must be one of the forms the adapter reads; any other reference is a
 construct. The understood forms are:
 
 * ``@R.<route method>(...)`` (or a Starlette ``route`` / ``websocket_route``
-  decorator, itself a construct) directly in a ``def``'s decorator list;
+  decorator, itself a construct) directly in a ``def``'s decorator list; a
+  handler that also carries any other decorator, above or below, gives a
+  ``handler-decorated`` construct instead of its routes (fail closed: a
+  decorator can replace the handler, and ``functools.wraps`` is not told
+  apart);
 * ``R.include_router(...)``, and ``R`` as the router argument of an
   ``include_router`` call;
 * ``R.add_*(...)`` and ``R.mount(...)`` calls (themselves constructs);
@@ -185,6 +189,10 @@ class UnresolvableRoute(StrEnum):
     """The tree holds a module or package that would shadow a framework module
     the adapter resolves names through (``SHADOWABLE_MODULES``); the table then
     holds this construct and no route."""
+    HANDLER_DECORATED = "handler-decorated"
+    """The handler carries a decorator other than route decorators of known
+    routers (above or below them); it may replace the function whose
+    parameters the adapter read."""
     ANALYSIS_ERROR = "analysis-error"
     """The analysis of the tree raised an unexpected exception; the table then
     holds this construct and no route (fail closed, never an exception out of
@@ -962,6 +970,19 @@ class _Extractor:
         start = min([fn.lineno, *(d.lineno for d in fn.decorator_list)])
         lines = (start, fn.lineno)
         span = (start, fn.end_lineno if fn.end_lineno is not None else fn.lineno)
+        # Any decorator other than a route decorator of a known router may
+        # replace the handler (below the route decorator it runs first), so
+        # the parameters read from the ``def`` may not be the ones FastAPI
+        # sees: every route of such a handler is a construct.
+        decorated = any(
+            not (
+                isinstance(d, ast.Call)
+                and isinstance(d.func, ast.Attribute)
+                and d.func.attr in ROUTE_METHODS
+                and self._router_for(scope, d.func.value) is not None
+            )
+            for d in fn.decorator_list
+        )
         for decorator in fn.decorator_list:
             if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
                 continue
@@ -977,7 +998,10 @@ class _Extractor:
             if router is None:
                 self.construct(UnresolvableRoute.UNRESOLVED_ROUTER, scope.file, lines, qualname)
                 continue
-            router.routes.append(self._route_def(scope, fn, decorator, qualname, lines, span))
+            route = self._route_def(scope, fn, decorator, qualname, lines, span)
+            if decorated and route.poison is None:
+                route.poison = UnresolvableRoute.HANDLER_DECORATED
+            router.routes.append(route)
 
     def _route_def(
         self,
