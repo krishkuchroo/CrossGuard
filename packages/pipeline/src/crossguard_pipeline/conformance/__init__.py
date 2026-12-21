@@ -22,6 +22,18 @@ from .protected import (
     manifest_status_pending,
     protected_file_pending,
 )
+from .pytree import (
+    Binding,
+    BindingKind,
+    PythonTree,
+    Symbol,
+    Unresolved,
+    definition_node,
+    resolve_in_module,
+    resolve_module_value,
+    resolve_qualified_name,
+    scope_bindings,
+)
 
 __all__ = [
     "DOCUMENT",
@@ -31,12 +43,22 @@ __all__ = [
     "MANIFEST_PATH",
     "PROTECTED_RULE_PREFIX",
     "STAGE_TOOL",
+    "Binding",
+    "BindingKind",
     "ManifestChange",
     "ManifestDirection",
+    "PythonTree",
+    "Symbol",
+    "Unresolved",
     "changed_paths",
     "compare_manifest_sources",
     "compare_manifests",
+    "definition_node",
     "manifest_check_pending",
     "manifest_status_pending",
     "protected_file_pending",
+    "resolve_in_module",
+    "resolve_module_value",
+    "resolve_qualified_name",
+    "scope_bindings",
 ]

@@ -5,7 +5,7 @@
 ``imports`` says which files a production module reaches by import.
 """
 
-from .imports import ImportGraph, build_import_graph
+from .imports import ImportGraph, build_import_graph, module_parts, package_of, relative_base
 from .linediff import DEFAULT_MAX_LINES, DEFAULT_MAX_PAIRS, LineChanges, line_changes
 from .pysource import (
     PYTHON_SHEBANG,
@@ -38,7 +38,10 @@ __all__ = [
     "in_scope",
     "is_python_file",
     "line_changes",
+    "module_parts",
+    "package_of",
     "parse_module",
+    "relative_base",
     "scope_spans",
     "split_lines",
 ]

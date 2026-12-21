@@ -103,7 +103,10 @@ def _read_capped(path: str, max_bytes: int) -> tuple[bytes, bool] | None:
     return data, False
 
 
-def _module_parts(rel: str) -> Name:
+def module_parts(rel: str) -> Name:
+    """The dotted module path of a repository-relative file, from the root:
+    ``app/auth/deps.py`` is ``("app", "auth", "deps")`` and a package's
+    ``__init__.py`` names the package."""
     stem = rel.rsplit(".", 1)[0]
     parts = tuple(stem.split("/"))
     if parts and parts[-1] == "__init__":
@@ -111,12 +114,13 @@ def _module_parts(rel: str) -> Name:
     return parts
 
 
-def _package_of(rel: str) -> Name:
+def package_of(rel: str) -> Name:
+    """The package a file's relative imports start from: its directory."""
     parts = tuple(rel.split("/"))[:-1]
     return parts
 
 
-def _relative_base(package: Name, level: int) -> Name:
+def relative_base(package: Name, level: int) -> Name:
     """The package ``level`` dots name from inside ``package``."""
     if level <= 1:
         return package
@@ -172,7 +176,7 @@ def _names_from_tree(tree: ast.Module, package: Name) -> list[Name]:
             names.extend(_dotted(alias.name) for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             module = _dotted(node.module or "")
-            base = _relative_base(package, node.level) + module if node.level else module
+            base = relative_base(package, node.level) + module if node.level else module
             names.append(base)
             names.extend(base + _dotted(alias.name) for alias in node.names if alias.name != "*")
         elif isinstance(node, ast.Call):
@@ -184,7 +188,7 @@ def _names_from_tree(tree: ast.Module, package: Name) -> list[Name]:
             module = _dotted(target)
             if level:
                 origin = _dotted(anchor) if anchor is not None else package
-                names.append(_relative_base(origin, level) + module)
+                names.append(relative_base(origin, level) + module)
             else:
                 names.append(module)
     return names
@@ -200,7 +204,7 @@ def _names_from_lines(text: str, package: Name) -> list[Name]:
     for match in _FROM_LINE.finditer(text):
         level = len(match.group(1))
         module = _dotted(match.group(2))
-        base = _relative_base(package, level) + module if level else module
+        base = relative_base(package, level) + module if level else module
         names.append(base)
         for item in match.group(3).replace(")", " ").split(","):
             found = _NAME.match(item.strip())
@@ -231,13 +235,13 @@ def build_import_graph(root: Path, *, max_bytes: int) -> ImportGraph:
         if read is None:
             continue
         data, truncated = read
-        package = _package_of(rel)
+        package = package_of(rel)
         tree = None if truncated else parse_module(data)
         if tree is not None:
             imported[rel] = _names_from_tree(tree, package)
         else:
             imported[rel] = _names_from_lines(data.decode("utf-8", "replace"), package)
-        parts = _module_parts(rel)
+        parts = module_parts(rel)
         for start in range(len(parts)):
             index.setdefault(parts[start:], set()).add(rel)
     edges: dict[str, frozenset[str]] = {}
