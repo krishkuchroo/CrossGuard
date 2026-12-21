@@ -15,6 +15,7 @@ from crossguard_contracts import Manifest
 
 from .oneshot import run_review
 from .ports import Ports
+from .stages import REAL_STAGES
 from .types import PullRequestRef, ReviewContext, WebhookError
 
 EXIT_OK = 0
@@ -56,7 +57,11 @@ def run(args: argparse.Namespace, make_ports: Callable[[], Ports]) -> int:
 
     outcome = run_review(ReviewContext(pr=pr, manifest=manifest), make_ports())
     record = outcome.record
-    print("CrossGuard review — skeleton run: every stage is a stub; GitHub and the model are fakes")
+    print(
+        "CrossGuard review — skeleton run: "
+        f"real stages: {', '.join(REAL_STAGES)}; the rest are stubs; "
+        "GitHub and the model are fakes"
+    )
     print(f"run:        {record.run_id}")
     print(f"stages:     {len(outcome.stages_run)} run ({', '.join(outcome.stages_run)})")
     print(f"findings:   {len(record.findings)}")

@@ -1,0 +1,10 @@
+import pickle
+
+
+def load_a(data):
+    return pickle.loads(data)
+
+
+def load_b(data):
+    data = bytes(data)
+    return pickle.loads(data)

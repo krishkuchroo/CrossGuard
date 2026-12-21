@@ -1,0 +1,11 @@
+{
+  "changed_files": [
+    {"path": ".eggs/b.py", "status": "added"},
+    {"path": ".tox/a.py", "status": "added"},
+    {"path": "scripts/runner", "status": "added"},
+    {"path": "scripts/tool.pyw", "status": "added"},
+    {"path": "syntax/broken.py", "status": "added"},
+    {"path": "syntax/lazy.py", "status": "added"},
+    {"path": "syntax/tstring.py", "status": "added"}
+  ]
+}

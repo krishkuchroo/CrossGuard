@@ -1,0 +1,568 @@
+{
+ "runs": [
+  {
+   "tool": {
+    "driver": {
+     "name": "Bandit",
+     "organization": "PyCQA",
+     "rules": [
+      {
+       "id": "B403",
+       "name": "blacklist",
+       "properties": {
+        "tags": [
+         "security",
+         "external/cwe/cwe-502"
+        ],
+        "precision": "high"
+       },
+       "helpUri": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b403-import-pickle"
+      },
+      {
+       "id": "B404",
+       "name": "blacklist",
+       "properties": {
+        "tags": [
+         "security",
+         "external/cwe/cwe-78"
+        ],
+        "precision": "high"
+       },
+       "helpUri": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_imports.html#b404-import-subprocess"
+      },
+      {
+       "id": "B105",
+       "name": "hardcoded_password_string",
+       "properties": {
+        "tags": [
+         "security",
+         "external/cwe/cwe-259"
+        ],
+        "precision": "medium"
+       },
+       "helpUri": "https://bandit.readthedocs.io/en/1.9.4/plugins/b105_hardcoded_password_string.html"
+      },
+      {
+       "id": "B301",
+       "name": "blacklist",
+       "properties": {
+        "tags": [
+         "security",
+         "external/cwe/cwe-502"
+        ],
+        "precision": "high"
+       },
+       "helpUri": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b301-pickle"
+      },
+      {
+       "id": "B602",
+       "name": "subprocess_popen_with_shell_equals_true",
+       "properties": {
+        "tags": [
+         "security",
+         "external/cwe/cwe-78"
+        ],
+        "precision": "high"
+       },
+       "helpUri": "https://bandit.readthedocs.io/en/1.9.4/plugins/b602_subprocess_popen_with_shell_equals_true.html"
+      },
+      {
+       "id": "B307",
+       "name": "blacklist",
+       "properties": {
+        "tags": [
+         "security",
+         "external/cwe/cwe-78"
+        ],
+        "precision": "high"
+       },
+       "helpUri": "https://bandit.readthedocs.io/en/1.9.4/blacklists/blacklist_calls.html#b307-eval"
+      },
+      {
+       "id": "B506",
+       "name": "yaml_load",
+       "properties": {
+        "tags": [
+         "security",
+         "external/cwe/cwe-20"
+        ],
+        "precision": "high"
+       },
+       "helpUri": "https://bandit.readthedocs.io/en/1.9.4/plugins/b506_yaml_load.html"
+      }
+     ],
+     "version": "1.9.4",
+     "semanticVersion": "1.9.4"
+    }
+   },
+   "invocations": [
+    {
+     "executionSuccessful": true,
+     "endTimeUtc": "1970-01-01T00:00:00Z"
+    }
+   ],
+   "properties": {
+    "metrics": {
+     "_totals": {
+      "loc": 21,
+      "nosec": 0,
+      "skipped_tests": 0,
+      "SEVERITY.UNDEFINED": 0,
+      "CONFIDENCE.UNDEFINED": 0,
+      "SEVERITY.LOW": 5,
+      "CONFIDENCE.LOW": 0,
+      "SEVERITY.MEDIUM": 5,
+      "CONFIDENCE.MEDIUM": 1,
+      "SEVERITY.HIGH": 1,
+      "CONFIDENCE.HIGH": 10
+     },
+     "./tree/app/handlers.py": {
+      "loc": 15,
+      "nosec": 0,
+      "skipped_tests": 0,
+      "SEVERITY.UNDEFINED": 0,
+      "SEVERITY.LOW": 3,
+      "SEVERITY.MEDIUM": 3,
+      "SEVERITY.HIGH": 1,
+      "CONFIDENCE.UNDEFINED": 0,
+      "CONFIDENCE.LOW": 0,
+      "CONFIDENCE.MEDIUM": 1,
+      "CONFIDENCE.HIGH": 6
+     },
+     "./tree/tests/helper.py": {
+      "loc": 3,
+      "nosec": 0,
+      "skipped_tests": 0,
+      "SEVERITY.UNDEFINED": 0,
+      "SEVERITY.LOW": 1,
+      "SEVERITY.MEDIUM": 1,
+      "SEVERITY.HIGH": 0,
+      "CONFIDENCE.UNDEFINED": 0,
+      "CONFIDENCE.LOW": 0,
+      "CONFIDENCE.MEDIUM": 0,
+      "CONFIDENCE.HIGH": 2
+     },
+     "./tree/tests/shared.py": {
+      "loc": 3,
+      "nosec": 0,
+      "skipped_tests": 0,
+      "SEVERITY.UNDEFINED": 0,
+      "SEVERITY.LOW": 1,
+      "SEVERITY.MEDIUM": 1,
+      "SEVERITY.HIGH": 0,
+      "CONFIDENCE.UNDEFINED": 0,
+      "CONFIDENCE.LOW": 0,
+      "CONFIDENCE.MEDIUM": 0,
+      "CONFIDENCE.HIGH": 2
+     }
+    }
+   },
+   "results": [
+    {
+     "message": {
+      "text": "Consider possible security implications associated with pickle module."
+     },
+     "level": "note",
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "import pickle\n"
+         },
+         "endColumn": 14,
+         "endLine": 1,
+         "startColumn": 1,
+         "startLine": 1
+        },
+        "artifactLocation": {
+         "uri": "tree/app/handlers.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "import pickle\nimport subprocess\n\n"
+         },
+         "endLine": 3,
+         "startLine": 1
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "LOW"
+     },
+     "ruleId": "B403",
+     "ruleIndex": 0
+    },
+    {
+     "message": {
+      "text": "Consider possible security implications associated with the subprocess module."
+     },
+     "level": "note",
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "import subprocess\n"
+         },
+         "endColumn": 18,
+         "endLine": 2,
+         "startColumn": 1,
+         "startLine": 2
+        },
+        "artifactLocation": {
+         "uri": "tree/app/handlers.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "import pickle\nimport subprocess\n\n"
+         },
+         "endLine": 3,
+         "startLine": 1
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "LOW"
+     },
+     "ruleId": "B404",
+     "ruleIndex": 1
+    },
+    {
+     "message": {
+      "text": "Possible hardcoded password: '@@SECRET:password@@'"
+     },
+     "level": "note",
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "PASSWORD = \"@@SECRET:password@@\"\n"
+         },
+         "endColumn": 34,
+         "endLine": 8,
+         "startColumn": 12,
+         "startLine": 8
+        },
+        "artifactLocation": {
+         "uri": "tree/app/handlers.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "\nPASSWORD = \"@@SECRET:password@@\"\n\n"
+         },
+         "endLine": 9,
+         "startLine": 7
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "MEDIUM",
+      "issue_severity": "LOW"
+     },
+     "ruleId": "B105",
+     "ruleIndex": 2
+    },
+    {
+     "message": {
+      "text": "Pickle and modules that wrap it can be unsafe when used to deserialize untrusted data, possible security issue."
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "    return pickle.loads(data)\n"
+         },
+         "endColumn": 30,
+         "endLine": 12,
+         "startColumn": 12,
+         "startLine": 12
+        },
+        "artifactLocation": {
+         "uri": "tree/app/handlers.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "def load(data):\n    return pickle.loads(data)\n\n"
+         },
+         "endLine": 13,
+         "startLine": 11
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "MEDIUM"
+     },
+     "ruleId": "B301",
+     "ruleIndex": 3
+    },
+    {
+     "message": {
+      "text": "subprocess call with shell=True identified, security issue."
+     },
+     "level": "error",
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "    return subprocess.call(cmd, shell=True)  # nosec\n"
+         },
+         "endColumn": 44,
+         "endLine": 16,
+         "startColumn": 12,
+         "startLine": 16
+        },
+        "artifactLocation": {
+         "uri": "tree/app/handlers.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "def run(cmd):\n    return subprocess.call(cmd, shell=True)  # nosec\n\n"
+         },
+         "endLine": 17,
+         "startLine": 15
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "HIGH"
+     },
+     "ruleId": "B602",
+     "ruleIndex": 4
+    },
+    {
+     "message": {
+      "text": "Use of possibly insecure function - consider using safer ast.literal_eval."
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "    return eval(expr)  # nosemgrep\n"
+         },
+         "endColumn": 22,
+         "endLine": 20,
+         "startColumn": 12,
+         "startLine": 20
+        },
+        "artifactLocation": {
+         "uri": "tree/app/handlers.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "def evaluate(expr):\n    return eval(expr)  # nosemgrep\n\n"
+         },
+         "endLine": 21,
+         "startLine": 19
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "MEDIUM"
+     },
+     "ruleId": "B307",
+     "ruleIndex": 5
+    },
+    {
+     "message": {
+      "text": "Use of unsafe yaml load. Allows instantiation of arbitrary objects. Consider yaml.safe_load()."
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "    return yaml.load(text)\n"
+         },
+         "endColumn": 27,
+         "endLine": 24,
+         "startColumn": 12,
+         "startLine": 24
+        },
+        "artifactLocation": {
+         "uri": "tree/app/handlers.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "def parse(text):\n    return yaml.load(text)\n\n"
+         },
+         "endLine": 25,
+         "startLine": 23
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "MEDIUM"
+     },
+     "ruleId": "B506",
+     "ruleIndex": 6
+    },
+    {
+     "message": {
+      "text": "Consider possible security implications associated with pickle module."
+     },
+     "level": "note",
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "import pickle\n"
+         },
+         "endColumn": 14,
+         "endLine": 1,
+         "startColumn": 1,
+         "startLine": 1
+        },
+        "artifactLocation": {
+         "uri": "tree/tests/helper.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "import pickle\n\n\n"
+         },
+         "endLine": 3,
+         "startLine": 1
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "LOW"
+     },
+     "ruleId": "B403",
+     "ruleIndex": 0
+    },
+    {
+     "message": {
+      "text": "Pickle and modules that wrap it can be unsafe when used to deserialize untrusted data, possible security issue."
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "    return pickle.loads(blob)\n"
+         },
+         "endColumn": 30,
+         "endLine": 5,
+         "startColumn": 12,
+         "startLine": 5
+        },
+        "artifactLocation": {
+         "uri": "tree/tests/helper.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "def restore(blob):\n    return pickle.loads(blob)\n"
+         },
+         "endLine": 5,
+         "startLine": 4
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "MEDIUM"
+     },
+     "ruleId": "B301",
+     "ruleIndex": 3
+    },
+    {
+     "message": {
+      "text": "Consider possible security implications associated with pickle module."
+     },
+     "level": "note",
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "import pickle\n"
+         },
+         "endColumn": 14,
+         "endLine": 1,
+         "startColumn": 1,
+         "startLine": 1
+        },
+        "artifactLocation": {
+         "uri": "tree/tests/shared.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "import pickle\n\n\n"
+         },
+         "endLine": 3,
+         "startLine": 1
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "LOW"
+     },
+     "ruleId": "B403",
+     "ruleIndex": 0
+    },
+    {
+     "message": {
+      "text": "Pickle and modules that wrap it can be unsafe when used to deserialize untrusted data, possible security issue."
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "region": {
+         "snippet": {
+          "text": "    return pickle.loads(data)\n"
+         },
+         "endColumn": 30,
+         "endLine": 5,
+         "startColumn": 12,
+         "startLine": 5
+        },
+        "artifactLocation": {
+         "uri": "tree/tests/shared.py"
+        },
+        "contextRegion": {
+         "snippet": {
+          "text": "def load(data):\n    return pickle.loads(data)\n"
+         },
+         "endLine": 5,
+         "startLine": 4
+        }
+       }
+      }
+     ],
+     "properties": {
+      "issue_confidence": "HIGH",
+      "issue_severity": "MEDIUM"
+     },
+     "ruleId": "B301",
+     "ruleIndex": 3
+    }
+   ]
+  }
+ ],
+ "version": "2.1.0",
+ "$schema": "https://json.schemastore.org/sarif-2.1.0.json"
+}

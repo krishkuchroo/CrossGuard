@@ -1,0 +1,124 @@
+# CrossGuard's own Semgrep rules for Python (spec 5.2 step 2).
+#
+# Every rule is WARNING: the severity of a finding comes from the CWE through
+# the severity map, so a rule's own level only matters for a CWE the map has
+# no rule for. metadata.cwe lists the CWEs in the order the stage tries them.
+rules:
+  - id: crossguard.python.pickle-deserialisation
+    languages: [python]
+    severity: WARNING
+    message: Deserialising bytes with pickle, marshal or dill can run code chosen by whoever wrote the bytes.
+    metadata:
+      cwe:
+        - "CWE-502: Deserialization of Untrusted Data"
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: marshal.loads(...)
+      - pattern: dill.loads(...)
+
+  - id: crossguard.python.yaml-load
+    languages: [python]
+    severity: WARNING
+    message: yaml.load without SafeLoader or CSafeLoader can construct arbitrary Python objects.
+    metadata:
+      cwe:
+        - "CWE-502: Deserialization of Untrusted Data"
+    pattern-either:
+      - pattern: yaml.unsafe_load(...)
+      - patterns:
+          - pattern: yaml.load(...)
+          - pattern-not: yaml.load(..., Loader=yaml.SafeLoader, ...)
+          - pattern-not: yaml.load(..., Loader=yaml.CSafeLoader, ...)
+          - pattern-not: yaml.load($DATA, yaml.SafeLoader)
+          - pattern-not: yaml.load($DATA, yaml.CSafeLoader)
+
+  - id: crossguard.python.eval-exec
+    languages: [python]
+    severity: WARNING
+    message: eval or exec runs a string as code.
+    metadata:
+      cwe:
+        - "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code"
+        - "CWE-94: Improper Control of Generation of Code"
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+
+  - id: crossguard.python.subprocess-shell
+    languages: [python]
+    severity: WARNING
+    message: A command run through the shell can be extended by any shell syntax in its arguments.
+    metadata:
+      cwe:
+        - "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+    pattern-either:
+      - pattern: subprocess.$FUNC(..., shell=True, ...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+
+  - id: crossguard.python.sql-string-build
+    languages: [python]
+    severity: WARNING
+    message: A SQL statement built from strings at run time can carry injected SQL; pass parameters instead.
+    metadata:
+      cwe:
+        - "CWE-89: Improper Neutralization of Special Elements used in an SQL Command"
+    pattern-either:
+      - pattern: $CUR.execute(f"...", ...)
+      - pattern: $CUR.execute("..." % $ARGS, ...)
+      - pattern: $CUR.execute("...".format(...), ...)
+      - pattern: $CUR.execute("..." + $X, ...)
+      - pattern: $CUR.execute($X + "...", ...)
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $QUERY = f"..."
+                  ...
+              - pattern-inside: |
+                  $QUERY = "..." % $ARGS
+                  ...
+              - pattern-inside: |
+                  $QUERY = "...".format(...)
+                  ...
+              - pattern-inside: |
+                  $QUERY = "..." + $X
+                  ...
+          - pattern: $CUR.execute($QUERY, ...)
+
+  - id: crossguard.python.path-traversal
+    languages: [python]
+    severity: WARNING
+    mode: taint
+    message: A file path taken from the request can name a file outside the intended directory.
+    metadata:
+      cwe:
+        - "CWE-22: Improper Limitation of a Pathname to a Restricted Directory"
+    pattern-sources:
+      - pattern: flask.request.$ATTR
+      - pattern: request.$ATTR
+    pattern-sinks:
+      - patterns:
+          - pattern: open($PATH, ...)
+          - focus-metavariable: $PATH
+      - pattern: send_file(...)
+      - pattern: flask.send_file(...)
+
+  - id: crossguard.python.ssrf
+    languages: [python]
+    severity: WARNING
+    mode: taint
+    message: A URL taken from the request lets the caller choose where this service sends a request.
+    metadata:
+      cwe:
+        - "CWE-918: Server-Side Request Forgery"
+    pattern-sources:
+      - pattern: flask.request.$ATTR
+      - pattern: request.$ATTR
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: requests.$METHOD($URL, ...)
+              - pattern: httpx.$METHOD($URL, ...)
+              - pattern: urllib.request.urlopen($URL, ...)
+          - focus-metavariable: $URL

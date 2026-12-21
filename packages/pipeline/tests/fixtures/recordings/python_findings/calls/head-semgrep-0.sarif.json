@@ -1,0 +1,300 @@
+{
+ "version": "2.1.0",
+ "runs": [
+  {
+   "invocations": [
+    {
+     "executionSuccessful": true,
+     "toolExecutionNotifications": []
+    }
+   ],
+   "results": [
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/handlers.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 30,
+         "endLine": 12,
+         "snippet": {
+          "text": "    return pickle.loads(data)"
+         },
+         "startColumn": 12,
+         "startLine": 12
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "Deserialising bytes with pickle, marshal or dill can run code chosen by whoever wrote the bytes."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.pickle-deserialisation"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/handlers.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 44,
+         "endLine": 16,
+         "snippet": {
+          "text": "    return subprocess.call(cmd, shell=True)  # nosec"
+         },
+         "startColumn": 12,
+         "startLine": 16
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "A command run through the shell can be extended by any shell syntax in its arguments."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.subprocess-shell"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/handlers.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 22,
+         "endLine": 20,
+         "snippet": {
+          "text": "    return eval(expr)  # nosemgrep"
+         },
+         "startColumn": 12,
+         "startLine": 20
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "eval or exec runs a string as code."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.eval-exec",
+     "suppressions": [
+      {
+       "kind": "inSource"
+      }
+     ]
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/handlers.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 27,
+         "endLine": 24,
+         "snippet": {
+          "text": "    return yaml.load(text)"
+         },
+         "startColumn": 12,
+         "startLine": 24
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "yaml.load without SafeLoader or CSafeLoader can construct arbitrary Python objects."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.yaml-load"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/tests/helper.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 30,
+         "endLine": 5,
+         "snippet": {
+          "text": "    return pickle.loads(blob)"
+         },
+         "startColumn": 12,
+         "startLine": 5
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "Deserialising bytes with pickle, marshal or dill can run code chosen by whoever wrote the bytes."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.pickle-deserialisation"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/tests/shared.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 30,
+         "endLine": 5,
+         "snippet": {
+          "text": "    return pickle.loads(data)"
+         },
+         "startColumn": 12,
+         "startLine": 5
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "Deserialising bytes with pickle, marshal or dill can run code chosen by whoever wrote the bytes."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.pickle-deserialisation"
+    }
+   ],
+   "tool": {
+    "driver": {
+     "name": "Semgrep OSS",
+     "rules": [
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "fullDescription": {
+        "text": "eval or exec runs a string as code."
+       },
+       "help": {
+        "markdown": "eval or exec runs a string as code.",
+        "text": "eval or exec runs a string as code."
+       },
+       "id": "crossguard.python.eval-exec",
+       "name": "crossguard.python.eval-exec",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-94: Improper Control of Generation of Code",
+         "CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: crossguard.python.eval-exec"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "fullDescription": {
+        "text": "Deserialising bytes with pickle, marshal or dill can run code chosen by whoever wrote the bytes."
+       },
+       "help": {
+        "markdown": "Deserialising bytes with pickle, marshal or dill can run code chosen by whoever wrote the bytes.",
+        "text": "Deserialising bytes with pickle, marshal or dill can run code chosen by whoever wrote the bytes."
+       },
+       "id": "crossguard.python.pickle-deserialisation",
+       "name": "crossguard.python.pickle-deserialisation",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-502: Deserialization of Untrusted Data",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: crossguard.python.pickle-deserialisation"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "fullDescription": {
+        "text": "A command run through the shell can be extended by any shell syntax in its arguments."
+       },
+       "help": {
+        "markdown": "A command run through the shell can be extended by any shell syntax in its arguments.",
+        "text": "A command run through the shell can be extended by any shell syntax in its arguments."
+       },
+       "id": "crossguard.python.subprocess-shell",
+       "name": "crossguard.python.subprocess-shell",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-78: Improper Neutralization of Special Elements used in an OS Command",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: crossguard.python.subprocess-shell"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "fullDescription": {
+        "text": "yaml.load without SafeLoader or CSafeLoader can construct arbitrary Python objects."
+       },
+       "help": {
+        "markdown": "yaml.load without SafeLoader or CSafeLoader can construct arbitrary Python objects.",
+        "text": "yaml.load without SafeLoader or CSafeLoader can construct arbitrary Python objects."
+       },
+       "id": "crossguard.python.yaml-load",
+       "name": "crossguard.python.yaml-load",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-502: Deserialization of Untrusted Data",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: crossguard.python.yaml-load"
+       }
+      }
+     ],
+     "semanticVersion": "1.190.0"
+    }
+   }
+  }
+ ],
+ "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json"
+}

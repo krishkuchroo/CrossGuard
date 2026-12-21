@@ -255,6 +255,13 @@ class ReviewContext:
     changed_files: tuple[ChangedFile, ...] = ()
     commands: tuple[ReviewCommand, ...] = ()
     allowlist: ServiceAllowlist = field(default_factory=ServiceAllowlist)
+    artifact_dir: Path | None = None
+    """Run-scoped, driver-owned directory for raw tool output (SARIF and JSON).
+
+    Raw output can hold source text from flagged lines, so this directory is
+    sensitive storage and is never published. ``None`` lets the scan stage create
+    a fresh temporary directory of its own.
+    """
 
     @property
     def gate_mode(self) -> GateMode:
