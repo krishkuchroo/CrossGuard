@@ -1,0 +1,16 @@
+# Codec helpers.
+# Each loader takes raw bytes.
+import pickle
+
+
+def load_a(data):
+    return pickle.loads(data)
+
+
+def load_c(data):
+    return pickle.loads(data)
+
+
+def load_b(data):
+    data = bytes(data).strip()
+    return pickle.loads(data)

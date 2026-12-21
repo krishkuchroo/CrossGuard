@@ -31,10 +31,19 @@ from crossguard_contracts import (
 )
 
 from ..analysis.imports import build_import_graph
+from ..analysis.linediff import LineChanges, line_changes
+from ..analysis.pysource import (
+    Scope,
+    ScopeRef,
+    enclosing_scope,
+    in_scope,
+    parse_module,
+    scope_spans,
+)
 from ..scanning.differential import mark_novelty
 from ..scanning.execute import OVER_SIZE_CAP, run_scanner
 from ..scanning.findings import PendingFinding, build_findings, policy_pending, severity_for
-from ..scanning.fs import PathKind, validate_repo_path
+from ..scanning.fs import PathKind, UnsafePathError, read_regular, validate_repo_path
 from ..scanning.ledger import (
     base_failure,
     build_ledger,
@@ -53,6 +62,7 @@ from ..scanning.model import (
     Side,
     ToolRun,
 )
+from ..scanning.suppressions import DEFAULT_READ_LIMIT, suppression_pending
 from ..scanning.targets import ChangedEntry, classify_changed, targets_for
 from ..types import ReviewContext, ScanResult
 
@@ -213,6 +223,79 @@ class _Production:
         if self._failed or self._closure is None:
             return True
         return path in self._closure
+
+
+class _Differential:
+    """The two predicates ``mark_novelty`` takes (D-36), per changed file.
+
+    Changed lines come from the head and merge-base bytes of the file
+    (``previous_path`` for a rename), compared by ``line_changes``; the pull
+    request's own patch is never read. A file with no merge-base version
+    (added, missing there, unreadable, over the read limit) counts as changed
+    throughout, so every finding in it is new. Results without lines (sca)
+    are on no changed line and touch no scope; they are new only by count.
+    """
+
+    def __init__(self, ctx: ReviewContext, entries: Sequence[ChangedEntry]) -> None:
+        self._ctx = ctx
+        self._entries = {e.change.path: e for e in entries if e.valid}
+        self._files: dict[str, tuple[LineChanges, tuple[Scope, ...] | None]] = {}
+        self._touched: dict[tuple[str, ScopeRef], bool] = {}
+
+    def _read(self, root: Path | None, rel: str | None) -> bytes | None:
+        if root is None or rel is None:
+            return None
+        try:
+            return read_regular(root, rel, max_bytes=DEFAULT_READ_LIMIT)
+        except (UnsafePathError, OSError):
+            return None
+
+    def _file(self, path: str) -> tuple[LineChanges, tuple[Scope, ...] | None]:
+        cached = self._files.get(path)
+        if cached is not None:
+            return cached
+        entry = self._entries.get(path)
+        head = self._read(self._ctx.head_dir, path)
+        everything = LineChanges(frozenset(), frozenset(), whole_file=True)
+        result: tuple[LineChanges, tuple[Scope, ...] | None] = (everything, None)
+        if entry is not None and head is not None:
+            change = entry.change
+            base_rel: str | None = None
+            if change.status == "modified":
+                base_rel = change.path
+            elif change.status == "renamed":
+                base_rel = change.previous_path or change.path
+            base = self._read(self._ctx.merge_base_dir, base_rel)
+            changes = line_changes(base, head, python=entry.is_python)
+            spans: tuple[Scope, ...] | None = None
+            if entry.is_python:
+                tree = parse_module(head)
+                spans = None if tree is None else scope_spans(tree)
+            result = (changes, spans)
+        self._files[path] = result
+        return result
+
+    def on_changed_line(self, raw: RawResult) -> bool:
+        if raw.lines is None:
+            return False
+        changes, _ = self._file(raw.file)
+        if changes.whole_file:
+            return True
+        start, end = raw.lines
+        return any(n in changes.changed for n in range(start, max(start, end) + 1))
+
+    def scope_touched(self, raw: RawResult) -> bool:
+        if raw.lines is None:
+            return False
+        changes, spans = self._file(raw.file)
+        start, end = raw.lines
+        if spans is None:
+            return changes.touches_range(start, max(start, end))
+        ref = enclosing_scope(spans, start)
+        key = (raw.file, ref)
+        if key not in self._touched:
+            self._touched[key] = changes.touches_any(lambda n: in_scope(spans, ref, n))
+        return self._touched[key]
 
 
 def _scanner_pending(
@@ -376,13 +459,22 @@ def assemble_scan(
     tool_error ``version-mismatch`` and its results stay. Changed paths that
     no scanner can cover are findings of their own (``_entry_findings``), and
     so is every changed Python file without positive evidence from Semgrep
-    and from Bandit (``_python_coverage``).
+    and from Bandit (``_python_coverage``), and every suppression the pull
+    request adds (``suppression_pending``). Novelty follows D-36: extra
+    occurrences by fingerprint count, chosen from changed lines first, and
+    any result whose enclosing scope the diff touches, are new; the rest are
+    pre_existing. Both kinds stay in ``findings`` (D-37).
     """
     config = config or ScanConfig()
     entries = classify_changed(ctx)
     pending: list[PendingFinding] = _entry_findings(ctx, entries)
     pending.extend(_python_coverage(entries, runs))
+    if ctx.head_dir is not None:
+        pending.extend(
+            suppression_pending(entries, head_dir=ctx.head_dir, merge_base_dir=ctx.merge_base_dir)
+        )
     on_production = _Production(ctx)
+    differential = _Differential(ctx, entries)
     sarif_refs: set[str] = set()
     for run in runs:
         head, base = run.head, run.base
@@ -408,7 +500,12 @@ def assemble_scan(
         base_results = None
         if base is not None and not base_failure(run):
             base_results = base.results
-        novelty = mark_novelty(head.results, base_results)
+        novelty = mark_novelty(
+            head.results,
+            base_results,
+            on_changed_line=differential.on_changed_line,
+            scope_touched=differential.scope_touched,
+        )
         pending.extend(
             _scanner_pending(raw, mark, on_production)
             for raw, mark in zip(head.results, novelty, strict=True)

@@ -296,7 +296,10 @@ def test_merge_base_failure_marks_head_findings_new_and_says_why(tmp_path: Path)
     scanner = [f for f in result.findings if f.kind is FindingKind.SCANNER_FINDING]
     assert scanner
     assert {f.novelty for f in scanner} == {Novelty.NEW}
-    assert [f for f in result.findings if f.kind is not FindingKind.SCANNER_FINDING] == []
+    others = [f for f in result.findings if f.kind is not FindingKind.SCANNER_FINDING]
+    assert [(f.kind, f.rule_id) for f in others] == [
+        (FindingKind.SUPPRESSION_ADDED, "inline-gitleaks-allow")
+    ]
     ledger = {e.file: e for e in result.coverage}
     note = ledger["config/app.cfg"].note
     assert "gitleaks merge-base scan unavailable (exit-code)" in note

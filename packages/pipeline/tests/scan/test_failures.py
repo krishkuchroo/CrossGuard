@@ -50,7 +50,13 @@ def _version_ok(scan_result: Runner) -> Runner:
 
 
 def _coverage_findings(result: ScanResult) -> list[Finding]:
-    return [f for f in result.findings if f.kind is not FindingKind.SCANNER_FINDING]
+    """Coverage findings other than the case's own added ``gitleaks:allow``
+    line, which is a suppression_added finding whatever the tool did."""
+    return [
+        f
+        for f in result.findings
+        if f.kind not in (FindingKind.SCANNER_FINDING, FindingKind.SUPPRESSION_ADDED)
+    ]
 
 
 def _only_failure(result: ScanResult, kind: FindingKind, rule_id: str) -> None:
