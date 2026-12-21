@@ -1,7 +1,8 @@
 # crossguard-harness
 
-The launcher and sandbox profile for coding-agent sessions (lane H, phase 1). It is early
-development: this describes what the code does today, not what the harness is meant to become.
+The launcher, sandbox profile, hook client, policy decision point and policy pack for
+coding-agent sessions (lane H, phases 1 and 2). It is early development: this describes what the
+code does today, not what the harness is meant to become.
 
 ## Commands
 
@@ -26,16 +27,31 @@ development: this describes what the code does today, not what the harness is me
 It prints the manifest anchor (ref, commit, digest), the claude path and version, the limits below
 and one line per probe saying what was observed ("observed blocked" or "observed allowed").
 
-### `run --profile NAME [--workspace DIR] [-- CLAUDE_ARGS...]`
+### `run --profile NAME [--workspace DIR] [--audit-only] [-- CLAUDE_ARGS...]`
 
 Regenerates the profile from the default-branch manifest and refuses (exit 2, with the command that
 fixes it) when there is no install record, when the regenerated `sandbox_digest` differs from the
 recorded one, when the `claude` path or version differs from the recorded one, or when the version
-is below 2.1.314. Otherwise it writes `settings.json` and an empty `mcp.json` into a new 0700
-session directory, prints the layer list to stderr, starts `claude` with `--setting-sources user`,
-`--settings`, `--strict-mcp-config`, `--mcp-config` and `--tools`, with the credential variables
-removed from its environment, and exits with the child's exit code. Arguments that would replace
-what the harness fixes (for example `--settings`) are refused.
+is below 2.1.314. It also refuses when `opa` is not found on a `PATH` entry outside the workspace,
+when the hook interpreter, the harness package or the policy directory lies inside the workspace,
+and when the policy decision point does not listen within 5 s (nothing is started in that case).
+
+Otherwise it writes `settings.json` (with the `hooks` entry), an empty `mcp.json`, `hook.json` and
+`pdp.json` into a new 0700 session directory, starts the policy decision point as a child process
+with an empty environment (only a minimal `PATH`), prints the layer list to stderr, starts
+`claude` with `--setting-sources user`, `--settings`, `--strict-mcp-config`, `--mcp-config` and
+`--tools`, with the credential variables removed from its environment, exits with the child's exit
+code and stops the policy decision point afterwards. Arguments that would replace what the harness
+fixes (for example `--settings`) are refused.
+
+Mode and headless are fixed at launch in `pdp.json` and `hook.json` and shown in the layer line.
+`--audit-only` sets mode `audit_only`: every decision is computed and recorded, and nothing is
+denied. `-p`, `--print` or a short-flag group containing `p` among the pass-through arguments sets
+headless; that detection is conservative, and a wrong "headless" only turns a prompt into a deny.
+In a headless session a decision that would ask for approval is a deny.
+
+Install records written before the hook registration became part of the sandbox digest no longer
+match: `run` refuses them until `init` is run again.
 
 Exit codes: 0 (init: all probes passed; run: the child's code), 1 (init: probes did not all pass),
 2 (refused or usage error).
@@ -47,8 +63,38 @@ Exit codes: 0 (init: all probes passed; run: the child's code), 1 (init: probes 
 | agent sandbox (generated settings) | built |
 | credential scrub of the session environment | built |
 | permission rules | built |
-| hooks and policy decision point | not built (phase 2); `run` prints it as `not_built` |
+| hooks and policy decision point | built; `run` prints it as `active` with policy version, mode and headless |
 | MCP proxy | not built (phase 3); `run` prints it as `not_built` |
+
+## Hook, decision point and policy pack
+
+What the code does today:
+
+- **Hook client** (`python -I -m crossguard_harness.hook --session-dir DIR`): registered for
+  `PreToolUse` on every tool (matcher `*`, timeout 10 s, `onFailure` block). It reads `hook.json`
+  from the session directory, normalises and labels the call, takes a locked sequence number, asks
+  the policy decision point over `pdp.sock` and prints a `deny`, an `ask` or nothing. It never
+  prints `allow`. Any failure is a deny, except that a read of a workspace file that matches no
+  secret path is allowed while the decision point cannot be reached.
+- **Policy decision point** (`python -I -m crossguard_harness.pdp`): serves one connection at a
+  time on a unix socket in the session directory. It adds taint labels (monotonic within the
+  session, kept in `taint.jsonl`), asks the policy engine, applies mode and headless, and appends
+  each decision to a hash-chained `audit.jsonl`. Other files it keeps in the session directory:
+  `seq/` (hook sequence counters), `policy-bundle/` (a private copy of `policy/` taken at start)
+  and `pdp.log` (its output, mode 0600).
+- **Policy pack** (`policy/`, Rego, evaluated by `opa eval`): see `policy/README.md`. `opa` 1.x
+  must be on `PATH`; `run` finds it only on entries outside the workspace.
+
+## What was run
+
+- Unit tests with fakes, plus `opa test policy/` for the Rego rules.
+- One end-to-end test with real processes: the hook process, the policy decision point process
+  over `pdp.sock` and real `opa` (a workspace read passes, a `.env` read is denied, an unlisted
+  fetch is denied and taints the session, a protected-file edit then asks, or is denied in a
+  headless run), and two `run` tests that use the same real processes in place of the coding agent (no `claude` is started).
+- The hook has not run in a real Claude Code session. Its output shape follows the hooks
+  reference and is first exercised in a real session in the later test campaign.
+- Tests that need `opa` skip where it is absent. CI has no `opa` today, so they skip there.
 
 ## Real-session probe
 
