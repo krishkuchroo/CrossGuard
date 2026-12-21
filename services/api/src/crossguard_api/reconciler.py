@@ -2,11 +2,12 @@
 
 Webhooks can be missed (the tunnel does not queue and the machine sleeps), and a process can
 die mid-run. On startup and every few minutes the reconciler lists the open pull requests of
-each allowlisted repository and reads the Check Runs this App created on each head SHA: a head
-with a completed one is left alone; a head with none, or with one that is not completed and
-that no attempt in this process is running, gets a fresh attempt (and the stale Check Run is
-aborted ``cancelled`` first). "In flight" means held by this runner: stored attempts it does
-not hold belong to a dead process and are settled first.
+each allowlisted repository and, unless an attempt is in flight, reads every Check Run this App
+created on each head SHA. Each one that is not completed is stale and is aborted ``cancelled``.
+The newest one decides about the head: a result leaves it alone; no Check Run, or a newest one
+that was stale or had been aborted, gets a fresh attempt. An older Check Run never restarts a
+head: a re-run on the same head leaves the superseded attempt's behind. "In flight" means held by
+this runner: stored attempts it does not hold belong to a dead process and are settled first.
 
 Logs carry counts and exception type names only.
 """
@@ -76,17 +77,24 @@ def reconcile_once(
                 runner.settle_orphans(repository.full_name, pull_request.number)
                 if runner.active(repository.full_name, pull_request.number):
                     continue
+                # every run, not only the latest: a newer attempt's run hides an older one that
+                # was left unfinished
                 runs = github.check_runs(
-                    repository.full_name, pull_request.head_sha, CHECK_RUN_NAME
+                    repository.full_name, pull_request.head_sha, CHECK_RUN_NAME, all_runs=True
                 )
                 stale = [run for run in runs if run.status != "completed"]
                 for run in stale:
                     github.abort_check_run(run.check_run_id, "cancelled", _STALE_SUMMARY)
                     aborted.append(run.check_run_id)
                 # an aborted run is not a result: a restart or a superseded attempt that
-                # was never replaced would otherwise leave the head without a conclusion
-                unfinished = [run for run in runs if run.conclusion in _ABORTED_CONCLUSIONS]
-                if stale or unfinished or not runs:
+                # was never replaced would otherwise leave the head without a conclusion.
+                # GitHub's ids grow, so the highest one is the newest attempt's
+                newest = max(runs, key=lambda run: run.check_run_id, default=None)
+                if (
+                    newest is None
+                    or newest.status != "completed"
+                    or newest.conclusion in _ABORTED_CONCLUSIONS
+                ):
                     started.append(
                         runner.submit(
                             PullRequestLocator.for_reconciler(

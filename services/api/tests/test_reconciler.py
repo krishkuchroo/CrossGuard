@@ -162,3 +162,36 @@ def test_a_head_whose_latest_check_run_was_aborted_gets_a_fresh_attempt(
     assert len(report.started) == 1
     assert runner.wait(report.started[0], WAIT) is AttemptStatus.COMPLETED
     assert github.in_progress == []
+
+
+def test_a_cancelled_older_check_run_does_not_restart_a_head_with_a_newer_result(
+    make_runner: RunnerFactory,
+    config: ServiceConfig,
+    github: FakeServiceGitHub,
+    state: MemoryStateStore,
+    pr: PullRequestRef,
+) -> None:
+    # what a re-run on the same head leaves: the superseded attempt's run and the new result
+    github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", "cancelled")
+    github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", "failure")
+    report = reconcile_once(config, github, state, make_runner())
+    assert report.started == ()
+    assert report.aborted == ()
+
+
+def test_an_older_unfinished_check_run_behind_a_newer_result_is_aborted_without_a_new_attempt(
+    make_runner: RunnerFactory,
+    config: ServiceConfig,
+    github: FakeServiceGitHub,
+    state: MemoryStateStore,
+    pr: PullRequestRef,
+) -> None:
+    # a superseded attempt whose workflow was ended before its cleanup ran
+    stale = github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "in_progress")
+    result = github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", "success")
+    report = reconcile_once(config, github, state, make_runner())
+    assert report.aborted == (stale,)
+    assert report.started == ()
+    assert github.get(stale).conclusion == "cancelled"
+    assert github.get(result).conclusion == "success"
+    assert github.in_progress == []
