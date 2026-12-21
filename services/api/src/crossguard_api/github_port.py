@@ -17,12 +17,13 @@ class GitHubError(Exception):
     """A GitHub call failed, or its answer could not be trusted. Nothing is guessed."""
 
 
-class TreeMismatch(GitHubError):
-    """A downloaded archive does not hold exactly what its commit holds.
+class TreeRefusedError(GitHubError):
+    """A commit's tree cannot be used: unsafe, too large, or its archive holds something else.
 
-    A type of its own because only an exception's class name reaches the log and the Check Run.
-    The usual cause is a ``.gitattributes`` in that commit (``export-ignore``, ``export-subst``,
-    ``ident``, ``eol=crlf``, ``working-tree-encoding``), so trying again does not help.
+    It depends on the commit and not on the request, so asking again gives the same answer: a
+    caller reports it as that commit's result and does not retry. The usual cause of a difference
+    is a ``.gitattributes`` in the commit (``export-ignore``, ``export-subst``, ``ident``,
+    ``eol=crlf``, ``working-tree-encoding``).
     """
 
 
@@ -93,6 +94,7 @@ class ServiceGitHub(GitHubPort, Protocol):
     def download_tree(self, repo: str, sha: str, dest: Path) -> Path:
         """Extract the repository at ``sha`` (a commit sha or a branch name) into ``dest``.
 
-        Raises ``TreeMismatch`` when what was downloaded is not exactly that commit's tree.
+        Raises ``TreeRefusedError`` when that commit's tree is unsafe or too large, or when what
+        was downloaded is not exactly that tree.
         """
         ...

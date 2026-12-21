@@ -39,6 +39,7 @@ from .github_port import (
     GitHubError,
     IssueComment,
     OpenPullRequest,
+    TreeRefusedError,
 )
 from .tarball import (
     EXECUTABLE,
@@ -612,8 +613,10 @@ class GitHubAppClient:
         found: dict[str, TreeEntry] = {}
         with _shape("GET", template):
             body = _obj(data)
+            if body.get("truncated") is True:
+                raise TreeRefusedError(f"GET {template}: the listing is truncated")
             if body.get("truncated") is not False:
-                raise GitHubError(f"GET {template}: the listing may be truncated")
+                raise _ShapeError
             for item in _arr(body.get("tree")):
                 entry = _obj(item)
                 path = _str(entry.get("path"))
@@ -621,7 +624,7 @@ class GitHubAppClient:
                 if mode == _DIRECTORY:
                     continue  # its content is listed by full path
                 if mode not in {FILE, EXECUTABLE, SYMLINK, SUBMODULE} or path in found:
-                    raise _ShapeError
+                    raise TreeRefusedError(f"GET {template}: an entry that cannot be compared")
                 object_id = _sha(entry.get("sha"))
                 found[path] = TreeEntry(mode, None if mode == SUBMODULE else object_id)
         return found
@@ -674,7 +677,7 @@ class GitHubAppClient:
                 for chunk in r.iter_bytes():
                     total += len(chunk)
                     if total > MAX_BYTES:
-                        raise GitHubError(f"GET {template}: download too large")
+                        raise TreeRefusedError(f"GET {template}: download too large")
                     out.write(chunk)
         except (httpx.HTTPError, httpx.InvalidURL):
             raise GitHubError(f"GET {template}: transport error during download") from None

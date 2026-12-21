@@ -18,9 +18,10 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+import crossguard_api.github_client as github_client
 from crossguard_api.github_auth import AppAuth
 from crossguard_api.github_client import GitHubAppClient, build_http_client
-from crossguard_api.github_port import GitHubError, TreeMismatch
+from crossguard_api.github_port import GitHubError, TreeRefusedError
 from crossguard_api.tarball import TreeEntry, extract_tarball
 
 REPO = "example-org/acme-ledger"
@@ -141,9 +142,32 @@ def test_unsafe_members_are_refused_and_leave_nothing(tmp_path: Path, bad: Membe
         tmp_path, _archive([_dir("org-repo-abc"), _file("org-repo-abc/ok", b"1"), bad])
     )
     out = tmp_path / "out" / "head"
-    with pytest.raises(GitHubError, match="unsafe"):
+    with pytest.raises(TreeRefusedError, match="unsafe"):
         extract_tarball(archive, out, {})
     assert not out.exists()
+    assert list(out.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        [_file("r/" + "n" * 300)],
+        [_file("r/" + "/".join(["d" * 200] * 30) + "/f")],
+        [_special("r/a", tarfile.SYMTYPE, "n" * 5000)],
+        [
+            _special("r/a", tarfile.SYMTYPE, "b"),
+            _special("r/b", tarfile.SYMTYPE, "a"),
+            _special("r/c", tarfile.SYMTYPE, "a"),
+        ],
+    ],
+    ids=["long-name", "long-path", "long-target", "link-loop"],
+)
+def test_names_and_links_the_disk_cannot_hold_are_refused_for_good(
+    tmp_path: Path, bad: list[Member]
+) -> None:
+    out = tmp_path / "out" / "head"
+    with pytest.raises(TreeRefusedError, match="unsafe"):
+        extract_tarball(_write(tmp_path, _archive([_dir("r"), *bad])), out, {})
     assert list(out.parent.iterdir()) == []
 
 
@@ -163,7 +187,7 @@ def test_more_members_than_the_limit_raise_without_a_partial_tree(tmp_path: Path
     tree = {f"f{i}": _entry(b"1") for i in range(5)}
     archive = _write(tmp_path, _archive(members))
     out = tmp_path / "out" / "head"
-    with pytest.raises(GitHubError, match="too many members"):
+    with pytest.raises(TreeRefusedError, match="too many members"):
         extract_tarball(archive, out, tree, max_members=5)
     assert list(out.parent.iterdir()) == []
     assert extract_tarball(archive, out, tree, max_members=6) == out
@@ -177,7 +201,7 @@ def test_more_bytes_than_the_limit_raise_without_a_partial_tree(tmp_path: Path) 
     ]
     archive = _write(tmp_path, _archive(members))
     out = tmp_path / "out" / "head"
-    with pytest.raises(GitHubError, match="too many bytes"):
+    with pytest.raises(TreeRefusedError, match="too many bytes"):
         extract_tarball(archive, out, {}, max_bytes=1000)
     assert list(out.parent.iterdir()) == []
 
@@ -192,8 +216,12 @@ def test_two_top_level_entries_are_refused(tmp_path: Path) -> None:
 
 def test_a_corrupt_archive_and_an_existing_dest_are_refused(tmp_path: Path) -> None:
     out = tmp_path / "out" / "head"
-    with pytest.raises(GitHubError, match="could not be extracted"):
-        extract_tarball(_write(tmp_path, b"not a gzip"), out, {})
+    whole = _archive(GOOD)
+    for damaged in (b"not a gzip", whole[: len(whole) // 2]):
+        with pytest.raises(GitHubError, match="could not be extracted") as caught:
+            extract_tarball(_write(tmp_path, damaged), out, {})
+        # the download went wrong, not the commit: another try can succeed
+        assert not isinstance(caught.value, TreeRefusedError)
     assert list(out.parent.iterdir()) == []
     out.mkdir()
     with pytest.raises(GitHubError, match="already exists"):
@@ -433,19 +461,24 @@ def test_a_file_the_commit_hides_or_rewrites_in_its_archive_is_refused(
 ) -> None:
     made = _commit(tmp_path / "repo", attributes + "\n")
     rig = _Download(pem, made.archive, _listing(made.items), commit=made.sha)
-    message = _refused(rig, tmp_path, TreeMismatch)
+    message = _refused(rig, tmp_path, TreeRefusedError)
     assert "does not match" in message
     for private in ("unchanged", "app", "alias", "vendored", "version", "SENTINEL", made.sha):
         assert private not in message
 
 
-@pytest.mark.parametrize("truncated", [True, None, "false", 0])
-def test_a_listing_that_may_be_truncated_is_refused_before_the_download(
-    pem: bytes, tmp_path: Path, truncated: object
-) -> None:
-    rig = _Download(pem, _archive(GOOD), {**_listing(GOOD_ITEMS), "truncated": truncated})
-    assert "truncated" in _refused(rig, tmp_path)
+def test_a_truncated_listing_is_refused_before_the_download(pem: bytes, tmp_path: Path) -> None:
+    rig = _Download(pem, _archive(GOOD), {**_listing(GOOD_ITEMS), "truncated": True})
+    assert "truncated" in _refused(rig, tmp_path, TreeRefusedError)
     assert not any("tarball" in p for p in rig.paths())
+
+
+def test_a_download_over_the_byte_limit_is_refused(
+    pem: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(github_client, "MAX_BYTES", 10)
+    rig = _Download(pem, _archive(GOOD), _listing(GOOD_ITEMS))
+    assert "too large" in _refused(rig, tmp_path, TreeRefusedError)
 
 
 @pytest.mark.parametrize(
@@ -453,19 +486,40 @@ def test_a_listing_that_may_be_truncated_is_refused_before_the_download(
     [
         [],
         {"truncated": False},
+        {"tree": GOOD_ITEMS},
+        {"tree": GOOD_ITEMS, "truncated": "false"},
+        {"tree": GOOD_ITEMS, "truncated": 0},
         _listing([_item("a.txt", "100644", "not-an-id")]),
-        _listing([_item("a.txt", "100600", "d" * 40)]),
-        _listing([*GOOD_ITEMS, _blob("a.txt", b"hello")]),
         _listing([{"path": "a.txt"}]),
         _listing([{"mode": "100644", "sha": "d" * 40}]),
     ],
-    ids=["not-an-object", "no-tree", "bad-id", "unknown-mode", "path-twice", "no-mode", "no-path"],
+    ids=[
+        "not-an-object",
+        "no-tree",
+        "no-truncated",
+        "truncated-text",
+        "truncated-number",
+        "bad-id",
+        "no-mode",
+        "no-path",
+    ],
 )
 def test_a_malformed_listing_is_refused(pem: bytes, tmp_path: Path, listing: object) -> None:
     rig = _Download(pem, _archive(GOOD), listing)
     message = _refused(rig, tmp_path)
-    assert "malformed" in message or "truncated" in message
+    assert "malformed" in message
     assert "a.txt" not in message
+
+
+@pytest.mark.parametrize(
+    "item", [_item("b.txt", "100600", "d" * 40), _blob("a.txt", b"hello")], ids=["mode", "twice"]
+)
+def test_a_commit_with_an_entry_that_cannot_be_compared_is_refused(
+    pem: bytes, tmp_path: Path, item: Item
+) -> None:
+    rig = _Download(pem, _archive(GOOD), _listing([*GOOD_ITEMS, item]))
+    message = _refused(rig, tmp_path, TreeRefusedError)
+    assert "a.txt" not in message and "b.txt" not in message
 
 
 @pytest.mark.parametrize(
@@ -497,7 +551,7 @@ def test_any_other_difference_is_refused(
     base = [_dir("r"), _file("r/a.txt", b"hello")]
     listing = _listing([_blob("a.txt", b"hello"), *items])
     rig = _Download(pem, _archive([*base, *extra]), listing)
-    assert "does not match" in _refused(rig, tmp_path, TreeMismatch)
+    assert "does not match" in _refused(rig, tmp_path, TreeRefusedError)
 
 
 def test_a_symlink_target_that_extraction_would_repoint_is_refused(
@@ -522,4 +576,4 @@ def test_a_symlink_target_that_extraction_would_repoint_is_refused(
         _blob("link", b"d/../a.txt", "120000"),
     ]
     rig = _Download(pem, _archive(members), _listing(items))
-    assert "does not match" in _refused(rig, tmp_path, TreeMismatch)
+    assert "does not match" in _refused(rig, tmp_path, TreeRefusedError)

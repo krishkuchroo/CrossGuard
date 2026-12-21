@@ -56,7 +56,7 @@ from temporalio.exceptions import ApplicationError
 
 from crossguard_api.config import ServiceConfig
 from crossguard_api.context import MANIFEST_PATH, attempt_dir, build_context
-from crossguard_api.github_port import ServiceGitHub
+from crossguard_api.github_port import ServiceGitHub, TreeRefusedError
 from crossguard_api.state import AttemptRow, AttemptStatus, StateStore
 from crossguard_contracts import (
     AuditEvent,
@@ -375,14 +375,16 @@ class ReviewActivities:
             pr: PullRequestRef = run.load("trigger")
             if pr.run_id != call.run_id:
                 raise StageInputError("the stored pull request belongs to another run")
-            ctx = build_context(pr, github, self.deps.service_config(), self.deps.checkouts_root)
-            # a retry of this attempt reuses the Check Run its earlier try created
-            own = self._own_unfinished_check_runs(run)
-            handle = (
-                CheckRunHandle(own[0], CHECK_RUN_NAME)
-                if own
-                else stages.create_check_run(ctx.pr, github)
-            )
+            try:
+                ctx = build_context(
+                    pr, github, self.deps.service_config(), self.deps.checkouts_root
+                )
+            except TreeRefusedError:
+                # this commit's result: without a Check Run that says so nobody sees it, and the
+                # reconciler starts the same head again on every pass
+                self._conclude_failure(run, self._check_run(run, pr).check_run_id, "prepare")
+                raise
+            handle = self._check_run(run, ctx.pr)
             try:
                 manifest_text = github.file_at(
                     pr.repo, github.default_branch(pr.repo), MANIFEST_PATH
@@ -500,6 +502,13 @@ class ReviewActivities:
                 if not self._check_run_completed(run, descriptor.check_run_id):
                     self._abort_check_run(run, descriptor.check_run_id, result.status, stage)
             return StageResult(result.run_id, "abort", None, result.status)
+
+    def _check_run(self, run: _Run, pr: PullRequestRef) -> CheckRunHandle:
+        """The unfinished Check Run an earlier try of this attempt created, or a new one."""
+        own = self._own_unfinished_check_runs(run)
+        if own:
+            return CheckRunHandle(own[0], CHECK_RUN_NAME)
+        return stages.create_check_run(pr, self.deps.github_port())
 
     def _own_unfinished_check_runs(self, run: _Run) -> list[int]:
         """Ids of the unfinished Check Runs this attempt created.

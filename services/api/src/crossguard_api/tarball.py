@@ -20,11 +20,13 @@ the commit can change, and any difference refuses the whole archive:
 * a directory counts only through what is in it, as in git; an extra empty one is a difference.
 
 Nothing is dropped quietly: a member that extraction refuses (an absolute or escaping link, a
-device, a backslash in a name) already refuses the archive before the comparison.
+device, a backslash in a name, a name too long for the disk, a loop of links) already refuses the
+archive before the comparison.
 """
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import shutil
@@ -36,7 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Final
 
-from .github_port import GitHubError, TreeMismatch
+from .github_port import GitHubError, TreeRefusedError
 
 MAX_MEMBERS: Final = 50_000
 MAX_BYTES: Final = 500 * 1024 * 1024
@@ -55,8 +57,12 @@ class TreeEntry:
     blob_id: str | None
 
 
-def _unsafe(reason: str) -> GitHubError:
-    return GitHubError(f"unsafe or oversized archive ({reason})")
+_NAME_ERRNOS: Final = frozenset({errno.ENAMETOOLONG, errno.ELOOP, errno.EILSEQ})
+"""What a commit's own names and links can make the disk answer, on every try."""
+
+
+def _unsafe(reason: str) -> TreeRefusedError:
+    return TreeRefusedError(f"unsafe or oversized archive ({reason})")
 
 
 def _remove_tree(path: Path) -> None:
@@ -129,7 +135,7 @@ def _check_tree(
     different = sum(found[path] != expected[path] for path in expected.keys() & found.keys())
     if missing or unexpected or different:
         # counts only: the paths are the author's text
-        raise TreeMismatch(
+        raise TreeRefusedError(
             "the archive does not match its commit"
             f" ({missing} missing, {unexpected} unexpected, {different} different)"
         )
@@ -147,7 +153,9 @@ def extract_tarball(
 
     ``dest`` must not exist. The archive's single top-level directory becomes ``dest``, once it
     was found to hold exactly ``expected``: the commit's files, symbolic links and submodules by
-    path. On any failure neither ``dest`` nor the staging directory next to it remains.
+    path. On any failure neither ``dest`` nor the staging directory next to it remains. What
+    depends on the commit alone raises ``TreeRefusedError``; a damaged download or a full disk
+    raises a plain ``GitHubError``.
     """
     if dest.exists() or dest.is_symlink():
         raise GitHubError("the destination already exists")
@@ -180,9 +188,11 @@ def extract_tarball(
     except tarfile.FilterError as exc:
         _cleanup(staging, dest)
         raise _unsafe(type(exc).__name__) from None
-    except Exception:
+    except Exception as exc:
         # corrupt gzip, truncated archive, disk errors: the cause text can name files
         _cleanup(staging, dest)
+        if isinstance(exc, OSError) and exc.errno in _NAME_ERRNOS:
+            raise _unsafe("a name or link the disk cannot hold") from None
         raise GitHubError("the archive could not be extracted") from None
     return dest
 
