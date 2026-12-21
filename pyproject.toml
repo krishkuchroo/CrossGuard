@@ -9,7 +9,7 @@ dependencies = []
 package = false
 
 [tool.uv.workspace]
-members = ["packages/*", "cli"]
+members = ["packages/*", "cli", "harness"]
 
 [tool.uv.sources]
 crossguard-contracts = { workspace = true }
@@ -17,6 +17,7 @@ crossguard-audit = { workspace = true }
 crossguard-pipeline = { workspace = true }
 crossguard-testkit = { workspace = true }
 crossguard-cli = { workspace = true }
+crossguard-harness = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -41,12 +42,13 @@ known-first-party = [
     "crossguard_audit",
     "crossguard_cli",
     "crossguard_contracts",
+    "crossguard_harness",
     "crossguard_pipeline",
     "crossguard_testkit",
 ]
 
 [tool.pyright]
-include = ["packages", "cli"]
+include = ["packages", "cli", "harness"]
 exclude = ["**/__pycache__", "**/.venv", ".claude", ".planning"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
@@ -54,7 +56,7 @@ venvPath = "."
 venv = ".venv"
 
 [tool.pytest.ini_options]
-testpaths = ["packages", "cli"]
+testpaths = ["packages", "cli", "harness"]
 addopts = "--import-mode=importlib --strict-markers"
 markers = [
     "integration: needs real tools, services or the network; excluded from the build-time checks",

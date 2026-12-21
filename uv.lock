@@ -7,6 +7,7 @@ members = [
     "crossguard-audit",
     "crossguard-cli",
     "crossguard-contracts",
+    "crossguard-harness",
     "crossguard-pipeline",
     "crossguard-testkit",
     "crossguard-workspace",
@@ -88,6 +89,21 @@ dependencies = [
 requires-dist = [
     { name = "pydantic", specifier = ">=2.11" },
     { name = "pyyaml", specifier = ">=6.0" },
+]
+
+[[package]]
+name = "crossguard-harness"
+version = "0.1.0"
+source = { editable = "harness" }
+dependencies = [
+    { name = "crossguard-contracts" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "crossguard-contracts", editable = "packages/contracts" },
+    { name = "pydantic", specifier = ">=2.11" },
 ]
 
 [[package]]
