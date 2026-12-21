@@ -8,18 +8,21 @@ permission rules still apply (D-10).
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import re
-from collections.abc import Callable, Mapping
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
 
-from crossguard_contracts import PolicyDecision, PolicyInput, PolicyOutcome
+from crossguard_contracts import ArgLabel, PolicyDecision, PolicyOutcome
 
 from .environment import ROOT_SESSION_VAR
 from .hook_config import HookConfig, HookConfigError, read_hook_config
-from .hook_input import HookInput, build_policy_input, normalise, parse_hook_input
+from .hook_input import HookInput, Normalised, build_policy_input, normalise, parse_hook_input
 from .hook_seq import SequenceCounter, SeqUnavailable
+from .pdp_client import PdpClient, PdpUnreachable, SocketPdpClient
 
 RULE_CONFIG_UNAVAILABLE = "hook.config_unavailable"
 RULE_INPUT_INVALID = "hook.input_invalid"
@@ -27,12 +30,10 @@ RULE_PDP_UNAVAILABLE = "hook.pdp_unavailable"
 RULE_SEQ_UNAVAILABLE = "hook.seq_unavailable"
 RULE_INTERNAL_ERROR = "hook.internal_error"
 REASON_MAX_CHARS = 1000
+MAX_STDIN_BYTES = 16 * 1024 * 1024
+FAIL_CLOSED_READ_TOOLS = frozenset({"Read", "Grep", "Glob"})
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-
-
-class PdpClient(Protocol):
-    def decide(self, request: PolicyInput) -> PolicyDecision: ...
 
 
 @dataclass(frozen=True)
@@ -88,24 +89,75 @@ def _failure(rule_id: str, reason: str, would_change_if: str) -> HookResult:
     return deny_result(reason_line(rule_id, reason, would_change_if))
 
 
+def fail_closed(event: HookInput, normalised: Normalised, kind: str) -> HookResult:
+    """No usable answer: only reads of workspace files that match no secret path pass (D-09)."""
+    blocked = {ArgLabel.SECRET_PATH, ArgLabel.OUTSIDE_WORKSPACE}
+    if event.tool_name in FAIL_CLOSED_READ_TOOLS and not blocked & normalised.labels:
+        return allow_result()
+    return _failure(
+        RULE_PDP_UNAVAILABLE,
+        f"the policy decision point did not answer ({kind})",
+        "the policy decision point answers; until then only reads of workspace files are allowed",
+    )
+
+
+def _unreachable_kind(error: Exception) -> str:
+    if isinstance(error, PdpUnreachable):
+        return error.kind
+    return "bad_answer" if isinstance(error, ValueError) else "unreachable"
+
+
 def run_hook(
     stdin: bytes,
     *,
     session_dir: str,
     environ: Mapping[str, str],
     client_factory: Callable[[HookConfig], PdpClient],
+    seq_wait_seconds: float | None = None,
+) -> HookResult:
+    """Decide one call. Every failure is a deny, except a workspace read when the PDP is down."""
+    try:
+        return _run_hook(
+            stdin,
+            session_dir=session_dir,
+            environ=environ,
+            client_factory=client_factory,
+            seq_wait_seconds=seq_wait_seconds,
+        )
+    except Exception as error:
+        return _failure(
+            RULE_INTERNAL_ERROR,
+            f"the hook failed ({type(error).__name__})",
+            "the hook runs without error",
+        )
+
+
+def _run_hook(
+    stdin: bytes,
+    *,
+    session_dir: str,
+    environ: Mapping[str, str],
+    client_factory: Callable[[HookConfig], PdpClient],
+    seq_wait_seconds: float | None,
 ) -> HookResult:
     try:
         config = read_hook_config(session_dir)
     except HookConfigError as error:
         return _failure(RULE_CONFIG_UNAVAILABLE, error.message, "hook.json is readable")
     try:
-        event: HookInput = parse_hook_input(stdin)
+        if len(stdin) > MAX_STDIN_BYTES:
+            raise ValueError("input too large")
+        event = parse_hook_input(stdin)
         normalised = normalise(event, config)
     except ValueError:
-        return _failure(RULE_INPUT_INVALID, "the hook input is not a tool call", "it is")
+        return _failure(
+            RULE_INPUT_INVALID,
+            "the hook input is not a tool call this hook can read",
+            "the input is a PreToolUse event with the arguments its tool needs",
+        )
+    wait = {} if seq_wait_seconds is None else {"wait_seconds": seq_wait_seconds}
     try:
-        with SequenceCounter(session_dir).reserve(event.session_id) as seq:
+        with SequenceCounter(session_dir).reserve(event.session_id, **wait) as seq:
             request = build_policy_input(
                 event,
                 normalised,
@@ -113,7 +165,59 @@ def run_hook(
                 root_session=environ.get(ROOT_SESSION_VAR) or None,
                 seq=seq,
             )
-            decision = client_factory(config).decide(request)
+            try:
+                decision = client_factory(config).decide(request)
+            except (OSError, ValueError) as error:
+                return fail_closed(event, normalised, _unreachable_kind(error))
     except SeqUnavailable:
-        return _failure(RULE_SEQ_UNAVAILABLE, "no sequence number could be taken", "it can")
+        return _failure(
+            RULE_SEQ_UNAVAILABLE,
+            "no sequence number could be taken",
+            "the session's sequence counter can be locked and read",
+        )
     return result_for(decision, headless=config.headless)
+
+
+def _emit(result: HookResult) -> int:
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    return result.exit_code
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    try:
+        parser = argparse.ArgumentParser(prog="crossguard_harness.hook")
+        parser.add_argument("--session-dir", required=True)
+        options = parser.parse_args(argv)
+        session_dir: str = options.session_dir
+        if not os.path.isabs(session_dir):
+            return _emit(
+                _failure(
+                    RULE_CONFIG_UNAVAILABLE,
+                    "the session directory is not an absolute path",
+                    "--session-dir is absolute",
+                )
+            )
+        data = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
+        return _emit(
+            run_hook(
+                data,
+                session_dir=session_dir,
+                environ=os.environ,
+                client_factory=lambda config: SocketPdpClient(config.socket_path),
+            )
+        )
+    except Exception as error:
+        return _emit(
+            _failure(
+                RULE_INTERNAL_ERROR,
+                f"the hook failed ({type(error).__name__})",
+                "the hook runs without error",
+            )
+        )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
