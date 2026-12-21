@@ -8,6 +8,7 @@ dependencies = [
     "crossguard-api",
     "crossguard-audit",
     "crossguard-contracts",
+    "crossguard-harness",
     "crossguard-pipeline",
     "crossguard-testkit",
 ]

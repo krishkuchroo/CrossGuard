@@ -43,8 +43,12 @@ SUBCOMMANDS: tuple[Subcommand, ...] = (
         "crossguard_api.cli",
     ),
     # --- other lanes: add subcommands below, one line each (lane H: why, harness) ---
+    Subcommand(
+        "harness",
+        "set up and launch a coding-agent session under the harness",
+        "crossguard_harness.cli",
+    ),
     # Subcommand("why", "<one-line help>", "<dotted.module.path>"),
-    # Subcommand("harness", "<one-line help>", "<dotted.module.path>"),
     # --- end of other lanes' subcommands ---
 )
 
