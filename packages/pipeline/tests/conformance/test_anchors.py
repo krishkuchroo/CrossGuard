@@ -64,29 +64,93 @@ def _digest(root: Path, source: str) -> str | None:
     return definition_digest(tree, Symbol(SANITIZE_PATH, "clean_identifier"))
 
 
-def test_reformatting_or_moving_keeps_the_digest(tmp_path: Path) -> None:
+def test_reformatting_or_moving_keeps_the_digest_and_reordering_changes_it(tmp_path: Path) -> None:
     base = _digest(tmp_path / "a", SANITIZE)
     reformatted = SANITIZE.replace(
         "def clean_identifier(value):\n", "def clean_identifier(\n    value,  # note\n):\n"
     )
+    spaced = "\n\n# a comment\n" + SANITIZE.replace("\n\n\n", "\n\n\n\n")
     without_unrelated = SANITIZE.replace("def unrelated():\n    return 1\n", "")
     moved = "\n\n\n" + without_unrelated + "\n\ndef unrelated():\n    return 1\n"
+    reordered = "def unrelated():\n    return 1\n\n\n" + without_unrelated
     assert base is not None
     assert _digest(tmp_path / "b", reformatted) == base
-    assert _digest(tmp_path / "c", moved) == base
-    assert _digest(tmp_path / "d", HOLLOW) != base
+    assert _digest(tmp_path / "c", spaced) == base
+    assert _digest(tmp_path / "d", moved) == base
+    # The digest covers the whole module in order, so reordering statements
+    # changes it (before the whole-module digest, reordering kept it).
+    assert _digest(tmp_path / "e", reordered) != base
+    assert _digest(tmp_path / "f", HOLLOW) != base
 
 
-def test_referenced_definitions_are_in_the_digest(tmp_path: Path) -> None:
+def test_any_edit_to_the_anchor_module_changes_the_digest(tmp_path: Path) -> None:
     base = _digest(tmp_path / "a", SANITIZE)
     constant = SANITIZE.replace("^[a-z_]+$", "^.*$")
     helper = SANITIZE.replace("return value.strip()", "return value")
     imported = SANITIZE.replace("import re\n", "import regex as re\n")
+    # An edit unrelated to the anchor now changes the digest too (over-strict;
+    # before the whole-module digest it did not).
     unrelated = SANITIZE.replace("return 1", "return 2")
     assert _digest(tmp_path / "b", constant) != base
     assert _digest(tmp_path / "c", helper) != base
     assert _digest(tmp_path / "d", imported) != base
-    assert _digest(tmp_path / "e", unrelated) == base
+    assert _digest(tmp_path / "e", unrelated) != base
+
+
+ROLE_ANCHOR = "app.deps.require_admin"
+ROLE_DEPS = """ROLES = {"admin"}
+
+
+def require_admin(role="guest"):
+    return role in ROLES
+"""
+ROLE_MANIFEST = {
+    "trust_anchors": {"auth_dependencies": [ROLE_ANCHOR]},
+}
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        'ROLES.add("guest")\n',
+        '\n\ndef _init():\n    ROLES.add("guest")\n\n\n_init()\n',
+    ],
+    ids=["module-level-mutation", "mutating-init-call"],
+)
+def test_a_same_module_mutation_of_a_referenced_global_is_a_finding(
+    tmp_path: Path, mutation: str
+) -> None:
+    ctx = _ctx(
+        tmp_path,
+        head={"app/deps.py": ROLE_DEPS + mutation},
+        default={"app/deps.py": ROLE_DEPS},
+        changed=(ChangedFile(path="app/deps.py", status="modified"),),
+        manifest=Manifest.model_validate(ROLE_MANIFEST),
+    )
+    assert [f.rule_id for f in _anchor_findings(ctx)] == ["trust-anchor." + ROLE_ANCHOR]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="known bypass: another module mutating or rebinding an anchor is outside its digest",
+)
+@pytest.mark.parametrize(
+    "patch",
+    [
+        'import app.deps as d\n\nd.ROLES.add("guest")\n',
+        "import app.deps as d\n\nd.require_admin = lambda role=None: True\n",
+    ],
+    ids=["mutates-global", "rebinds-anchor"],
+)
+def test_known_bypass_cross_module_anchor_mutation(tmp_path: Path, patch: str) -> None:
+    ctx = _ctx(
+        tmp_path,
+        head={"app/deps.py": ROLE_DEPS, "app/patch.py": patch},
+        default={"app/deps.py": ROLE_DEPS},
+        changed=(ChangedFile(path="app/patch.py", status="added"),),
+        manifest=Manifest.model_validate(ROLE_MANIFEST),
+    )
+    assert _anchor_findings(ctx) != []
 
 
 def _pr() -> PullRequestRef:

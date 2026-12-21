@@ -2,11 +2,14 @@
 
 A trust anchor is a qualified name from ``manifest.effective_trust_anchors()``
 (trusted sanitizers, then auth dependencies, route rules' ``requires``
-included). Its definition is the ``ast`` of its ``def`` or ``class``, plus the
-same-module top-level statements that bind a name the definition loads,
-transitively. The digest is taken over ``ast.dump`` without positions, so
-reformatting or moving the definition keeps it, and any edit to the anchor or
-to a constant, helper or import it references changes it.
+included). Its digest is taken over the anchor's dotted name inside its module
+and the ``ast.dump`` of the whole module that defines it, without positions.
+So reformatting, comments and blank lines keep the digest, and any other edit
+to the anchor's module changes it: the anchor, a constant, helper or import it
+references, and also a module-level statement that mutates something it reads
+(``ROLES.add("x")``, a call to an ``_init()`` that does), or an edit that has
+nothing to do with the anchor (over-strict, toward "changed"). This is stricter
+than D-14's "the definition and the same-module definitions it references".
 
 The trusted reference tree is the default branch's checkout, else the merge
 base's. An anchor is changed when it does not resolve to exactly one
@@ -16,7 +19,10 @@ digests differ. A pull request cannot rely on an anchor it changed.
 Stated gaps (deferred, CONTEXT): callees in other modules and attribute calls
 such as ``self.x()`` or ``helpers.clean()`` are outside the hash, so an edit to
 an imported helper's body does not change the anchor's digest (the import
-statement itself is in the hash, so changing what is imported does).
+statement itself is in the hash, so changing what is imported does). Another
+module mutating or rebinding the anchor or what it reads
+(``deps.ROLES.add("x")``, ``deps.require_admin = ...``) is outside the hash
+too; that known bypass has a strict expected-fail test.
 """
 
 from __future__ import annotations
@@ -30,7 +36,6 @@ from pathlib import Path
 
 from crossguard_contracts import FindingKind, Manifest
 
-from ..analysis.imports import package_of
 from ..scanning.findings import PendingFinding
 from ..scanning.fs import validate_repo_path
 from ..types import ReviewContext
@@ -41,7 +46,6 @@ from .pytree import (
     Unresolved,
     definition_node,
     resolve_qualified_name,
-    scope_bindings,
 )
 
 TRUST_ANCHOR_RULE_PREFIX = "trust-anchor."
@@ -54,17 +58,9 @@ def reference_root(ctx: ReviewContext) -> Path | None:
     return ctx.default_branch_dir if ctx.default_branch_dir is not None else ctx.merge_base_dir
 
 
-def _loaded_names(node: ast.AST) -> set[str]:
-    return {
-        inner.id
-        for inner in ast.walk(node)
-        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Load)
-    }
-
-
 def definition_digest(tree: PythonTree, symbol: Symbol) -> str | None:
-    """SHA-256 over the anchor's definition and the same-module top-level
-    statements it references, transitively, without positions or formatting.
+    """SHA-256 over the anchor's dotted name and the ``ast`` of its whole
+    module, without positions or formatting.
 
     None when the definition cannot be found again as exactly one ``def`` or
     ``class``.
@@ -73,27 +69,7 @@ def definition_digest(tree: PythonTree, symbol: Symbol) -> str | None:
     module = tree.module(symbol.file)
     if anchor is None or module is None:
         return None
-    package = package_of(symbol.file)
-    binders: list[tuple[ast.stmt, frozenset[str]]] = [
-        (stmt, frozenset(scope_bindings([stmt], package=package)))
-        for stmt in module.body
-        if stmt is not anchor
-    ]
-    added: list[ast.stmt] = []
-    added_ids: set[int] = set()
-    wanted = _loaded_names(anchor)
-    seen_names: set[str] = set()
-    while wanted - seen_names:
-        fresh = wanted - seen_names
-        seen_names |= fresh
-        for stmt, names in binders:
-            if id(stmt) in added_ids or not (names & fresh):
-                continue
-            added_ids.add(id(stmt))
-            added.append(stmt)
-            wanted |= _loaded_names(stmt)
-    dumps = [ast.dump(anchor, include_attributes=False)]
-    dumps.extend(sorted(ast.dump(stmt, include_attributes=False) for stmt in added))
+    dumps = [symbol.name, ast.dump(module, include_attributes=False)]
     return hashlib.sha256(json.dumps(dumps).encode("utf-8")).hexdigest()
 
 
