@@ -125,7 +125,7 @@
       }
      ],
      "message": {
-      "text": "yaml.load without a safe loader can construct arbitrary Python objects."
+      "text": "yaml.load without SafeLoader or CSafeLoader can construct arbitrary Python objects."
      },
      "properties": {},
      "ruleId": "crossguard.python.yaml-load"
@@ -271,11 +271,11 @@
         "level": "warning"
        },
        "fullDescription": {
-        "text": "yaml.load without a safe loader can construct arbitrary Python objects."
+        "text": "yaml.load without SafeLoader or CSafeLoader can construct arbitrary Python objects."
        },
        "help": {
-        "markdown": "yaml.load without a safe loader can construct arbitrary Python objects.",
-        "text": "yaml.load without a safe loader can construct arbitrary Python objects."
+        "markdown": "yaml.load without SafeLoader or CSafeLoader can construct arbitrary Python objects.",
+        "text": "yaml.load without SafeLoader or CSafeLoader can construct arbitrary Python objects."
        },
        "id": "crossguard.python.yaml-load",
        "name": "crossguard.python.yaml-load",

@@ -20,7 +20,7 @@ rules:
   - id: crossguard.python.yaml-load
     languages: [python]
     severity: WARNING
-    message: yaml.load without a safe loader can construct arbitrary Python objects.
+    message: yaml.load without SafeLoader or CSafeLoader can construct arbitrary Python objects.
     metadata:
       cwe:
         - "CWE-502: Deserialization of Untrusted Data"
