@@ -17,6 +17,7 @@ from crossguard_contracts import (
 )
 from crossguard_pipeline import (
     CHECK_RUN_NAME,
+    REAL_STAGES,
     STAGE_ORDER,
     EntryPoint,
     PullRequestLocator,
@@ -47,6 +48,11 @@ def test_webhook_is_parsed() -> None:
 def test_other_payloads_are_refused(payload: object) -> None:
     with pytest.raises(WebhookError):
         PullRequestRef.from_pull_request_event(payload)
+
+
+def test_real_stages_are_scan_manifest_checks_and_triage() -> None:
+    assert REAL_STAGES == ("scan", "manifest_checks", "triage")
+    assert set(REAL_STAGES) <= set(STAGE_ORDER)
 
 
 def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:

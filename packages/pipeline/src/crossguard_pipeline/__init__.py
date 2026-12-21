@@ -3,9 +3,33 @@
 The scan plumbing later stages reuse (config, tool runner seam, scanner runs,
 fingerprints, severities, recordings) is importable from here; the stage
 functions ``scan``, ``scan_one`` and ``assemble_scan`` from ``.stages``.
+
+So are the manifest-check helpers later phases depend on: the qualified-name
+resolver (``resolve_qualified_name``, ``Symbol``, ``Unresolved``,
+``PythonTree``), trust-anchor hashing (``definition_digest``,
+``anchor_state``), the FastAPI route table and route check
+(``extract_route_table``, ``RouteTable``, ``route_tables``,
+``route_violations``, ``check_route_tree``) and the manifest comparator
+(``compare_manifests``). The rest live in ``.conformance`` and
+``.escalation``.
 """
 
 from .audit_chain import InMemoryAuditSink, Redactor, no_redaction
+from .conformance import (
+    PythonTree,
+    RouteTable,
+    RouteViolation,
+    Symbol,
+    Unresolved,
+    anchor_state,
+    check_route_tree,
+    compare_manifests,
+    definition_digest,
+    extract_route_table,
+    resolve_qualified_name,
+    route_tables,
+    route_violations,
+)
 from .oneshot import ReviewOutcome, run_review
 from .ports import (
     AuditSinkPort,
@@ -98,12 +122,15 @@ __all__ = [
     "Ports",
     "PullRequestLocator",
     "PullRequestRef",
+    "PythonTree",
     "RawResult",
     "RecordingRunner",
     "Redactor",
     "ReplayRunner",
     "ReviewContext",
     "ReviewOutcome",
+    "RouteTable",
+    "RouteViolation",
     "RunResult",
     "ScanConfig",
     "ScanResult",
@@ -111,18 +138,28 @@ __all__ = [
     "ScannerRun",
     "ServiceAllowlist",
     "SubprocessRunner",
+    "Symbol",
     "ToolCall",
     "ToolRun",
     "ToolRunner",
     "TriageResult",
+    "Unresolved",
     "VerifyResult",
     "WebhookError",
+    "anchor_state",
     "assign_finding_ids",
     "case_context",
+    "check_route_tree",
+    "compare_manifests",
+    "definition_digest",
+    "extract_route_table",
     "fingerprint",
     "materialize_case",
     "no_redaction",
     "record_case",
+    "resolve_qualified_name",
+    "route_tables",
+    "route_violations",
     "run_review",
     "run_scanner",
     "run_scanners",

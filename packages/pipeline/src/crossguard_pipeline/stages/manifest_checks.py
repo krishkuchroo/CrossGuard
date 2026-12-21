@@ -110,6 +110,15 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
 
     All pending findings go through one ``build_findings`` call, so finding ids
     are assigned over the whole stage.
+
+    Stated gaps (each fails toward a finding or a missed change, never a
+    false pass of route auth): callees in other modules, and attribute calls,
+    are outside an anchor's hash, so an edit to an imported helper's body does
+    not change the anchor; re-exported names (a package ``__init__`` that
+    re-exports a router or a dependency) are unresolvable; a conditional
+    ``include_router`` adds no edge, so its routes are unreachable constructs;
+    the contract has no way to mark a route public other than a rule whose
+    ``requires`` names a marker dependency.
     """
     manifest = ctx.manifest or Manifest()
     pending: list[PendingFinding] = []

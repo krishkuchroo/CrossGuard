@@ -1,8 +1,11 @@
 """The stages of spec 5.4, each a plain function over contracts.
 
-``scan`` is implemented (spec 5.2 step 2: scanners, coverage ledger,
-differential); ``REAL_STAGES`` names it. Every other stage is still a stub
-behind its final interface. A stub returns an empty result of the right type,
+``REAL_STAGES`` names the implemented stages: ``scan`` (spec 5.2 step 2:
+scanners, coverage ledger, differential), ``manifest_checks`` (step 3:
+manifest status, protected files, the manifest comparison, trust anchors,
+FastAPI route auth) and ``triage`` (step 4: path suppression and the
+escalation triggers). Every other stage is still a stub behind its final
+interface. A stub returns an empty result of the right type,
 with two exceptions that keep the skeleton honest: the Check Run stages call
 the GitHub port, and the gate treats any finding it has not resolved as
 blocking, so a stub can never turn a finding green.
@@ -36,12 +39,16 @@ STAGE_ORDER: tuple[str, ...] = (
     "conclude_check_run",
 )
 
-REAL_STAGES: tuple[str, ...] = ("scan",)
+REAL_STAGES: tuple[str, ...] = ("scan", "manifest_checks", "triage")
 """The stages in ``STAGE_ORDER`` that are implemented; the rest are stubs."""
+
+STUB_STAGES: tuple[str, ...] = tuple(name for name in STAGE_ORDER if name not in REAL_STAGES)
+"""The stages in ``STAGE_ORDER`` that are still stubs, in order."""
 
 __all__ = [
     "REAL_STAGES",
     "STAGE_ORDER",
+    "STUB_STAGES",
     "assemble_scan",
     "check_eligibility",
     "conclude_check_run",
