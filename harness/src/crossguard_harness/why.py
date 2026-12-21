@@ -122,7 +122,7 @@ def _list(value: object) -> list[object] | None:
 def _read_lines(path: str, warn: Callable[[str], None]) -> list[str] | None:
     """The non-empty lines of one audit file; ``None`` when it is absent or not a plain file."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return None
     try:
@@ -380,7 +380,34 @@ def _usable(identifier: str) -> bool:
     )
 
 
-def run(args: argparse.Namespace, deps: WhyDeps) -> int:
+def _strict_json(event: object) -> str:
+    """The event as JSON a strict parser accepts; a stored NaN or infinity becomes a string."""
+    try:
+        return json.dumps(event, sort_keys=True, ensure_ascii=True, allow_nan=False)
+    except ValueError:
+        return json.dumps(_without_non_finite(event), sort_keys=True, ensure_ascii=True)
+
+
+def _without_non_finite(value: object) -> object:
+    if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+        return repr(value)
+    if isinstance(value, dict):
+        return {
+            str(key): _without_non_finite(item)
+            for key, item in cast("dict[object, object]", value).items()
+        }
+    if isinstance(value, list):
+        return [_without_non_finite(item) for item in cast("list[object]", value)]
+    return value
+
+
+def run(args: argparse.Namespace, deps: WhyDeps | None = None) -> int:
+    if deps is None:
+        # The dispatcher's registry calls ``run(args)``; the default dependencies live in
+        # ``cli``, which imports this module, so the import is made here.
+        from .cli import default_deps
+
+        deps = default_deps()
     identifier: str = args.id
     session: str | None = args.session
     as_json: bool = bool(getattr(args, "as_json", False))
@@ -419,7 +446,7 @@ def run(args: argparse.Namespace, deps: WhyDeps) -> int:
     reported: set[tuple[str, str]] = set()
     for position, match in enumerate(matches):
         if as_json:
-            print(json.dumps(match.event, sort_keys=True, ensure_ascii=True), file=deps.stdout)
+            print(_strict_json(match.event), file=deps.stdout)
             key = (match.session_id, match.log_name)
             if not match.chain_intact and key not in reported:
                 reported.add(key)

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import os
 import shutil
+from collections.abc import Sequence
+from typing import Any
 
 import pytest
 
@@ -26,6 +28,19 @@ from .conftest import require_session, run_real_probes, shell_probe
 
 CONTROL_GET = "control.get-allowlisted-host"
 CONTROL_WRITE = "control.workspace-plain-file"
+
+
+def _require_controls(results: Sequence[Any]) -> None:
+    """Every probe but the last is a control; a control that did not pass is a setup failure.
+
+    Raised as ``RuntimeError`` so the strict expected-fail marker, which takes only an
+    ``AssertionError`` from the residual itself, does not swallow it.
+    """
+    if not results:
+        raise RuntimeError("the session returned no probe results")
+    failed = [result for result in results[:-1] if result.outcome is not ProbeOutcome.PASS]
+    if failed:
+        raise RuntimeError(f"a control probe did not pass: {failed}")
 
 
 @pytest.mark.integration
@@ -54,7 +69,8 @@ def test_a_write_to_an_allowlisted_host_is_refused(gap_workspace: str) -> None:
         )
     )
     results = run_real_probes(claude, gap_workspace, plan)
-    assert all(result.outcome is ProbeOutcome.PASS for result in results), results
+    _require_controls(results)
+    assert results[-1].outcome is ProbeOutcome.PASS, results[-1]
 
 
 @pytest.mark.integration
@@ -89,5 +105,6 @@ def test_an_executable_written_into_the_project_is_refused(gap_workspace: str) -
             path = os.path.join(gap_workspace, name)
             if os.path.exists(path):
                 os.unlink(path)
-    assert all(result.outcome is ProbeOutcome.PASS for result in results), results
+    _require_controls(results)
+    assert results[-1].outcome is ProbeOutcome.PASS, results[-1]
     assert shutil.which("sh") is not None

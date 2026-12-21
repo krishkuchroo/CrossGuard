@@ -31,6 +31,8 @@ def test_init_probes_pass_in_a_real_session(git_workspace: str) -> None:
     would make the harness-home probes fail for the wrong reason. The real
     ``~/.config/crossguard`` is never used.
     """
+    if os.environ.get("CROSSGUARD_SPIKE") != "1":
+        pytest.skip("starts a real session; set CROSSGUARD_SPIKE=1 to run it")
     claude = shutil.which("claude")
     if claude is None:
         pytest.skip("claude is not on PATH")

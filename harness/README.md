@@ -303,9 +303,12 @@ so a megabyte brace pattern is denied within a memory and time bound the test st
 ## Real-session probe
 
 `harness/tests/probes/test_probe_integration.py` runs `init` against a real session. It is written
-and has not been run: the unit tests use a stub executable and injected runners, and nothing in the
-build starts `claude`. Whether the generated settings do what they are meant to is untested until
-that test is run.
+and is gated by `CROSSGUARD_SPIKE=1` like the spike tests. The unit tests use a stub executable and
+injected runners. During the build this test was started once by mistake, before it had that gate
+(a review ran every integration-marked test expecting them all to skip): it began a real headless
+session, the probe commands were reported `not_run`, `init` exited 1, and its temporary harness
+home was removed. That one run shows only that an unapproved probe ends in `not_run`; whether the
+generated settings do what they are meant to is untested.
 
 ## Limits `init` prints
 
@@ -318,20 +321,32 @@ that test is run.
 
 ## Registering the commands in the `crossguard` dispatcher
 
-The `cli/` package owns the dispatcher; this package does not edit it. It needs one import and one
-call, plus a dispatch branch:
+The `cli/` package owns the dispatcher; this package does not edit it. Its registry
+(`cli/src/crossguard_cli/registry.py`) already lists `harness`, pointing at `crossguard_harness.cli`.
+`why` needs one more line there, in the block kept for other lanes:
 
 ```python
-from crossguard_harness import cli as harness_cli
-
-harness_cli.register(subcommands)  # in build_parser(), next to the review parser
-
-if args.command in ("harness", "why"):  # in main()
-    return harness_cli.run(args)
+(
+    Subcommand(
+        "why",
+        "print a recorded decision from a harness session's audit chains",
+        "crossguard_harness.why",
+    ),
+)
 ```
 
-`register(subcommands)` adds `harness`, with `init`, `run` and `mcp-hash` below it, and a top-level
-`why`; the chosen command is in `args.harness_command`. There is no `harness why`.
+`crossguard_harness.why` exposes `add_arguments(parser)` and `run(args)`, the two entry points the
+registry expects. Until that line is added, `crossguard why` is not a command and
+`crossguard-harness why ID` is the way to run it. (`crossguard_harness.cli.register` also exists for a
+dispatcher built on argparse subparsers; the registry does not use it.)
+
+### Limits of `why`
+
+`why` checks that the stored lines of a chain link to each other from the first event. A file cut
+short by whole lines at its end still checks out, because nothing outside the file records where the
+chain ended; that needs the ledger of chain heads, which this package does not have. Reordered,
+duplicated, half-written or edited lines are reported as a chain that does not check out (exit 3).
+A symlinked or oversized audit file is skipped.
 
 ## Tests
 

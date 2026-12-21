@@ -56,7 +56,7 @@ def _acceptable(identifier: str) -> bool:
 def _read_log(path: str) -> list[str]:
     """The lines of one audit file; an absent, symlinked, oversized or odd file gives none."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return []
     try:

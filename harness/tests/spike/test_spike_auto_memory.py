@@ -76,6 +76,7 @@ def test_no_memory_file_appears(make_spike_rig: RigFactory) -> None:
         tools=[tool for tool in rig.tools if tool != "Bash"],
         max_turns=4,
     )
+    assert lines, "the session produced no output, so nothing was observed"
     after_projects = _snapshot(projects)
     changed = [
         path
