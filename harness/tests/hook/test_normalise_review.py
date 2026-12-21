@@ -84,3 +84,56 @@ def test_a_glob_that_may_escape_is_outside_the_workspace(
 
 def test_an_ordinary_glob_stays_inside(run: Callable[..., Normalised]) -> None:
     assert ArgLabel.OUTSIDE_WORKSPACE not in run("Glob", {"pattern": "src/**/*.py"}).labels
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "{..,x}/etc/passwd",
+        "*/{x,../..}/etc/passwd",
+        "*/.{.,x}/*",
+        "@(..|x)/*",
+        "~/.ssh/*",
+        "$HOME/.ssh/*",
+    ],
+)
+def test_a_glob_with_expanding_forms_is_outside_the_workspace(
+    run: Callable[..., Normalised], pattern: str
+) -> None:
+    assert ArgLabel.OUTSIDE_WORKSPACE in run("Glob", {"pattern": pattern}).labels
+
+
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        {"filename": ".env"},
+        {"file": ".env"},
+        {"paths": ["src/a.py", ".env"]},
+        {"edits": [{"file_path": ".env", "new": "x"}]},
+    ],
+)
+def test_other_path_like_keys_are_read_at_any_depth(
+    run: Callable[..., Normalised], tool_input: dict[str, object]
+) -> None:
+    assert ArgLabel.SECRET_PATH in run("SomeNewTool", tool_input).labels
+
+
+def test_listing_a_secret_directory_is_labelled(run: Callable[..., Normalised]) -> None:
+    assert ArgLabel.SECRET_PATH in run("LS", {"path": "secrets"}).labels
+
+
+def test_a_decomposed_name_matches_its_composed_pattern() -> None:
+    import unicodedata
+
+    from crossguard_harness.labels import path_labels
+
+    composed = unicodedata.normalize("NFC", "café.key")
+    decomposed = unicodedata.normalize("NFD", "CAFÉ.key")
+    labels = path_labels(
+        [f"/ws/{decomposed}"],
+        workspace_root="/ws",
+        secret_paths=[composed],
+        protected_files=[],
+        directories=False,
+    )
+    assert ArgLabel.SECRET_PATH in labels

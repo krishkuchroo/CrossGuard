@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import unicodedata
 from collections.abc import Iterable, Sequence
 
 from crossguard_contracts import ArgLabel, NormalisedArgs, match_any
@@ -54,7 +55,7 @@ KNOWN_CLEAN_COMMANDS: tuple[tuple[str, ...], ...] = (
 )
 SHELL_OPERATOR_MARKERS: tuple[str, ...] = (";", "&", "|", ">", "<", "`", "$(", "\n", "\r")
 
-_SEARCH_TOOLS = frozenset({"Grep", "Glob"})
+_SEARCH_TOOLS = frozenset({"Grep", "Glob", "LS"})
 
 
 def argv_is_known_clean(argv: Sequence[str]) -> bool:
@@ -101,6 +102,11 @@ def is_inside(path: str, root: str) -> bool:
     return path == root or path.startswith(prefix)
 
 
+def _fold(text: str) -> str:
+    """One spelling per name: Unicode-normalised and case-folded, as such volumes compare them."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", text).casefold())
+
+
 def path_labels(
     paths: Iterable[str],
     *,
@@ -121,10 +127,11 @@ def path_labels(
             labels.add(ArgLabel.DEPENDENCY_FILE)
         if rel == ".":
             continue
-        # Matched as written and case-folded: on a case-insensitive volume ``.ENV`` is ``.env``.
-        folded = rel.lower()
-        secret_folded = [pattern.lower() for pattern in secret_paths]
-        protected_folded = [pattern.lower() for pattern in protected_files]
+        # Matched as written and folded: on a case-insensitive volume ``.ENV`` is ``.env``, and
+        # a decomposed name is the composed one.
+        folded = _fold(rel)
+        secret_folded = [_fold(pattern) for pattern in secret_paths]
+        protected_folded = [_fold(pattern) for pattern in protected_files]
         try:
             if (
                 match_any(secret_paths, rel)
@@ -133,7 +140,7 @@ def path_labels(
                     directories
                     and (
                         match_any(secret_paths, f"{rel}/{PROBE_NAME}")
-                        or match_any(secret_folded, f"{folded}/{PROBE_NAME.lower()}")
+                        or match_any(secret_folded, f"{folded}/{PROBE_NAME}")
                     )
                 )
             ):

@@ -102,8 +102,29 @@ def _expanded(raw: str) -> str | None:
     return os.path.realpath(os.path.expandvars(os.path.expanduser(raw)))
 
 
-GENERIC_PATH_KEYS = ("file_path", "path", "notebook_path")
+GENERIC_PATH_KEYS = frozenset({"file_path", "path", "notebook_path", "filename", "file", "paths"})
 """Argument names read as paths for a tool this module has no entry for."""
+
+
+def _generic_paths(value: JsonValue, *, under_path_key: bool = False, depth: int = 0) -> list[str]:
+    """Every string found under a path-like key, at any nesting level (bounded)."""
+    if depth > 6:
+        return []
+    if isinstance(value, str):
+        return [value] if under_path_key and value else []
+    if isinstance(value, list):
+        found: list[str] = []
+        for item in value:
+            found.extend(_generic_paths(item, under_path_key=under_path_key, depth=depth + 1))
+        return found
+    if isinstance(value, dict):
+        found = []
+        for key, item in value.items():
+            found.extend(
+                _generic_paths(item, under_path_key=key in GENERIC_PATH_KEYS, depth=depth + 1)
+            )
+        return found
+    return []
 
 
 def _glob_prefix(search_root: str, pattern: str) -> str:
@@ -124,9 +145,10 @@ def _glob_prefix(search_root: str, pattern: str) -> str:
 def _glob_may_escape(pattern: str) -> bool:
     """Whether a pattern could leave its search root in a way the fixed prefix does not show.
 
-    A ``..`` segment anywhere, or a brace alternative that starts at the filesystem root.
+    Any ``..`` (a brace or extglob alternative can expand to one), a ``~`` or ``$`` a glob
+    engine might expand, or a brace alternative that starts at the filesystem root.
     """
-    return ".." in pattern.split("/") or "{/" in pattern or ",/" in pattern
+    return ".." in pattern or "~" in pattern or "$" in pattern or "{/" in pattern or ",/" in pattern
 
 
 def _host_of(url: str) -> str | None:
@@ -192,13 +214,11 @@ def normalise(
     elif tool.startswith(MCP_PREFIX):
         mcp_server, mcp_tool = _mcp_parts(tool)
     else:
-        for generic_key in GENERIC_PATH_KEYS:
-            value = event.tool_input.get(generic_key)
-            if isinstance(value, str) and value:
-                paths.append(_resolve(event, config, value))
-                expanded = _expanded(value)
-                if expanded is not None:
-                    paths.append(expanded)
+        for value in _generic_paths(event.tool_input):
+            paths.append(_resolve(event, config, value))
+            expanded = _expanded(value)
+            if expanded is not None:
+                paths.append(expanded)
     args = NormalisedArgs(
         argv=argv, paths=paths, url_host=url_host, mcp_server=mcp_server, mcp_tool=mcp_tool
     )
