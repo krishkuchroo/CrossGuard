@@ -249,6 +249,7 @@ dependencies = [
     { name = "crossguard-contracts" },
     { name = "crossguard-harness" },
     { name = "crossguard-pipeline" },
+    { name = "crossguard-sandbox" },
     { name = "crossguard-testkit" },
 ]
 
@@ -260,6 +261,7 @@ requires-dist = [
     { name = "crossguard-contracts", editable = "packages/contracts" },
     { name = "crossguard-harness", editable = "harness" },
     { name = "crossguard-pipeline", editable = "packages/pipeline" },
+    { name = "crossguard-sandbox", editable = "services/sandbox" },
     { name = "crossguard-testkit", editable = "packages/testkit" },
 ]
 

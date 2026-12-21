@@ -1,0 +1,29 @@
+# Example CrossGuard sandbox launcher configuration. Nothing here is a secret.
+# The launcher holds the Docker socket; run it only on a host where that is acceptable.
+
+# The file holds the bearer token (at least 32 bytes). It is never committed.
+token_file = "/run/crossguard/sandbox-token"
+
+listen_host = "127.0.0.1"
+listen_port = 8090
+
+# The one internal-only Docker network a run may join when a request asks for "internal".
+# Omit to refuse such requests.
+# internal_network = "crossguard-internal"
+
+# The base image of every image the launcher builds. Never taken from a request.
+base_image = "python:3.12-slim"
+
+max_context_bytes = 209715200
+max_concurrent_runs = 1
+docker_path = "docker"
+
+[limits]
+memory_mb = 1024
+cpus = 1.0
+pids = 256
+timeout_seconds = 720
+work_mb = 512
+max_output_bytes = 1048576
+# The runner's per-command limit; 4 * this must be below timeout_seconds.
+phase_timeout_seconds = 150

@@ -53,6 +53,11 @@ SUBCOMMANDS: tuple[Subcommand, ...] = (
         "run the deterministic stages for a pull_request event (GitHub Action)",
         "crossguard_action.cli",
     ),
+    Subcommand(
+        "sandbox-launcher",
+        "run the sandbox launcher (holds the Docker socket)",
+        "crossguard_sandbox.cli",
+    ),
     # Subcommand("why", "<one-line help>", "<dotted.module.path>"),
     # --- end of other lanes' subcommands ---
 )
