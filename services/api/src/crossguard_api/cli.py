@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 from .config import ConfigError, ServiceConfig, config_path, load_config, load_secrets
+from .logs import quiet_http_loggers
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -81,6 +82,7 @@ def run(args: argparse.Namespace) -> int:
     import uvicorn
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    quiet_http_loggers()
     uvicorn.run(
         create_service_app(service, secrets),
         host=config.listen_host,
