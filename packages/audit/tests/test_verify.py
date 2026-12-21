@@ -260,3 +260,15 @@ def test_truncated_unfinished_chain_is_not_detected(
     db, store, _sink = built
     _sql(db, "DELETE FROM audit_events WHERE chain_id = ? AND seq = 1", (C,))
     assert not verify_store(store).ok
+
+
+def test_chain_filed_under_another_key(
+    built: tuple[Path, SqliteChainStore, LedgerAuditSink],
+) -> None:
+    db, store, _sink = built
+    moved = "pr:example-org/acme-ledger:99:moved:1"
+    _sql(db, "UPDATE audit_events SET chain_id = ? WHERE chain_id = ?", (moved, C))
+    _sql(db, "UPDATE audit_chains SET chain_id = ? WHERE chain_id = ?", (moved, C))
+    report = verify_store(store)
+    broken = [p for p in report.problems if p.kind is ProblemKind.CHAIN_BROKEN]
+    assert [p.chain_id for p in broken] == [moved]

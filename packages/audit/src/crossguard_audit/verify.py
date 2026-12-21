@@ -189,6 +189,16 @@ def verify_store(store: ChainStore, anchors: Sequence[AnchorRecord] = ()) -> Ver
                     f"first bad position {bad} of {len(stored)} stored events",
                 )
             )
+        elif stored and (_parse(stored[0]) or {}).get("chain_id") != chain_id:
+            # verify_stored_chain proves the events share one chain id, not that it is
+            # the key they are stored under.
+            problems.append(
+                VerifyProblem(
+                    ProblemKind.CHAIN_BROKEN,
+                    chain_id,
+                    "stored events carry a different chain id than the one they are filed under",
+                )
+            )
 
     ledger = store.stored(LEDGER_CHAIN_ID)
     bad_ledger = first_bad_position(ledger)
