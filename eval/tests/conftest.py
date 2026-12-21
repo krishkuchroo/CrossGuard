@@ -11,6 +11,7 @@ from typing import Any, NoReturn
 
 import pytest
 
+from crossguard_eval.cache import CacheLayout
 from crossguard_eval.git import GitClient
 
 # bytes: a regular file; None: delete the path; a pair: a mode and its content. For the mode
@@ -114,3 +115,8 @@ def make_remote(remotes: Path, fixture_git: FixtureGit) -> MakeRemote:
 def git_client(tmp_path: Path, remotes: Path) -> GitClient:
     """A client that reads the fixture repositories; only a test can make one."""
     return GitClient(tmp_path / "git-home", file_remotes=remotes)
+
+
+@pytest.fixture
+def layout(tmp_path: Path) -> CacheLayout:
+    return CacheLayout(tmp_path / "cache")

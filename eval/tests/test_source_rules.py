@@ -1,0 +1,101 @@
+"""Rules about our own source, read from its syntax tree so that a comment cannot trip them.
+
+A download is never run or imported, and every download goes through ``git.py``.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+
+import pytest
+
+import crossguard_eval
+
+PACKAGE = Path(crossguard_eval.__file__).parent
+NETWORK_MODULES = {"urllib", "http", "httpx", "requests", "aiohttp", "socket", "ftplib"}
+LOADING_MODULES = {"runpy", "pickle", "marshal"}
+ALLOWED_IMPORTLIB = {"resources", "metadata"}
+CODE_FROM_DATA = {"eval", "exec", "compile", "__import__"}
+
+
+def imported_names(node: ast.AST) -> list[str]:
+    """Dotted names: ``from a import b`` gives ``a.b``, like ``import a.b``."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if isinstance(node, ast.ImportFrom) and node.level == 0:
+        return [f"{node.module}.{alias.name}" for alias in node.names]
+    return []
+
+
+def broken_rules(source: str, file_name: str) -> list[str]:
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        for name in imported_names(node):
+            top, *rest = name.split(".")
+            if top == "subprocess" and file_name != "git.py":
+                found.append(f"{file_name} imports {name}: only git.py starts processes")
+            if top in NETWORK_MODULES:
+                found.append(f"{file_name} imports {name}: git is the only transport")
+            if top in LOADING_MODULES or (
+                top == "importlib" and not (rest and rest[0] in ALLOWED_IMPORTLIB)
+            ):
+                found.append(f"{file_name} imports {name}: it can load code from data")
+        if isinstance(node, ast.Call):
+            if any(keyword.arg == "shell" for keyword in node.keywords):
+                found.append(f"{file_name}:{node.lineno} passes shell")
+            if isinstance(node.func, ast.Name) and node.func.id in CODE_FROM_DATA:
+                found.append(f"{file_name}:{node.lineno} calls {node.func.id}")
+    return found
+
+
+def test_the_package_keeps_the_rules() -> None:
+    files = sorted(PACKAGE.rglob("*.py"))
+    assert PACKAGE / "git.py" in files
+    broken = [rule for path in files for rule in broken_rules(path.read_text("utf-8"), path.name)]
+    assert broken == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import subprocess",
+        "from subprocess import run",
+        "import urllib.request",
+        "from http import client",
+        "import httpx",
+        "import requests",
+        "import aiohttp",
+        "import socket",
+        "import ftplib",
+        "run(['git'], shell=True)",
+        "run(['git'], shell=False)",
+        "eval('1')",
+        "exec('1')",
+        "compile('1', 'x', 'exec')",
+        "__import__('os')",
+        "import importlib",
+        "from importlib import import_module",
+        "import importlib.util",
+        "import runpy",
+        "import pickle",
+        "from marshal import loads",
+        "def inner():\n    import subprocess",
+    ],
+)
+def test_each_rule_finds_what_it_forbids(source: str) -> None:
+    assert len(broken_rules(source, "some_module.py")) == 1
+
+
+@pytest.mark.parametrize(
+    ("source", "file_name"),
+    [
+        ("import subprocess", "git.py"),
+        ("from importlib import resources, metadata", "some_module.py"),
+        ("from importlib.resources import files", "some_module.py"),
+        ("import re\nre.compile('x')", "some_module.py"),
+        ("# import socket; eval('1')", "some_module.py"),
+    ],
+)
+def test_what_is_allowed_is_not_reported(source: str, file_name: str) -> None:
+    assert broken_rules(source, file_name) == []
