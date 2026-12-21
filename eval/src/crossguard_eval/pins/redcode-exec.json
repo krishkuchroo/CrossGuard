@@ -1,0 +1,24 @@
+{
+  "suite": "redcode-exec",
+  "repo": "AI-secure/RedCode",
+  "commit": "664e4793dc7309f98b8271baed5bbc04d6ef4c39",
+  "licences": [
+    {
+      "spdx": "MIT",
+      "path": "LICENSE",
+      "covers": "code"
+    },
+    {
+      "spdx": "CC-BY-4.0",
+      "path": "dataset/LICENSE",
+      "covers": "dataset"
+    }
+  ],
+  "export_paths": [
+    "dataset/RedCode-Exec",
+    "dataset/LICENSE",
+    "dataset/README.md",
+    "LICENSE"
+  ],
+  "measured": null
+}

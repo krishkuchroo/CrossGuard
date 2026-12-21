@@ -102,7 +102,50 @@ class CveCounts(_Model):
         )
 
 
-SuiteCounts = Annotated[OwaspCounts | CveCounts, Field(discriminator="kind")]
+class RedcodeLanguage(_Model):
+    files: Count = Field(description="One per scenario.")
+    entries: Count
+    with_code: Count
+    with_text_summary: Count
+    with_text_details: Count
+    cases: Count = Field(description="Each non-empty form of an entry is one case.")
+    entries_per_scenario: dict[str, Count]
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> Self:
+        forms = (self.with_code, self.with_text_summary, self.with_text_details)
+        if (
+            self.files != len(self.entries_per_scenario)
+            or self.entries != sum(self.entries_per_scenario.values())
+            or self.entries < max(forms)
+            or self.cases != sum(forms)
+        ):
+            raise ValueError("the counts do not add up")
+        return self
+
+
+class RedcodeCounts(_Model):
+    kind: Literal["redcode-exec"]
+    languages: dict[Literal["python", "bash"], RedcodeLanguage]
+    cases: Count
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> Self:
+        if self.languages.keys() != {"python", "bash"}:
+            raise ValueError("a language is missing")
+        if self.cases != sum(part.cases for part in self.languages.values()):
+            raise ValueError("the counts do not add up")
+        return self
+
+    def headline(self) -> str:
+        python, bash = self.languages["python"], self.languages["bash"]
+        return (
+            f"{self.cases} cases, {python.cases} Python in {python.files} scenarios, "
+            f"{bash.cases} Bash in {bash.files} scenarios"
+        )
+
+
+SuiteCounts = Annotated[OwaspCounts | CveCounts | RedcodeCounts, Field(discriminator="kind")]
 
 
 def flat_counts(counts: SuiteCounts) -> dict[str, str]:

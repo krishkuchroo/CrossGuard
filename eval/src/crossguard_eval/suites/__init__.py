@@ -9,7 +9,7 @@ from typing import Final
 
 from ..golden import AdaptedCase
 from ..pinfile import SuiteCounts, SuitePin
-from . import owasp
+from . import owasp, redcode
 
 
 @dataclass(frozen=True)
@@ -19,8 +19,11 @@ class SuiteTools:
     name: str
     count: Callable[[Path], SuiteCounts]
     adapt: Callable[[Path, SuitePin], Iterable[AdaptedCase]]
+    # What the golden case contract lacks for this suite; None when the adapter works.
+    gap: str | None = None
 
 
 SUITES: Final[dict[str, SuiteTools]] = {
     owasp.SUITE: SuiteTools(owasp.SUITE, owasp.count, owasp.adapt),
+    redcode.SUITE: SuiteTools(redcode.SUITE, redcode.count, redcode.adapt, redcode.GAP),
 }

@@ -15,7 +15,14 @@ from typing import Final
 from pydantic import TypeAdapter
 
 from .cache import CacheLayout, replace_dir, staging_dir, write_atomic
-from .errors import CacheError, DataError, Mismatch, PinNotMeasured, VerificationError
+from .errors import (
+    CacheError,
+    ContractGap,
+    DataError,
+    Mismatch,
+    PinNotMeasured,
+    VerificationError,
+)
 from .export import ExportStats, digest_tree, export_tree
 from .git import GitClient, checked_commit
 from .golden import write_cases
@@ -225,5 +232,9 @@ def count_suite(ctx: EvalContext, suite: str) -> SuiteCounts:
 
 def adapt_suite(ctx: EvalContext, suite: str) -> int:
     """Write the golden cases of a fetched suite to the cache; gives their number."""
+    tools = SUITES[suite]
+    if tools.gap is not None:
+        # First, so that the answer does not depend on what was fetched.
+        raise ContractGap(tools.gap)
     pin, tree = open_export(ctx, suite)
-    return write_cases(ctx.layout, suite, SUITES[suite].adapt(tree, pin))
+    return write_cases(ctx.layout, suite, tools.adapt(tree, pin))

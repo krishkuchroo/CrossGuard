@@ -25,6 +25,10 @@ class PinNotMeasured(PinError):
     """The pin names a commit, but nothing was measured for it yet."""
 
 
+class ContractGap(EvalError):
+    """``GoldenCase`` cannot hold a case of this suite, so none is written."""
+
+
 class Mismatch(StrEnum):
     """What differs between a download and its pin."""
 

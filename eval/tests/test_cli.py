@@ -13,6 +13,7 @@ from crossguard_eval.cache import CACHE_VARIABLE
 from crossguard_eval.cli import main
 from crossguard_eval.cve.lock import load_lock, write_lock
 from crossguard_eval.pinfile import default_pins_dir
+from crossguard_eval.suites import SUITES
 
 SUITE = "owasp-benchmark-python"
 COMMIT = "a" * 40
@@ -76,18 +77,34 @@ def test_the_cve_lock_is_not_written_by_pin(capsys: pytest.CaptureFixture[str]) 
     assert "crossguard-eval cve-select" in capsys.readouterr().err
 
 
-CVE_LINE = f"cve  github/advisory-database@{COMMIT}  CC-BY-4.0  "
+def suites_lines(pins_dir: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, str]:
+    """What ``suites`` prints, one line per suite, by the name of the suite."""
+    assert main(["suites"], pins_dir=pins_dir) == 0
+    printed = capsys.readouterr().out.splitlines()
+    assert printed == sorted(printed)
+    lines = {line.split("  ")[0]: line for line in printed}
+    assert len(lines) == len(printed)
+    assert lines.keys() == SUITES.keys() | {"cve"}
+    return lines
 
 
 def test_suites_says_that_a_pin_is_not_measured(
     pins_dir: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_pin_file(pins_dir, None)
-    assert main(["suites"], pins_dir=pins_dir) == 0
-    assert capsys.readouterr().out == (
-        f"{CVE_LINE}not measured\n"
-        f"{SUITE}  some-owner/some-name@{COMMIT}  MIT, CC-BY-4.0  not measured\n"
-    )
+    lines = suites_lines(pins_dir, capsys)
+    assert lines["cve"] == f"cve  github/advisory-database@{COMMIT}  CC-BY-4.0  not measured"
+    assert lines[SUITE] == f"{SUITE}  some-owner/some-name@{COMMIT}  MIT, CC-BY-4.0  not measured"
+
+
+def test_suites_marks_the_suites_without_an_adapter(
+    pins_dir: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lines = suites_lines(pins_dir, capsys)
+    marked = {name for name, line in lines.items() if "adapter: contract gap" in line}
+    assert marked == {name for name, tools in SUITES.items() if tools.gap is not None}
+    assert "redcode-exec" in marked
+    assert marked.isdisjoint({SUITE, "cve"})
 
 
 def test_suites_shows_the_recorded_counts(
@@ -121,11 +138,9 @@ def test_suites_shows_the_recorded_counts(
             },
         },
     )
-    assert main(["suites"], pins_dir=pins_dir) == 0
-    assert capsys.readouterr().out == (
-        f"{CVE_LINE}not measured\n"
+    assert suites_lines(pins_dir, capsys)[SUITE] == (
         f"{SUITE}  some-owner/some-name@{COMMIT}  MIT, CC-BY-4.0  "
-        "3 cases, 1 real, 2 false-positive traps, 1 categories, 1 CWEs\n"
+        "3 cases, 1 real, 2 false-positive traps, 1 categories, 1 CWEs"
     )
 
 

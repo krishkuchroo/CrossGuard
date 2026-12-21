@@ -100,7 +100,8 @@ def _cve_line(lock: CveLock) -> str:
 
 def _suite_line(pin: SuitePin) -> str:
     licences = ", ".join(licence.spdx for licence in pin.licences)
-    return f"{pin.suite}  {pin.repo}@{pin.commit}  {licences}  {_recorded_counts(pin)}"
+    line = f"{pin.suite}  {pin.repo}@{pin.commit}  {licences}  {_recorded_counts(pin)}"
+    return line if SUITES[pin.suite].gap is None else f"{line}  adapter: contract gap"
 
 
 def _print_suites(pins_dir: Path) -> None:
