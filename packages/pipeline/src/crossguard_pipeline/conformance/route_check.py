@@ -52,7 +52,8 @@ no merge-base checkout every violation is new.
 
 Nothing read from a checkout reaches a ``Finding`` except a validated path in
 ``file`` and a handler's qualified name in ``enclosing_function`` (only when
-every dotted part is a Python identifier). Route paths and handler names
+every dotted part is an ASCII identifier and the name is at most 200
+characters, ``safe_qualname``). Route paths and handler names
 otherwise reach only ``canonical``, which is hashed into the fingerprint.
 Rule ids are code-written; ``manifest_rule`` comes from the default-branch
 manifest.
@@ -78,6 +79,7 @@ from crossguard_contracts import (
 )
 
 from ..analysis.linediff import line_changes
+from ..analysis.pysource import safe_qualname
 from ..scanning.findings import PendingFinding
 from ..scanning.fs import validate_repo_path
 from ..types import ChangedFile, ReviewContext
@@ -406,10 +408,9 @@ def _templated_rules(rules: Sequence[RouteRule], path: str) -> tuple[list[RouteR
 
 
 def _handler_name(handler: str | None) -> str | None:
-    """``handler`` when every dotted part is a Python identifier, else None."""
-    if not handler or not all(part.isidentifier() for part in handler.split(".")):
-        return None
-    return handler
+    """``handler`` when it passes ``safe_qualname`` (ASCII identifier parts, at
+    most 200 characters), else None."""
+    return safe_qualname(handler)
 
 
 def _route_violation(route: Route, rule_id: str, manifest_rule: str | None) -> RouteViolation:

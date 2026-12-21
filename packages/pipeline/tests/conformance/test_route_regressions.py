@@ -13,6 +13,12 @@ from pathlib import Path
 import pytest
 
 from crossguard_contracts import Finding, FindingKind, Manifest
+from crossguard_pipeline.analysis.pysource import (
+    enclosing_function,
+    parse_module,
+    safe_qualname,
+    scope_spans,
+)
 from crossguard_pipeline.conformance import (
     PythonTree,
     check_route_tree,
@@ -73,8 +79,8 @@ def _write(root: Path, files: dict[str, str]) -> Path:
 def _violations(
     tmp_path: Path, files: dict[str, str], manifest: Manifest | None = None
 ) -> list[route_check.RouteViolation]:
-    tree = PythonTree.load(_write(tmp_path / "head", files), max_bytes=100_000)
-    reference = PythonTree.load(_write(tmp_path / "ref", BASE), max_bytes=100_000)
+    tree = PythonTree.load(_write(tmp_path / "head", files), max_bytes=1_000_000)
+    reference = PythonTree.load(_write(tmp_path / "ref", BASE), max_bytes=1_000_000)
     return check_route_tree(tree, manifest or _manifest(), reference=reference)
 
 
@@ -415,3 +421,52 @@ def test_an_existing_decorated_handler_is_pre_existing(tmp_path: Path) -> None:
     assert finding.rule_id == PREFIX + "handler-decorated"
     assert finding.novelty.value == "pre_existing"
     assert finding.enclosing_function == "list_users"
+
+
+# --- B6: checkout text in enclosing_function --------------------------------------
+
+LONG = "h" * 100_000
+CYRILLIC = "\u0430dmin"  # a Cyrillic a, then "dmin"
+
+
+@pytest.mark.parametrize("name", [LONG, CYRILLIC, "h" * 201], ids=["100k", "cyrillic", "201"])
+def test_a_handler_name_that_is_not_plain_ascii_or_is_long_is_not_reported(
+    tmp_path: Path, name: str
+) -> None:
+    admin = ADMIN.replace("def list_users(user=Depends(require_admin)):", f"def {name}():")
+    violations = _violations(tmp_path, {**BASE, "zzapp/routes/admin.py": admin})
+    assert [(v.rule_id, v.handler) for v in violations] == [("route-auth.missing-dependency", None)]
+
+
+def test_a_plain_handler_name_is_reported(tmp_path: Path) -> None:
+    admin = ADMIN.replace("def list_users(user=Depends(require_admin)):", "def list_users():")
+    violations = _violations(tmp_path, {**BASE, "zzapp/routes/admin.py": admin})
+    assert [v.handler for v in violations] == ["list_users"]
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Outer.method", "Outer.method"),
+        ("_x9", "_x9"),
+        ("h" * 200, "h" * 200),
+        ("h" * 201, None),
+        (LONG, None),
+        (CYRILLIC, None),
+        ("a..b", None),
+        ("1a", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_safe_qualname(name: str | None, expected: str | None) -> None:
+    assert safe_qualname(name) == expected
+
+
+def test_a_scanner_finding_in_a_look_alike_function_has_no_enclosing_function() -> None:
+    source = f"def {CYRILLIC}():\n    return 1\n\n\ndef {LONG}():\n    return 2\n"
+    module = parse_module(source.encode())
+    assert module is not None
+    spans = scope_spans(module)
+    assert enclosing_function(spans, 2) is None
+    assert enclosing_function(spans, 6) is None

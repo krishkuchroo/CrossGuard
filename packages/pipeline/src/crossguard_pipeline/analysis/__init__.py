@@ -18,6 +18,7 @@ from .pysource import (
     in_scope,
     is_python_file,
     parse_module,
+    safe_qualname,
     scope_spans,
     split_lines,
 )
@@ -42,6 +43,7 @@ __all__ = [
     "package_of",
     "parse_module",
     "relative_base",
+    "safe_qualname",
     "scope_spans",
     "split_lines",
 ]

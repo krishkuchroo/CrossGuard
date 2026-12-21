@@ -142,7 +142,8 @@ def test_scope_spans_on_a_deep_chain_does_not_recurse() -> None:
     tree = ast.Module(body=[node], type_ignores=[])
     spans = scope_spans(tree)
     assert len(spans) == depth
-    innermost = enclosing_function(spans, depth + 1)
-    assert innermost is not None
+    innermost = max(spans, key=lambda span: span.start).qualname
     assert innermost.endswith(".f1000")
     assert innermost.count(".") == depth - 1
+    # Longer than 200 characters: never reported as an enclosing function.
+    assert enclosing_function(spans, depth + 1) is None
