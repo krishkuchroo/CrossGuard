@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shlex
 import subprocess
 import time
@@ -150,11 +151,30 @@ def _glob_may_escape(pattern: str) -> bool:
     """
     if ".." in pattern or "~" in pattern or "$" in pattern or "{/" in pattern or ",/" in pattern:
         return True
+    # Other ways to spell a parent directory: an escaped dot, an extglob group, a class
+    # holding a dot, or braces that do not pair up (the expansion below would stop early).
+    if "\\" in pattern or "(" in pattern or _DOT_CLASS.search(pattern) is not None:
+        return True
+    if not _braces_pair_up(pattern):
+        return True
     expansions = _brace_expansions(pattern)
     return expansions is None or any(".." in expansion for expansion in expansions)
 
 
 MAX_BRACE_EXPANSIONS = 256
+_DOT_CLASS = re.compile(r"\[[^\]]*\.[^\]]*\]")
+
+
+def _braces_pair_up(pattern: str) -> bool:
+    depth = 0
+    for char in pattern:
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
 
 
 def _brace_expansions(pattern: str) -> list[str] | None:
