@@ -96,6 +96,7 @@ def make_runner(
         config: ServiceConfig = config,
         state: StateStore = state,
         ports: PortsFactory | None = None,
+        github: FakeServiceGitHub = github,
     ) -> AttemptRunner:
         runner = AttemptRunner(config, github, state, sink, ports=ports, clock=clock)
         built.append(runner)

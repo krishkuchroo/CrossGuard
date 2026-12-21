@@ -207,7 +207,12 @@ def test_check_run_request_shapes(rig: Rig) -> None:
     check_run_id = rig.client.create_check_run(_pr(), "CrossGuard")
     assert check_run_id == 901
     assert rig.server.bodies("POST", f"/repos/{REPO}/check-runs") == [
-        {"name": "CrossGuard", "head_sha": SHA_A, "status": "in_progress"}
+        {
+            "name": "CrossGuard",
+            "head_sha": SHA_A,
+            "status": "in_progress",
+            "external_id": _pr().run_id,
+        }
     ]
     rig.client.conclude_check_run(901, Conclusion.FAILURE, "two findings")
     rig.client.abort_check_run(901, "timed_out", "ran out of time")
@@ -230,7 +235,13 @@ def test_an_unknown_check_run_id_raises_before_any_request(rig: Rig) -> None:
 def test_check_runs_keeps_only_this_apps_runs_and_remembers_them(rig: Rig) -> None:
     runs = {
         "check_runs": [
-            {"id": 1, "status": "in_progress", "conclusion": None, "app": {"id": APP_ID}},
+            {
+                "id": 1,
+                "status": "in_progress",
+                "conclusion": None,
+                "external_id": "pr:example-org/acme-ledger:12:" + "a" * 40 + ":2",
+                "app": {"id": APP_ID},
+            },
             {"id": 2, "status": "completed", "conclusion": "success", "app": {"id": 999}},
             {"id": 3, "status": "completed", "conclusion": "failure", "app": {"id": APP_ID}},
         ]
@@ -238,13 +249,16 @@ def test_check_runs_keeps_only_this_apps_runs_and_remembers_them(rig: Rig) -> No
     rig.server.on("GET", f"/repos/{REPO}/commits/{SHA_A}/check-runs", _json(runs))
     rig.server.on("PATCH", f"/repos/{REPO}/check-runs/1", _json({}))
     found = rig.client.check_runs(REPO, SHA_A, "CrossGuard")
-    assert [(r.check_run_id, r.status, r.conclusion) for r in found] == [
-        (1, "in_progress", None),
-        (3, "completed", "failure"),
+    assert [(r.check_run_id, r.status, r.conclusion, r.external_id) for r in found] == [
+        (1, "in_progress", None, "pr:example-org/acme-ledger:12:" + "a" * 40 + ":2"),
+        (3, "completed", "failure", None),  # a run without an external_id reads as None
     ]
     query = rig.server.requests[-1].url.params
     assert query["check_name"] == "CrossGuard"
     assert query["per_page"] == "100"
+    assert "filter" not in query  # the default listing is the latest run per name
+    rig.client.check_runs(REPO, SHA_A, "CrossGuard", all_runs=True)
+    assert rig.server.requests[-1].url.params["filter"] == "all"
     rig.client.abort_check_run(1, "cancelled", "stale")  # the id is known from check_runs
     assert rig.server.count("PATCH", f"/repos/{REPO}/check-runs/1") == 1
 

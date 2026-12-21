@@ -22,6 +22,12 @@ audit_db = "/var/lib/crossguard/audit.db"
 anchors_dir = "/var/lib/crossguard/anchors"
 anchor_interval_seconds = 3600
 
+# Review driver: "inprocess" (default) runs reviews in this process; "temporal" submits them to a
+# Temporal server (needs durable state and audit stores, and `crossguard worker` processes).
+# driver = "inprocess"
+# temporal_address = "127.0.0.1:7233"
+# temporal_namespace = "default"
+
 listen_host = "127.0.0.1"
 listen_port = 8080
 github_api_url = "https://api.github.com"

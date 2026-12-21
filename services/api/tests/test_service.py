@@ -26,7 +26,8 @@ from crossguard_api.config import (
     load_config,
     load_secrets,
 )
-from crossguard_api.service import anchor_once, build_service, create_service_app
+from crossguard_api.runner import AttemptRunner
+from crossguard_api.service import Service, anchor_once, build_service, create_service_app
 from crossguard_api.signature import sign
 from crossguard_api.state import AttemptStatus
 from crossguard_api.testing import FakeServiceGitHub
@@ -79,6 +80,12 @@ def _write_setup(
     return config, load_secrets(config)
 
 
+def _inprocess(service: Service) -> AttemptRunner:
+    """The in-process runner of a service built with the default driver."""
+    assert isinstance(service.runner, AttemptRunner)
+    return service.runner
+
+
 def _fixture_pr() -> PullRequestRef:
     return PullRequestRef.from_pull_request_event(json.loads(PULL_REQUEST_OPENED.read_bytes()))
 
@@ -109,7 +116,7 @@ def test_a_signed_delivery_runs_the_pipeline_in_process_to_a_verified_ledger(
                 )
             assert response.status_code == 202
             run_id = response.json()["run_id"]
-            status = await asyncio.to_thread(service.runner.wait, run_id, WAIT)
+            status = await asyncio.to_thread(_inprocess(service).wait, run_id, WAIT)
             assert status is AttemptStatus.COMPLETED
             return run_id
 
@@ -149,7 +156,7 @@ def test_the_startup_reconcile_starts_an_attempt_for_an_open_pull_request(
         async with app.router.lifespan_context(app):
             assert await asyncio.to_thread(started.wait, WAIT)
             return await asyncio.to_thread(
-                service.runner.wait, f"pr:{pr.repo}:{pr.pr_number}:{pr.head_sha}:1", WAIT
+                _inprocess(service).wait, f"pr:{pr.repo}:{pr.pr_number}:{pr.head_sha}:1", WAIT
             )
 
     assert asyncio.run(drive()) is AttemptStatus.COMPLETED
@@ -164,7 +171,7 @@ def test_anchor_once_commits_one_anchor_and_not_the_same_head_twice(tmp_path: Pa
     service = build_service(config, secrets, github=github)
     try:
         assert anchor_once(service) is False  # an empty ledger has no head
-        assert service.runner.wait(service.runner.submit(pr), WAIT) is AttemptStatus.COMPLETED
+        assert _inprocess(service).wait(service.runner.submit(pr), WAIT) is AttemptStatus.COMPLETED
         assert anchor_once(service) is True
         assert anchor_once(service) is False
         assert len(GitAnchorRepo(tmp_path / "anchors").records()) == 1

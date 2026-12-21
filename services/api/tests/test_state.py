@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import psycopg
@@ -84,6 +85,33 @@ def test_end_attempt_applies_once(store: StateStore) -> None:
     assert store.end_attempt(run_id, AttemptStatus.FAILED) is False
     assert store.end_attempt("never-begun", AttemptStatus.FAILED) is False
     assert store.in_flight(REPO, 7) == ()
+
+
+def test_attempts_to_sweep_are_those_begun_in_the_window_and_not_marked(store: StateStore) -> None:
+    first = _begin(store, HEAD_A, 1)
+    second = _begin(store, HEAD_B, 1)
+    other_pull_request = _begin(store, HEAD_A, 1, pr=8)
+    store.end_attempt(first, AttemptStatus.SUPERSEDED)  # ended or not makes no difference
+    hour = timedelta(hours=1)
+    now = datetime.now(UTC)
+
+    def found(after: datetime, before: datetime, limit: int = 10) -> list[str]:
+        rows = store.attempts_to_sweep(REPO, begun_after=after, begun_before=before, limit=limit)
+        return [row.run_id for row in rows]
+
+    assert found(now - hour, now + hour) == [first, second, other_pull_request]
+    assert found(now - hour, now + hour, limit=2) == [first, second]
+    assert found(now - 2 * hour, now - hour) == []
+    assert found(now + hour, now + 2 * hour) == []
+    assert (
+        store.attempts_to_sweep(
+            "example-org/other", begun_after=now - hour, begun_before=now + hour, limit=10
+        )
+        == ()
+    )
+    store.mark_swept(first)
+    store.mark_swept(first)  # repeatable
+    assert found(now - hour, now + hour) == [second, other_pull_request]
 
 
 def test_run_record_round_trips_the_stored_json(store: StateStore) -> None:

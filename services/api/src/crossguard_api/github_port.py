@@ -28,6 +28,8 @@ class CheckRunInfo:
     check_run_id: int
     status: str
     conclusion: str | None
+    external_id: str | None = None
+    """The run id of the attempt that created it, as sent in ``external_id``; ``None`` if unset."""
 
 
 @dataclass(frozen=True)
@@ -56,8 +58,15 @@ class ServiceGitHub(GitHubPort, Protocol):
 
     def open_pull_requests(self, repo: str) -> tuple[OpenPullRequest, ...]: ...
 
-    def check_runs(self, repo: str, head_sha: str, name: str) -> tuple[CheckRunInfo, ...]:
-        """The Check Runs named ``name`` on ``head_sha`` that this App created."""
+    def check_runs(
+        self, repo: str, head_sha: str, name: str, *, all_runs: bool = False
+    ) -> tuple[CheckRunInfo, ...]:
+        """The Check Runs named ``name`` on ``head_sha`` that this App created.
+
+        By default GitHub's listing returns only the latest run per name, so a newer attempt
+        shadows an older one. With ``all_runs`` every run is returned; a caller that matches runs
+        by ``external_id`` needs that.
+        """
         ...
 
     def default_branch(self, repo: str) -> str: ...

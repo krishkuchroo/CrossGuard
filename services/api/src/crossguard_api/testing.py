@@ -34,6 +34,7 @@ class FakeCheckRun:
     status: str = "in_progress"
     conclusion: str | None = None
     summary: str | None = None
+    external_id: str | None = None
 
 
 class FakeServiceGitHub:
@@ -88,10 +89,18 @@ class FakeServiceGitHub:
             self._eligibility = facts
 
     def seed_check_run(
-        self, repo: str, head_sha: str, name: str, status: str, conclusion: str | None = None
+        self,
+        repo: str,
+        head_sha: str,
+        name: str,
+        status: str,
+        conclusion: str | None = None,
+        external_id: str | None = None,
     ) -> int:
         with self._lock:
-            run = FakeCheckRun(self._take_id(), repo, head_sha, name, status, conclusion)
+            run = FakeCheckRun(
+                self._take_id(), repo, head_sha, name, status, conclusion, external_id=external_id
+            )
             self.check_run_list.append(run)
             return run.check_run_id
 
@@ -99,6 +108,11 @@ class FakeServiceGitHub:
         """Make ``method`` (for ``repo``, or for every repository) raise ``GitHubError``."""
         with self._lock:
             self._failures.add((method, repo))
+
+    def recover(self) -> None:
+        """Undo every ``fail_on``."""
+        with self._lock:
+            self._failures.clear()
 
     # ------------------------------------------------------------ inspection
 
@@ -138,7 +152,7 @@ class FakeServiceGitHub:
     def create_check_run(self, pr: PullRequestRef, name: str) -> int:
         self._enter("create_check_run", pr.repo)
         with self._lock:
-            run = FakeCheckRun(self._take_id(), pr.repo, pr.head_sha, name)
+            run = FakeCheckRun(self._take_id(), pr.repo, pr.head_sha, name, external_id=pr.run_id)
             self.check_run_list.append(run)
             return run.check_run_id
 
@@ -191,13 +205,22 @@ class FakeServiceGitHub:
         with self._lock:
             return tuple(self._open.get(repo, ()))
 
-    def check_runs(self, repo: str, head_sha: str, name: str) -> tuple[CheckRunInfo, ...]:
+    def check_runs(
+        self, repo: str, head_sha: str, name: str, *, all_runs: bool = False
+    ) -> tuple[CheckRunInfo, ...]:
+        # like GitHub: by default only the latest run of the name, with ``all_runs`` every run
         self._enter("check_runs", repo)
         with self._lock:
-            return tuple(
-                CheckRunInfo(run.check_run_id, run.status, run.conclusion)
+            runs = [
+                run
                 for run in self.check_run_list
                 if (run.repo, run.head_sha, run.name) == (repo, head_sha, name)
+            ]
+            if not all_runs:
+                runs = runs[-1:]
+            return tuple(
+                CheckRunInfo(run.check_run_id, run.status, run.conclusion, run.external_id)
+                for run in runs
             )
 
     def default_branch(self, repo: str) -> str:

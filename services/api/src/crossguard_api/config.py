@@ -14,7 +14,7 @@ import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -62,6 +62,10 @@ class ServiceConfig(_Model):
     listen_host: str = "127.0.0.1"
     listen_port: int = 8080
     github_api_url: str = "https://api.github.com"
+    driver: Literal["inprocess", "temporal"] = "inprocess"
+    """``inprocess`` runs the review in this process; ``temporal`` submits it to Temporal."""
+    temporal_address: str = "127.0.0.1:7233"
+    temporal_namespace: str = "default"
 
     def to_service_allowlist(self) -> ServiceAllowlist:
         return ServiceAllowlist(
@@ -81,6 +85,22 @@ def _describe(error: ValidationError) -> str:
     return ", ".join(parts)
 
 
+def check_driver(config: ServiceConfig) -> None:
+    """The ``temporal`` driver needs durable state and audit stores (workers share them)."""
+    if config.driver != "temporal":
+        return
+    if config.state_db is None and config.state_dsn_file is None:
+        raise ConfigError(
+            'driver = "temporal" needs a durable state store: set state_db or state_dsn_file '
+            "(the workers read attempts and content from it)"
+        )
+    if config.audit_db is None and config.audit_dsn_file is None:
+        raise ConfigError(
+            'driver = "temporal" needs a durable audit store: set audit_db or audit_dsn_file '
+            "(the workers append to the same ledger)"
+        )
+
+
 def _check_combinations(config: ServiceConfig) -> None:
     if config.state_db is not None and config.state_dsn_file is not None:
         raise ConfigError("set only one of state_db and state_dsn_file")
@@ -93,6 +113,7 @@ def _check_combinations(config: ServiceConfig) -> None:
             "a durable audit store needs a durable state store: set state_db or state_dsn_file "
             "(attempt numbers would otherwise restart and collide with finished audit chains)"
         )
+    check_driver(config)
 
 
 def config_path(path: Path | None = None, environ: Mapping[str, str] = os.environ) -> Path:

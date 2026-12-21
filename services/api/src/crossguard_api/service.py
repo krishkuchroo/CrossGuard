@@ -6,8 +6,12 @@ reconciler (at startup and every ``reconcile_interval_seconds``) and, when ``anc
 set, anchors the ledger head every ``anchor_interval_seconds``. Anchoring only commits to a
 local repository: nothing here pushes, and no remote or credential is configured.
 
-Stated residual: until the Temporal driver lands, this process holds the GitHub App key and
-runs the pipeline.
+Two drivers (``ServiceConfig.driver``). ``inprocess`` (the default) runs every review in this
+process, which then holds the GitHub App key and the trees of untrusted pull requests, and imports
+no Temporal module. ``temporal`` submits each review to Temporal: this process keeps the App
+key, serves the workflow tasks and the github queue's activities (``crossguard_worker``, imported
+only then), and the scanner, model and sandbox stages run in ``crossguard worker`` processes that
+hold none of it. The ``temporal`` path has never been run against a Temporal server.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI
 
@@ -32,15 +37,18 @@ from crossguard_audit import (
 )
 
 from .app import AppDeps, create_app
-from .config import ConfigError, ServiceConfig, ServiceSecrets
-from .db import PostgresDatabase, SqliteDatabase
+from .config import ConfigError, ServiceConfig, ServiceSecrets, check_driver
+from .db import Database, PostgresDatabase, SqliteDatabase
 from .github_auth import AppAuth
 from .github_client import GitHubAppClient, build_http_client
 from .github_port import ServiceGitHub
 from .ports import PortsFactory
-from .reconciler import reconcile_once
+from .reconciler import Submitter, reconcile_once
 from .runner import AttemptRunner
 from .state import MemoryStateStore, SqlStateStore, StateStore
+
+if TYPE_CHECKING:
+    from crossguard_worker.submitter import WorkflowClient
 
 _LOG = logging.getLogger("crossguard_api.service")
 
@@ -52,7 +60,7 @@ class Service:
     state: StateStore
     sink: LedgerAuditSink
     chains: ChainStore
-    runner: AttemptRunner
+    runner: Submitter
 
 
 def _read_dsn(path: Path, field_name: str) -> str:
@@ -69,18 +77,21 @@ def _read_dsn(path: Path, field_name: str) -> str:
     return dsn
 
 
-def _make_state(config: ServiceConfig) -> StateStore:
+def _make_database(config: ServiceConfig) -> Database | None:
     if config.state_db is not None:
         config.state_db.parent.mkdir(parents=True, exist_ok=True)
-        sqlite_state = SqlStateStore(SqliteDatabase(config.state_db))
-        sqlite_state.ensure_schema()
-        return sqlite_state
+        return SqliteDatabase(config.state_db)
     if config.state_dsn_file is not None:
-        dsn = _read_dsn(config.state_dsn_file, "state_dsn_file")
-        postgres_state = SqlStateStore(PostgresDatabase(dsn))
-        postgres_state.ensure_schema()
-        return postgres_state
-    return MemoryStateStore()
+        return PostgresDatabase(_read_dsn(config.state_dsn_file, "state_dsn_file"))
+    return None
+
+
+def _make_state(db: Database | None) -> StateStore:
+    if db is None:
+        return MemoryStateStore()
+    durable = SqlStateStore(db)
+    durable.ensure_schema()
+    return durable
 
 
 def _make_chains(config: ServiceConfig) -> ChainStore:
@@ -98,9 +109,16 @@ def build_service(
     *,
     github: ServiceGitHub | None = None,
     ports: PortsFactory | None = None,
+    temporal_client: WorkflowClient | None = None,
 ) -> Service:
-    """Build every part from the configuration; ``github`` and ``ports`` are test seams."""
-    state = _make_state(config)
+    """Build every part from the configuration.
+
+    ``github``, ``ports`` and ``temporal_client`` are test seams: a ``temporal_client`` makes the
+    ``temporal`` driver use it and start no worker. ``ports`` is for the ``inprocess`` driver.
+    """
+    check_driver(config)
+    db = _make_database(config)
+    state = _make_state(db)
     chains = _make_chains(config)
     sink = LedgerAuditSink(chains)
     if github is None:
@@ -112,7 +130,20 @@ def build_service(
     # literals: owner-only, whatever the umask
     config.workdir.mkdir(parents=True, exist_ok=True)
     config.workdir.chmod(0o700)
-    runner = AttemptRunner(config, github, state, sink, ports=ports)
+    runner: Submitter
+    if config.driver == "temporal":
+        if db is None:  # check_driver guarantees a durable state store
+            raise ConfigError('driver = "temporal" needs a durable state store')
+        try:
+            from crossguard_worker.submitter import build_temporal_submitter
+        except ModuleNotFoundError:
+            raise ConfigError(
+                'driver = "temporal" needs the crossguard-worker package; install it '
+                'or set driver = "inprocess"'
+            ) from None
+        runner = build_temporal_submitter(config, github, state, sink, db, client=temporal_client)
+    else:
+        runner = AttemptRunner(config, github, state, sink, ports=ports)
     return Service(config, github, state, sink, chains, runner)
 
 
