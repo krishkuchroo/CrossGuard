@@ -41,6 +41,8 @@ class SeededReview:
     state: MemoryStateStore
     sink: LedgerAuditSink
     store: MemoryContentStore
+    blobs: dict[str, tuple[str, str]]
+    """The store's backing dict, so a test can alter a stored body."""
     activities: dict[str, ReviewActivities]
     """Queue key to the activities of a worker on that queue."""
     pr: PullRequestRef
@@ -99,7 +101,8 @@ def seeded_review(tmp_path: Path, *, marker: str, manifest_text: str | None = No
     state = MemoryStateStore()
     state.begin_attempt(pr.run_id, REPO, pr.pr_number, HEAD, pr.attempt, pr.entry)
     sink = LedgerAuditSink(MemoryChainStore())
-    store = MemoryContentStore()
+    blobs: dict[str, tuple[str, str]] = {}
+    store = MemoryContentStore(blobs)
     ports = PortsFactory()
     root = checkouts_root
     activities = {
@@ -143,6 +146,7 @@ def seeded_review(tmp_path: Path, *, marker: str, manifest_text: str | None = No
         state=state,
         sink=sink,
         store=store,
+        blobs=blobs,
         activities=activities,
         pr=pr,
         trigger_ref=store.put("pr", codec.dump("pr", pr)),
@@ -151,29 +155,35 @@ def seeded_review(tmp_path: Path, *, marker: str, manifest_text: str | None = No
     )
 
 
-def run_by_hand(seeded: SeededReview) -> list[object]:
+def call_stage(
+    seeded: SeededReview, stage: str, refs: dict[str, str]
+) -> tuple[StageCall, StageResult]:
+    """Call one stage activity on its queue's instance with the refs ``STAGE_REFS`` names."""
+    call = StageCall(seeded.run_id, stage, {key: refs[key] for key in STAGE_REFS[stage]})
+    method = seeded.activities[ACTIVITY_QUEUES[stage]].methods()[stage]
+    return call, method(call)
+
+
+def run_by_hand(seeded: SeededReview, *, finish: bool = True) -> list[object]:
     """Call each activity in workflow order on its queue's instance, then ``finish``.
 
     Returns every message passed and returned, in order. A stage that does not answer
-    ``completed`` ends the run: the attempt is then finished with that status.
+    ``completed`` ends the run: the attempt is then finished with that status. With
+    ``finish=False`` the attempt is left in flight.
     """
-    run_id = seeded.run_id
     refs: dict[str, str] = {"trigger": seeded.trigger_ref}
     messages: list[object] = []
     status = "completed"
     last = "prepare"
     for stage in REVIEW_ORDER:
-        call = StageCall(run_id, stage, {key: refs[key] for key in STAGE_REFS[stage]})
-        messages.append(call)
-        result = seeded.activities[ACTIVITY_QUEUES[stage]].methods()[stage](call)
-        messages.append(result)
+        call, result = call_stage(seeded, stage, refs)
+        messages += [call, result]
         last = stage
         if result.status != "completed" or result.ref is None:
             status = result.status if result.status != "completed" else "failed"
             break
         refs[STAGE_OUTPUT[stage]] = result.ref
-    closing = StageResult(run_id, last, None, status)
-    messages.append(closing)
-    finished = seeded.activities["github"].finish(closing)
-    messages.append(finished)
+    if finish:
+        closing = StageResult(seeded.run_id, last, None, status)
+        messages += [closing, seeded.activities["github"].finish(closing)]
     return messages
