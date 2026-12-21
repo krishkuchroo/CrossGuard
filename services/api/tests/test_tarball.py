@@ -216,7 +216,7 @@ class _Download:
         if path == "/app/installations/55/access_tokens":
             expires = datetime.fromtimestamp(4_102_444_800, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             return httpx.Response(201, json={"token": self.token, "expires_at": expires})
-        if path == f"/repos/{REPO}/tarball/{SHA}":
+        if path.startswith(f"/repos/{REPO}/tarball/"):
             return httpx.Response(302, headers={"Location": self.location})
         if request.url.host == "codeload.example.invalid":
             return httpx.Response(200, content=self.archive)
@@ -255,3 +255,16 @@ def test_a_bad_download_leaves_no_partial_tree_and_no_temporary_file(
     assert list((tmp_path / "work").iterdir()) == []
     assert "codeload" not in str(caught.value)
     assert "sig=" not in str(caught.value)
+
+
+@pytest.mark.parametrize("ref", ["main", "release/1.0"])
+def test_download_accepts_a_branch_name_and_refuses_a_traversing_one(
+    pem: bytes, tmp_path: Path, ref: str
+) -> None:
+    rig = _Download(pem, "https://codeload.example.invalid/tar/xyz", _archive(GOOD))
+    rig.client.download_tree(REPO, ref, tmp_path / "work" / "default")
+    assert rig.requests[-2].url.path == f"/repos/{REPO}/tarball/{ref}"
+    before = len(rig.requests)
+    with pytest.raises(GitHubError):
+        rig.client.download_tree(REPO, f"{ref}/../x", tmp_path / "work" / "other")
+    assert len(rig.requests) == before

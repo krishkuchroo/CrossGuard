@@ -73,5 +73,5 @@ class ServiceGitHub(GitHubPort, Protocol):
         ...
 
     def download_tree(self, repo: str, sha: str, dest: Path) -> Path:
-        """Extract the repository at ``sha`` into the new directory ``dest``."""
+        """Extract the repository at ``sha`` (a commit sha or a branch name) into ``dest``."""
         ...

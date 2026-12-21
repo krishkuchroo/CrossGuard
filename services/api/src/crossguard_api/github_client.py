@@ -579,19 +579,20 @@ class GitHubAppClient:
             )
 
     def download_tree(self, repo: str, sha: str, dest: Path) -> Path:
-        """Download the tree at ``sha`` and extract it into the new directory ``dest``.
+        """Download the tree at ``sha`` (a commit sha or a branch name) into the new ``dest``.
 
         The API answers with one redirect to a download host. That hop is taken by hand: the
         second request is built fresh, carries none of the installation token, and is only
         made for an ``https`` location.
         """
         repo = check_repo(repo)
-        sha = check_sha(sha)
-        template = "/repos/{repo}/tarball/{sha}"
+        # a commit sha, or a branch name for the default branch's tip
+        target = sha if _SHA_RE.fullmatch(sha) else _quote_path(_check_ref(sha))
+        template = "/repos/{repo}/tarball/{ref}"
         first = self._call(
             "GET",
             template,
-            f"/repos/{repo}/tarball/{sha}",
+            f"/repos/{repo}/tarball/{target}",
             self._token(repo),
             also_ok=frozenset({302}),
         )
