@@ -113,7 +113,7 @@ def parse_result(stdout: str) -> RunnerResult | None:
         return None
     if not applied and (passed or after is not None):
         return None
-    if applied and passed != (code == 0):
+    if passed and code != 0:
         return None
     return RunnerResult(applied, passed, before, after, code, tail)
 

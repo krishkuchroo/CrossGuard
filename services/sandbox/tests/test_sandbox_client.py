@@ -133,6 +133,16 @@ def test_a_failing_test_run_is_a_result_not_a_failure(request_for: PatchSandboxR
     assert result.exit_code == 1
 
 
+def test_passed_false_with_exit_zero_is_a_result_not_a_failure(
+    request_for: PatchSandboxRequest,
+) -> None:
+    stdout = line(runner_result(default_branch_tests_passed=False, exit_code=0)) + "\n"
+    launcher = Launcher(run=(200, {"exit_code": 0, "timed_out": False, "stdout": stdout}))
+    result = sandbox(launcher).run(request_for)
+    assert result.patch_applied is True
+    assert result.default_branch_tests_passed is False
+
+
 def test_both_requests_carry_the_bearer_header_and_go_to_the_base_url(
     request_for: PatchSandboxRequest,
 ) -> None:

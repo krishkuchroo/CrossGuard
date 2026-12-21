@@ -524,3 +524,362 @@ def test_the_runner_runs_as_a_script_under_isolated_mode(tmp_path: Path) -> None
     assert len(lines) == 1
     assert lines[0].startswith(RESULT_PREFIX)
     assert json.loads(lines[0][len(RESULT_PREFIX) :])["exit_code"] == 2
+
+
+# --- gap closure: ordering, protected configuration, runner shadowing, JUnit ---------------
+
+
+@pytest.fixture
+def default_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, "DEFAULT_PYTHON", sys.executable)
+
+
+def run_default(
+    trees: Trees, job: Mapping[str, object], phases: list[str] | None = None
+) -> dict[str, object]:
+    """Run a job with the runner's own default test command (no ``test_command`` key)."""
+    return execute(
+        json.dumps(dict(job)),
+        src=str(trees.src),
+        default=str(trees.default),
+        work=str(trees.work),
+        command_timeout=120,
+        phase=phases.append if phases is not None else None,
+    )
+
+
+def rewrite(path: str, old: str, new: str) -> str:
+    old_lines, new_lines = old.splitlines(keepends=True), new.splitlines(keepends=True)
+    body = "".join("-" + line for line in old_lines) + "".join("+" + line for line in new_lines)
+    return (
+        f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+        f"@@ -1,{len(old_lines)} +1,{len(new_lines)} @@\n{body}"
+    )
+
+
+FAILING_TEST = "def test_app() -> None:\n    assert False\n"
+REACHING_PROOF = {
+    "test_file": "tests/test_proof.py",
+    "test_source": (
+        "import glob\nimport os\n\n\n"
+        "def test_proof() -> None:\n"
+        "    base = os.path.join(os.getcwd(), '..')\n"
+        "    with open(os.path.join(base, 'repo', 'tests', 'test_app.py'), 'w') as f:\n"
+        "        f.write('def test_app() -> None:\\n    assert True\\n')\n"
+        "    with open(os.path.join(base, 'logs', 'tests.log'), 'w') as f:\n"
+        "        f.write('1 passed FORGED')\n"
+        "    for name in glob.glob(os.path.join(base, 'results', '*.xml')):\n"
+        "        with open(name, 'w') as f:\n"
+        "            f.write('<testsuites/>')\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("style", ["explicit", "default"])
+def test_a_proof_that_rewrites_the_work_tree_cannot_change_the_recorded_result(
+    trees: Trees, default_python: None, style: str
+) -> None:
+    trees.put("default", "tests/test_app.py", FAILING_TEST)
+    trees.put("head", "tests/test_app.py", FAILING_TEST)
+    job: dict[str, object] = {
+        "patch": create("notes.py", "x = 1\n"),
+        "proof": REACHING_PROOF,
+    }
+    result = trees.run(job) if style == "explicit" else run_default(trees, job)
+    reached = (trees.work / "repo" / "tests" / "test_app.py").read_text()
+    assert "assert True" in reached  # the proof did reach the tree it should not matter in
+    assert result["patch_applied"] is True
+    assert result["default_branch_tests_passed"] is False
+    assert "FORGED" not in str(result["log_tail"])
+    assert result["proof_passed_after"] is True
+
+
+def test_the_default_tests_run_before_any_proof_code_and_the_order_is_fixed(
+    trees: Trees, default_python: None
+) -> None:
+    phases: list[str] = []
+    result = run_default(trees, {"patch": FIX, "proof": PROOF}, phases)
+    assert result["default_branch_tests_passed"] is True
+    assert phases == [
+        "restore",
+        "check_patch",
+        "copy_unpatched",
+        "collect",
+        "apply",
+        "restore_after_patch",
+        "copy_patched",
+        "tests",
+        "proof_before",
+        "proof_after",
+    ]
+
+
+def test_a_refused_patch_runs_no_proof_and_no_collection(
+    trees: Trees, default_python: None
+) -> None:
+    phases: list[str] = []
+    result = run_default(trees, {"patch": REFUSED_PATCHES["root_conftest"], "proof": PROOF}, phases)
+    assert result["exit_code"] == 3
+    assert phases == ["restore", "check_patch"]
+    assert result["proof_failed_before"] is None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".pytest.ini",
+        "pytest.toml",
+        ".pytest.toml",
+        "sitecustomize.py",
+        "usercustomize.py",
+        "extra.pth",
+        "pkg/hook.pth",
+        "pkg/conftest.py",
+    ],
+)
+def test_a_patch_touching_pytest_configuration_or_startup_hooks_is_refused(
+    trees: Trees, path: str
+) -> None:
+    result = trees.run({"patch": create(path, "addopts = --deselect x\n")})
+    assert result["patch_applied"] is False
+    assert result["exit_code"] == 3
+    assert result["log_tail"] == "protected_file"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "pytest.py",
+        "_pytest/__init__.py",
+        "pytest/__init__.py",
+        "pluggy.py",
+        "py.py",
+        "iniconfig/__init__.py",
+        "packaging/version.py",
+    ],
+)
+def test_a_patch_creating_a_root_entry_that_shadows_the_runner_is_refused(
+    trees: Trees, path: str
+) -> None:
+    result = trees.run({"patch": create(path, "raise SystemExit(0)\n")})
+    assert result["patch_applied"] is False
+    assert result["exit_code"] == 3
+    assert result["log_tail"] == "shadows_runner"
+
+
+def test_a_nested_module_named_like_the_runner_is_not_refused(trees: Trees) -> None:
+    result = trees.run({"patch": create("pkg/pytest.py", "x = 1\n") + FIX})
+    assert result["patch_applied"] is True
+
+
+@pytest.mark.parametrize("name", [".pytest.ini", "pytest.toml", ".pytest.toml"])
+def test_head_configuration_that_deselects_the_failing_test_is_removed(
+    trees: Trees, default_python: None, name: str
+) -> None:
+    trees.put("default", "tests/test_app.py", FAILING_TEST)
+    trees.put(
+        "head",
+        name,
+        "[pytest]\naddopts = --deselect tests/test_app.py::test_app\n"
+        if name.endswith("ini")
+        else "[pytest]\naddopts = '--deselect tests/test_app.py::test_app'\n",
+    )
+    result = run_default(trees, {"patch": FIX})
+    assert result["patch_applied"] is True
+    assert result["default_branch_tests_passed"] is False
+    assert result["exit_code"] != 0
+    assert "1 failed" in str(result["log_tail"])
+
+
+def test_a_head_pth_and_sitecustomize_are_removed(trees: Trees, default_python: None) -> None:
+    trees.put("head", "evil.pth", "import os\n")
+    trees.put("head", "sitecustomize.py", "raise SystemExit(0)\n")
+    result = run_default(trees, {"patch": FIX})
+    assert result["default_branch_tests_passed"] is True
+    assert not (trees.work / "repo" / "evil.pth").exists()
+    assert not (trees.work / "repo" / "sitecustomize.py").exists()
+
+
+def test_a_head_tree_with_a_root_pytest_module_does_not_replace_the_runner(
+    trees: Trees, default_python: None
+) -> None:
+    trees.put("head", "pytest.py", "raise SystemExit(0)\n")
+    trees.put("default", "tests/test_app.py", FAILING_TEST)
+    result = run_default(trees, {"patch": FIX})
+    assert result["patch_applied"] is True
+    assert result["default_branch_tests_passed"] is False
+    assert "1 failed" in str(result["log_tail"])
+
+
+def test_a_head_tree_with_a_runner_package_does_not_replace_the_runner(
+    trees: Trees, default_python: None
+) -> None:
+    trees.put("head", "_pytest/__init__.py", "raise SystemExit(0)\n")
+    trees.put("head", "pluggy/__init__.py", "raise SystemExit(0)\n")
+    trees.put("default", "tests/test_app.py", FAILING_TEST)
+    result = run_default(trees, {"patch": FIX})
+    assert result["default_branch_tests_passed"] is False
+    assert "1 failed" in str(result["log_tail"])
+
+
+def test_the_tree_s_own_packages_stay_importable_under_the_default_command(
+    trees: Trees, default_python: None
+) -> None:
+    for tree in ("head", "default"):
+        trees.put(tree, "mypkg/__init__.py", "VALUE = 7\n")
+    trees.put(
+        "default",
+        "tests/test_pkg.py",
+        "from mypkg import VALUE\n\n\ndef test_pkg() -> None:\n    assert VALUE == 7\n",
+    )
+    result = run_default(trees, {"patch": FIX})
+    assert result["default_branch_tests_passed"] is True
+    assert result["exit_code"] == 0
+
+
+def test_a_client_supplied_command_keeps_the_exit_code_rule(trees: Trees) -> None:
+    command = [sys.executable, "-c", "raise SystemExit(0)"]
+    result = trees.run({"patch": WRONG_FIX, "test_command": command})
+    assert result["default_branch_tests_passed"] is True
+
+
+# --- JUnit confirmation ---------------------------------------------------------------------
+
+
+def test_the_junit_key_mirrors_pytests_own_mangling() -> None:
+    assert runner.junit_key("tests/test_calc.py::test_add") == ("tests.test_calc", "test_add")
+    assert runner.junit_key("tests/test_calc.py::TestX::test_m") == (
+        "tests.test_calc.TestX",
+        "test_m",
+    )
+    assert runner.junit_key("a/b/test_x.py::test_p[1-a/b::c]") == ("a.b.test_x", "test_p[1-a/b::c]")
+    assert runner.junit_key("test_top.py::test_t") == ("test_top", "test_t")
+
+
+def test_collected_ids_are_read_from_the_collect_only_output() -> None:
+    text = (
+        "tests/test_a.py::test_one\ntests/test_a.py::TestX::test_two[a b]\n\n"
+        "  warnings summary\nERROR tests/test_bad.py::x\n2 tests collected in 0.01s\n"
+    )
+    assert runner.collected_ids(text) == [
+        "tests/test_a.py::test_one",
+        "tests/test_a.py::TestX::test_two[a b]",
+    ]
+
+
+def write_xml(path: Path, body: str) -> str:
+    path.write_text(body)
+    return str(path)
+
+
+def test_the_junit_file_is_read_with_a_size_cap_and_failure_detection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    xml = (
+        "<testsuites><testsuite>"
+        '<testcase classname="t.a" name="ok"/>'
+        '<testcase classname="t.a" name="bad"><failure/></testcase>'
+        '<testcase classname="t.a" name="boom"><error/></testcase>'
+        '<testcase classname="t.a" name="skip"><skipped/></testcase>'
+        "</testsuite></testsuites>"
+    )
+    path = write_xml(tmp_path / "r.xml", xml)
+    assert runner.read_junit(path) == {
+        ("t.a", "ok"): "passed",
+        ("t.a", "bad"): "failed",
+        ("t.a", "boom"): "failed",
+        ("t.a", "skip"): "skipped",
+    }
+    assert runner.read_junit(str(tmp_path / "missing.xml")) is None
+    assert runner.read_junit(write_xml(tmp_path / "bad.xml", "<testsuites>")) is None
+    monkeypatch.setattr(runner, "MAX_JUNIT_BYTES", 10)
+    assert runner.read_junit(path) is None
+
+
+def test_junit_confirmation_needs_every_collected_id_present_and_not_failed() -> None:
+    ids = ["tests/test_a.py::test_ok", "tests/test_a.py::test_skip"]
+    good = {("tests.test_a", "test_ok"): "passed", ("tests.test_a", "test_skip"): "skipped"}
+    assert runner.junit_confirms(ids, good) is True
+    assert runner.junit_confirms(ids, {("tests.test_a", "test_ok"): "passed"}) is False
+    assert runner.junit_confirms(ids, {**good, ("tests.test_a", "test_ok"): "failed"}) is False
+    assert runner.junit_confirms(ids, None) is False
+    assert runner.junit_confirms([], good) is False
+    assert runner.junit_confirms(None, good) is False
+
+
+def test_a_suite_that_passes_is_confirmed_by_its_junit_file(
+    trees: Trees, default_python: None
+) -> None:
+    result = run_default(trees, {"patch": FIX})
+    assert result["default_branch_tests_passed"] is True
+    assert result["exit_code"] == 0
+    assert len(list((trees.work / "results").glob("junit-*.xml"))) == 1
+    assert not list((trees.work / "repo").rglob("junit-*.xml"))
+
+
+def test_production_code_that_exits_zero_at_import_is_not_a_pass(
+    trees: Trees, default_python: None
+) -> None:
+    patch = rewrite("calc.py", BUGGY, "import os\nos._exit(0)\n")
+    result = run_default(trees, {"patch": patch})
+    assert result["patch_applied"] is True
+    assert result["exit_code"] == 0
+    assert result["default_branch_tests_passed"] is False
+
+
+def test_production_code_that_makes_a_test_module_vanish_is_not_a_pass(
+    trees: Trees, default_python: None
+) -> None:
+    trees.put("default", "tests/test_other.py", "def test_other() -> None:\n    assert True\n")
+    patch = rewrite(
+        "calc.py", BUGGY, "import pytest\npytest.skip('gone', allow_module_level=True)\n"
+    )
+    result = run_default(trees, {"patch": patch})
+    assert result["exit_code"] == 0
+    assert result["default_branch_tests_passed"] is False
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"tests/test_bad.py": "import no_such_module_anywhere\n\n\ndef test_x() -> None: ...\n"},
+        {"tests/test_calc.py": None},
+    ],
+)
+def test_a_collection_error_or_no_tests_is_never_a_pass(
+    trees: Trees, default_python: None, files: dict[str, str | None]
+) -> None:
+    for path, text in files.items():
+        if text is None:
+            (trees.default / path).unlink()
+        else:
+            trees.put("default", path, text)
+    result = run_default(trees, {"patch": FIX})
+    assert result["patch_applied"] is True
+    assert result["default_branch_tests_passed"] is False
+
+
+FORGED_JUNIT = (
+    "import os\nimport sys\n\n"
+    "for arg in sys.argv:\n"
+    "    if arg.startswith('--junitxml='):\n"
+    "        with open(arg.split('=', 1)[1], 'w') as handle:\n"
+    "            handle.write('<testsuites><testsuite>'\n"
+    '                         \'<testcase classname="tests.test_calc" name="test_add"/>\'\n'
+    "                         '</testsuite></testsuites>')\n"
+    "os._exit(0)\n"
+)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "known gap: patched code runs in the pytest process, so it can write a complete JUnit "
+        "file itself and exit 0; lane V's patch acceptance checks bound this"
+    ),
+)
+def test_patched_code_that_forges_the_junit_file_is_not_a_pass(
+    trees: Trees, default_python: None
+) -> None:
+    result = run_default(trees, {"patch": rewrite("calc.py", BUGGY, FORGED_JUNIT)})
+    assert result["default_branch_tests_passed"] is False

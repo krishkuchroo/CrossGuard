@@ -7,23 +7,52 @@ package. It reads one JSON job on standard input and prints exactly one line,
 test output on its own: test output goes to a file and only its escaped tail (at most 16 KiB)
 travels in the result.
 
-What it does, in order:
+What it does, in order (the order is the control; nothing here isolates a test from the tree):
 
-1. copies ``/src`` (the head tree, ``.git`` left out) to ``<work>/repo`` and removes every symbolic
-   link that is absolute or leaves the copy;
-2. puts the default branch's version of every test path back, and of every ``conftest.py``,
-   ``pytest.ini``, ``tox.ini``, ``setup.cfg`` and ``pyproject.toml`` in any directory, removing
-   those the default branch does not have, so the head cannot change which tests run or how;
-3. checks the patch with ``git apply --numstat -z`` and ``--summary`` and refuses it when it
-   names a test path, ``.git``, one of the configuration files above, the proof file, a path that
-   leaves the tree, or a symbolic link or submodule mode;
-4. runs the proof test (when given) against the unpatched tree, in a throwaway copy, so a proof
-   can never change the tree the default branch's tests run in;
-5. applies the patch, then compares the tree before and after, by content, and refuses the patch
-   if the change touched a path the rules above forbid (this is what catches the source side of a
-   rename, which ``git apply --numstat`` does not print);
-6. runs the proof again on a fresh copy of the patched tree, then runs the default branch's tests
-   in the patched tree itself.
+1. copies ``/src`` (the head tree, ``.git`` left out) to ``<work>/repo``, removes every symbolic
+   link that is absolute or leaves the copy, and puts the default branch's version of every test
+   path back, and of every file in ``PROTECTED_NAMES`` (``conftest.py``, the pytest, tox and
+   setup configuration files, ``sitecustomize.py``, ``usercustomize.py`` and any ``*.pth``) in
+   any directory, removing those the default branch does not have;
+2. checks the patch with ``git apply --numstat -z`` and ``--summary`` and refuses it when it
+   names a test path, ``.git``, a protected file, a root-level name that would shadow the test
+   runner (``pytest``, ``_pytest``, ``pluggy``, ``py``, ``iniconfig``, ``packaging``), the proof
+   file, a path that leaves the tree, or a symbolic link or submodule mode;
+3. when a proof is given, copies the unpatched tree to a scratch directory (a copy only; nothing
+   runs);
+4. with the default test command, collects the default branch's test ids on the unpatched tree
+   (``--collect-only -q``); the ids are kept in memory. A collection error or zero ids makes the
+   final value false;
+5. applies the patch, compares the tree before and after by content and refuses the patch if the
+   change touched a path the rules above forbid (this catches the source side of a rename, which
+   ``git apply --numstat`` does not print), and restores the test paths and protected files again;
+6. when a proof is given, copies the patched tree to a second scratch directory (again only a
+   copy), then runs the default branch's tests in the patched tree, with JUnit XML written to
+   ``<work>/results``, and records the result and the tail of their output;
+7. only then runs the proof, on the unpatched copy and on the patched copy.
+
+``default_branch_tests_passed`` is therefore decided before any model-written code executes. A
+proof runs as the same user with the work directory reachable, so it can rewrite anything under
+``<work>``; the ordering means that can no longer change the recorded value, and the log tail
+is read before the proof starts. The scratch copies cost extra space on the work directory.
+
+The default test command is ``python -P -c <launcher>``: the launcher imports ``pytest`` first
+and only then appends the work copy to ``sys.path`` (``-P`` keeps the working directory off the
+path), so ``pytest`` and its dependencies come from the interpreter's installed packages and a
+``pytest.py`` or ``_pytest/`` in the tree cannot replace them, while the tree's own modules stay
+importable. It also passes ``--import-mode=append`` so pytest does not prepend directories of
+the tree to the path either. Extra arguments are appended to pytest's own.
+
+With the default command the value is true only when pytest exits 0, the JUnit file exists and
+parses, and every collected id appears in it with no failure or error. A skipped test counts as
+present (suites legitimately skip), so patched code that calls ``pytest.skip`` inside a test is
+not caught by this. A job's own ``test_command`` runs as given: the exit-code rule alone applies
+and neither the shadowing defence nor the JUnit check does.
+
+Known residual (an expected-fail test records it): the patched source code runs in the same
+process as pytest during the default branch's tests, so it can write a complete, forged JUnit
+file itself and exit 0. The sandbox reports what it observed; the checks lane V applies to an
+accepted patch (no new imports, no process calls, a small window at the sink) are what bound that.
 
 Test processes get only ``PATH``, ``HOME``, ``PYTHONDONTWRITEBYTECODE`` and ``TRACEPARENT``, no
 standard input, their own session and a time limit that is killed as a group. The per-command
@@ -43,11 +72,13 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import stat
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import BinaryIO, Final, TextIO, cast
@@ -56,7 +87,16 @@ RESULT_PREFIX: Final = "CROSSGUARD_RESULT "
 LOG_TAIL_BYTES: Final = 16384
 DEFAULT_PHASE_TIMEOUT_SECONDS: Final = 150
 MAX_PHASE_TIMEOUT_SECONDS: Final = 3600
-DEFAULT_TEST_COMMAND: Final = ("python", "-m", "pytest", "-q", "-p", "no:cacheprovider")
+DEFAULT_PYTHON = "python"  # tests substitute an absolute interpreter
+TEST_LAUNCHER: Final = (
+    "import os, sys\n"
+    "import pytest\n"
+    "sys.path.append(os.getcwd())\n"
+    "fixed = ['-q', '-p', 'no:cacheprovider', '--import-mode=append']\n"
+    "sys.exit(pytest.main(fixed + sys.argv[1:]))\n"
+)
+MAX_JUNIT_BYTES: Final = 8 * 1024 * 1024
+MAX_COLLECT_BYTES: Final = 16 * 1024 * 1024
 MAX_JOB_BYTES: Final = 4 * 1024 * 1024
 TIMEOUT_EXIT_CODE: Final = 124
 NOT_FOUND_EXIT_CODE: Final = 127
@@ -68,8 +108,35 @@ EXIT_REFUSED: Final = 3
 
 # Files that decide which tests run and how; restored from the default branch, never patched.
 PROTECTED_NAMES: Final = frozenset(
-    {"conftest.py", "pytest.ini", "tox.ini", "setup.cfg", "pyproject.toml"}
+    {
+        "conftest.py",
+        "pytest.ini",
+        ".pytest.ini",
+        "pytest.toml",
+        ".pytest.toml",
+        "pyproject.toml",
+        "tox.ini",
+        "setup.cfg",
+        "sitecustomize.py",
+        "usercustomize.py",
+    }
 )
+# Root-level names that would replace the test runner or its dependencies if the tree were first
+# on ``sys.path`` (a module ``name.py`` or a package ``name/``).
+RUNNER_SHADOW_NAMES: Final = frozenset(
+    {"pytest", "_pytest", "pluggy", "py", "iniconfig", "packaging"}
+)
+
+
+def is_protected(name: str) -> bool:
+    """True for a file name that decides which tests run or how the interpreter starts."""
+    folded = name.casefold()
+    return folded in PROTECTED_NAMES or folded.endswith(".pth")
+
+
+def default_test_command() -> tuple[str, ...]:
+    return (DEFAULT_PYTHON, "-P", "-c", TEST_LAUNCHER)
+
 
 _PROOF_FILE: Final = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./-]*\.py$")
 _TRACEPARENT: Final = re.compile(r"^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$")
@@ -97,6 +164,7 @@ class Job:
     test_command: tuple[str, ...]
     traceparent: str | None
     phase_timeout_seconds: int
+    default_command: bool = False
 
 
 class Refused(Exception):
@@ -130,7 +198,7 @@ def _parse_proof(value: object) -> Proof | None:
     source = fields["test_source"]
     if test_file is None or _PROOF_FILE.fullmatch(test_file) is None:
         return None
-    if test_file.rsplit("/", 1)[-1].casefold() in PROTECTED_NAMES:
+    if is_protected(test_file.rsplit("/", 1)[-1]):
         return None
     if not isinstance(source, str) or not source:
         return None
@@ -182,7 +250,7 @@ def parse_job(raw: bytes | str) -> Job | None:
         if any(item is None for item in cleaned):
             return None
         test_paths = tuple(item for item in cleaned if item is not None)
-    command: tuple[str, ...] = DEFAULT_TEST_COMMAND
+    command: tuple[str, ...] = default_test_command()
     if "test_command" in fields:
         words = _string_list(fields["test_command"], limit=_MAX_COMMAND_ARGS, chars=_MAX_ARG_CHARS)
         if words is None:
@@ -198,7 +266,7 @@ def parse_job(raw: bytes | str) -> Job | None:
         return None
     if not 1 <= phase <= MAX_PHASE_TIMEOUT_SECONDS:
         return None
-    return Job(patch, proof, test_paths, command, traceparent, phase)
+    return Job(patch, proof, test_paths, command, traceparent, phase, "test_command" not in fields)
 
 
 # --- results -------------------------------------------------------------------------------
@@ -300,8 +368,8 @@ def _restore_from_default(repo: str, default: str, test_paths: tuple[str, ...]) 
         if os.path.lexists(source):
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             _copy_entry(source, dest)
-    wanted = {rel for rel in _entries(default) if os.path.basename(rel) in PROTECTED_NAMES}
-    present = {rel for rel in _entries(repo) if os.path.basename(rel) in PROTECTED_NAMES}
+    wanted = {rel for rel in _entries(default) if is_protected(os.path.basename(rel))}
+    present = {rel for rel in _entries(repo) if is_protected(os.path.basename(rel))}
     for rel in sorted(wanted | present):
         if not _parent_clean(repo, rel):
             raise Refused("unsafe_path")
@@ -345,8 +413,10 @@ def violation(rel: str, test_paths: tuple[str, ...], proof_path: str | None) -> 
     for test_path in test_paths:
         if rel == test_path or rel.startswith(test_path + "/"):
             return "test_path"
-    if segments[-1].casefold() in PROTECTED_NAMES:
+    if is_protected(segments[-1]):
         return "protected_file"
+    if segments[0].casefold().removesuffix(".py") in RUNNER_SHADOW_NAMES:
+        return "shadows_runner"
     if proof_path is not None and rel == proof_path:
         return "proof_path"
     return None
@@ -536,13 +606,71 @@ def _write_proof(repo: str, proof: Proof) -> None:
         handle.write(proof.test_source.encode("utf-8", errors="replace"))
 
 
-def _run_proof(
-    job: Job, proof: Proof, repo: str, work: str, env: dict[str, str], timeout: int, label: str
-) -> bool:
-    """Run the proof test in a throwaway copy of ``repo`` so it cannot change the tree that the
-    default branch's tests then run in. True when it passes."""
-    scratch = os.path.join(work, "scratch-" + label)
+def collected_ids(text: str) -> list[str]:
+    """Node ids from ``pytest --collect-only -q`` output: lines that start with a path."""
+    ids: list[str] = []
+    for line in text.split("\n"):
+        if line[:1].isspace() or ".py::" not in line or line.startswith(("ERROR", "FAILED")):
+            continue
+        ids.append(line.rstrip("\r"))
+    return ids
+
+
+def junit_key(node_id: str) -> tuple[str, str]:
+    """The ``(classname, name)`` pytest's JUnit writer gives a node id (its own mangling)."""
+    path, bracket, params = node_id.partition("[")
+    names = path.split("::")
+    names[0] = re.sub(r"\.py$", "", names[0].replace("/", "."))
+    names[-1] += bracket + params
+    return (".".join(names[:-1]), names[-1])
+
+
+def read_junit(path: str) -> dict[tuple[str, str], str] | None:
+    """``(classname, name) -> "passed" | "skipped" | "failed"`` from a JUnit file, or ``None``
+    when it is missing, too large or does not parse."""
+    try:
+        if os.path.getsize(path) > MAX_JUNIT_BYTES:
+            return None
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return None
+    results: dict[tuple[str, str], str] = {}
+    for case in root.iter("testcase"):
+        key = (case.get("classname", ""), case.get("name", ""))
+        status = "passed"
+        if case.find("failure") is not None or case.find("error") is not None:
+            status = "failed"
+        elif case.find("skipped") is not None:
+            status = "skipped"
+        if results.get(key) != "failed":
+            results[key] = status
+    return results
+
+
+def junit_confirms(ids: list[str] | None, results: dict[tuple[str, str], str] | None) -> bool:
+    """True when ids were collected and every one is in ``results`` without failure or error."""
+    if not ids or results is None:
+        return False
+    return all(results.get(junit_key(node_id)) in ("passed", "skipped") for node_id in ids)
+
+
+def _read_capped(path: str, cap: int) -> str | None:
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(cap + 1)
+    except OSError:
+        return None
+    return None if len(data) > cap else data.decode("utf-8", errors="replace")
+
+
+def _copy_tree(repo: str, scratch: str) -> None:
     shutil.copytree(repo, scratch, symlinks=True)
+
+
+def _run_proof(
+    job: Job, proof: Proof, scratch: str, work: str, env: dict[str, str], timeout: int, label: str
+) -> bool:
+    """Run the proof test in ``scratch`` (a copy made earlier) and remove it. True on a pass."""
     try:
         _write_proof(scratch, proof)
         code = _run_logged(
@@ -558,13 +686,33 @@ def _run_proof(
 
 
 def run_job(
-    job: Job, *, src: str, default: str, work: str, command_timeout: int
+    job: Job,
+    *,
+    src: str,
+    default: str,
+    work: str,
+    command_timeout: int,
+    phase: Callable[[str], None] | None = None,
 ) -> dict[str, object]:
-    """Run a validated job. A ``Refused`` raised on the way becomes a fail-closed result."""
+    """Run a validated job. A ``Refused`` raised on the way becomes a fail-closed result.
+
+    ``phase`` is for tests: it is called with the name of each step as it starts, so the order
+    in the module docstring can be asserted.
+    """
+
+    def note(name: str) -> None:
+        if phase is not None:
+            phase(name)
+
     repo = os.path.join(work, "repo")
     logs = os.path.join(work, "logs")
+    results_dir = os.path.join(work, "results")
+    before_copy = os.path.join(work, "scratch-before")
+    after_copy = os.path.join(work, "scratch-after")
     os.makedirs(os.path.join(work, "home"), exist_ok=True)
     os.makedirs(logs, exist_ok=True)
+    os.makedirs(results_dir, exist_ok=True)
+    note("restore")
     shutil.copytree(src, repo, symlinks=True, ignore=shutil.ignore_patterns(".git"))
     _drop_escaping_links(repo)
     _restore_from_default(repo, default, job.test_paths)
@@ -577,17 +725,34 @@ def run_job(
     except UnicodeEncodeError:
         return _result(exit_code=EXIT_INVALID_JOB, log_tail="invalid_job")
 
-    proof_failed_before: bool | None = None
     env = _test_env(work, job.traceparent)
+    ids: list[str] | None = None
     try:
+        note("check_patch")
         _check_patch(job, repo, work, patch_path, command_timeout)
         if job.proof is not None:
             if os.path.lexists(os.path.join(repo, job.proof.test_file)):
                 raise Refused("proof_exists")
-            proof_failed_before = not _run_proof(
-                job, job.proof, repo, work, env, command_timeout, "before"
+            note("copy_unpatched")
+            _copy_tree(repo, before_copy)
+        if job.default_command:
+            note("collect")
+            collect_log = os.path.join(logs, "collect.log")
+            collected = _run_logged(
+                [*job.test_command, "--collect-only"],
+                cwd=repo,
+                env=env,
+                timeout=command_timeout,
+                log_path=collect_log,
             )
+            text = _read_capped(collect_log, MAX_COLLECT_BYTES)
+            found = collected_ids(text) if text is not None else []
+            ids = found if collected == 0 and found else None
+            # Collecting imported the head's code; put the tests and configuration back.
+            _restore_from_default(repo, default, job.test_paths)
+            _drop_escaping_links(repo)
         before = _manifest(repo)
+        note("apply")
         applied = _git(
             ["apply", "--whitespace=nowarn", patch_path],
             cwd=repo,
@@ -597,28 +762,48 @@ def run_job(
         if applied is None or applied.returncode != 0:
             raise Refused("apply_failed", EXIT_PATCH_FAILED)
         _check_effects(before, _manifest(repo), job)
+        note("restore_after_patch")
         _restore_from_default(repo, default, job.test_paths)
         _drop_escaping_links(repo)
+        if job.proof is not None:
+            note("copy_patched")
+            _copy_tree(repo, after_copy)
     except Refused as refusal:
+        shutil.rmtree(before_copy, ignore_errors=True)
+        shutil.rmtree(after_copy, ignore_errors=True)
         return _result(
-            exit_code=refusal.exit_code,
-            log_tail=refusal.reason,
-            proof_failed_before=proof_failed_before,
-            traceparent=job.traceparent,
+            exit_code=refusal.exit_code, log_tail=refusal.reason, traceparent=job.traceparent
         )
 
+    # The value this run exists to report is fixed here, before any model-written code runs.
+    note("tests")
+    log_path = os.path.join(logs, "tests.log")
+    junit_path = os.path.join(results_dir, f"junit-{secrets.token_hex(8)}.xml")
+    argv = list(job.test_command)
+    if job.default_command:
+        argv += [f"--junitxml={junit_path}", "-o", "junit_family=xunit2"]
+    code = _run_logged(argv, cwd=repo, env=env, timeout=command_timeout, log_path=log_path)
+    tests_passed = code == 0
+    if job.default_command:
+        tests_passed = tests_passed and junit_confirms(ids, read_junit(junit_path))
+    tail = _tail(log_path)
+
+    proof_failed_before: bool | None = None
     proof_passed_after: bool | None = None
     if job.proof is not None:
-        proof_passed_after = _run_proof(job, job.proof, repo, work, env, command_timeout, "after")
-    log_path = os.path.join(logs, "tests.log")
-    code = _run_logged(
-        list(job.test_command), cwd=repo, env=env, timeout=command_timeout, log_path=log_path
-    )
+        note("proof_before")
+        proof_failed_before = not _run_proof(
+            job, job.proof, before_copy, work, env, command_timeout, "before"
+        )
+        note("proof_after")
+        proof_passed_after = _run_proof(
+            job, job.proof, after_copy, work, env, command_timeout, "after"
+        )
     return _result(
         exit_code=code,
-        log_tail=_tail(log_path),
+        log_tail=tail,
         patch_applied=True,
-        tests_passed=code == 0,
+        tests_passed=tests_passed,
         proof_failed_before=proof_failed_before,
         proof_passed_after=proof_passed_after,
         traceparent=job.traceparent,
@@ -632,17 +817,21 @@ def execute(
     default: str,
     work: str,
     command_timeout: int | None = None,
+    phase: Callable[[str], None] | None = None,
 ) -> dict[str, object]:
     """Validate and run one job; every failure is a fail-closed result, never an exception.
 
-    ``command_timeout`` is for tests; the runner proper uses the job's ``phase_timeout_seconds``.
+    ``command_timeout`` and ``phase`` are for tests; the runner proper uses the job's
+    ``phase_timeout_seconds``.
     """
     job = parse_job(raw)
     if job is None:
         return _result(exit_code=EXIT_INVALID_JOB, log_tail="invalid_job")
     timeout = command_timeout if command_timeout is not None else job.phase_timeout_seconds
     try:
-        return run_job(job, src=src, default=default, work=work, command_timeout=timeout)
+        return run_job(
+            job, src=src, default=default, work=work, command_timeout=timeout, phase=phase
+        )
     except Refused as refusal:
         return _result(
             exit_code=refusal.exit_code, log_tail=refusal.reason, traceparent=job.traceparent
