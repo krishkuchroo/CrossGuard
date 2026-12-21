@@ -28,3 +28,10 @@ class AnchorError(AuditError):
 
 class StoreUnavailableError(AuditError):
     """Raised when the Postgres store cannot connect. The message never holds settings."""
+
+
+class StoreConfigError(AuditError):
+    """Raised when the audit store setting is missing or unusable.
+
+    The message names the setting or path, never a DSN.
+    """
