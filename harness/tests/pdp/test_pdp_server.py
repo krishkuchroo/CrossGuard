@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -45,7 +46,14 @@ class Running:
             sock.connect(self.path)
             sock.sendall(payload)
             if half_close:
-                sock.shutdown(socket.SHUT_WR)
+                # The server answers as soon as it has a whole line and closes; on macOS a
+                # shutdown after that close fails with ENOTCONN, and the answer is still
+                # waiting to be read.
+                try:
+                    sock.shutdown(socket.SHUT_WR)
+                except OSError as error:
+                    if error.errno != errno.ENOTCONN:
+                        raise
             received = bytearray()
             while chunk := sock.recv(65536):
                 received += chunk
