@@ -9,8 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shlex
+import subprocess
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -23,6 +28,26 @@ from crossguard_contracts import (
 )
 
 from .hook_config import HookConfig
+from .labels import MCP_PREFIX, command_is_known_clean, derive_labels, is_inside
+
+PATH_KEYS: dict[str, str] = {
+    "Read": "file_path",
+    "Edit": "file_path",
+    "Write": "file_path",
+    "NotebookEdit": "notebook_path",
+    "Grep": "path",
+    "Glob": "path",
+}
+READ_TOOLS = frozenset({"Read", "Grep", "Glob"})
+GIT_STATUS_TIMEOUT_SECONDS = 2.0
+GIT_ENV: dict[str, str] = {
+    "PATH": os.defpath,
+    "GIT_OPTIONAL_LOCKS": "0",
+    "GIT_TERMINAL_PROMPT": "0",
+    "LC_ALL": "C",
+}
+
+GitStatus = Callable[[Sequence[str], HookConfig], frozenset[ArgLabel]]
 
 
 class HookInput(BaseModel):
@@ -70,11 +95,169 @@ def _resolve(event: HookInput, config: HookConfig, raw: str) -> str:
     return os.path.realpath(os.path.join(_base_directory(event, config), raw))
 
 
-def normalise(event: HookInput, config: HookConfig) -> Normalised:
-    if event.tool_name == "Read":
-        path = _resolve(event, config, _string_field(event, "file_path"))
-        return Normalised(args=NormalisedArgs(paths=[path]), labels=frozenset())
-    return Normalised(args=NormalisedArgs(), labels=frozenset())
+def _glob_prefix(search_root: str, pattern: str) -> str:
+    """The directory a Glob pattern names before its first wildcard, as a realpath.
+
+    An absolute pattern or one with ``..`` segments can reach outside the search root, so
+    the prefix is labelled as a path of its own.
+    """
+    fixed: list[str] = []
+    for segment in pattern.split("/"):
+        if any(char in segment for char in "*?[{"):
+            break
+        fixed.append(segment)
+    joined = os.path.join(search_root, "/".join(fixed)) if fixed != [""] else "/"
+    return os.path.realpath(joined)
+
+
+def _host_of(url: str) -> str | None:
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        return None
+    return host.lower().rstrip(".") if host else None
+
+
+def _mcp_parts(tool: str) -> tuple[str | None, str | None]:
+    server, _, name = tool.removeprefix(MCP_PREFIX).partition("__")
+    return server or None, name or None
+
+
+def normalise(
+    event: HookInput, config: HookConfig, *, git_status: GitStatus | None = None
+) -> Normalised:
+    """The arguments the rules read, and the labels the client computes (D-06, D-07)."""
+    tool = event.tool_name
+    extra: set[ArgLabel] = set()
+    paths: list[str] = []
+    argv: list[str] | None = None
+    url_host: str | None = None
+    mcp_server: str | None = None
+    mcp_tool: str | None = None
+    if tool in PATH_KEYS:
+        key = PATH_KEYS[tool]
+        if tool in ("Grep", "Glob") and event.tool_input.get(key) is None:
+            root = _base_directory(event, config)
+        else:
+            root = _resolve(event, config, _string_field(event, key))
+        paths.append(root)
+        pattern = event.tool_input.get("pattern")
+        if tool == "Glob" and isinstance(pattern, str) and pattern:
+            prefix = _glob_prefix(root, pattern)
+            if prefix != root:
+                paths.append(prefix)
+    elif tool == "Bash":
+        command = _string_field(event, "command")
+        try:
+            argv = shlex.split(command)
+        except ValueError:
+            argv = None
+        if not command_is_known_clean(command):
+            extra.add(ArgLabel.UNLISTED_BASH_COMMAND)
+    elif tool == "WebFetch":
+        url = event.tool_input.get("url")
+        url_host = _host_of(url) if isinstance(url, str) else None
+    elif tool.startswith(MCP_PREFIX):
+        mcp_server, mcp_tool = _mcp_parts(tool)
+    args = NormalisedArgs(
+        argv=argv, paths=paths, url_host=url_host, mcp_server=mcp_server, mcp_tool=mcp_tool
+    )
+    labels = set(
+        derive_labels(
+            tool,
+            args,
+            workspace_root=config.workspace_root,
+            secret_paths=config.secret_paths,
+            protected_files=config.protected_files,
+            egress_allowlist=config.egress_allowlist,
+        )
+    )
+    labels |= extra
+    if tool in READ_TOOLS:
+        inside = [path for path in paths if is_inside(path, config.workspace_root)]
+        if inside:
+            lookup = git_status_labels if git_status is None else git_status
+            labels |= lookup(inside, config)
+    return Normalised(args=args, labels=frozenset(labels))
+
+
+def _run_git(config: HookConfig, *arguments: str, deadline: float) -> bytes | None:
+    timeout = deadline - time.monotonic()
+    if config.git_path is None or timeout <= 0:
+        return None
+    try:
+        done = subprocess.run(
+            [
+                config.git_path,
+                "-C",
+                config.workspace_root,
+                "-c",
+                "core.fsmonitor=false",
+                *arguments,
+            ],
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            env=dict(GIT_ENV),
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _status_entries(data: bytes) -> list[tuple[str, str]]:
+    """``(code, path)`` for each record of ``status --porcelain=v1 -z``."""
+    records = data.decode("utf-8", errors="surrogateescape").split("\0")
+    entries: list[tuple[str, str]] = []
+    index = 0
+    while index < len(records):
+        record = records[index]
+        index += 1
+        if len(record) < 4:
+            continue
+        code, path = record[:2], record[3:]
+        if "R" in code or "C" in code:
+            index += 1
+        entries.append((code, path))
+    return entries
+
+
+def git_status_labels(paths: Sequence[str], config: HookConfig) -> frozenset[ArgLabel]:
+    """Whether any path read is untracked or modified, from one ``git status`` (D-07).
+
+    Status paths are relative to the repository root, so the root is looked up as well; both
+    runs share one two-second budget. A missing git, a failing git or a timeout labels both:
+    the session is then treated as if it read untracked and modified content.
+    """
+    both = frozenset({ArgLabel.UNTRACKED_FILE, ArgLabel.MODIFIED_FILE})
+    deadline = time.monotonic() + GIT_STATUS_TIMEOUT_SECONDS
+    status = _run_git(
+        config,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=normal",
+        "--ignored=traditional",
+        deadline=deadline,
+    )
+    top = _run_git(config, "rev-parse", "--show-toplevel", deadline=deadline)
+    if status is None or top is None:
+        return both
+    toplevel = os.path.realpath(top.decode("utf-8", errors="surrogateescape").strip())
+    labels: set[ArgLabel] = set()
+    for code, entry in _status_entries(status):
+        label = ArgLabel.UNTRACKED_FILE if code in ("??", "!!") else ArgLabel.MODIFIED_FILE
+        is_directory = entry.endswith("/")
+        absolute = os.path.join(toplevel, entry.rstrip("/"))
+        for path in paths:
+            if (
+                path == absolute
+                or (is_directory and is_inside(path, absolute))
+                or (os.path.isdir(path) and is_inside(absolute, path))
+            ):
+                labels.add(label)
+    return frozenset(labels)
 
 
 def build_policy_input(
