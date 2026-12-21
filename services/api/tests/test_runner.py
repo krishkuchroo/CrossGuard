@@ -286,3 +286,28 @@ def test_the_default_ports_fail_closed() -> None:
 def test_an_unknown_run_id_is_refused_by_wait(make_runner: RunnerFactory) -> None:
     with pytest.raises(KeyError):
         make_runner().wait("no-such-run", 0.1)
+
+
+def test_a_pipeline_that_publishes_no_conclusion_is_concluded_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    make_runner: RunnerFactory,
+    github: FakeServiceGitHub,
+    state: MemoryStateStore,
+    sink: LedgerAuditSink,
+    pr: PullRequestRef,
+) -> None:
+    def returns_without_concluding(ctx: object, ports: object) -> object:
+        return object()
+
+    monkeypatch.setattr("crossguard_api.runner.run_review", returns_without_concluding)
+    runner = make_runner()
+    run_id = runner.submit(pr)
+    assert runner.wait(run_id, WAIT) is AttemptStatus.FAILED
+    assert len(github.check_run_list) == 1
+    check_run = github.check_run_list[0]
+    assert check_run.status == "completed"
+    assert check_run.conclusion == Conclusion.FAILURE.value
+    assert github.in_progress == []
+    assert state.run_record(run_id) is None
+    assert state.in_flight(REPO, 12) == ()
+    _assert_chain_finished(sink, run_id)
