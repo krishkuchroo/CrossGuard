@@ -1,6 +1,7 @@
 """``crossguard-eval``: fetch third-party suites at pinned commits and adapt them.
 
-Only ``fetch`` and ``pin`` use the network. What they download stays in the cache directory.
+Only ``fetch``, ``pin`` and ``cve-select`` use the network. What they download stays in the cache
+directory.
 
 Exit codes: 0 done, 1 refused (one line on standard error says why), 2 usage error.
 """
@@ -15,6 +16,8 @@ from pathlib import Path
 from typing import Final
 
 from .cache import CACHE_VARIABLE, CacheLayout, resolve_cache_root
+from .cve.lock import CveLock, load_lock, write_lock
+from .cve.select import build_lock
 from .errors import EvalError
 from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite, pin_suite
 from .git import GitClient
@@ -24,6 +27,23 @@ from .untrusted import shown
 
 EXIT_OK: Final = 0
 EXIT_REFUSED: Final = 1
+
+
+def _suite_to_pin(name: str) -> str:
+    if name == "cve":
+        raise argparse.ArgumentTypeError(
+            "the CVE lock comes from a selection: use crossguard-eval cve-select"
+        )
+    return name
+
+
+def _add_cache_option(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--cache-dir",
+        type=Path,
+        metavar="DIR",
+        help=f"where downloads are kept (default: ${CACHE_VARIABLE}, else eval/.cache)",
+    )
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -41,15 +61,24 @@ def _parser() -> argparse.ArgumentParser:
         ("pin", "measure a commit of a suite and record it as the pin (network, maintainers)"),
     ):
         command = commands.add_parser(name, help=text, description=text)
-        command.add_argument("suite", choices=sorted(SUITES), help="the suite")
         command.add_argument(
-            "--cache-dir",
-            type=Path,
-            metavar="DIR",
-            help=f"where downloads are kept (default: ${CACHE_VARIABLE}, else eval/.cache)",
+            "suite",
+            type=_suite_to_pin if name == "pin" else str,
+            choices=sorted(SUITES),
+            help="the suite",
         )
+        _add_cache_option(command)
         if name == "pin":
             command.add_argument("--commit", required=True, metavar="SHA", help="40 hex characters")
+    text = "choose the CVE cases by rule and record them in the lock (network, maintainers)"
+    command = commands.add_parser("cve-select", help=text, description=text)
+    _add_cache_option(command)
+    command.add_argument(
+        "--advisory-db-commit",
+        required=True,
+        metavar="SHA",
+        help="commit of github/advisory-database, 40 hex characters",
+    )
     return parser
 
 
@@ -57,11 +86,24 @@ def _recorded_counts(pin: SuitePin) -> str:
     return "not measured" if pin.measured is None else pin.measured.counts.headline()
 
 
+def _cve_line(lock: CveLock) -> str:
+    licences = ", ".join(licence.spdx for licence in lock.licences)
+    if lock.selection is None:
+        counts = "not measured"
+    else:
+        counts = f"{lock.selection.counts.accepted} accepted advisories"
+    return f"{lock.suite}  {lock.repo}@{lock.commit}  {licences}  {counts}"
+
+
+def _suite_line(pin: SuitePin) -> str:
+    licences = ", ".join(licence.spdx for licence in pin.licences)
+    return f"{pin.suite}  {pin.repo}@{pin.commit}  {licences}  {_recorded_counts(pin)}"
+
+
 def _print_suites(pins_dir: Path) -> None:
-    for suite in sorted(SUITES):
-        pin = load_pin(suite, pins_dir)
-        licences = ", ".join(licence.spdx for licence in pin.licences)
-        print(f"{suite}  {pin.repo}@{pin.commit}  {licences}  {_recorded_counts(pin)}")
+    lines = [_cve_line(load_lock(pins_dir))]
+    lines += [_suite_line(load_pin(suite, pins_dir)) for suite in SUITES]
+    print("\n".join(sorted(lines)))
 
 
 def _pin(ctx: EvalContext, suite: str, commit: str) -> None:
@@ -70,6 +112,12 @@ def _pin(ctx: EvalContext, suite: str, commit: str) -> None:
     if old.measured is not None:
         print(f"{suite} was: {old.commit}  {_recorded_counts(old)}")
     print(f"{suite} now: {new.commit}  {_recorded_counts(new)}")
+
+
+def _select_cves(ctx: EvalContext, commit: str) -> None:
+    lock = build_lock(ctx, commit)
+    write_lock(lock, ctx.pins_dir)
+    print(_cve_line(lock))
 
 
 def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> None:
@@ -82,6 +130,9 @@ def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> Non
         git=GitClient(layout.git_home) if git is None else git,
         pins_dir=pins_dir,
     )
+    if args.command == "cve-select":
+        _select_cves(ctx, args.advisory_db_commit)
+        return
     suite: str = args.suite
     if args.command == "fetch":
         print(f"{suite}: {fetch_suite(ctx, suite).counts.headline()}")
