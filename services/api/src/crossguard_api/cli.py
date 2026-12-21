@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 from .config import ConfigError, ServiceConfig, config_path, load_config, load_secrets
+from .logs import quiet_http_loggers
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -74,6 +75,9 @@ def run(args: argparse.Namespace) -> int:
             return 0
         from .service import build_service, create_service_app
 
+        # before the service is built: with the Temporal driver that starts a worker which
+        # sends requests
+        quiet_http_loggers()
         service = build_service(config, secrets)
     except ConfigError as exc:
         print(f"crossguard serve: {exc}", file=sys.stderr)

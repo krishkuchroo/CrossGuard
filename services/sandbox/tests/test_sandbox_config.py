@@ -61,11 +61,14 @@ def test_the_example_loads_and_matches_the_defaults() -> None:
 def test_bad_configurations_name_the_field_and_not_the_value(
     tmp_path: Path, body: str, field: str
 ) -> None:
+    path = write_config(tmp_path, body)
     with pytest.raises(ConfigError) as raised:
-        load_config(write_config(tmp_path, body))
-    assert field in str(raised.value)
+        load_config(path)
+    # the message names the file, and pytest numbers its directories: "pytest-10" holds "-1"
+    message = str(raised.value).replace(str(path), "")
+    assert field in message
     for value in ("Evil", "a;b", "70000", "-1"):
-        assert value not in str(raised.value)
+        assert value not in message
 
 
 def test_the_phase_budget_must_fit_in_the_run_budget() -> None:
