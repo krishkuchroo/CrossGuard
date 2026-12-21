@@ -22,11 +22,13 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from crossguard_api.github_port import Refusal, ReviewRefusedError
 from crossguard_api.reconciler import reconcile_once
 from crossguard_api.state import AttemptStatus, MemoryStateStore
 from crossguard_api.testing import FakeServiceGitHub
 from crossguard_pipeline import PullRequestLocator, PullRequestRef
 from crossguard_worker import codec
+from crossguard_worker.activities import MAX_ATTEMPTS
 from crossguard_worker.messages import (
     QUEUE_NAMES,
     WORKFLOW_NAME,
@@ -497,3 +499,81 @@ def test_a_check_run_whose_abort_failed_after_a_push_is_settled_by_the_reconcile
     assert report.started == ()
     assert seeded.github.get(left_open.check_run_id).conclusion == "cancelled"
     assert submitter.active(pushed.repo, pushed.pr_number) == (newer,)
+
+
+# ---------------------------------------------------------------- a review that cannot start
+
+
+PREPARE_TRIES = 3
+
+
+def pass_and_run(seeded: SeededReview, client: FakeWorkflowClient, loop: LoopThread) -> int:
+    """One reconcile pass, then the workflows it started as far as ``prepare``; their number."""
+    submitter = TemporalSubmitter(client, seeded.github, seeded.state, seeded.store, loop=loop)
+    report = reconcile_once(seeded.config, seeded.github, seeded.state, submitter)
+    assert report.errors == ()
+    queue = seeded.activities["github"]
+    for started in report.started:
+        review = client.started[started].review
+        call = StageCall(started, "prepare", {"trigger": review.trigger_ref})
+        answer = StageResult(started, "prepare", None, "failed")
+        for _ in range(PREPARE_TRIES):
+            try:
+                answer = queue.prepare(call)
+                break
+            except ApplicationError as exc:
+                if exc.non_retryable:
+                    break
+        if answer.status != "completed":
+            queue.abort(answer)
+            queue.finish(StageResult(started, "prepare", None, "failed"))
+            client.running.discard(started)
+    return len(report.started)
+
+
+@pytest.fixture
+def unreviewed(tmp_path: Path) -> SeededReview:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    seeded.state.end_attempt(seeded.run_id, AttemptStatus.FAILED)
+    return seeded
+
+
+def test_a_refused_pull_request_is_started_once_and_shows_why(
+    unreviewed: SeededReview, loop: LoopThread
+) -> None:
+    def refuse(method: str) -> None:
+        if method == "compare":
+            raise ReviewRefusedError("too many files", Refusal.TOO_MANY_FILES)
+
+    unreviewed.github.hook = refuse
+    client = FakeWorkflowClient()
+    assert [pass_and_run(unreviewed, client, loop) for _ in range(4)] == [1, 0, 0, 0]
+    (run,) = unreviewed.github.check_run_list
+    assert run.conclusion == "failure"
+    assert run.summary is not None
+    assert Refusal.TOO_MANY_FILES.value in run.summary
+
+
+def test_a_failure_nobody_listed_ends_after_a_fixed_number_of_attempts(
+    unreviewed: SeededReview, loop: LoopThread
+) -> None:
+    unreviewed.github.fail_on("issue_comments")
+    client = FakeWorkflowClient()
+    passes = [pass_and_run(unreviewed, client, loop) for _ in range(MAX_ATTEMPTS + 3)]
+    # the seeded attempt was the first one of this head
+    expected = MAX_ATTEMPTS - 1
+    assert passes == [1] * expected + [0] * (len(passes) - expected)
+    conclusions = [run.conclusion for run in unreviewed.github.check_run_list]
+    assert conclusions == ["cancelled"] * (expected - 1) + ["failure"]
+
+
+def test_a_fault_that_passes_in_time_ends_in_a_review(
+    unreviewed: SeededReview, loop: LoopThread
+) -> None:
+    unreviewed.github.fail_on("compare")
+    client = FakeWorkflowClient()
+    assert pass_and_run(unreviewed, client, loop) == 1
+    unreviewed.github.recover()
+    assert pass_and_run(unreviewed, client, loop) == 1
+    assert [run.conclusion for run in unreviewed.github.check_run_list] == ["cancelled", None]
+    assert pass_and_run(unreviewed, client, loop) == 0

@@ -19,6 +19,11 @@ runs ``abort`` (it ends the Check Run) and then ``finish`` (final audit event, l
 cancellation-proof scope; the workflow task receives a cancellation once, and after catching it
 can still schedule activities. A failed ``abort`` does not stop ``finish``.
 
+A pull request that cannot be reviewed. ``prepare`` does not publish that itself: it answers
+``REFUSED`` with the digest of the reason, and ``abort`` publishes it. Temporal takes one answer
+per activity and drops that of a try past its time limit, so a late try cannot conclude the Check
+Run of the one that was accepted.
+
 Stopping. A cancellation request (a newer attempt superseded this one) and the body timer both
 ask the running stage activity to cancel. These activities do not heartbeat, so the SDK absorbs
 the request and the stage activity completes normally. The body therefore checks, after every
@@ -58,6 +63,7 @@ with workflow.unsafe.imports_passed_through():
         DIGEST_RE,
         NON_RETRYABLE_TYPES,
         QUEUE_NAMES,
+        REFUSED,
         REVIEW_ORDER,
         STAGE_OUTPUT,
         STAGE_REFS,
@@ -108,12 +114,17 @@ class _TimedOut(Exception):
     """The body timer fired."""
 
 
+class _Refused(Exception):
+    """``prepare`` answered that the pull request cannot be reviewed."""
+
+
 @workflow.defn(name=WORKFLOW_NAME)
 class PRReviewWorkflow:
     def __init__(self) -> None:
         self._stage = "prepare"
         self._context: str | None = None
         self._record: str | None = None
+        self._refusal: str | None = None
         self._expired = False
 
     @workflow.run
@@ -128,17 +139,25 @@ class PRReviewWorkflow:
             status = "timed_out"
         except _Superseded:
             status = _SUPERSEDED
+        except _Refused:
+            # a newer attempt that asked this one to stop comes first, as after any other stage
+            status = _SUPERSEDED if workflow.cancellation_reason() is not None else REFUSED
         except (Exception, asyncio.CancelledError) as exc:
             status = self._classify(exc)
         finally:
             timer.cancel()
-        closing = StageResult(review.run_id, self._stage, self._context, status)
         if status != _COMPLETED:
+            ref = self._refusal if status == REFUSED else self._context
             try:
-                await self._uninterruptible("abort", closing)
+                await self._uninterruptible(
+                    "abort", StageResult(review.run_id, self._stage, ref, status)
+                )
             except Exception:
                 # a failed abort must not stop finish; the reconciler settles what is left
                 workflow.logger.warning("abort did not complete; the reconciler settles it")
+        if status == REFUSED:
+            status = "failed"  # how the attempt ends
+        closing = StageResult(review.run_id, self._stage, self._context, status)
         await self._uninterruptible("finish", closing)
         return StageResult(review.run_id, "finish", self._record, status)
 
@@ -196,16 +215,19 @@ class PRReviewWorkflow:
             if name != REVIEW_ORDER[-1]:
                 self._halt_if_requested()
 
-    @staticmethod
-    def _checked(review: ReviewWorkflowInput, name: str, result: StageResult) -> str:
+    def _checked(self, review: ReviewWorkflowInput, name: str, result: StageResult) -> str:
         if result.run_id != review.run_id or result.stage != name:
             raise UnexpectedResult
         if result.status == _SUPERSEDED:
             raise _Superseded
-        if result.status != _COMPLETED:
+        refused = result.status == REFUSED and name == REVIEW_ORDER[0]
+        if result.status != _COMPLETED and not refused:
             raise UnexpectedResult
         if result.ref is None or DIGEST_RE.fullmatch(result.ref) is None:
             raise UnexpectedResult
+        if refused:
+            self._refusal = result.ref
+            raise _Refused
         return result.ref
 
     async def _github(self, name: str, closing: StageResult) -> StageResult:

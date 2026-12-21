@@ -34,6 +34,7 @@ from temporalio.api.common.v1 import Payloads
 from crossguard_worker.messages import (
     ACTIVITY_QUEUES,
     QUEUE_NAMES,
+    REFUSED,
     REVIEW_ORDER,
     ReviewWorkflowInput,
     StageCall,
@@ -408,6 +409,43 @@ def test_an_activity_failure_aborts_then_finishes_naming_the_stage() -> None:
         assert (abort.argument.stage, abort.argument.status) == ("scan", "failed")
         finish = only(driver.complete(abort))
         assert (finish.name, finish.argument.status) == ("finish", "failed")
+
+    scenario(body)
+
+
+def test_a_refusal_is_published_by_abort_and_ends_the_attempt_failed() -> None:
+    def body(driver: Driver) -> None:
+        prepare, _ = advance_to(driver, "prepare")
+        reason = digest("the stored reason")
+        after = driver.answer(prepare, StageResult(RUN_ID, "prepare", reason, REFUSED))
+        abort = only(after)
+        assert abort.name == "abort"
+        assert abort.argument == StageResult(RUN_ID, "prepare", reason, REFUSED)
+        finish = only(driver.complete(abort))
+        assert finish.name == "finish"
+        assert finish.argument == StageResult(RUN_ID, "prepare", None, "failed")
+        assert driver.complete(finish).completed == StageResult(RUN_ID, "finish", None, "failed")
+
+    scenario(body)
+
+
+def test_a_refusal_of_a_replaced_attempt_is_not_published() -> None:
+    def body(driver: Driver) -> None:
+        prepare, _ = advance_to(driver, "prepare")
+        driver.request_cancel()
+        abort = only(driver.complete(prepare, status=REFUSED))
+        assert abort.argument == StageResult(RUN_ID, "prepare", None, "superseded")
+        finish = only(driver.complete(abort))
+        assert finish.argument.status == "superseded"
+
+    scenario(body)
+
+
+def test_only_prepare_can_refuse() -> None:
+    def body(driver: Driver) -> None:
+        scan, _ = advance_to(driver, "scan")
+        abort = only(driver.complete(scan, status=REFUSED))
+        assert abort.argument == StageResult(RUN_ID, "scan", digest("prepare"), "failed")
 
     scenario(body)
 

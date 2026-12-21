@@ -6,15 +6,49 @@ status code. It never carries a response body, a header, a URL with a query or a
 
 from __future__ import annotations
 
+import html
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Final, Literal, Protocol
 
 from crossguard_pipeline import ChangedFile, GitHubPort
 
 
 class GitHubError(Exception):
     """A GitHub call failed, or its answer could not be trusted. Nothing is guessed."""
+
+
+class Refusal(StrEnum):
+    """Why a pull request cannot be reviewed, in words that may be published.
+
+    Every text is written here, so a Check Run never repeats one from GitHub or a repository.
+    """
+
+    TOO_MANY_FILES = "it changes 300 files or more, and GitHub does not list more than 300"
+    TOO_MANY_COMMITS = "GitHub did not list all of its commits"
+    ANSWER_TOO_LARGE = "GitHub's answer about it is larger than CrossGuard reads"
+
+
+class ReviewRefusedError(GitHubError):
+    """The pull request itself is the reason, so asking again gives the same answer.
+
+    A caller publishes ``refusal_summary`` as the result and does not retry.
+    """
+
+    def __init__(self, message: str, reason: Refusal) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def refusal_summary(reason: Refusal) -> str:
+    """The Check Run summary for ``reason``, escaped."""
+    return html.escape(f"CrossGuard cannot review this pull request: {reason.value}.")
+
+
+NO_REPOSITORY: Final = 0
+"""``head_repo_id`` of a pull request whose head repository was deleted. No repository has this
+id, so it never equals the base repository's."""
 
 
 @dataclass(frozen=True)
