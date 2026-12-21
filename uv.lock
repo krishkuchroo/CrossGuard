@@ -16,6 +16,7 @@ members = [
     "crossguard-contracts",
     "crossguard-harness",
     "crossguard-pipeline",
+    "crossguard-sandbox",
     "crossguard-testkit",
     "crossguard-workspace",
 ]
@@ -248,6 +249,7 @@ dependencies = [
     { name = "crossguard-contracts" },
     { name = "crossguard-harness" },
     { name = "crossguard-pipeline" },
+    { name = "crossguard-sandbox" },
     { name = "crossguard-testkit" },
 ]
 
@@ -259,6 +261,7 @@ requires-dist = [
     { name = "crossguard-contracts", editable = "packages/contracts" },
     { name = "crossguard-harness", editable = "harness" },
     { name = "crossguard-pipeline", editable = "packages/pipeline" },
+    { name = "crossguard-sandbox", editable = "services/sandbox" },
     { name = "crossguard-testkit", editable = "packages/testkit" },
 ]
 
@@ -305,6 +308,29 @@ dependencies = [
 requires-dist = [
     { name = "crossguard-contracts", editable = "packages/contracts" },
     { name = "pydantic", specifier = ">=2.11" },
+]
+
+[[package]]
+name = "crossguard-sandbox"
+version = "0.1.0"
+source = { editable = "services/sandbox" }
+dependencies = [
+    { name = "crossguard-contracts" },
+    { name = "crossguard-pipeline" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "crossguard-contracts", editable = "packages/contracts" },
+    { name = "crossguard-pipeline", editable = "packages/pipeline" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "pydantic", specifier = ">=2.11" },
+    { name = "uvicorn" },
 ]
 
 [[package]]

@@ -20,6 +20,7 @@ crossguard-cli = { workspace = true }
 crossguard-api = { workspace = true }
 crossguard-harness = { workspace = true }
 crossguard-action = { workspace = true }
+crossguard-sandbox = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -48,6 +49,7 @@ known-first-party = [
     "crossguard_contracts",
     "crossguard_harness",
     "crossguard_pipeline",
+    "crossguard_sandbox",
     "crossguard_testkit",
 ]
 
