@@ -1,9 +1,11 @@
 """Static analysis helpers shared by the scan stage and triage.
 
 ``pysource`` says which files are Python and which scope holds a line;
-``linediff`` says which head lines a pull request added or changed.
+``linediff`` says which head lines a pull request added or changed;
+``imports`` says which files a production module reaches by import.
 """
 
+from .imports import ImportGraph, build_import_graph
 from .linediff import DEFAULT_MAX_LINES, DEFAULT_MAX_PAIRS, LineChanges, line_changes
 from .pysource import (
     PYTHON_SHEBANG,
@@ -25,10 +27,12 @@ __all__ = [
     "DEFAULT_MAX_PAIRS",
     "PYTHON_SHEBANG",
     "PYTHON_SUFFIXES",
+    "ImportGraph",
     "LineChanges",
     "Scope",
     "ScopeKind",
     "ScopeRef",
+    "build_import_graph",
     "enclosing_function",
     "enclosing_scope",
     "in_scope",
