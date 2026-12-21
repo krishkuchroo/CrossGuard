@@ -266,15 +266,7 @@ def test_the_sweep_leaves_a_live_attempt_and_a_foreign_check_run_alone(
     state: MemoryStateStore,
     pr: PullRequestRef,
 ) -> None:
-    entered = threading.Event()
-    release = threading.Event()
-
-    def hook(method: str) -> None:
-        if method == "default_branch" and not entered.is_set():
-            entered.set()
-            assert release.wait(WAIT)
-
-    github.hook = hook
+    entered, release = _block_first_review(github)
     runner = make_runner()
     live = runner.submit(pr)
     assert entered.wait(WAIT)
@@ -309,20 +301,71 @@ def test_a_failed_sweep_is_reported_and_tried_again(
     assert reconcile_once(config, github, state, runner, now=_later).aborted == (left_open,)
 
 
-def test_the_unfinished_check_run_of_another_pull_request_on_the_head_is_not_aborted(
+def _block_first_review(github: FakeServiceGitHub) -> tuple[threading.Event, threading.Event]:
+    """The first review stops after creating its Check Run until the second event is set."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hook(method: str) -> None:
+        if method == "default_branch" and not entered.is_set():
+            entered.set()
+            assert release.wait(WAIT)
+
+    github.hook = hook
+    return entered, release
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["open", "not-listed"])
+@pytest.mark.parametrize("has_result", [True, False])
+def test_the_live_review_of_another_pull_request_on_the_head_is_left_alone(
     make_runner: RunnerFactory,
     config: ServiceConfig,
     github: FakeServiceGitHub,
     state: MemoryStateStore,
     pr: PullRequestRef,
+    listed: bool,
+    has_result: bool,
 ) -> None:
-    other = github.create_check_run(replace(pr, pr_number=99), CHECK_RUN_NAME)
+    if has_result:
+        github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", "success", pr.run_id)
+    other = replace(pr, pr_number=99)
+    github.add_pull_request(other, open_=listed)
+    entered, release = _block_first_review(github)
     runner = make_runner()
+    live = runner.submit(other)
+    assert entered.wait(WAIT)
+    (reviewing,) = github.in_progress
     report = reconcile_once(config, github, state, runner)
     assert report.aborted == ()
-    assert len(report.started) == 1
+    assert _numbers(report.started) == ([] if has_result else [str(pr.pr_number)])
+    assert github.get(reviewing.check_run_id).status == "in_progress"
+    release.set()
+    for run_id in (live, *report.started):
+        assert runner.wait(run_id, WAIT) is AttemptStatus.COMPLETED
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["closed", "moved"])
+def test_a_forgotten_review_of_a_pull_request_that_left_the_head_is_ended_and_replaced(
+    make_runner: RunnerFactory,
+    config: ServiceConfig,
+    github: FakeServiceGitHub,
+    state: MemoryStateStore,
+    pr: PullRequestRef,
+    moved: bool,
+) -> None:
+    other = replace(pr, pr_number=99)
+    if moved:
+        github.add_pull_request(replace(other, head_sha=OLD_HEAD))
+        github.seed_check_run(REPO, OLD_HEAD, CHECK_RUN_NAME, "completed", "success")
+    github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", "success", pr.run_id)
+    forgotten = github.create_check_run(other, CHECK_RUN_NAME)  # its process died; no row is left
+    runner = make_runner()
+    report = reconcile_once(config, github, state, runner)
+    assert report.aborted == (forgotten,)
+    assert _numbers(report.started) == [str(pr.pr_number)]
     assert runner.wait(report.started[0], WAIT) is AttemptStatus.COMPLETED
-    assert [run.check_run_id for run in github.in_progress] == [other]
+    assert github.in_progress == []
+    assert reconcile_once(config, github, state, runner).started == ()
 
 
 class OneBrokenPullRequest(FakeServiceGitHub):
@@ -353,30 +396,15 @@ def test_one_pull_request_failing_stops_neither_the_next_nor_the_sweep(
     assert github.in_progress == []
 
 
-def _seed_shared_head(
-    github: FakeServiceGitHub, pr: PullRequestRef, status: str, conclusion: str | None
-) -> None:
-    """``pr`` has its result; pull request 99 has a newer Check Run on the same head."""
+def _seed_shared_head(github: FakeServiceGitHub, pr: PullRequestRef, conclusion: str) -> None:
+    """``pr`` has its result; pull request 99 has a newer, aborted Check Run on the same head."""
     github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", "success", pr.run_id)
     other = replace(pr, pr_number=99).run_id
-    github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, status, conclusion, other)
+    github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", conclusion, other)
 
 
 def _numbers(run_ids: tuple[str, ...]) -> list[str]:
     return [run_id.split(":")[2] for run_id in run_ids]
-
-
-def test_another_pull_requests_unfinished_check_run_restarts_nothing(
-    make_runner: RunnerFactory,
-    config: ServiceConfig,
-    github: FakeServiceGitHub,
-    state: MemoryStateStore,
-    pr: PullRequestRef,
-) -> None:
-    _seed_shared_head(github, pr, "in_progress", None)
-    report = reconcile_once(config, github, state, make_runner())
-    assert report.started == ()
-    assert report.aborted == ()
 
 
 @pytest.mark.parametrize("conclusion", ["cancelled", "timed_out"])
@@ -389,7 +417,7 @@ def test_an_aborted_check_run_restarts_only_its_own_pull_request_on_a_shared_hea
     conclusion: str,
 ) -> None:
     github.add_pull_request(replace(pr, pr_number=99))
-    _seed_shared_head(github, pr, "completed", conclusion)
+    _seed_shared_head(github, pr, conclusion)
     runner = make_runner()
     report = reconcile_once(config, github, state, runner)
     assert _numbers(report.started) == ["99"]
@@ -410,7 +438,7 @@ def test_an_aborted_check_run_of_a_pull_request_that_left_the_head_is_replaced(
     if moved:
         github.add_pull_request(replace(pr, pr_number=99, head_sha=OLD_HEAD))
         github.seed_check_run(REPO, OLD_HEAD, CHECK_RUN_NAME, "completed", "success")
-    _seed_shared_head(github, pr, "completed", conclusion)
+    _seed_shared_head(github, pr, conclusion)
     runner = make_runner()
     report = reconcile_once(config, github, state, runner)
     assert _numbers(report.started) == [str(pr.pr_number)]
@@ -507,6 +535,25 @@ def test_another_pull_requests_result_does_not_count_for_this_one(
     state: MemoryStateStore,
     pr: PullRequestRef,
 ) -> None:
-    other = replace(pr, pr_number=99).run_id
-    github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", "success", other)
+    other = replace(pr, pr_number=99)
+    github.add_pull_request(other)
+    github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", "success", other.run_id)
     assert len(reconcile_once(config, github, state, make_runner()).started) == 1
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="known gap: an aborted Check Run is left to its own pull request while that one is open "
+    "on the head, so if its attempts can never start, the other one is not restarted either",
+)
+def test_an_aborted_check_run_whose_pull_request_cannot_start_is_replaced_by_the_other(
+    make_runner: RunnerFactory, config: ServiceConfig, state: MemoryStateStore, pr: PullRequestRef
+) -> None:
+    github = OneBrokenPullRequest()
+    github.add_pull_request(pr)
+    other = replace(pr, pr_number=OneBrokenPullRequest.BROKEN)
+    github.add_pull_request(other)
+    github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", "success", pr.run_id)
+    github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", "cancelled", other.run_id)
+    report = reconcile_once(config, github, state, make_runner(github=github))
+    assert _numbers(report.started) == [str(pr.pr_number)]
