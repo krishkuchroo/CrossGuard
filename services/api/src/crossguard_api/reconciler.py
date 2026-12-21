@@ -6,8 +6,8 @@ each allowlisted repository and, unless an attempt is in flight, reads every Che
 created on each head SHA. Each one that is not completed is stale and is aborted ``cancelled``.
 The newest one decides about the head: a result leaves it alone; no Check Run, or a newest one
 that was stale or had been aborted, gets a fresh attempt. An older Check Run never restarts a
-head: a re-run on the same head leaves the superseded attempt's behind. A Check Run that names
-another pull request on the same head counts only once it has a result. "In flight" means held by
+head: a re-run on the same head leaves the superseded attempt's behind. ``_counts`` says when a
+Check Run of another pull request on the same head is considered. "In flight" means held by
 this runner: stored attempts it does not hold belong to a dead process and are settled first.
 
 That pass sees only current heads of open pull requests. An attempt whose cleanup failed or never
@@ -86,10 +86,19 @@ def _is_result(run: CheckRunInfo) -> bool:
     return run.status == "completed" and run.conclusion not in _ABORTED_CONCLUSIONS
 
 
-def _names_another_pull_request(run: CheckRunInfo, pr_number: int) -> bool:
-    """Whether ``external_id`` is a run id (``pr:repo:number:sha:attempt``) of another one."""
-    parts = (run.external_id or "").split(":")
-    return len(parts) == 5 and parts[0] == "pr" and parts[2] != str(pr_number)
+def _counts(run: CheckRunInfo, pr_number: int, on_head: frozenset[str]) -> bool:
+    """Whether ``run`` is looked at for pull request ``pr_number``; ``on_head`` holds the numbers
+    of every open pull request on this head.
+
+    Its own runs, those that name no pull request and any result count. Another pull request's
+    unfinished run is not this one's to abort. Its aborted run is left to that pull request's own
+    turn while it is open on this head: if it decided here, the two would restart each other
+    without end. Once that pull request has left the head nothing else would replace the run.
+    """
+    parts = (run.external_id or "").split(":")  # a run id is ``pr:repo:number:sha:attempt``
+    if len(parts) != 5 or parts[0] != "pr" or parts[2] == str(pr_number) or _is_result(run):
+        return True
+    return run.status == "completed" and parts[2] not in on_head
 
 
 def reconcile_once(
@@ -120,8 +129,13 @@ def reconcile_once(
             continue
         # one pull request that keeps failing must stop neither the others nor the sweep
         for pull_request in pull_requests:
+            on_head = frozenset(
+                str(other.number)
+                for other in pull_requests
+                if other.head_sha == pull_request.head_sha
+            )
             try:
-                _reconcile_head(repository, pull_request, github, runner, started, aborted)
+                _reconcile_head(repository, pull_request, on_head, github, runner, started, aborted)
             except Exception as exc:
                 failed(repository, exc)
         try:
@@ -137,6 +151,7 @@ def reconcile_once(
 def _reconcile_head(
     repository: RepositoryEntry,
     pull_request: OpenPullRequest,
+    on_head: frozenset[str],
     github: ServiceGitHub,
     runner: Submitter,
     started: list[str],
@@ -148,12 +163,11 @@ def _reconcile_head(
     if runner.active(repo, number):
         return
     # every run, not only the latest: a newer attempt's run hides an older one that was left
-    # unfinished. Of another pull request on this head only a result counts: its unfinished run
-    # is not ours to abort, and if it decided here the two would restart each other without end
+    # unfinished
     runs = [
         run
         for run in github.check_runs(repo, head_sha, CHECK_RUN_NAME, all_runs=True)
-        if _is_result(run) or not _names_another_pull_request(run, number)
+        if _counts(run, number, on_head)
     ]
     for run in runs:
         if run.status != "completed":
