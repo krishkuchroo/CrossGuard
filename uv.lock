@@ -61,6 +61,7 @@ name = "crossguard-cli"
 version = "0.1.0"
 source = { editable = "cli" }
 dependencies = [
+    { name = "crossguard-audit" },
     { name = "crossguard-contracts" },
     { name = "crossguard-pipeline" },
     { name = "crossguard-testkit" },
@@ -68,6 +69,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "crossguard-audit", editable = "packages/audit" },
     { name = "crossguard-contracts", editable = "packages/contracts" },
     { name = "crossguard-pipeline", editable = "packages/pipeline" },
     { name = "crossguard-testkit", editable = "packages/testkit" },

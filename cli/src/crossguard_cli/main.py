@@ -1,38 +1,53 @@
-"""Thin dispatcher. Each subcommand lives in its owner's package.
+"""Thin dispatcher whose subcommands come from ``registry.SUBCOMMANDS``.
 
-``review`` currently runs on the testkit fakes: there is no real GitHub client,
-model provider, patch sandbox or audit sink yet. The dependency on the testkit
-goes away as those are built.
+Each subcommand lives in its owner's package. ``review`` runs on the testkit fakes, with the
+ledger sink when an audit store is configured.
 """
 
 from __future__ import annotations
 
 import argparse
 import sys
+from collections.abc import Callable, Sequence
 
-from crossguard_pipeline import review
-from crossguard_testkit import skeleton_ports
+from .registry import SUBCOMMANDS, Subcommand, load
+
+Run = Callable[[argparse.Namespace], int]
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _not_available(name: str, missing: str) -> Run:
+    def run(args: argparse.Namespace) -> int:
+        print(
+            f"crossguard {name}: not available: module {missing} is not installed", file=sys.stderr
+        )
+        return 2
+
+    return run
+
+
+def build_parser(subcommands: Sequence[Subcommand] = SUBCOMMANDS) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crossguard",
-        description="CrossGuard. Early development: every pipeline stage is a stub.",
+        description="CrossGuard: security checks for coding agents. "
+        "See `crossguard <command> --help`.",
     )
-    subcommands = parser.add_subparsers(dest="command", required=True)
-    review_parser = subcommands.add_parser(
-        "review",
-        help="run the verifier stages once for a recorded pull_request webhook (skeleton)",
-    )
-    review.add_arguments(review_parser)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for subcommand in subcommands:
+        sub_parser = commands.add_parser(subcommand.name, help=subcommand.help)
+        loaded = load(subcommand)
+        if isinstance(loaded, str):
+            sub_parser.add_argument("rest", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
+            sub_parser.set_defaults(crossguard_run=_not_available(subcommand.name, loaded))
+        else:
+            loaded.add_arguments(sub_parser)
+            sub_parser.set_defaults(crossguard_run=loaded.run)
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    if args.command == "review":
-        return review.run(args, skeleton_ports)
-    return 2
+def main(argv: list[str] | None = None, subcommands: Sequence[Subcommand] = SUBCOMMANDS) -> int:
+    args = build_parser(subcommands).parse_args(argv)
+    run: Run = args.crossguard_run
+    return run(args)
 
 
 if __name__ == "__main__":

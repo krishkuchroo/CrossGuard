@@ -4,7 +4,12 @@ version = "0.1.0"
 description = "The crossguard command: a thin dispatcher over subcommands owned elsewhere"
 requires-python = ">=3.12"
 license = "Apache-2.0"
-dependencies = ["crossguard-contracts", "crossguard-pipeline", "crossguard-testkit"]
+dependencies = [
+    "crossguard-audit",
+    "crossguard-contracts",
+    "crossguard-pipeline",
+    "crossguard-testkit",
+]
 
 [project.scripts]
 crossguard = "crossguard_cli.main:main"
