@@ -194,7 +194,9 @@ class AgentdojoSuiteCount(_Model):
 class AgentdojoCounts(_Model):
     kind: Literal["agentdojo"]
     versions: dict[str, dict[str, AgentdojoSuiteCount]] = Field(
-        description="What each version adds or changes, by suite. Only v1 holds whole suites."
+        description="Tasks by their decorator, per version and suite. After v1 a decorator does not "
+        "tell a new task from a changed one: v1_2 brings new ids with an update and registers ids "
+        "again that v1 has."
     )
     v1_user_tasks: Count = Field(description="With the combined ones.")
     v1_injection_tasks: Count
