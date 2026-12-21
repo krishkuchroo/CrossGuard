@@ -5,6 +5,11 @@ it when its head run finished and the file was among the targets it was
 given. A file that Gitleaks' default path allowlist hides is listed under
 ``skipped_by`` instead, with a note: a stated gap, not coverage.
 
+OSV-Scanner is listed under ``scanned_by`` only for a dependency file its
+JSON output names as a scanned source; a target it does not name is listed
+under ``skipped_by``. A dependency-looking file OSV-Scanner does not
+recognise (``constraints.txt``, ``pyproject.toml`` ...) gets a note saying so.
+
 A changed Python file is covered by Semgrep or Bandit only with positive
 evidence from that tool's own output (D-31, ``python_evidence``); anything
 else lists the tool under ``skipped_by`` with the reason code. Notes are
@@ -22,6 +27,7 @@ from ..types import CoverageEntry
 from .execute import OVER_SIZE_CAP, PYTHON_SCANNERS
 from .fs import PathKind
 from .model import RunStatus, Scanner, ScannerRun, gitleaks_allowlisted
+from .osv import looks_like_dependency_file
 from .targets import ChangedEntry
 
 REMOVED_NOTE = "removed; nothing to scan"
@@ -30,6 +36,7 @@ NO_HEAD_CHECKOUT_NOTE = "no head checkout; not scanned"
 INVALID_PATH_NOTE = "path is not a normalised repository-relative path"
 NOT_PYTHON_NOTE = "not analysed by a SAST tool (not Python)"
 NOTEBOOK_NOTE = "notebook at the head; its cells are not analysed as code"
+DEPENDENCY_LIKE_NOTE = "dependency-like file not analysed by osv-scanner"
 
 _KIND_WORDS: dict[PathKind, str] = {
     PathKind.SYMLINK: "symlink",
@@ -46,6 +53,16 @@ def gitleaks_allowlist_gaps(runs: Sequence[ScannerRun]) -> tuple[str, ...]:
         if run.scanner is Scanner.GITLEAKS and run.head is not None:
             paths.update(p for p in run.head.targets if gitleaks_allowlisted(p))
     return tuple(sorted(paths))
+
+
+def osv_analysed(runs: Sequence[ScannerRun]) -> frozenset[str]:
+    """Changed files OSV-Scanner's head run finished on and listed as scanned."""
+    paths: set[str] = set()
+    for run in runs:
+        head = run.head
+        if run.scanner is Scanner.OSV and head is not None and head.status is RunStatus.OK:
+            paths.update(e.path for e in head.evidence if e.analysed)
+    return frozenset(paths)
 
 
 def base_failure(run: ScannerRun) -> str:
@@ -213,6 +230,8 @@ def build_ledger(
         scanned, skipped, notes = _scanner_notes(entry, runs)
         if entry.is_notebook:
             notes.append(NOTEBOOK_NOTE)
+        if looks_like_dependency_file(path):
+            notes.append(DEPENDENCY_LIKE_NOTE)
         if path in sast_gaps:
             notes.append(NOT_PYTHON_NOTE)
         ledger.append(

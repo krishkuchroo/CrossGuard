@@ -40,6 +40,7 @@ from ..scanning.ledger import (
     build_ledger,
     gitleaks_allowlist_gaps,
     is_python_entry,
+    osv_analysed,
     python_evidence,
 )
 from ..scanning.model import (
@@ -330,8 +331,12 @@ def _python_coverage(
     return pending
 
 
-def _sast_gaps(ctx: ReviewContext, entries: Sequence[ChangedEntry]) -> list[str]:
-    """Changed regular non-Python files on a production surface, in changed-file order."""
+def _sast_gaps(
+    ctx: ReviewContext, entries: Sequence[ChangedEntry], runs: Sequence[ScannerRun]
+) -> list[str]:
+    """Changed regular non-Python files on a production surface, in changed-file
+    order, leaving out dependency files OSV-Scanner analysed (D-34)."""
+    analysed = osv_analysed(runs)
     return [
         entry.change.path
         for entry in entries
@@ -339,6 +344,7 @@ def _sast_gaps(ctx: ReviewContext, entries: Sequence[ChangedEntry]) -> list[str]
         and entry.change.status != "removed"
         and entry.head_kind is PathKind.REGULAR
         and not entry.is_python
+        and entry.change.path not in analysed
         and _on_production(ctx, entry.change.path)
     ]
 
@@ -407,7 +413,7 @@ def assemble_scan(
             _scanner_pending(raw, mark, on_production)
             for raw, mark in zip(head.results, novelty, strict=True)
         )
-    sast_gaps = _sast_gaps(ctx, entries)
+    sast_gaps = _sast_gaps(ctx, entries, runs)
     return ScanResult(
         findings=build_findings(pending),
         coverage=build_ledger(

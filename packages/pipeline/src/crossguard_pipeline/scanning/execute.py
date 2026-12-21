@@ -14,12 +14,12 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from crossguard_contracts import FindingClass
+from crossguard_contracts import FindingClass, ScaAdvisory
 
 from ..analysis.pysource import Scope, enclosing_function, parse_module, scope_spans, split_lines
-from . import bandit, gitleaks, semgrep
+from . import bandit, gitleaks, osv, semgrep
 from .bandit import bandit_calls, bandit_skips, parse_bandit
-from .findings import digest_bytes, fingerprint, snippet_digest
+from .findings import digest_bytes, digest_text, fingerprint, snippet_digest
 from .fs import RunDirs, copy_targets, make_run_dirs, remove_run_dirs, store_artifact
 from .gitleaks import (
     gitleaks_calls,
@@ -39,6 +39,7 @@ from .model import (
     Target,
     ToolRun,
 )
+from .osv import osv_calls, parse_osv, prepare_osv_config
 from .runner import RunResult
 from .semgrep import parse_semgrep, prepare_semgrep_rules, semgrep_calls
 
@@ -49,6 +50,8 @@ GITLEAKS_RATING = "warning"
 OVER_SIZE_CAP = "over-size-cap"
 """Evidence reason for a Python file over ``max_file_bytes``: never handed to the tool (D-32)."""
 PYTHON_SCANNERS = frozenset({Scanner.SEMGREP, Scanner.BANDIT})
+OSV_NO_EVIDENCE = "osv-scanner-no-evidence"
+"""Evidence reason for a target the OSV JSON does not list as a scanned source."""
 
 
 @dataclass(frozen=True)
@@ -405,10 +408,102 @@ def _run_bandit(req: _Request) -> ToolRun:
     )
 
 
+def _run_osv(req: _Request) -> ToolRun:
+    """Both OSV-Scanner calls must exit 0 or 1 and write their file. Only the
+    SARIF goes to ``sarif_refs``; the JSON is stored as an artifact."""
+    dirs = req.dirs
+    config_path = prepare_osv_config(dirs, req.default_branch_dir)
+    sarif_call, json_call = osv_calls(
+        dirs, side=req.side, config_path=config_path, timeout_s=req.config.timeout_s
+    )
+    sarif_refs: list[str] = []
+    artifact_refs: list[str] = []
+    results: list[RawResult] = []
+    version: str | None = None
+    allowed = {t.path for t in req.targets}
+    try:
+        _check_result(req.config.runner(sarif_call), osv.SUCCESS_EXIT_CODES)
+        raw_sarif = _read_output(sarif_call.outputs["sarif"])
+        sarif_ref = store_artifact(req.artifact_dir, raw_sarif, ".sarif.json")
+        sarif_refs.append(sarif_ref)
+        _check_result(req.config.runner(json_call), osv.SUCCESS_EXIT_CODES)
+        raw_json = _read_output(json_call.outputs["json"])
+        artifact_refs.append(store_artifact(req.artifact_dir, raw_json, ".json"))
+        try:
+            parsed = parse_osv(_decode(raw_sarif), _decode(raw_json), tree_root=dirs.tree)
+        except AdapterError:
+            raise _RunFailure(RunStatus.TOOL_ERROR, "unparsable-output") from None
+        version = parsed.version
+        if parsed.outside or any(e.path not in allowed for e in parsed.evidence):
+            raise _RunFailure(RunStatus.TOOL_ERROR, "result-outside-targets")
+        for item in parsed.results:
+            ref = sarif_ref
+            if item.sarif_index is not None:
+                ref = f"{sarif_ref}#/runs/0/results/{item.sarif_index}"
+            results.append(
+                RawResult(
+                    scanner=Scanner.OSV,
+                    rule_id=item.advisory_id,
+                    finding_class=FindingClass.SCA,
+                    file=item.path,
+                    lines=None,
+                    column=0,
+                    cwes=(),
+                    tool_rating=item.rating,
+                    fingerprint=fingerprint(
+                        Scanner.OSV.value,
+                        item.advisory_id,
+                        item.path,
+                        digest_text(f"{item.package}@{item.version}"),
+                    ),
+                    sarif_ref=ref,
+                    sca=ScaAdvisory(
+                        package=item.package,
+                        advisory_id=item.advisory_id,
+                        fix_available=item.fix_available,
+                    ),
+                )
+            )
+    except _RunFailure as failure:
+        return _failed(
+            req.scanner,
+            req.side,
+            req.targets,
+            failure.status,
+            failure.reason,
+            version=version,
+            evidence=req.refused,
+            sarif_refs=tuple(sarif_refs),
+        )
+    seen = {e.path for e in parsed.evidence}
+    evidence = [
+        *req.refused,
+        *parsed.evidence,
+        *(
+            FileEvidence(path=t.path, analysed=False, reason=OSV_NO_EVIDENCE)
+            for t in req.targets
+            if t.path not in seen
+        ),
+    ]
+    return ToolRun(
+        scanner=req.scanner,
+        side=req.side,
+        status=RunStatus.OK,
+        reason="",
+        version=version,
+        targets=tuple(t.path for t in req.targets),
+        results=tuple(results),
+        evidence=tuple(evidence),
+        sarif_refs=tuple(sarif_refs),
+        artifact_refs=tuple(artifact_refs),
+    )
+
+
 _ADAPTERS: dict[Scanner, Callable[[_Request], ToolRun]] = {
     Scanner.GITLEAKS: _run_gitleaks,
     Scanner.SEMGREP: _run_semgrep,
     Scanner.BANDIT: _run_bandit,
+    Scanner.OSV: _run_osv,
 }
 
 

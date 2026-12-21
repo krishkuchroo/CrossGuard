@@ -10,6 +10,7 @@ from ..analysis.pysource import is_python_file
 from ..types import ChangedFile, ReviewContext
 from .fs import PathKind, UnsafePathError, classify_path, read_prefix, validate_repo_path
 from .model import Scanner, Side, Target
+from .osv import is_osv_dependency_file
 
 
 @dataclass(frozen=True)
@@ -73,7 +74,11 @@ PYTHON_TARGET_SCANNERS = frozenset({Scanner.SEMGREP, Scanner.BANDIT})
 
 
 def _side_targets(
-    entries: Sequence[ChangedEntry], side: Side, *, python_only: bool
+    entries: Sequence[ChangedEntry],
+    side: Side,
+    *,
+    python_only: bool = False,
+    dependency_only: bool = False,
 ) -> list[Target]:
     targets: list[Target] = []
     for entry in entries:
@@ -83,6 +88,8 @@ def _side_targets(
         if entry.head_kind is not PathKind.REGULAR:
             continue
         if python_only and (not entry.is_python or entry.is_notebook):
+            continue
+        if dependency_only and not is_osv_dependency_file(change.path):
             continue
         if side is Side.HEAD:
             targets.append(Target(change.path, change.path))
@@ -101,7 +108,9 @@ def targets_for(
     """The targets ``scanner`` gets on ``side``, sorted by path.
 
     Gitleaks: every changed regular file. Semgrep and Bandit: the changed
-    regular Python files that are not notebooks. On the merge-base side a
+    regular Python files that are not notebooks. OSV-Scanner: the changed
+    regular files whose name it recognises (``is_osv_dependency_file``; the
+    name at the head decides, on both sides). On the merge-base side a
     modified or renamed file is read from its previous path. ``max_file_bytes``
     is not applied here: an over-cap Python file stays a target and the copy
     into the workspace refuses it, so its evidence says why (D-32).
@@ -112,4 +121,6 @@ def targets_for(
         found = _side_targets(entries, side, python_only=False)
     elif scanner in PYTHON_TARGET_SCANNERS:
         found = _side_targets(entries, side, python_only=True)
+    elif scanner is Scanner.OSV:
+        found = _side_targets(entries, side, dependency_only=True)
     return tuple(sorted(found, key=lambda t: t.path))

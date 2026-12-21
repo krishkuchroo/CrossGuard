@@ -321,12 +321,12 @@ def _is_version_call(argv: tuple[str, ...]) -> bool:
 
 
 def _output_version(tool: str, outputs: dict[str, bytes]) -> str | None:
-    """The version a Semgrep or Bandit run wrote into its own output."""
+    """The version a Semgrep, Bandit or OSV-Scanner run wrote into its own output."""
     try:
         if tool == "semgrep" and "json" in outputs:
             report = as_mapping(load_json(outputs["json"].decode("utf-8")))
             return as_str(report["version"])
-        if tool == "bandit" and "sarif" in outputs:
+        if tool in ("bandit", "osv-scanner") and "sarif" in outputs:
             root = as_mapping(load_json(outputs["sarif"].decode("utf-8")))
             run = as_mapping(as_list(root["runs"])[0])
             return as_str(as_mapping(as_mapping(run["tool"])["driver"])["version"])
