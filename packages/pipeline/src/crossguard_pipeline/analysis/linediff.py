@@ -1,0 +1,99 @@
+"""Which head lines a pull request added or changed, computed from the two file
+versions with ``difflib`` (spec 5.2 step 2), not taken from the pull request.
+
+``difflib`` is quadratic in the number of equal line pairs, so a hostile file
+of repeated lines could spend the stage's time budget in the diff. The common
+prefix and suffix are cut off first; then a file with more than ``max_lines``
+lines on either side, or whose remaining middle has more than ``max_pairs``
+pairs of equal lines, counts as changed throughout.
+"""
+
+from __future__ import annotations
+
+import difflib
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from .pysource import split_lines
+
+DEFAULT_MAX_LINES = 20_000
+DEFAULT_MAX_PAIRS = 5_000_000
+
+
+@dataclass(frozen=True)
+class LineChanges:
+    """Changed head lines (1-based).
+
+    ``changed`` holds head lines added or replaced. ``deletions`` holds, for
+    each place where merge-base lines vanished, the head line at that place.
+    ``whole_file`` means every line counts as changed (an added file, or a
+    file over the line guard).
+    """
+
+    changed: frozenset[int]
+    deletions: frozenset[int]
+    whole_file: bool = False
+
+    # The ``touches_*`` methods count deletion points as well as changed lines:
+    # removing a line from a scope touches that scope.
+
+    def touches_line(self, n: int) -> bool:
+        return self.whole_file or n in self.changed or n in self.deletions
+
+    def touches_range(self, start: int, end: int) -> bool:
+        if self.whole_file:
+            return True
+        return any(start <= n <= end for n in self.changed | self.deletions)
+
+    def touches_any(self, pred: Callable[[int], bool]) -> bool:
+        if self.whole_file:
+            return True
+        return any(pred(n) for n in self.changed | self.deletions)
+
+
+def _common_prefix(a: list[bytes], b: list[bytes]) -> int:
+    n = 0
+    for x, y in zip(a, b, strict=False):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def _equal_pairs(a: list[bytes], b: list[bytes]) -> int:
+    counts = Counter(b)
+    return sum(n * counts.get(line, 0) for line, n in Counter(a).items())
+
+
+def line_changes(
+    base: bytes | None,
+    head: bytes,
+    *,
+    python: bool,
+    max_lines: int = DEFAULT_MAX_LINES,
+    max_pairs: int = DEFAULT_MAX_PAIRS,
+) -> LineChanges:
+    """The head lines that differ from ``base``; ``base`` None is an added file."""
+    if base is None:
+        return LineChanges(frozenset(), frozenset(), whole_file=True)
+    base_lines = split_lines(base, python=python)
+    head_lines = split_lines(head, python=python)
+    if len(base_lines) > max_lines or len(head_lines) > max_lines:
+        return LineChanges(frozenset(), frozenset(), whole_file=True)
+    prefix = _common_prefix(base_lines, head_lines)
+    limit = min(len(base_lines), len(head_lines)) - prefix
+    suffix = min(_common_prefix(base_lines[::-1], head_lines[::-1]), limit)
+    base_mid = base_lines[prefix : len(base_lines) - suffix]
+    head_mid = head_lines[prefix : len(head_lines) - suffix]
+    if _equal_pairs(base_mid, head_mid) > max_pairs:
+        return LineChanges(frozenset(), frozenset(), whole_file=True)
+    changed: set[int] = set()
+    deletions: set[int] = set()
+    matcher = difflib.SequenceMatcher(None, base_mid, head_mid, autojunk=False)
+    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("replace", "insert"):
+            changed.update(range(prefix + j1 + 1, prefix + j2 + 1))
+        if tag in ("replace", "delete"):
+            deletions.add(max(1, min(prefix + j1 + 1, len(head_lines))))
+    return LineChanges(frozenset(changed), frozenset(deletions))
