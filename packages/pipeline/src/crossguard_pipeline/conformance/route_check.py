@@ -18,6 +18,17 @@ trailing ``/``, an empty or ``.``/``..`` segment, an empty path) is a
 ``route-auth.unresolvable.unmatchable-path`` violation. A pattern it refuses
 counts as matching, so the rule's requirement is demanded (fail closed).
 
+Templated paths. A route path segment holding a path parameter (``{v}``,
+``{v:int}``, ``item-{v}``) stands for any one segment, and one holding a
+``{name:path}`` parameter for one or more segments (``/{p:path}`` also for the
+root). A rule applies to such a route when its pattern could match some
+concrete path the route serves (an over-approximation: every applicable rule's
+requirement is demanded). A route no rule could apply to is
+``no-matching-rule``; so is a templated route that some concrete path it serves
+escapes, that is, when no single rule surely matches every path it serves
+(default deny for the rest). A pattern segment written exactly as the route's
+template segment (``{v}``) surely matches it.
+
 Attachment (D-19) compares identities, never names. A rule's ``requires`` is
 resolved in the trusted reference tree (the default branch's checkout, else the
 merge base's) to one file and symbol, and it counts only when the anchor is
@@ -49,6 +60,7 @@ manifest.
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -220,6 +232,152 @@ def _rule_matches(rule: RouteRule, path: str) -> bool:
         return True  # an unusable pattern counts as matching (fail closed)
 
 
+# Templated routes. A route path becomes a list of tokens: a literal segment,
+# ONE (any single segment) or STAR (any number of segments, zero included). A
+# ``{name:path}`` segment is ONE followed by STAR. A pattern becomes a list of
+# glob segments and None for ANY (``**``, zero or more segments); a trailing ``**``
+# (one or more) is ``*`` followed by ANY.
+
+_PARAMETER = re.compile(r"\{[^{}]*\}")
+_PATH_PARAMETER = re.compile(r"\{[^{}:]*:\s*path\s*\}")
+_LIT, _ONE, _STAR = "lit", "one", "star"
+
+
+@dataclass(frozen=True)
+class _Token:
+    kind: str
+    text: str
+    """The route segment as written (for a STAR, the segment its ONE came from)."""
+    path_head: bool = False
+    """A ONE that a STAR of the same ``{name:path}`` segment follows."""
+
+
+def is_templated(path: str) -> bool:
+    return _PARAMETER.search(path) is not None
+
+
+def _route_tokens(path: str) -> list[_Token]:
+    tokens: list[_Token] = []
+    for segment in _strip(path).split("/"):
+        if _PATH_PARAMETER.search(segment):
+            tokens.append(_Token(_ONE, segment, path_head=True))
+            tokens.append(_Token(_STAR, segment))
+        elif _PARAMETER.search(segment):
+            tokens.append(_Token(_ONE, segment))
+        else:
+            tokens.append(_Token(_LIT, segment))
+    return tokens
+
+
+def _pattern_segments(pattern: str) -> list[str | None]:
+    segments = _strip(pattern).split("/")
+    out: list[str | None] = [None if s == "**" else s for s in segments]
+    if out and out[-1] is None:
+        out[-1:] = ["*", None]
+    return out
+
+
+def _glob_matches(glob: str, text: str) -> bool | None:
+    """Whether the pattern segment matches the literal segment; None when
+    ``match_path`` refuses either."""
+    try:
+        return match_path(glob, text)
+    except ValueError:
+        return None
+
+
+def _could_match(pattern: list[str | None], tokens: list[_Token]) -> bool:
+    """Whether some concrete path the tokens stand for matches the pattern."""
+    goal = (len(pattern), len(tokens))
+    seen: set[tuple[int, int]] = set()
+    stack = [(0, 0)]
+    while stack:
+        state = stack.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        if state == goal:
+            return True
+        i, j = state
+        segment = pattern[i] if i < len(pattern) else ""
+        token = tokens[j] if j < len(tokens) else None
+        if i < len(pattern) and segment is None:
+            stack.append((i + 1, j))
+            if token is not None:
+                stack.append((i, j + 1))
+        if token is None or segment is None or i >= len(pattern):
+            if token is not None and token.kind == _STAR:
+                stack.append((i, j + 1))
+            continue
+        if token.kind == _STAR:
+            stack.append((i, j + 1))  # empty
+            stack.append((i + 1, j))  # one more segment, matched by this glob
+        elif token.kind == _ONE or _glob_matches(segment, token.text) is not False:
+            stack.append((i + 1, j + 1))
+    return False
+
+
+def _surely_matches(pattern: list[str | None], tokens: list[_Token]) -> bool:
+    """Whether every concrete path the tokens stand for matches the pattern (a
+    sufficient condition: False when in doubt)."""
+    seen: set[tuple[int, int]] = set()
+    stack = [(0, 0)]
+    while stack:
+        state = stack.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        i, j = state
+        if j == len(tokens):
+            if all(segment is None for segment in pattern[i:]):
+                return True
+            continue
+        if i == len(pattern):
+            continue
+        segment, token = pattern[i], tokens[j]
+        if segment is None:
+            stack.append((i + 1, j))
+            stack.append((i, j + 1))  # ANY takes the whole token
+            continue
+        if segment == token.text and token.kind != _STAR:
+            stack.append((i + 1, j + (2 if token.path_head else 1)))
+        elif token.kind == _LIT:
+            if _glob_matches(segment, token.text):
+                stack.append((i + 1, j + 1))
+        elif token.kind == _ONE and set(segment) == {"*"}:
+            stack.append((i + 1, j + 1))
+    return False
+
+
+def _could_be_root(path: str) -> bool:
+    segments = _strip(path).split("/")
+    return all(_PATH_PARAMETER.fullmatch(segment) for segment in segments)
+
+
+def _templated_rules(rules: Sequence[RouteRule], path: str) -> tuple[list[RouteRule], bool]:
+    """The rules that could apply to the templated ``path``, and whether one
+    of them surely matches every concrete path it serves."""
+    tokens = _route_tokens(path)
+    applicable: list[RouteRule] = []
+    covered = False
+    for rule in rules:
+        if rule.pattern == "/":
+            if _could_be_root(path):
+                applicable.append(rule)
+            continue
+        try:
+            match_path(_strip(rule.pattern), "x")
+        except ValueError:
+            applicable.append(rule)  # an unusable pattern counts as matching (fail closed)
+            covered = True
+            continue
+        pattern = _pattern_segments(rule.pattern)
+        if _could_match(pattern, tokens):
+            applicable.append(rule)
+            covered = covered or _surely_matches(pattern, tokens)
+    return applicable, covered
+
+
 def _handler_name(handler: str | None) -> str | None:
     """``handler`` when every dotted part is a Python identifier, else None."""
     if not handler or not all(part.isidentifier() for part in handler.split(".")):
@@ -258,9 +416,14 @@ def route_violations(
         if not _path_is_matchable(route.path):
             out.append(_route_violation(route, UNMATCHABLE_PATH, None))
             continue
-        matching = [rule for rule in rules if _rule_matches(rule, route.path)]
-        if not matching:
+        if is_templated(route.path):
+            matching, covered = _templated_rules(rules, route.path)
+        else:
+            matching = [rule for rule in rules if _rule_matches(rule, route.path)]
+            covered = bool(matching)
+        if not covered:
             out.append(_route_violation(route, NO_MATCHING_RULE, None))
+        if not matching:
             continue
         for rule in matching:
             required = requirements.get(rule.requires)

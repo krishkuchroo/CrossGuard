@@ -167,3 +167,82 @@ def test_the_construct_carries_the_statement_lines(tmp_path: Path) -> None:
     assert {v.rule_id for v in violations} == {PREFIX + "router-used-in-unknown-way"}
     assert [v.lines for v in violations] == [(4, 5)]
     assert _rule_ids(tmp_path / "plain", dict(BASE)) == set()
+
+
+# --- B2: a templated segment is not literal text -------------------------------
+
+API_RULES = (
+    {"id": "v1-admin", "pattern": "/api/v1/admin/**", "requires": "zzapp.auth.deps.require_admin"},
+    {"id": "api", "pattern": "/api/**", "requires": "zzapp.auth.deps.require_user"},
+)
+
+
+def _api_tree(path: str, dependency: str) -> dict[str, str]:
+    api = (
+        GUARD
+        + f"""from fastapi import APIRouter, Depends
+from zzapp.auth.deps import require_admin, require_user
+
+router = APIRouter(prefix="/api")
+
+
+@router.get("{path}")
+def f(u=Depends({dependency})):
+    return 1
+"""
+    )
+    main = MAIN.replace("zzapp.routes.admin", "zzapp.routes.api")
+    return {"zzapp/auth/deps.py": DEPS, "zzapp/main.py": main, "zzapp/routes/api.py": api}
+
+
+def _missing(tmp_path: Path, path: str, dependency: str) -> set[tuple[str, str | None]]:
+    found = _violations(tmp_path, _api_tree(path, dependency), _manifest(*API_RULES))
+    return {(v.rule_id, v.manifest_rule) for v in found}
+
+
+@pytest.mark.parametrize("path", ["/{v}/admin/x", "/{v:str}/admin/x", "/v1/admin/x"])
+def test_a_rule_applies_to_a_route_whose_parameter_can_equal_its_segment(
+    tmp_path: Path, path: str
+) -> None:
+    assert _missing(tmp_path, path, "require_user") == {
+        ("route-auth.missing-dependency", "v1-admin")
+    }
+
+
+def test_a_path_parameter_can_stand_for_many_segments(tmp_path: Path) -> None:
+    assert _missing(tmp_path, "/{p:path}", "require_user") == {
+        ("route-auth.missing-dependency", "v1-admin")
+    }
+
+
+def test_a_route_whose_paths_escape_every_rule_is_no_matching_rule(tmp_path: Path) -> None:
+    files = _api_tree("/x", "require_user")
+    files["zzapp/routes/api.py"] = (
+        files["zzapp/routes/api.py"]
+        .replace('APIRouter(prefix="/api")', "APIRouter()")
+        .replace('"/x"', '"/{p:path}"')
+    )
+    found = _violations(tmp_path, files, _manifest(*API_RULES))
+    assert {(v.rule_id, v.manifest_rule) for v in found} == {
+        ("route-auth.no-matching-rule", None),
+        ("route-auth.missing-dependency", "v1-admin"),
+    }
+
+
+def test_a_templated_route_with_every_dependency_is_not_a_violation(tmp_path: Path) -> None:
+    files = _api_tree("/{v}/admin/x", "require_user")
+    files["zzapp/routes/api.py"] = files["zzapp/routes/api.py"].replace(
+        "def f(u=Depends(require_user)):",
+        "def f(u=Depends(require_user), a=Depends(require_admin)):",
+    )
+    assert _violations(tmp_path, files, _manifest(*API_RULES)) == []
+
+
+def test_a_templated_route_no_rule_could_apply_to_is_no_matching_rule(tmp_path: Path) -> None:
+    assert _missing(tmp_path, "/{v}", "require_user") == set()
+    files = _api_tree("/{v}", "require_user")
+    files["zzapp/routes/api.py"] = files["zzapp/routes/api.py"].replace(
+        'APIRouter(prefix="/api")', 'APIRouter(prefix="/other")'
+    )
+    found = _violations(tmp_path / "other", files, _manifest(*API_RULES))
+    assert {v.rule_id for v in found} == {"route-auth.no-matching-rule"}
