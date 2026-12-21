@@ -24,6 +24,9 @@ Stated residuals:
 
 * The emit-once check is read-then-emit and not atomic. A straggler racing a retry of the same
   stage could emit its audit event twice.
+* ``abort`` without a descriptor sweeps the Check Runs of the head SHA. It skips the sweep while
+  another attempt of the same pull request and head SHA is in flight, so it cannot cancel that
+  attempt's Check Run; the older attempt's orphan is then left to the API's reconciler.
 * ``prepare`` creates the Check Run before it stores the descriptor. A retry after a lost
   completion creates a second Check Run; the first is left for the cleanup in ``abort`` (when the
   workflow never saw ``prepare`` finish) or the API's reconciler.
@@ -470,11 +473,17 @@ class ReviewActivities:
             run = self._parse(result.run_id, StageCall(result.run_id, "abort", {}))
             stage = result.stage if result.stage in REVIEW_ORDER else "prepare"
             if result.ref is None:
-                # prepare may have created a Check Run before the workflow saw it finish
-                infos = self.deps.github_port().check_runs(run.repo, run.head_sha, CHECK_RUN_NAME)
-                for info in infos:
-                    if info.status != "completed":
-                        self._abort_check_run(run, info.check_run_id, result.status, stage)
+                # prepare may have created a Check Run before the workflow saw it finish. A
+                # Check Run carries no attempt id, so the sweep is skipped while another attempt
+                # of this pull request on the same head SHA is in flight: it could be that
+                # attempt's Check Run. The reconciler settles the orphan then.
+                if not self._shares_head_with_another_attempt(run, result.run_id):
+                    infos = self.deps.github_port().check_runs(
+                        run.repo, run.head_sha, CHECK_RUN_NAME
+                    )
+                    for info in infos:
+                        if info.status != "completed":
+                            self._abort_check_run(run, info.check_run_id, result.status, stage)
             else:
                 descriptor = codec.load("context", self.deps.store.get(result.ref))
                 if not isinstance(descriptor, ContextDescriptor):
@@ -484,6 +493,10 @@ class ReviewActivities:
                 if not self._check_run_completed(run, descriptor.check_run_id):
                     self._abort_check_run(run, descriptor.check_run_id, result.status, stage)
             return StageResult(result.run_id, "abort", None, result.status)
+
+    def _shares_head_with_another_attempt(self, run: _Run, run_id: str) -> bool:
+        rows = self.deps.attempt_lookup().in_flight(run.repo, run.pr_number)
+        return any(row.head_sha == run.head_sha and row.run_id != run_id for row in rows)
 
     def _abort_check_run(self, run: _Run, check_run_id: int, status: str, stage: str) -> None:
         github = self.deps.github_port()

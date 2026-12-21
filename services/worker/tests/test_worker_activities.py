@@ -14,7 +14,7 @@ from crossguard_api.context import attempt_dir
 from crossguard_api.state import AttemptStatus
 from crossguard_audit import LedgerAuditSink
 from crossguard_contracts import AuditEvent
-from crossguard_pipeline import stages
+from crossguard_pipeline import CHECK_RUN_NAME, stages
 from crossguard_worker import codec
 from crossguard_worker.activities import ReviewActivities, deps_for_queue
 from crossguard_worker.context import (
@@ -144,6 +144,26 @@ def test_abort_without_a_ref_and_without_a_check_run_does_nothing(tmp_path: Path
     assert "abort_check_run" not in seeded.github.calls
     assert "conclude_check_run" not in seeded.github.calls
     assert seeded.github.check_run_list == []
+
+
+def test_the_abort_sweep_leaves_a_newer_attempt_on_the_same_head_alone(tmp_path: Path) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    older_check_run = seeded.github.create_check_run(seeded.pr, CHECK_RUN_NAME)
+    newer = dataclasses.replace(seeded.pr, attempt=2)
+    seeded.state.begin_attempt(
+        newer.run_id, newer.repo, newer.pr_number, newer.head_sha, newer.attempt, newer.entry
+    )
+    newer_check_run = seeded.github.create_check_run(newer, CHECK_RUN_NAME)
+    closing = StageResult(seeded.run_id, "prepare", None, "superseded")
+    seeded.activities["github"].abort(closing)
+    assert seeded.github.get(newer_check_run).status == "in_progress"
+    assert seeded.github.get(older_check_run).status == "in_progress"
+    assert "abort_check_run" not in seeded.github.calls
+    # once the newer attempt has ended, the older one's sweep covers what is left
+    seeded.state.end_attempt(newer.run_id, AttemptStatus.COMPLETED)
+    seeded.github.abort_check_run(newer_check_run, "cancelled", "done")
+    seeded.activities["github"].abort(closing)
+    assert seeded.github.in_progress == []
 
 
 def test_abort_refuses_a_status_it_does_not_handle(tmp_path: Path) -> None:
