@@ -20,10 +20,10 @@ class GitHubError(Exception):
 class TreeRefusedError(GitHubError):
     """A commit's tree cannot be used: unsafe, too large, or its archive holds something else.
 
-    It depends on the commit and not on the request, so asking again gives the same answer: a
-    caller reports it as that commit's result and does not retry. The usual cause of a difference
-    is a ``.gitattributes`` in the commit (``export-ignore``, ``export-subst``, ``ident``,
-    ``eol=crlf``, ``working-tree-encoding``).
+    As far as can be told the commit is the reason and not the request, so asking again gives the
+    same answer: a caller reports it as that commit's result and does not retry. The usual cause of
+    a difference is a ``.gitattributes`` in the commit (``export-ignore``, ``export-subst``,
+    ``ident``, ``eol=crlf``, ``working-tree-encoding``).
     """
 
 

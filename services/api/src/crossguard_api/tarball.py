@@ -14,25 +14,30 @@ the commit can change, and any difference refuses the whole archive:
 * a file must be there with the listed blob id and the listed executable bit;
 * a symbolic link must be a link whose target text has the listed blob id. The ``data`` filter
   tidies a target (``./a`` becomes ``a``), so the text is taken from the archive, and only if
-  the link on disk still names the same path. ``a/../b`` does not: it is refused;
+  the link on disk still leads to the same place (``_same_target``). A tidied ``a/../b``, an
+  empty target and ``f/`` where ``f`` is a file do not: they are refused;
 * a submodule must be an empty directory. Its content is in another repository: it is not
   downloaded, not compared and not scanned;
 * a directory counts only through what is in it, as in git; an extra empty one is a difference.
 
-Nothing is dropped quietly: a member that extraction refuses (an absolute or escaping link, a
-device, a backslash in a name, a name too long for the disk, a loop of links) already refuses the
-archive before the comparison.
+Nothing is dropped quietly: a member that extraction refuses (an absolute or escaping link, a hard
+link, a device, a backslash in a name, a very deep path) already refuses the archive before the
+comparison, and so does anything else that goes wrong while extracting. Only the causes named in
+``_may_pass`` count as trouble with the download or this machine. An unknown error is taken as the
+commit's: a refusal that is shown and wrong is better than a review that starts again without end.
 """
 
 from __future__ import annotations
 
 import errno
+import gzip
 import hashlib
 import os
 import shutil
 import stat
 import tarfile
 import tempfile
+import zlib
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -42,6 +47,8 @@ from .github_port import GitHubError, TreeRefusedError
 
 MAX_MEMBERS: Final = 50_000
 MAX_BYTES: Final = 500 * 1024 * 1024
+MAX_DEPTH: Final = 256
+"""Parts in a path. Removing a tree holds one open file per level, and 1024 is a usual limit."""
 
 FILE: Final = "100644"
 EXECUTABLE: Final = "100755"
@@ -57,8 +64,10 @@ class TreeEntry:
     blob_id: str | None
 
 
-_NAME_ERRNOS: Final = frozenset({errno.ENAMETOOLONG, errno.ELOOP, errno.EILSEQ})
-"""What a commit's own names and links can make the disk answer, on every try."""
+_EXHAUSTED: Final = frozenset(
+    {errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.ENOMEM, errno.EMFILE, errno.ENFILE}
+)
+"""A full, failing or exhausted disk or process."""
 
 
 def _unsafe(reason: str) -> TreeRefusedError:
@@ -77,8 +86,17 @@ def _remove_tree(path: Path) -> None:
         shutil.rmtree(path, onexc=make_writable)
 
 
+def _may_pass(error: Exception) -> bool:
+    """Whether the download or this machine went wrong, so that another try can succeed."""
+    if isinstance(error, (tarfile.ReadError, gzip.BadGzipFile, zlib.error, EOFError, MemoryError)):
+        return True
+    return isinstance(error, OSError) and error.errno in _EXHAUSTED
+
+
 def _check_name(name: str) -> None:
     parts = PurePosixPath(name).parts
+    if len(parts) > MAX_DEPTH:
+        raise _unsafe("too many directory levels")
     if name.startswith("/") or "\\" in name or ".." in parts or "\x00" in name:
         raise _unsafe("member path")
 
@@ -91,11 +109,20 @@ def _blob_id(chunks: Iterator[bytes], size: int) -> str:
     return digest.hexdigest()
 
 
+def _same_target(path: str, link_text: str, target: str) -> bool:
+    """Whether the link at ``path``, on disk with ``target``, leads where ``link_text`` leads."""
+    # PurePosixPath drops "." and empty parts and keeps "..", but it reads "" as "."
+    if not link_text or PurePosixPath(link_text) != PurePosixPath(target):
+        return False
+    # "f/" and "f/." work for a directory only, "f" for a file too
+    wants_directory = link_text.rpartition("/")[2] in {"", "."}
+    return not wants_directory or os.path.isdir(path) or not os.path.exists(path)
+
+
 def _entry_on_disk(path: str, info: os.stat_result, link_text: str | None) -> TreeEntry:
     if stat.S_ISLNK(info.st_mode):
         target = os.readlink(path)
-        # PurePosixPath drops "." and empty parts and keeps "..", so equal means the same path
-        if link_text is not None and PurePosixPath(link_text) == PurePosixPath(target):
+        if link_text is not None and _same_target(path, link_text, target):
             target = link_text
         text = os.fsencode(target)
         return TreeEntry(SYMLINK, _blob_id(iter((text,)), len(text)))
@@ -153,9 +180,11 @@ def extract_tarball(
 
     ``dest`` must not exist. The archive's single top-level directory becomes ``dest``, once it
     was found to hold exactly ``expected``: the commit's files, symbolic links and submodules by
-    path. On any failure neither ``dest`` nor the staging directory next to it remains. What
-    depends on the commit alone raises ``TreeRefusedError``; a damaged download or a full disk
-    raises a plain ``GitHubError``.
+    path. On any failure neither ``dest`` nor the staging directory next to it remains.
+
+    Raises a plain ``GitHubError`` when ``_may_pass`` says another try can succeed, and
+    ``TreeRefusedError`` for everything else. A download cut exactly between two members of a
+    complete gzip stream reads as a shorter tree, so it is refused and not tried again.
     """
     if dest.exists() or dest.is_symlink():
         raise GitHubError("the destination already exists")
@@ -169,6 +198,8 @@ def extract_tarball(
                 if len(members) >= max_members:
                     raise _unsafe("too many members")
                 _check_name(member.name)
+                if member.islnk():
+                    raise _unsafe("hard link")  # git archive writes none
                 tarfile.data_filter(member, str(staging))
                 if member.isreg():
                     total += member.size
@@ -189,11 +220,11 @@ def extract_tarball(
         _cleanup(staging, dest)
         raise _unsafe(type(exc).__name__) from None
     except Exception as exc:
-        # corrupt gzip, truncated archive, disk errors: the cause text can name files
+        # raised without the cause: its text can name files
         _cleanup(staging, dest)
-        if isinstance(exc, OSError) and exc.errno in _NAME_ERRNOS:
-            raise _unsafe("a name or link the disk cannot hold") from None
-        raise GitHubError("the archive could not be extracted") from None
+        if _may_pass(exc):
+            raise GitHubError("the archive could not be extracted") from None
+        raise _unsafe("a tree this disk cannot hold") from None
     return dest
 
 

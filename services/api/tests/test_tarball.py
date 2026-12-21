@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import errno
+import gzip
 import hashlib
 import io
 import os
 import secrets
 import subprocess
 import tarfile
+import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -120,6 +123,7 @@ def test_a_single_top_level_directory_becomes_dest(tmp_path: Path) -> None:
         _special("org-repo-abc/link", tarfile.SYMTYPE, "../../outside"),
         _special("org-repo-abc/link", tarfile.SYMTYPE, "/etc/passwd"),
         _special("org-repo-abc/hard", tarfile.LNKTYPE, "../outside"),
+        _special("org-repo-abc/hard", tarfile.LNKTYPE, "org-repo-abc/ok"),
         _special("org-repo-abc/dev", tarfile.CHRTYPE),
         _special("org-repo-abc/blk", tarfile.BLKTYPE),
         _special("org-repo-abc/pipe", tarfile.FIFOTYPE),
@@ -132,6 +136,7 @@ def test_a_single_top_level_directory_becomes_dest(tmp_path: Path) -> None:
         "symlink-outside",
         "symlink-absolute",
         "hardlink-outside",
+        "hardlink-inside",
         "char-device",
         "block-device",
         "fifo",
@@ -159,8 +164,10 @@ def test_unsafe_members_are_refused_and_leave_nothing(tmp_path: Path, bad: Membe
             _special("r/b", tarfile.SYMTYPE, "a"),
             _special("r/c", tarfile.SYMTYPE, "a"),
         ],
+        [_file("r/f"), _special("r/z", tarfile.SYMTYPE, "f/x")],
+        [_file("r/" + "a/" * 300 + "f")],
     ],
-    ids=["long-name", "long-path", "long-target", "link-loop"],
+    ids=["long-name", "long-path", "long-target", "link-loop", "link-through-file", "deep"],
 )
 def test_names_and_links_the_disk_cannot_hold_are_refused_for_good(
     tmp_path: Path, bad: list[Member]
@@ -169,6 +176,56 @@ def test_names_and_links_the_disk_cannot_hold_are_refused_for_good(
     with pytest.raises(TreeRefusedError, match="unsafe"):
         extract_tarball(_write(tmp_path, _archive([_dir("r"), *bad])), out, {})
     assert list(out.parent.iterdir()) == []
+
+
+def _extraction_fails_with(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", fail)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        *(OSError(code, "SENTINEL") for code in (errno.ENOSPC, errno.EDQUOT, errno.EIO)),
+        *(OSError(code, "SENTINEL") for code in (errno.ENOMEM, errno.EMFILE, errno.ENFILE)),
+        MemoryError(),
+        EOFError("SENTINEL"),
+        zlib.error("SENTINEL"),
+        gzip.BadGzipFile("SENTINEL"),
+        tarfile.ReadError("SENTINEL"),
+    ],
+    ids=lambda e: f"{type(e).__name__}-{getattr(e, 'errno', None)}",
+)
+def test_a_damaged_download_or_an_exhausted_disk_is_not_the_commits_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    _extraction_fails_with(monkeypatch, error)
+    with pytest.raises(GitHubError, match="could not be extracted") as caught:
+        extract_tarball(_write(tmp_path, _archive(GOOD)), tmp_path / "out" / "head", GOOD_TREE)
+    assert type(caught.value) is GitHubError
+    assert "SENTINEL" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError(errno.EEXIST, "SENTINEL"),  # "Docs" next to "docs/", case-insensitive disk
+        OSError(errno.EILSEQ, "SENTINEL"),  # a name that is not UTF-8, on macOS
+        OSError(errno.EPERM, "SENTINEL"),
+        RecursionError("SENTINEL"),  # a chain of about 1,200 links, on Python 3.12
+        KeyError("SENTINEL"),
+    ],
+    ids=lambda e: f"{type(e).__name__}-{getattr(e, 'errno', None)}",
+)
+def test_any_other_extraction_error_refuses_the_tree_for_good(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    _extraction_fails_with(monkeypatch, error)
+    with pytest.raises(TreeRefusedError, match="unsafe") as caught:
+        extract_tarball(_write(tmp_path, _archive(GOOD)), tmp_path / "out" / "head", GOOD_TREE)
+    assert "SENTINEL" not in str(caught.value)
 
 
 def test_a_symlink_inside_the_tree_is_allowed(tmp_path: Path) -> None:
@@ -409,6 +466,7 @@ def _commit(repo: Path, attributes: str = "") -> _Commit:
     (repo / "run.sh").write_bytes(b"echo\n")
     (repo / "run.sh").chmod(0o755)
     (repo / "empty").write_bytes(b"")
+    (repo / "win.bat").write_bytes(b"echo\n")
     (repo / "alias").symlink_to("./app/unchanged.py")
     (repo / "dir-alias").symlink_to("app")
     if attributes:
@@ -531,6 +589,9 @@ def test_a_commit_with_an_entry_that_cannot_be_compared_is_refused(
         ([_file("r/link", b"a.txt")], [_blob("link", b"a.txt", "120000")]),
         ([_special("r/link", tarfile.SYMTYPE, "a.txt")], [_blob("link", b"b.txt", "120000")]),
         ([_special("r/link", tarfile.SYMTYPE, "a.txt")], [_blob("link", b"a.txt")]),
+        ([_special("r/link", tarfile.SYMTYPE, "")], [_blob("link", b"", "120000")]),
+        ([_special("r/link", tarfile.SYMTYPE, "a.txt/")], [_blob("link", b"a.txt/", "120000")]),
+        ([_special("r/link", tarfile.SYMTYPE, "a.txt/.")], [_blob("link", b"a.txt/.", "120000")]),
         ([_dir("r/dep"), _file("r/dep/x", b"1")], [_item("dep", "160000", "e" * 40)]),
         ([_file("r/dep", b"1")], [_item("dep", "160000", "e" * 40)]),
     ],
@@ -541,6 +602,9 @@ def test_a_commit_with_an_entry_that_cannot_be_compared_is_refused(
         "symlink-as-file",
         "symlink-retargeted",
         "file-as-symlink",
+        "symlink-to-nothing",
+        "symlink-slash-on-a-file",
+        "symlink-dot-on-a-file",
         "submodule-with-content",
         "submodule-as-file",
     ],
@@ -552,6 +616,18 @@ def test_any_other_difference_is_refused(
     listing = _listing([_blob("a.txt", b"hello"), *items])
     rig = _Download(pem, _archive([*base, *extra]), listing)
     assert "does not match" in _refused(rig, tmp_path, TreeRefusedError)
+
+
+@pytest.mark.parametrize("target", ["d/", "d/.", "./d", "d//x", ".", "./", "gone/"])
+def test_a_symlink_that_leads_where_the_commit_says_is_accepted(
+    pem: bytes, tmp_path: Path, target: str
+) -> None:
+    members = [_dir("r"), _dir("r/d"), _file("r/d/x", b"1")]
+    link = _special("r/link", tarfile.SYMTYPE, target)
+    items = [_blob("d/x", b"1"), _blob("link", target.encode(), "120000")]
+    rig = _Download(pem, _archive([*members, link]), _listing(items))
+    out = rig.client.download_tree(REPO, SHA, tmp_path / "work" / "head")
+    assert (out / "link").is_symlink()
 
 
 def test_a_symlink_target_that_extraction_would_repoint_is_refused(
@@ -577,3 +653,18 @@ def test_a_symlink_target_that_extraction_would_repoint_is_refused(
     ]
     rig = _Download(pem, _archive(members), _listing(items))
     assert "does not match" in _refused(rig, tmp_path, TreeRefusedError)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=TreeRefusedError,
+    reason="known gap: a repository that uses eol=crlf, export-ignore, export-subst, ident or "
+    "working-tree-encoding for good reasons is refused on every pull request",
+)
+def test_a_repository_with_a_harmless_line_ending_rule_can_be_reviewed(
+    pem: bytes, tmp_path: Path
+) -> None:
+    made = _commit(tmp_path / "repo", "*.bat text eol=crlf\n")
+    rig = _Download(pem, made.archive, _listing(made.items), commit=made.sha)
+    out = rig.client.download_tree(REPO, made.sha, tmp_path / "work" / "head")
+    assert (out / "win.bat").read_bytes() == b"echo\n"
