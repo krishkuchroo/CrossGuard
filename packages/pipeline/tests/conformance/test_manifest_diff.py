@@ -22,6 +22,7 @@ from crossguard_contracts import (
     Manifest,
     McpServer,
     Proof,
+    Routes,
     SizeLimits,
     TrustAnchors,
 )
@@ -32,10 +33,12 @@ from crossguard_pipeline.conformance import (
     ManifestDirection,
     compare_manifest_sources,
     compare_manifests,
+    load_manifest,
+    parse_manifest,
 )
 from crossguard_pipeline.stages import manifest_checks
 from crossguard_pipeline.types import ChangedFile, PullRequestRef, ReviewContext
-from crossguard_testkit.fixtures import EXAMPLE_MANIFEST, load_webhook
+from crossguard_testkit.fixtures import EXAMPLE_MANIFEST, FIXTURE_DIR, load_webhook
 
 T = ManifestDirection.TIGHTENED
 L = ManifestDirection.LOOSENED
@@ -143,7 +146,7 @@ CASES: list[tuple[str, Callable[[Doc], None], list[tuple[str, ManifestDirection,
     (
         "route rule changed",
         lambda d: d["routes"]["rules"].pop(),
-        [("routes", L, "")],
+        [("routes.rules", L, "")],
     ),
     (
         "escalation triggers narrowed",
@@ -280,6 +283,7 @@ def test_handled_fields_cover_every_model_field() -> None:
         "TrustAnchors": TrustAnchors,
         "SizeLimits": SizeLimits,
         "Proof": Proof,
+        "Routes": Routes,
     }
     assert set(HANDLED_FIELDS) == set(models)
     for name, model in models.items():
@@ -373,3 +377,87 @@ def test_manifest_checks_on_a_removed_or_unreadable_manifest(tmp_path: Path) -> 
     assert _manifest_findings(manifest_checks(no_head)) == [
         (FindingKind.MANIFEST_LOOSENED, "manifest.document")
     ]
+
+
+# --- routes.public (D-27) -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        ("[/health]", "[/health, /docs]", [("routes.public", L)]),
+        ("[/health]", "[/**]", [("routes.public", L)]),
+        ("[/health, /docs]", "[/health]", [("routes.public", T)]),
+        ("[/health, /docs]", "[/docs, /health]", []),
+    ],
+    ids=["added", "changed", "removed", "reordered"],
+)
+def test_public_routes_are_compared_as_a_set(
+    before: str, after: str, expected: list[tuple[str, ManifestDirection]]
+) -> None:
+    found = compare_manifest_sources(
+        f"routes: {{public: {before}}}\n".encode(), f"routes: {{public: {after}}}\n".encode()
+    )
+    assert [(c.field_path, c.direction) for c in found] == expected
+
+
+# --- the bounded reader (D-39) ------------------------------------------------
+
+DOCUMENT_ONLY = (ManifestChange("document", L),)
+
+
+@pytest.mark.parametrize("text", [b"a: !!bool nope\n", b"version: !!timestamp nope\n"])
+def test_a_tagged_scalar_yaml_cannot_build_is_one_loosening(tmp_path: Path, text: bytes) -> None:
+    assert compare_manifest_sources(b"", text) == DOCUMENT_ONLY
+    base, head = _checkouts(tmp_path, text)
+    changed = (ChangedFile(path=MANIFEST_PATH, status="modified"),)
+    findings = manifest_checks(_ctx(base, head, changed))
+    assert _manifest_findings(findings) == [(FindingKind.MANIFEST_LOOSENED, "manifest.document")]
+
+
+LEVELS = 60
+NESTED = "x: &x aaaaaaaaaa\nl0: &l0 [*x, *x]\n" + "".join(
+    f"l{i}: &l{i} [*l{i - 1}, *l{i - 1}]\n" for i in range(1, LEVELS)
+)
+LAST = f"*l{LEVELS - 1}"
+RUNAWAYS = {
+    "gate-mode": f"{NESTED}gate: {{mode: {LAST}}}\n",
+    "surface": f"{NESTED}surfaces: [{{pattern: a, surface: {LAST}}}]\n",
+    "escalation-trigger": f"{NESTED}gate: {{escalation_triggers: [{LAST}]}}\n",
+    "enforce": f"{NESTED}rules: [{{id: a, description: b, enforce: {LAST}}}]\n",
+    "one-long-text-many-times": (
+        f"x: &s {'a' * 40_000}\ngate: {{mode: [{', '.join(['*s'] * 40_000)}]}}\n"
+    ),
+    "contains-itself": "a: &a [*a]\n",
+}
+
+
+@pytest.mark.parametrize("text", list(RUNAWAYS.values()), ids=list(RUNAWAYS))
+def test_a_document_too_large_once_written_out_is_never_validated(
+    monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    validated: list[object] = []
+
+    def record(value: object) -> Manifest:
+        validated.append(value)
+        raise AssertionError("validated a document over the bound")
+
+    monkeypatch.setattr(Manifest, "model_validate", record)
+    assert compare_manifest_sources(None, text.encode()) == DOCUMENT_ONLY
+    assert parse_manifest(text.encode()) is None
+    assert validated == []
+
+
+def test_the_bounded_reader_gives_what_the_contract_reader_gives() -> None:
+    texts = [p.read_text(encoding="utf-8") for p in (FIXTURE_DIR / "manifests").glob("*.yaml")]
+    assert texts
+    texts += ["protected_files: &p [a, b]\nsensitive_paths: *p\n", "{}\n"]
+    for text in texts:
+        expected = Manifest.from_yaml(text)
+        assert load_manifest(text.encode()) == expected
+        assert parse_manifest(text.encode()) == expected
+    with pytest.raises(ValueError):
+        Manifest.from_yaml("")
+    with pytest.raises(ValueError):
+        load_manifest(b"")
+    assert parse_manifest(b"") is None

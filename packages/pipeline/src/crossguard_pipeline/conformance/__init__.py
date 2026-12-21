@@ -28,6 +28,8 @@ from .manifest_diff import (
     ManifestDirection,
     compare_manifest_sources,
     compare_manifests,
+    load_manifest,
+    parse_manifest,
 )
 from .policy import STAGE_TOOL, manifest_check_pending
 from .protected import (
@@ -62,6 +64,7 @@ from .route_check import (
     RouteViolation,
     check_route_tree,
     is_test_surface,
+    public_excuses,
     route_auth_pending,
     route_requirements,
     route_tables,
@@ -109,9 +112,12 @@ __all__ = [
     "definition_node",
     "extract_route_table",
     "is_test_surface",
+    "load_manifest",
     "manifest_check_pending",
     "manifest_status_pending",
+    "parse_manifest",
     "protected_file_pending",
+    "public_excuses",
     "reference_root",
     "resolve_in_module",
     "resolve_module_value",

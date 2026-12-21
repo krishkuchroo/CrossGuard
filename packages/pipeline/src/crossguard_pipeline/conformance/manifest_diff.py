@@ -8,6 +8,16 @@ requirement). A field the table does not name is compared by equality and any
 difference is loosening; a head manifest that is missing, not UTF-8, not YAML
 or not a valid ``Manifest`` is one loosening at ``document``.
 
+``routes`` is compared field by field. Any change of ``routes.framework`` or
+``routes.rules`` is loosening. ``routes.public`` is a set: an entry the base
+does not have is loosening (an added entry, and a changed or widened pattern,
+which is a removal plus an addition), and a change that only removes entries
+is tightening.
+
+Manifest text is read by ``load_manifest`` and ``parse_manifest`` only, which
+refuse a document that is too large once its aliases are written out. The
+bound is on the text itself, so no spelling of the same document avoids it.
+
 ``ManifestChange.field_path`` is code-written: map keys and list-entry ids
 from either manifest (profile names, MCP server names, rule ids) appear as
 ``*``. The raw keys go only into ``ManifestChange.key``, which callers hash
@@ -19,6 +29,7 @@ from __future__ import annotations
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Final
 
 import yaml
 from pydantic import BaseModel
@@ -34,6 +45,7 @@ from crossguard_contracts import (
     Manifest,
     McpServer,
     Proof,
+    Routes,
     SizeLimits,
     SurfaceClass,
     TrustAnchors,
@@ -312,6 +324,11 @@ _TRUST_ANCHORS_TABLE: Mapping[str, _Handler[TrustAnchors]] = {
     "auth_dependencies": _grow(lambda t: t.auth_dependencies),
 }
 
+_ROUTES_TABLE: Mapping[str, _Handler[Routes]] = {
+    "framework": _any_change(lambda r: r.framework),
+    "rules": _any_change(lambda r: r.rules),
+    "public": _shrink(lambda r: r.public),
+}
 
 _MANIFEST_TABLE: Mapping[str, _Handler[Manifest]] = {
     "schema_version": _any_change(lambda m: m.schema_version),
@@ -320,7 +337,7 @@ _MANIFEST_TABLE: Mapping[str, _Handler[Manifest]] = {
     "secret_paths": _grow(lambda m: m.secret_paths),
     "human_approval_paths": _grow(lambda m: m.human_approval_paths),
     "protected_files": _grow(lambda m: m.protected_files),
-    "routes": _any_change(lambda m: m.routes),
+    "routes": _nested(lambda m: m.routes, _ROUTES_TABLE),
     "rules": _rules,
     "trust_anchors": _nested(lambda m: m.trust_anchors, _TRUST_ANCHORS_TABLE),
     "untrusted_inputs": _grow(lambda m: m.untrusted_inputs),
@@ -340,6 +357,7 @@ HANDLED_FIELDS: Mapping[str, frozenset[str]] = {
     "TrustAnchors": frozenset(_TRUST_ANCHORS_TABLE),
     "SizeLimits": frozenset(_SIZE_LIMITS_TABLE),
     "Proof": frozenset(_PROOF_TABLE),
+    "Routes": frozenset(_ROUTES_TABLE),
 }
 """The field names each model's table classes; any other field is loosening on change."""
 
@@ -352,10 +370,96 @@ def compare_manifests(base: Manifest, head: Manifest) -> tuple[ManifestChange, .
     return tuple(sorted(unique, key=lambda c: (c.field_path, c.key)))
 
 
-def _parse(data: bytes) -> Manifest | None:
+MANIFEST_MAX_NODES: Final = 100_000
+"""The most YAML nodes a manifest may have with every alias written out."""
+MANIFEST_MAX_CHARS: Final = 2_000_000
+"""The most characters its scalars may hold, counted the same way. A separate
+limit, because one long text used many times has few nodes."""
+
+
+def _children(node: yaml.Node) -> list[yaml.Node]:
+    if isinstance(node, yaml.MappingNode):
+        return [part for pair in node.value for part in pair]
+    if isinstance(node, yaml.SequenceNode):
+        return list(node.value)
+    return []
+
+
+def _too_large(root: yaml.Node) -> bool:
+    """Whether the document under ``root``, with every alias written out, is
+    over ``MANIFEST_MAX_NODES`` or ``MANIFEST_MAX_CHARS``.
+
+    Each distinct node is counted once and its two counts are added wherever
+    the node is used, so the work is proportional to the text and not to what
+    it stands for. The count stops at either limit. A node met again while it
+    is being counted contains itself and is over both. Iterative, so a deep
+    document cannot exhaust the stack here.
+    """
+    counted: dict[int, tuple[int, int]] = {}
+    entered: set[int] = set()
+    stack = [root]
+    while stack:
+        node = stack[-1]
+        key = id(node)
+        if key in counted:
+            stack.pop()
+            continue
+        children = _children(node)
+        if key not in entered:
+            entered.add(key)
+            pending = [child for child in children if id(child) not in counted]
+            if any(id(child) in entered for child in pending):
+                return True
+            if pending:
+                stack.extend(pending)
+                continue
+        nodes = 1
+        chars = len(node.value) if isinstance(node, yaml.ScalarNode) else 0
+        for child in children:
+            child_nodes, child_chars = counted[id(child)]
+            nodes += child_nodes
+            chars += child_chars
+        if nodes > MANIFEST_MAX_NODES or chars > MANIFEST_MAX_CHARS:
+            return True
+        counted[key] = (nodes, chars)
+        stack.pop()
+    return False
+
+
+def load_manifest(data: bytes) -> Manifest:
+    """The manifest ``data`` holds, or an exception when it holds none.
+
+    The same two steps as ``Manifest.from_yaml`` (build the YAML document,
+    validate it), with a bound between them: an enum field answers a nested
+    value with a message that writes all of it out, so a small file of nested
+    aliases would otherwise run for hours. The bound is counted on the composed
+    document before anything is built from it, so the author of the text cannot
+    get past it with aliases.
+    """
+    loader = yaml.SafeLoader(data.decode("utf-8"))
     try:
-        return Manifest.from_yaml(data.decode("utf-8"))
-    except (ValueError, yaml.YAMLError, RecursionError, MemoryError):
+        node = loader.get_single_node()
+        if node is not None and _too_large(node):
+            raise ValueError("the manifest is too large once its aliases are written out")
+        document: object = None
+        if node is not None:
+            # The stubs leave the parameter untyped.
+            document = loader.construct_document(node)  # pyright: ignore[reportUnknownMemberType]
+    finally:
+        loader.dispose()
+    return Manifest.model_validate(document)
+
+
+def parse_manifest(data: bytes) -> Manifest | None:
+    """``load_manifest``, or ``None`` when no manifest can be built from ``data``.
+
+    Any ``Exception`` means so: PyYAML raises ``KeyError`` and
+    ``AttributeError`` for some tagged scalars, and a text no manifest can be
+    built from is an invalid manifest whatever was raised.
+    """
+    try:
+        return load_manifest(data)
+    except Exception:
         return None
 
 
@@ -364,14 +468,14 @@ def compare_manifest_sources(base: bytes | None, head: bytes | None) -> tuple[Ma
 
     ``base`` is the merge-base file (``None``: absent); one that does not parse
     or validate compares as ``Manifest()``. ``head`` that is ``None`` (removed)
-    or does not decode as UTF-8, parse or validate gives exactly one loosening
-    at ``document``, and so does a comparison that exhausts the stack or
-    memory (never an exception).
+    or that ``parse_manifest`` refuses (not UTF-8, not YAML, too large, not a
+    valid manifest) gives exactly one loosening at ``document``, and so does a
+    comparison that exhausts the stack or memory (never an exception).
     """
-    head_manifest = None if head is None else _parse(head)
+    head_manifest = None if head is None else parse_manifest(head)
     if head_manifest is None:
         return (ManifestChange(DOCUMENT, _L),)
-    base_manifest = (None if base is None else _parse(base)) or Manifest()
+    base_manifest = (None if base is None else parse_manifest(base)) or Manifest()
     try:
         return compare_manifests(base_manifest, head_manifest)
     except (RecursionError, MemoryError):

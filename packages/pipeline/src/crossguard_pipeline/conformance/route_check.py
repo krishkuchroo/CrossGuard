@@ -3,7 +3,8 @@
 
 Every route of a ``RouteTable`` is matched against every rule of
 ``manifest.routes.rules`` (the default-branch manifest). A route matching no
-rule is a violation (``route-auth.no-matching-rule``). For each matching rule,
+rule is a violation (``route-auth.no-matching-rule``) unless the same manifest
+lists it as public (below). For each matching rule,
 the rule's ``requires`` must be attached to the route; if not, the route is a
 violation (``route-auth.missing-dependency``, ``manifest_rule`` = the rule id).
 Each construct the extractor could not read is a violation
@@ -28,6 +29,18 @@ requirement is demanded). A route no rule could apply to is
 escapes, that is, when no single rule surely matches every path it serves
 (default deny for the rest). A pattern segment written exactly as the route's
 template segment (``{v}``) surely matches it.
+
+Public routes. ``routes.public`` lists the route patterns that need no
+dependency. A route no rule covers is not ``no-matching-rule`` when a public
+pattern covers it. That is all a public entry does: a route that a rule
+matches, or for a templated path could apply to, gets that rule's dependency
+check whether or not it is also public (a rule always wins). A literal path is
+matched as for a rule. For a templated path the public pattern must surely
+match every concrete path the route serves, and a route that also serves ``/``
+is public only when ``/`` is listed as well. A public pattern ``match_path``
+refuses covers nothing, the reverse of a rule's pattern: a rule demands
+something, a public entry takes a finding away, and each fails closed. The
+list is read from the judging manifest, the default branch's.
 
 Attachment (D-19) compares identities, never names. A rule's ``requires`` is
 resolved in the trusted reference tree (the default branch's checkout, else the
@@ -261,6 +274,18 @@ def _rule_matches(rule: RouteRule, path: str) -> bool:
         return True  # an unusable pattern counts as matching (fail closed)
 
 
+def _public_literal_match(pattern: str, path: str) -> bool:
+    """``_rule_matches`` for a public pattern, except that a pattern which
+    cannot be used matches nothing: it would take a finding away, where a rule
+    adds one (fail closed on both)."""
+    if path == "/" or pattern == "/":
+        return path == pattern
+    try:
+        return match_path(_strip(pattern), _strip(path))
+    except ValueError:
+        return False
+
+
 # Templated routes. A route path becomes a list of tokens: a literal segment,
 # ONE (any single segment) or STAR (any number of segments, zero included). A
 # ``{name:path}`` segment is ONE followed by STAR. A pattern becomes a list of
@@ -407,6 +432,38 @@ def _templated_rules(rules: Sequence[RouteRule], path: str) -> tuple[list[RouteR
     return applicable, covered
 
 
+def _public_templated_match(pattern: str, path: str) -> bool:
+    """Whether a public pattern covers every concrete path ``path`` stands for,
+    the root left out (``public_excuses`` asks for it by itself)."""
+    if pattern == "/":
+        return False
+    try:
+        match_path(_strip(pattern), "x")
+    except ValueError:
+        return False
+    return _surely_matches(_pattern_segments(pattern), _route_tokens(path))
+
+
+def public_excuses(manifest: Manifest, path: str) -> bool:
+    """Whether ``manifest.routes.public`` covers the route path ``path``.
+
+    A templated path is covered only by one pattern that surely matches every
+    concrete path it serves, and when it also serves ``/``, only if ``/`` is
+    an entry too. A pattern that cannot be used covers nothing.
+
+    Anchor: the list is read from the judging manifest the caller passes, which
+    ``manifest_checks`` takes from ``ctx.manifest``, the default branch. The
+    head tree's own ``security-arch.yaml`` is never read here, so a pull
+    request cannot make its own routes public.
+    """
+    public = manifest.routes.public
+    if not is_templated(path):
+        return any(_public_literal_match(pattern, path) for pattern in public)
+    if _could_be_root(path) and "/" not in public:
+        return False
+    return any(_public_templated_match(pattern, path) for pattern in public)
+
+
 def _handler_name(handler: str | None) -> str | None:
     """``handler`` when it passes ``safe_qualname`` (ASCII identifier parts, at
     most 200 characters), else None."""
@@ -449,7 +506,7 @@ def route_violations(
         else:
             matching = [rule for rule in rules if _rule_matches(rule, route.path)]
             covered = bool(matching)
-        if not covered:
+        if not covered and not public_excuses(manifest, route.path):
             out.append(_route_violation(route, NO_MATCHING_RULE, None))
         if not matching:
             continue
