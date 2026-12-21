@@ -9,6 +9,7 @@ from crossguard_contracts import (
     Conclusion,
     Eligibility,
     Finding,
+    FindingKind,
     GateMode,
     IneligibleReason,
     Resolution,
@@ -16,6 +17,7 @@ from crossguard_contracts import (
 )
 from crossguard_pipeline import (
     CHECK_RUN_NAME,
+    REAL_STAGES,
     STAGE_ORDER,
     EntryPoint,
     PullRequestLocator,
@@ -48,6 +50,11 @@ def test_other_payloads_are_refused(payload: object) -> None:
         PullRequestRef.from_pull_request_event(payload)
 
 
+def test_real_stages_are_scan_manifest_checks_and_triage() -> None:
+    assert REAL_STAGES == ("scan", "manifest_checks", "triage")
+    assert set(REAL_STAGES) <= set(STAGE_ORDER)
+
+
 def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:
     github, llm, audit = FakeGitHub(), FakeLLM(), RecordingAuditSink()
     ports = skeleton_ports(github=github, llm=llm, audit=audit)
@@ -60,10 +67,10 @@ def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:
     assert check_run.name == CHECK_RUN_NAME
     assert check_run.head_sha == "1" * 40
     assert check_run.status == "completed"
-    assert check_run.conclusion is Conclusion.SUCCESS
+    assert check_run.conclusion is Conclusion.FAILURE, "no manifest is a blocking finding"
     assert github.in_progress == []
-    assert outcome.conclusion is Conclusion.SUCCESS
-    assert llm.requests == [], "stub stages make no model call"
+    assert outcome.conclusion is Conclusion.FAILURE
+    assert llm.requests == [], "no stage makes a model call yet"
 
     assert len(audit.events) == len(STAGE_ORDER)
     assert audit.chain_is_intact()
@@ -71,6 +78,7 @@ def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:
     assert audit.head(outcome.record.run_id) == audit.events[-1].hash
 
     record = outcome.record
+    assert [f.kind for f in record.findings] == [FindingKind.MANIFEST_MISSING]
     assert record.eligibility.reasons == [IneligibleReason.NOT_EVALUATED]
     assert record.triggers_fired == []
     assert not record.analysis_obtained

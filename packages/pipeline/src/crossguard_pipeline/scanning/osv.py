@@ -48,6 +48,9 @@ SUCCESS_EXIT_CODES = frozenset({0, 1})
 """0: no advisory; 1: advisories found. 127 (any error, no network) and 128
 (no package source) are tool errors."""
 
+RESULTS_EXIT_CODE = 1
+"""The exit code that says advisories exist; with no parsed result it is a tool error."""
+
 CONFIG_NAME: Final = "osv-scanner.toml"
 
 OSV_RECOGNISED: Final[frozenset[str]] = frozenset(

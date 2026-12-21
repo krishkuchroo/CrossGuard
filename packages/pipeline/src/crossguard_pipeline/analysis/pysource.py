@@ -114,11 +114,28 @@ def _innermost(spans: Sequence[Scope], kind: ScopeKind, line: int) -> Scope | No
     return best
 
 
+MAX_QUALNAME: Final = 200
+_QUALNAME_PART: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
+
+
+def safe_qualname(name: str | None) -> str | None:
+    """``name`` when it may reach a ``Finding`` as checkout text: every dotted
+    part ASCII ``[A-Za-z_][A-Za-z0-9_]*`` and the whole at most
+    ``MAX_QUALNAME`` characters; else None. Unicode look-alikes and very long
+    names never leave the pipeline."""
+    if not name or len(name) > MAX_QUALNAME:
+        return None
+    if not all(_QUALNAME_PART.fullmatch(part) for part in name.split(".")):
+        return None
+    return name
+
+
 def enclosing_function(spans: Sequence[Scope], line: int) -> str | None:
-    """The innermost function or method holding ``line``; None at module level
-    and in a class body outside every method."""
+    """The innermost function or method holding ``line``; None at module level,
+    in a class body outside every method, and when the qualified name does not
+    pass ``safe_qualname``."""
     span = _innermost(spans, ScopeKind.FUNCTION, line)
-    return None if span is None else span.qualname
+    return None if span is None else safe_qualname(span.qualname)
 
 
 @dataclass(frozen=True)

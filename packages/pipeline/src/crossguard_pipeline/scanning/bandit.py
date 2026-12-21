@@ -49,6 +49,9 @@ SUCCESS_EXIT_CODES = frozenset({0, 1})
 """0: no issue; 1: issues reported. Parse errors also exit 0, so evidence is
 read from the SARIF, never from the exit code."""
 
+RESULTS_EXIT_CODE = 1
+"""The exit code that says results exist; with no parsed result it is a tool error."""
+
 NEVER_MATCHING_EXCLUDE = "/nonexistent-crossguard-exclude"
 INI_NAME = "bandit.ini"
 PARSE_ERROR = "bandit-parse-error"
