@@ -122,6 +122,13 @@ class AdvisoryGitHub:
         else:
             self.reporting = f"check run {check_run_id} posted as {ADVISORY_CHECK_NAME}"
 
+    def fail_open_check(self) -> None:
+        """Conclude a created, unconcluded Check Run as failure: the run did not finish."""
+        if self.conclusion is None and self.check_run_id:
+            self.conclude_check_run(
+                self.check_run_id, Conclusion.FAILURE, "The advisory run did not finish."
+            )
+
     def close(self) -> None:
         if self._client is not None:
             self._client.close()

@@ -133,6 +133,10 @@ def advise(
 
     try:
         outcome = run_review(ctx, Ports(llm=llm, github=github, sandbox=sandbox, audit=sink))
+    except Exception:
+        # never leave the advisory Check Run in progress
+        github.fail_open_check()
+        raise
     finally:
         github.close()
     sink.finish_open_chains()

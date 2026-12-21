@@ -17,9 +17,14 @@ import pytest
 
 from crossguard_action import cli
 from crossguard_action.ports import ADVISORY_CHECK_NAME
-from crossguard_action.report import ADVISORY_NOTICE, CheckRunClient
+from crossguard_action.report import (
+    ADVISORY_NOTICE,
+    CheckRunClient,
+    neutralise,
+    render_summary,
+)
 from crossguard_contracts import Conclusion
-from crossguard_pipeline import CHECK_RUN_NAME
+from crossguard_pipeline import CHECK_RUN_NAME, Ports, ReviewContext
 from crossguard_testkit.fixtures import load_webhook
 
 CONCLUSIONS = {c.value for c in Conclusion}
@@ -249,3 +254,30 @@ def test_a_redirect_is_not_followed() -> None:
         client.create("a/b", SHA)
     assert len(seen) == 1
     client.close()
+
+
+def test_a_run_that_raises_concludes_the_open_check_run_as_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def crashes_after_creating_the_check(ctx: object, ports: object) -> object:
+        typed = cast("Ports", ports)
+        typed.github.create_check_run(cast("ReviewContext", ctx).pr, CHECK_RUN_NAME)
+        raise RuntimeError("stage crashed")
+
+    monkeypatch.setattr(cli, "run_review", crashes_after_creating_the_check)
+    recorder = Recorder()
+    environ = _environ(tmp_path, GITHUB_TOKEN=FAKE_TOKEN)
+    with pytest.raises(RuntimeError):
+        cli.run(_args(_event_file(tmp_path)), environ=environ, transport=recorder.transport)
+    methods = [request.method for request in recorder.requests]
+    assert methods == ["POST", "PATCH"]
+    patched = json.loads(recorder.requests[1].content)
+    assert patched["status"] == "completed"
+    assert patched["conclusion"] == Conclusion.FAILURE.value
+
+
+def test_a_leading_workflow_command_marker_is_broken_in_untrusted_text() -> None:
+    hostile = "::error::x\n  ::stop-commands::tok\nplain :: text"
+    for rendered in (neutralise(hostile), render_summary(Conclusion.FAILURE, hostile, ())):
+        assert all(not line.lstrip().startswith("::") for line in rendered.splitlines())
+    assert "plain :: text" in neutralise(hostile)

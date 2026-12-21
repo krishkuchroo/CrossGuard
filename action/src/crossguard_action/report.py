@@ -27,6 +27,7 @@ ADVISORY_NOTICE: Final = (
 )
 
 _MARKDOWN_SPECIALS: Final = frozenset("\\`*_[]()!#|~@")
+_LEADING_COMMAND: Final = re.compile(r"(?m)^([ \t]*)::")
 
 
 def neutralise(text: str) -> str:
@@ -36,7 +37,9 @@ def neutralise(text: str) -> str:
     or a mention.
     """
     escaped = "".join(f"\\{c}" if c in _MARKDOWN_SPECIALS else c for c in text)
-    return escaped.replace("://", ":\\/\\/")
+    escaped = escaped.replace("://", ":\\/\\/")
+    # a line that starts with "::" is a workflow command when printed in a job log
+    return _LEADING_COMMAND.sub(r"\1:\\:", escaped)
 
 
 def untrusted(text: str) -> str:
