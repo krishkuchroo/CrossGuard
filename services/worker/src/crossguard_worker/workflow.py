@@ -36,7 +36,8 @@ under the attempt directory or has just created a Check Run. Residual: the Pytho
 cancellation to a synchronous activity only through heartbeats, and these activities do not
 heartbeat, so a cancelled workflow waits for the running stage to end (at most its
 ``start_to_close`` timeout) before cleanup starts. Time past ``EXECUTION_TIMEOUT`` is left to
-the API's reconciler, which aborts the stale Check Run and starts a fresh attempt.
+the API's reconciler, which aborts the Check Run left open, also on a head that was replaced
+since, and starts a fresh attempt only for the current head of an open pull request.
 
 Determinism: no clock, randomness, I/O or threads here. The only timer is the
 ``asyncio.sleep`` in ``_expire``, which the SDK's loop provides.

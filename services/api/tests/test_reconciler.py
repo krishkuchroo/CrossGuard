@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -195,3 +196,124 @@ def test_an_older_unfinished_check_run_behind_a_newer_result_is_aborted_without_
     assert github.get(stale).conclusion == "cancelled"
     assert github.get(result).conclusion == "success"
     assert github.in_progress == []
+
+
+OLD_HEAD = "e" * 40
+
+
+def _begin_older(state: MemoryStateStore, github: FakeServiceGitHub, pr: PullRequestRef) -> int:
+    """An attempt on a head the pull request no longer has, with its Check Run left open."""
+    older = replace(pr, head_sha=OLD_HEAD)
+    state.begin_attempt(
+        older.run_id, older.repo, older.pr_number, older.head_sha, older.attempt, older.entry
+    )
+    return github.create_check_run(older, CHECK_RUN_NAME)
+
+
+def _later() -> datetime:
+    return datetime.now(UTC) + timedelta(hours=1)
+
+
+def test_a_check_run_left_open_on_a_replaced_head_is_aborted_and_starts_nothing(
+    make_runner: RunnerFactory,
+    config: ServiceConfig,
+    github: FakeServiceGitHub,
+    state: MemoryStateStore,
+    pr: PullRequestRef,
+) -> None:
+    left_open = _begin_older(state, github, pr)
+    state.end_attempt(replace(pr, head_sha=OLD_HEAD).run_id, AttemptStatus.SUPERSEDED)
+    github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", "success")
+    runner = make_runner()
+    # too early: the attempt may still be cleaning up after itself
+    assert reconcile_once(config, github, state, runner).aborted == ()
+    report = reconcile_once(config, github, state, runner, now=_later)
+    assert report.aborted == (left_open,)
+    assert report.started == ()
+    assert github.get(left_open).conclusion == "cancelled"
+    assert github.in_progress == []
+    # looked at once: the next pass lists only the current head
+    before = github.calls.count("check_runs")
+    assert reconcile_once(config, github, state, runner, now=_later).aborted == ()
+    assert github.calls.count("check_runs") == before + 1
+
+
+def test_the_attempt_of_a_closed_pull_request_is_settled(
+    make_runner: RunnerFactory,
+    config: ServiceConfig,
+    state: MemoryStateStore,
+    pr: PullRequestRef,
+) -> None:
+    github = FakeServiceGitHub()
+    github.add_pull_request(pr, open_=False)
+    left_open = _begin_older(state, github, pr)  # its process died: the row is still in flight
+    report = reconcile_once(config, github, state, make_runner(github=github), now=_later)
+    assert report.aborted == (left_open,)
+    assert report.started == ()
+    assert state.in_flight(REPO, pr.pr_number) == ()
+
+
+def test_the_sweep_leaves_a_live_attempt_and_a_foreign_check_run_alone(
+    make_runner: RunnerFactory,
+    config: ServiceConfig,
+    github: FakeServiceGitHub,
+    state: MemoryStateStore,
+    pr: PullRequestRef,
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hook(method: str) -> None:
+        if method == "default_branch" and not entered.is_set():
+            entered.set()
+            assert release.wait(WAIT)
+
+    github.hook = hook
+    runner = make_runner()
+    live = runner.submit(pr)
+    assert entered.wait(WAIT)
+    ended = replace(pr, head_sha=OLD_HEAD)
+    state.begin_attempt(
+        ended.run_id, ended.repo, ended.pr_number, ended.head_sha, ended.attempt, ended.entry
+    )
+    state.end_attempt(ended.run_id, AttemptStatus.COMPLETED)
+    foreign = github.seed_check_run(REPO, OLD_HEAD, CHECK_RUN_NAME, "in_progress")
+    report = reconcile_once(config, github, state, runner, now=_later)
+    assert report.aborted == ()
+    assert github.get(foreign).status == "in_progress"
+    assert len(github.in_progress) == 2
+    release.set()
+    assert runner.wait(live, WAIT) is AttemptStatus.COMPLETED
+
+
+def test_a_failed_sweep_is_reported_and_tried_again(
+    make_runner: RunnerFactory,
+    config: ServiceConfig,
+    state: MemoryStateStore,
+    pr: PullRequestRef,
+) -> None:
+    github = FakeServiceGitHub()
+    left_open = _begin_older(state, github, pr)
+    runner = make_runner(github=github)
+    github.fail_on("abort_check_run")
+    report = reconcile_once(config, github, state, runner, now=_later)
+    assert report.aborted == ()
+    assert report.errors == ((REPO, "GitHubError"),)
+    github.recover()
+    assert reconcile_once(config, github, state, runner, now=_later).aborted == (left_open,)
+
+
+def test_the_unfinished_check_run_of_another_pull_request_on_the_head_is_not_aborted(
+    make_runner: RunnerFactory,
+    config: ServiceConfig,
+    github: FakeServiceGitHub,
+    state: MemoryStateStore,
+    pr: PullRequestRef,
+) -> None:
+    other = github.create_check_run(replace(pr, pr_number=99), CHECK_RUN_NAME)
+    runner = make_runner()
+    report = reconcile_once(config, github, state, runner)
+    assert report.aborted == ()
+    assert len(report.started) == 1
+    assert runner.wait(report.started[0], WAIT) is AttemptStatus.COMPLETED
+    assert [run.check_run_id for run in github.in_progress] == [other]

@@ -12,16 +12,17 @@ import json
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from temporalio.client import Client, WorkflowExecutionStatus
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
-from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
+from crossguard_api.reconciler import reconcile_once
 from crossguard_api.state import AttemptStatus, MemoryStateStore
 from crossguard_api.testing import FakeServiceGitHub
 from crossguard_pipeline import PullRequestLocator, PullRequestRef
@@ -459,3 +460,40 @@ def _review(pr: PullRequestRef) -> ReviewWorkflowInput:
         entry=str(pr.entry),
         trigger_ref="0" * 64,
     )
+
+
+# ---------------------------------------------------------------- what cleanup left open
+
+
+def test_a_check_run_whose_abort_failed_after_a_push_is_settled_by_the_reconciler(
+    tmp_path: Path, loop: LoopThread
+) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    client = FakeWorkflowClient()
+    client.running.add(seeded.run_id)
+    submitter = TemporalSubmitter(client, seeded.github, seeded.state, seeded.store, loop=loop)
+    github_queue = seeded.activities["github"]
+    prepared = github_queue.prepare(
+        StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
+    )
+    pushed = dataclasses.replace(seeded.pr, head_sha=OTHER_HEAD)
+    seeded.github.add_pull_request(pushed)
+    newer = submitter.submit(pushed)
+    closing = StageResult(seeded.run_id, "scan", prepared.ref, "superseded")
+    seeded.github.fail_on("abort_check_run")
+    with pytest.raises(ApplicationError):
+        github_queue.abort(closing)
+    seeded.github.recover()
+    github_queue.finish(closing)  # a failed abort does not stop finish
+    (left_open,) = seeded.github.in_progress
+    report = reconcile_once(
+        seeded.config,
+        seeded.github,
+        seeded.state,
+        submitter,
+        now=lambda: datetime.now(UTC) + timedelta(hours=1),
+    )
+    assert report.aborted == (left_open.check_run_id,)
+    assert report.started == ()
+    assert seeded.github.get(left_open.check_run_id).conclusion == "cancelled"
+    assert submitter.active(pushed.repo, pushed.pr_number) == (newer,)

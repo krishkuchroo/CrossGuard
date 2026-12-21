@@ -109,6 +109,11 @@ class FakeServiceGitHub:
         with self._lock:
             self._failures.add((method, repo))
 
+    def recover(self) -> None:
+        """Undo every ``fail_on``."""
+        with self._lock:
+            self._failures.clear()
+
     # ------------------------------------------------------------ inspection
 
     @property

@@ -66,6 +66,20 @@ class StateStore(Protocol):
         """Attempts of one pull request that have begun and not ended, oldest first."""
         ...
 
+    def attempts_to_sweep(
+        self, repo: str, *, begun_after: datetime, begun_before: datetime, limit: int
+    ) -> tuple[AttemptRow, ...]:
+        """Attempts of one repository begun in that window and not marked swept, oldest first.
+
+        Ended or not: an attempt can end while its Check Run is still open. The rows carry no
+        ``status``.
+        """
+        ...
+
+    def mark_swept(self, run_id: str) -> None:
+        """Record that the attempt has no open Check Run left; repeatable."""
+        ...
+
     def save_run_record(self, record: RunRecord) -> None: ...
 
     def run_record(self, run_id: str) -> str | None:
@@ -81,6 +95,8 @@ class MemoryStateStore:
         self._deliveries: set[str] = set()
         self._attempts: dict[str, AttemptRow] = {}
         self._records: dict[str, str] = {}
+        self._begun_at: dict[str, datetime] = {}
+        self._swept: set[str] = set()
 
     def record_delivery(self, delivery_id: str) -> bool:
         with self._lock:
@@ -118,6 +134,7 @@ class MemoryStateStore:
             if clash:
                 raise StateConflictError("the write conflicts with an existing row")
             self._attempts[run_id] = AttemptRow(run_id, repo, pr_number, head_sha, attempt, entry)
+            self._begun_at[run_id] = datetime.now(UTC)
 
     def end_attempt(self, run_id: str, status: AttemptStatus) -> bool:
         with self._lock:
@@ -134,6 +151,23 @@ class MemoryStateStore:
                 for row in self._attempts.values()
                 if row.repo == repo and row.pr_number == pr_number and row.status is None
             )
+
+    def attempts_to_sweep(
+        self, repo: str, *, begun_after: datetime, begun_before: datetime, limit: int
+    ) -> tuple[AttemptRow, ...]:
+        with self._lock:
+            found = [
+                replace(row, status=None)
+                for run_id, row in self._attempts.items()
+                if row.repo == repo
+                and begun_after < self._begun_at[run_id] < begun_before
+                and run_id not in self._swept
+            ]
+        return tuple(found[:limit])
+
+    def mark_swept(self, run_id: str) -> None:
+        with self._lock:
+            self._swept.add(run_id)
 
     def save_run_record(self, record: RunRecord) -> None:
         with self._lock:
@@ -159,6 +193,8 @@ _SCHEMA: Final[tuple[LiteralString, ...]] = (
     "status TEXT, "
     "UNIQUE (repo, pr_number, head_sha, attempt))",
     "CREATE TABLE IF NOT EXISTS run_records (run_id TEXT PRIMARY KEY, record TEXT NOT NULL)",
+    # a table of its own, so a database made before it needs no column change
+    "CREATE TABLE IF NOT EXISTS swept_attempts (run_id TEXT PRIMARY KEY)",
 )
 
 _INSERT_DELIVERY: Final[LiteralString] = (
@@ -183,6 +219,17 @@ _END_ATTEMPT: Final[LiteralString] = (
 _IN_FLIGHT: Final[LiteralString] = (
     "SELECT run_id, repo, pr_number, head_sha, attempt, entry FROM attempts "
     "WHERE repo = ? AND pr_number = ? AND status IS NULL ORDER BY begun_at, run_id"
+)
+
+_TO_SWEEP: Final[LiteralString] = (
+    "SELECT run_id, repo, pr_number, head_sha, attempt, entry FROM attempts "
+    "WHERE repo = ? AND begun_at > ? AND begun_at < ? AND NOT EXISTS "
+    "(SELECT 1 FROM swept_attempts WHERE swept_attempts.run_id = attempts.run_id) "
+    "ORDER BY begun_at, run_id LIMIT ?"
+)
+
+_MARK_SWEPT: Final[LiteralString] = (
+    "INSERT INTO swept_attempts (run_id) VALUES (?) ON CONFLICT (run_id) DO NOTHING"
 )
 
 _SAVE_RECORD: Final[LiteralString] = (
@@ -256,6 +303,20 @@ class SqlStateStore:
         with self._db.transaction() as tx:
             rows = tx.fetchall(_IN_FLIGHT, (repo, pr_number))
         return tuple(_attempt_row(row) for row in rows)
+
+    def attempts_to_sweep(
+        self, repo: str, *, begun_after: datetime, begun_before: datetime, limit: int
+    ) -> tuple[AttemptRow, ...]:
+        # ``begun_at`` is ISO text in UTC (``_now``), so the bounds must be too
+        after = begun_after.astimezone(UTC).isoformat()
+        before = begun_before.astimezone(UTC).isoformat()
+        with self._db.transaction() as tx:
+            rows = tx.fetchall(_TO_SWEEP, (repo, after, before, limit))
+        return tuple(_attempt_row(row) for row in rows)
+
+    def mark_swept(self, run_id: str) -> None:
+        with self._db.transaction() as tx:
+            tx.execute(_MARK_SWEPT, (run_id,))
 
     def save_run_record(self, record: RunRecord) -> None:
         with self._db.transaction() as tx:

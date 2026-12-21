@@ -3,11 +3,18 @@
 Webhooks can be missed (the tunnel does not queue and the machine sleeps), and a process can
 die mid-run. On startup and every few minutes the reconciler lists the open pull requests of
 each allowlisted repository and, unless an attempt is in flight, reads every Check Run this App
-created on each head SHA. Each one that is not completed is stale and is aborted ``cancelled``.
+created on each head SHA. Each one that is not completed is stale and is aborted ``cancelled``,
+except one that names another pull request on the same head.
 The newest one decides about the head: a result leaves it alone; no Check Run, or a newest one
 that was stale or had been aborted, gets a fresh attempt. An older Check Run never restarts a
 head: a re-run on the same head leaves the superseded attempt's behind. "In flight" means held by
 this runner: stored attempts it does not hold belong to a dead process and are settled first.
+
+That pass sees only current heads of open pull requests. An attempt whose cleanup failed or never
+ran can leave its Check Run open on a head that was since replaced, or on a closed pull request.
+So each stored attempt is also looked at once, ``SWEEP_AFTER`` its start, on its own head SHA: the
+unfinished Check Run that carries its run id is aborted, and nothing is started for it. With the
+in-memory state store a restart forgets the attempts, and with them what they left open.
 
 Logs carry counts and exception type names only.
 """
@@ -15,14 +22,16 @@ Logs carry counts and exception type names only.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from crossguard_pipeline import CHECK_RUN_NAME, PullRequestLocator
 
 from .config import ServiceConfig
 from .events import Trigger
-from .github_port import ServiceGitHub
+from .github_port import CheckRunInfo, ServiceGitHub
 from .state import StateStore
 
 _LOG = logging.getLogger("crossguard_api.reconciler")
@@ -50,10 +59,27 @@ class ReconcileReport:
     aborted: tuple[int, ...]
     """Ids of the stale Check Runs aborted."""
     errors: tuple[tuple[str, str], ...]
-    """(repository full name, exception type name) for each repository that failed."""
+    """(repository full name, exception type name) for each repository or sweep that failed."""
 
 
 _ABORTED_CONCLUSIONS = frozenset({"cancelled", "timed_out"})
+
+SWEEP_AFTER = timedelta(minutes=30)
+"""Longer than the Temporal driver lets an attempt run, so it can create no Check Run any more."""
+SWEEP_UNTIL = timedelta(days=14)
+"""GitHub itself marks a Check Run ``stale`` once it was incomplete for this long."""
+SWEEP_LIMIT = 20
+"""Attempts looked at per repository and pass; the rest wait for the next pass."""
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _names_another_pull_request(run: CheckRunInfo, pr_number: int) -> bool:
+    """Whether ``external_id`` is a run id (``pr:repo:number:sha:attempt``) of another one."""
+    parts = (run.external_id or "").split(":")
+    return len(parts) == 5 and parts[0] == "pr" and parts[2] != str(pr_number)
 
 
 def reconcile_once(
@@ -61,13 +87,13 @@ def reconcile_once(
     github: ServiceGitHub,
     state: StateStore,
     runner: Submitter,
+    *,
+    now: Callable[[], datetime] = _utc_now,
 ) -> ReconcileReport:
     """One pass over every allowlisted repository.
 
-    ``state`` is part of the signature the service wires up; the pass uses it only through
-    the runner, which owns attempt bookkeeping.
+    The runner owns attempt bookkeeping; ``state`` is read here only for the attempts to sweep.
     """
-    del state
     started: list[str] = []
     aborted: list[int] = []
     errors: list[tuple[str, str]] = []
@@ -82,7 +108,12 @@ def reconcile_once(
                 runs = github.check_runs(
                     repository.full_name, pull_request.head_sha, CHECK_RUN_NAME, all_runs=True
                 )
-                stale = [run for run in runs if run.status != "completed"]
+                stale = [
+                    run
+                    for run in runs
+                    if run.status != "completed"
+                    and not _names_another_pull_request(run, pull_request.number)
+                ]
                 for run in stale:
                     github.abort_check_run(run.check_run_id, "cancelled", _STALE_SUMMARY)
                     aborted.append(run.check_run_id)
@@ -106,6 +137,7 @@ def reconcile_once(
                             )
                         )
                     )
+            _sweep(repository.full_name, github, state, runner, now(), aborted, errors)
         except Exception as exc:
             errors.append((repository.full_name, type(exc).__name__))
             _LOG.error("reconcile failed repository=%d error=%s", repository.id, type(exc).__name__)
@@ -113,3 +145,34 @@ def reconcile_once(
         "reconcile done started=%d aborted=%d errors=%d", len(started), len(aborted), len(errors)
     )
     return ReconcileReport(tuple(started), tuple(aborted), tuple(errors))
+
+
+def _sweep(
+    repo: str,
+    github: ServiceGitHub,
+    state: StateStore,
+    runner: Submitter,
+    now: datetime,
+    aborted: list[int],
+    errors: list[tuple[str, str]],
+) -> None:
+    """Abort what stored attempts left open on their own heads; see the module docstring.
+
+    An attempt that fails here is not marked, so a later pass tries it again.
+    """
+    rows = state.attempts_to_sweep(
+        repo, begun_after=now - SWEEP_UNTIL, begun_before=now - SWEEP_AFTER, limit=SWEEP_LIMIT
+    )
+    for row in rows:
+        try:
+            runner.settle_orphans(repo, row.pr_number)
+            if row.run_id in runner.active(repo, row.pr_number):
+                continue
+            for run in github.check_runs(repo, row.head_sha, CHECK_RUN_NAME, all_runs=True):
+                if run.status != "completed" and run.external_id == row.run_id:
+                    github.abort_check_run(run.check_run_id, "cancelled", _STALE_SUMMARY)
+                    aborted.append(run.check_run_id)
+            state.mark_swept(row.run_id)
+        except Exception as exc:
+            errors.append((repo, type(exc).__name__))
+            _LOG.error("sweep failed error=%s", type(exc).__name__)
