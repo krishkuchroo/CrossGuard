@@ -51,8 +51,9 @@ construct. The understood forms are:
 * ``R.add_middleware(C, ...)`` with ``C`` one of a closed list of framework
   middleware classes that cannot answer a request themselves (CORS, GZip,
   TrustedHost, HTTPSRedirect);
-* ``return R``; ``uvicorn.run(R, ...)``; and in a test-surface file, ``R`` as
-  an argument of any call (``TestClient(app)``).
+* ``return R``; ``uvicorn.run(R, ...)``; and in a test-surface file that no
+  production module imports, ``R`` as an argument of any call
+  (``TestClient(app)``).
 
 Anything else is a construct with a reason: a route method used other than as
 a decorator on a ``def`` (``app.get(p)(fn)``, ``g = app.get(p)``)
@@ -1132,8 +1133,9 @@ class _Extractor:
 def extract_route_table(tree: PythonTree, *, is_test_path: Callable[[str], bool]) -> RouteTable:
     """Every route and every unresolvable construct of ``tree``, sorted.
 
-    ``is_test_path`` says which files may use ``dependency_overrides``
-    (the manifest's ``test`` surface). Only ``ast`` over bytes the tree read
+    ``is_test_path`` says which files may use ``dependency_overrides`` and
+    pass a router to a call (``route_check.is_test_surface``: the manifest's
+    ``test`` surface outside the production import closure). Only ``ast`` over bytes the tree read
     with ``read_regular`` is used; no module is imported or executed.
 
     Never raises for any file content: if the analysis exhausts the stack or

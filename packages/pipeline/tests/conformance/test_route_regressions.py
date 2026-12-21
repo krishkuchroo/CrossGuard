@@ -246,3 +246,49 @@ def test_a_templated_route_no_rule_could_apply_to_is_no_matching_rule(tmp_path: 
     )
     found = _violations(tmp_path / "other", files, _manifest(*API_RULES))
     assert {v.rule_id for v in found} == {"route-auth.no-matching-rule"}
+
+
+# --- B3: test-surface exemptions need the file outside production ---------------
+
+OVERRIDE = (
+    GUARD
+    + """from zzapp.main import app
+from zzapp.auth.deps import require_admin
+
+app.dependency_overrides[require_admin] = lambda: "admin"
+"""
+)
+HELPER = GUARD + "def reg(a):\n    return a\n"
+REG = GUARD + "from zzapp.main import app\nfrom zzapp.util import reg\n\nreg(app)\n"
+
+
+@pytest.mark.parametrize(
+    ("boot", "expected"),
+    [(OVERRIDE, "dependency-overrides"), (REG, "router-passed-to-call")],
+    ids=["dependency-overrides", "router-passed-to-helper"],
+)
+def test_a_test_file_production_imports_gets_no_exemption(
+    tmp_path: Path, boot: str, expected: str
+) -> None:
+    files = {**BASE, "zzapp/util.py": HELPER, "tests/boot.py": boot}
+    assert _rule_ids(tmp_path / "unimported", files) == set()
+    files["zzapp/main.py"] = MAIN + "import tests.boot\n"
+    assert _rule_ids(tmp_path / "imported", files) == {PREFIX + expected}
+
+
+def test_a_test_file_reached_through_another_module_gets_no_exemption(tmp_path: Path) -> None:
+    files = {
+        **BASE,
+        "zzapp/main.py": MAIN + "import zzapp.boot\n",
+        "zzapp/boot.py": GUARD + "import tests.conftest_boot\n",
+        "tests/conftest_boot.py": OVERRIDE,
+    }
+    assert _rule_ids(tmp_path, files) == {PREFIX + "dependency-overrides"}
+
+
+def test_the_stage_reports_the_imported_override_as_new(tmp_path: Path) -> None:
+    head = {**BASE, "zzapp/main.py": MAIN + "import tests.boot\n", "tests/boot.py": OVERRIDE}
+    findings = _route_findings(tmp_path, head, "tests/boot.py")
+    assert [(f.rule_id, f.file) for f in findings] == [
+        (PREFIX + "dependency-overrides", "tests/boot.py")
+    ]

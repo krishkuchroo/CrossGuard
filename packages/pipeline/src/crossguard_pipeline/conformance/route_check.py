@@ -140,11 +140,35 @@ def _load(root: Path | None, max_bytes: int) -> PythonTree | None:
     return None if root is None else PythonTree.load(root, max_bytes=max_bytes)
 
 
-def is_test_surface(manifest: Manifest) -> Callable[[str], bool]:
-    """Which files may use ``dependency_overrides``: the manifest's ``test`` surface."""
+def is_test_surface(manifest: Manifest, tree: PythonTree | None = None) -> Callable[[str], bool]:
+    """Which files get the test-surface exemptions (``dependency_overrides``,
+    a router passed to a call): files on the manifest's ``test`` surface that
+    no production module of ``tree`` reaches by import.
+
+    A test-surface file inside the production import closure of ``tree``
+    (``ImportGraph.production_closure``, as triage computes it) is judged as
+    production: whatever production imports runs in production. The anchor is
+    the default-branch manifest's surfaces and the imports the tree's own
+    production files make; adding an import of a test file to production code
+    removes the exemption, it cannot add one. With no ``tree`` only the surface
+    is used.
+    """
+    closure: frozenset[str] = frozenset()
+    if tree is not None:
+
+        def is_production(path: str) -> bool:
+            return (
+                validate_repo_path(path) and manifest.surface_for(path) is SurfaceClass.PRODUCTION
+            )
+
+        closure = tree.graph.production_closure(is_production)
 
     def check(path: str) -> bool:
-        return validate_repo_path(path) and manifest.surface_for(path) is SurfaceClass.TEST
+        return (
+            validate_repo_path(path)
+            and manifest.surface_for(path) is SurfaceClass.TEST
+            and path not in closure
+        )
 
     return check
 
@@ -173,10 +197,13 @@ def route_tables(
         reference = base if reuse else _load(root, limit)
     else:
         reference = reference_tree
-    is_test = is_test_surface(manifest)
     return RouteTables(
-        head=None if head is None else extract_route_table(head, is_test_path=is_test),
-        base=None if base is None else extract_route_table(base, is_test_path=is_test),
+        head=None
+        if head is None
+        else extract_route_table(head, is_test_path=is_test_surface(manifest, head)),
+        base=None
+        if base is None
+        else extract_route_table(base, is_test_path=is_test_surface(manifest, base)),
         head_tree=head,
         base_tree=base,
         reference_tree=reference,
@@ -455,7 +482,7 @@ def check_route_tree(
     """``route_violations`` over one whole tree: extract its route table and
     resolve the requirements against ``reference``. Phase 6 runs this on a
     patched tree."""
-    table = extract_route_table(tree, is_test_path=is_test_surface(manifest))
+    table = extract_route_table(tree, is_test_path=is_test_surface(manifest, tree))
     requirements = route_requirements(manifest, tree=tree, reference=reference)
     return route_violations(table, manifest=manifest, requirements=requirements)
 
