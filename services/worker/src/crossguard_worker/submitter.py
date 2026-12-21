@@ -4,8 +4,8 @@ NEVER EXECUTED AGAINST A TEMPORAL SERVER. It is tested against a fake client onl
 (``testing.FakeWorkflowClient``) and against a recording stub of the SDK client.
 
 ``submit(trigger)`` resolves a locator through the GitHub client, allocates the attempt number
-from the state store, asks every in-flight workflow of the same pull request to cancel (an
-attempt whose workflow is not running is ended ``superseded`` at once), records the new attempt,
+from the state store, asks every in-flight workflow of the same pull request to cancel and ends
+each of those attempts ``superseded`` at once, records the new attempt,
 stores the trigger as a content blob and starts the workflow with id = run id. The workflow input
 holds ids and digests only; the id is rejected when it was ever used (the reuse policy rejects
 duplicates and the conflict policy fails), so a repeated submit of one attempt cannot start a
@@ -186,8 +186,9 @@ class TemporalSubmitter:
             for row in self._state.in_flight(pr.repo, pr.pr_number):
                 if self._loop.call(self._client.is_running(row.run_id)):
                     self._loop.call(self._client.cancel(row.run_id))
-                else:
-                    self._state.end_attempt(row.run_id, AttemptStatus.SUPERSEDED)
+                # ended at once, so a stage of the old attempt that starts later finds it no
+                # longer in flight and touches nothing; its ``finish`` is idempotent
+                self._state.end_attempt(row.run_id, AttemptStatus.SUPERSEDED)
             self._state.begin_attempt(
                 pr.run_id, pr.repo, pr.pr_number, pr.head_sha, pr.attempt, pr.entry
             )

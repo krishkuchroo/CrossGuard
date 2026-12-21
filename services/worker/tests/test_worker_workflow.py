@@ -1,9 +1,7 @@
 """The workflow module: what it imports, whether the SDK's sandbox accepts it, its constants.
 
-None of this executes a workflow against a Temporal server; there is no server here. The run
-tests call ``PRReviewWorkflow.run`` as an ordinary coroutine with ``execute_activity`` replaced
-by a recording fake, so they check the workflow's own logic (order, queues, timeouts, the way
-each exit path ends) and nothing about the SDK's scheduling, replay or cancellation delivery.
+None of this executes a workflow against a Temporal server; there is no server here. The
+workflow's behaviour is tested in ``test_worker_workflow_driven.py``.
 """
 
 from __future__ import annotations
@@ -14,14 +12,10 @@ import hashlib
 import importlib
 import subprocess
 import sys
-from collections.abc import Callable, Coroutine
-from datetime import timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
 import temporalio.workflow as temporal_workflow
-from temporalio import exceptions as temporal_exceptions
 from temporalio.worker.workflow_sandbox import (
     RestrictedWorkflowAccessError,
     SandboxedWorkflowRunner,
@@ -31,13 +25,7 @@ import crossguard_worker.workflow as workflow_module
 from crossguard_worker import activities as activities_module
 from crossguard_worker import messages as messages_module
 from crossguard_worker.messages import (
-    ACTIVITY_QUEUES,
-    QUEUE_NAMES,
-    REVIEW_ORDER,
-    STAGE_REFS,
     ReviewWorkflowInput,
-    StageCall,
-    StageResult,
 )
 from crossguard_worker.workflow import (
     BODY_TIMEOUT,
@@ -201,185 +189,3 @@ def test_the_timeouts_retries_and_timers_are_the_decided_constants() -> None:
     assert RETRY_POLICIES["llm"].maximum_attempts == 1
     assert RETRY_POLICIES["sandbox"].maximum_attempts == 1
     assert "ContentMismatch" in (RETRY_POLICIES["github"].non_retryable_error_types or [])
-
-
-# ---------------------------------------------------------------- the workflow's own logic
-
-
-class FakeActivities:
-    """Replaces ``execute_activity``: records each call and answers like a healthy worker."""
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, object, dict[str, Any]]] = []
-        self.behaviour: dict[str, Callable[[object], Coroutine[Any, Any, StageResult]]] = {}
-
-    async def __call__(self, name: str, arg: object, **kwargs: Any) -> StageResult:
-        self.calls.append((name, arg, kwargs))
-        custom = self.behaviour.get(name)
-        if custom is not None:
-            return await custom(arg)
-        if isinstance(arg, StageCall):
-            return StageResult(arg.run_id, name, digest(name), "completed")
-        assert isinstance(arg, StageResult)
-        return StageResult(arg.run_id, name, None, arg.status)
-
-    @property
-    def names(self) -> list[str]:
-        return [name for name, _, _ in self.calls]
-
-    def arg(self, name: str) -> Any:
-        return next(arg for call, arg, _ in self.calls if call == name)
-
-
-@pytest.fixture
-def fake(monkeypatch: pytest.MonkeyPatch) -> FakeActivities:
-    activities = FakeActivities()
-    monkeypatch.setattr(temporal_workflow, "execute_activity", activities)
-    return activities
-
-
-def run_workflow() -> StageResult:
-    return asyncio.run(PRReviewWorkflow().run(REVIEW))
-
-
-def test_a_healthy_run_calls_every_stage_in_order_then_finish_and_never_aborts(
-    fake: FakeActivities,
-) -> None:
-    result = run_workflow()
-    assert fake.names == [*REVIEW_ORDER, "finish"]
-    assert result == StageResult(RUN_ID, "finish", digest("conclude"), "completed")
-    finish = fake.arg("finish")
-    assert (finish.stage, finish.status) == ("conclude", "completed")
-
-
-def test_each_stage_runs_on_its_queue_with_the_refs_the_table_names(fake: FakeActivities) -> None:
-    run_workflow()
-    for name, arg, kwargs in fake.calls:
-        queue = ACTIVITY_QUEUES[name]
-        assert kwargs["task_queue"] == QUEUE_NAMES[queue]
-        assert kwargs["start_to_close_timeout"] == START_TO_CLOSE[queue]
-        assert kwargs["retry_policy"] is RETRY_POLICIES[queue]
-        if name in REVIEW_ORDER:
-            assert isinstance(arg, StageCall)
-            assert set(arg.refs) == set(STAGE_REFS[name])
-            assert arg.run_id == RUN_ID
-    assert fake.arg("prepare").refs == {"trigger": TRIGGER}
-
-
-def test_every_stage_activity_waits_for_its_cancellation_to_complete(fake: FakeActivities) -> None:
-    run_workflow()
-    wait = temporal_workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED
-    stage_calls = [kwargs for name, _, kwargs in fake.calls if name in REVIEW_ORDER]
-    assert len(stage_calls) == len(REVIEW_ORDER)
-    assert all(kwargs["cancellation_type"] is wait for kwargs in stage_calls)
-
-
-def test_an_activity_failure_aborts_then_finishes_naming_the_stage(fake: FakeActivities) -> None:
-    async def boom(arg: object) -> StageResult:
-        del arg
-        raise RuntimeError("injected")
-
-    fake.behaviour["verify"] = boom
-    result = run_workflow()
-    assert fake.names == [*REVIEW_ORDER[: REVIEW_ORDER.index("verify") + 1], "abort", "finish"]
-    abort = fake.arg("abort")
-    assert (abort.stage, abort.status, abort.ref) == ("verify", "failed", digest("prepare"))
-    assert fake.arg("finish") == abort
-    assert result.status == "failed"
-
-
-def test_a_failed_abort_does_not_stop_finish(fake: FakeActivities) -> None:
-    async def boom(arg: object) -> StageResult:
-        del arg
-        raise RuntimeError("injected")
-
-    fake.behaviour["scan"] = boom
-    fake.behaviour["abort"] = boom
-    result = run_workflow()
-    assert fake.names[-2:] == ["abort", "finish"]
-    assert result.status == "failed"
-
-
-def test_a_stage_that_reports_a_newer_attempt_ends_the_run_superseded(fake: FakeActivities) -> None:
-    async def gone(arg: object) -> StageResult:
-        assert isinstance(arg, StageCall)
-        return StageResult(arg.run_id, arg.stage, None, "superseded")
-
-    fake.behaviour["triage"] = gone
-    result = run_workflow()
-    assert fake.names[-2:] == ["abort", "finish"]
-    assert fake.arg("abort").status == "superseded"
-    assert result.status == "superseded"
-
-
-def test_an_answer_for_another_stage_or_without_a_digest_fails_the_run(
-    fake: FakeActivities,
-) -> None:
-    async def wrong_stage(arg: object) -> StageResult:
-        assert isinstance(arg, StageCall)
-        return StageResult(arg.run_id, "gate", digest("x"), "completed")
-
-    fake.behaviour["scan"] = wrong_stage
-    assert run_workflow().status == "failed"
-
-    async def not_a_digest(arg: object) -> StageResult:
-        assert isinstance(arg, StageCall)
-        return StageResult(arg.run_id, arg.stage, "not-a-digest", "completed")
-
-    fake.calls.clear()
-    fake.behaviour["scan"] = not_a_digest
-    assert run_workflow().status == "failed"
-    assert fake.names[-2:] == ["abort", "finish"]
-
-
-def test_a_cancelled_activity_error_ends_the_run_superseded(fake: FakeActivities) -> None:
-    async def cancelled(arg: object) -> StageResult:
-        del arg
-        raise temporal_exceptions.CancelledError("cancelled")
-
-    fake.behaviour["manifest_checks"] = cancelled
-    assert run_workflow().status == "superseded"
-    assert fake.arg("abort").status == "superseded"
-
-
-def test_cancelling_the_workflow_task_runs_abort_and_finish_superseded(
-    fake: FakeActivities,
-) -> None:
-    async def scenario() -> StageResult:
-        started = asyncio.Event()
-        never = asyncio.Event()
-
-        async def waiting(arg: object) -> StageResult:
-            del arg
-            started.set()
-            await never.wait()
-            raise AssertionError("unreachable")
-
-        fake.behaviour["scan"] = waiting
-        task = asyncio.ensure_future(PRReviewWorkflow().run(REVIEW))
-        await started.wait()
-        task.cancel()
-        return await task
-
-    result = asyncio.run(scenario())
-    assert fake.names[-2:] == ["abort", "finish"]
-    assert fake.arg("abort").status == "superseded"
-    assert fake.arg("abort").stage == "scan"
-    assert result.status == "superseded"
-
-
-def test_the_body_timer_ends_the_run_timed_out(
-    fake: FakeActivities, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(workflow_module, "BODY_TIMEOUT", timedelta(milliseconds=50))
-
-    async def slow(arg: object) -> StageResult:
-        del arg
-        await asyncio.sleep(5)
-        raise AssertionError("unreachable")
-
-    fake.behaviour["verify"] = slow
-    result = run_workflow()
-    assert fake.names[-2:] == ["abort", "finish"]
-    assert (fake.arg("abort").stage, fake.arg("abort").status) == ("verify", "timed_out")
-    assert result.status == "timed_out"

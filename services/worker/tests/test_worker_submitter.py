@@ -31,6 +31,7 @@ from crossguard_worker.messages import (
     WORKFLOW_NAME,
     ReviewWorkflowInput,
     StageCall,
+    StageResult,
 )
 from crossguard_worker.refs import MemoryContentStore
 from crossguard_worker.submitter import (
@@ -53,14 +54,17 @@ OTHER_HEAD = "d" * 40
 class RecordingState(MemoryStateStore):
     """A memory state store that remembers how each attempt ended."""
 
-    def __init__(self) -> None:
+    def __init__(self, log: list[str] | None = None) -> None:
         super().__init__()
         self.ended: list[tuple[str, AttemptStatus]] = []
+        self._log = log
 
     def end_attempt(self, run_id: str, status: AttemptStatus) -> bool:
         ended = super().end_attempt(run_id, status)
         if ended:
             self.ended.append((run_id, status))
+            if self._log is not None:
+                self._log.append(f"end:{run_id}:{status.value}")
         return ended
 
 
@@ -87,10 +91,10 @@ def harness(
 ) -> Harness:
     github = FakeServiceGitHub()
     github.add_pull_request(pr)
-    state = RecordingState()
+    fake = FakeWorkflowClient() if client is None else client
+    state = RecordingState(fake.calls)  # one log: client calls and attempt ends, in order
     blobs: dict[str, tuple[str, str]] = {}
     store = MemoryContentStore(blobs)
-    fake = FakeWorkflowClient() if client is None else client
     return Harness(
         TemporalSubmitter(fake, github, state, store, loop=loop),
         fake,
@@ -166,13 +170,33 @@ def test_a_new_head_cancels_the_running_attempt_before_starting_the_next(
     h = harness(loop, pr)
     first = h.submitter.submit(pr)
     second = h.submitter.submit(dataclasses.replace(pr, head_sha=OTHER_HEAD))
+    # the old attempt is asked to cancel and ended superseded before the new workflow starts
     assert h.client.calls == [
         f"start:{first}",
         f"is_running:{first}",
         f"cancel:{first}",
+        f"end:{first}:superseded",
         f"start:{second}",
     ]
     assert first != second
+    assert [row.run_id for row in h.state.in_flight(pr.repo, pr.pr_number)] == [second]
+
+
+def test_a_stage_of_the_superseded_attempt_that_starts_later_touches_nothing(
+    tmp_path: Path, loop: LoopThread
+) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    seeded.state.end_attempt(seeded.run_id, AttemptStatus.COMPLETED)
+    client = FakeWorkflowClient()
+    submitter = TemporalSubmitter(client, seeded.github, seeded.state, seeded.store, loop=loop)
+    first = submitter.submit(seeded.pr)
+    submitter.submit(seeded.pr)  # a re-run: supersedes the first
+    stale = seeded.activities["scan"].scan(StageCall(first, "scan", {"context": "0" * 64}))
+    assert stale.status == "superseded"
+    assert not seeded.checkouts_root.exists()
+    # and the old attempt's finish, which still runs, is idempotent over the ended row
+    done = seeded.activities["github"].finish(StageResult(first, "scan", None, "superseded"))
+    assert done.status == "superseded"
 
 
 def test_an_attempt_whose_workflow_is_not_running_is_ended_superseded_without_a_cancel(
