@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from crossguard_harness.base import HarnessError
-from crossguard_harness.environment import SCRUB_NAME_PATTERN, SCRUBBED_EXACT_NAMES
+from crossguard_harness.environment import SCRUB_COMBINED_PATTERN, SCRUBBED_EXACT_NAMES
 from crossguard_harness.probes import (
     ALLOW_PROGRAM,
     BATCH_SIZE,
@@ -296,7 +296,7 @@ def test_env_program_arguments_carry_the_scrub_rules(
     argv = shlex.split(probe.command)
     assert set(argv[4].split(",")) == set(SCRUBBED_EXACT_NAMES)
     assert argv[5] == "GIT_CONFIG_"
-    assert argv[6] == SCRUB_NAME_PATTERN.pattern
+    assert argv[6] == SCRUB_COMBINED_PATTERN
 
 
 # --- the programs are run for real against temporary files (no network, no claude) ---------

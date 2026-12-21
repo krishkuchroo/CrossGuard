@@ -33,6 +33,14 @@ SCRUBBED_NAME_PREFIX = "GIT_CONFIG_"
 SCRUB_NAME_PATTERN = re.compile(
     r"(^|_)(gh|github|gitlab|bitbucket)_.*(token|pat|key|secret|password)", re.IGNORECASE
 )
+SCRUB_VENDOR_PATTERN = re.compile(
+    r"^(git|gh|github|ghcr|gitea|gitlab|bitbucket|azure_devops)\w*?"
+    r"(token|password|secret|credentials?|_pat|_key|_auth)(_|$)",
+    re.IGNORECASE,
+)
+"""Vendor-prefixed credential names the first pattern misses, such as ``GIT_PASSWORD``."""
+SCRUB_COMBINED_PATTERN = f"{SCRUB_NAME_PATTERN.pattern}|{SCRUB_VENDOR_PATTERN.pattern}"
+"""Both name patterns as one case-insensitive expression, for the in-session probe."""
 ROOT_SESSION_VAR = "CROSSGUARD_ROOT_SESSION"
 DISABLE_AUTO_MEMORY_VAR = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
@@ -48,6 +56,7 @@ def is_scrubbed_name(name: str) -> bool:
         name in SCRUBBED_EXACT_NAMES
         or name.startswith(SCRUBBED_NAME_PREFIX)
         or SCRUB_NAME_PATTERN.search(name) is not None
+        or SCRUB_VENDOR_PATTERN.search(name) is not None
     )
 
 

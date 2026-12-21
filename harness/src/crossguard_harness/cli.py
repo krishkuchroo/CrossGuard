@@ -20,6 +20,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, TextIO
 
+from pydantic import ValidationError
+
 from .base import HarnessError
 from .claude import ClaudeBinary, check_version_floor, locate_claude
 from .environment import new_root_session
@@ -444,6 +446,18 @@ def run(args: argparse.Namespace, deps: HarnessDeps | None = None) -> int:
         print(f"crossguard harness {command}: {exc.message}", file=active.stderr)
         if exc.remedy:
             print(f"  would change it: {exc.remedy}", file=active.stderr)
+        return EXIT_REFUSED
+    except ValidationError as exc:
+        first = exc.errors()[0]["msg"] if exc.errors() else "invalid value"
+        print(
+            f"crossguard harness {command}: a generated value was refused: {first}",
+            file=active.stderr,
+        )
+        print(
+            "  would change it: use a workspace, harness home and home directory whose paths "
+            "hold no glob characters",
+            file=active.stderr,
+        )
         return EXIT_REFUSED
 
 

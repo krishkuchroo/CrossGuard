@@ -19,7 +19,7 @@ from typing import Protocol
 from crossguard_contracts import match_path
 
 from .base import HarnessError, HarnessModel
-from .environment import SCRUB_NAME_PATTERN, SCRUBBED_EXACT_NAMES, SCRUBBED_NAME_PREFIX
+from .environment import SCRUB_COMBINED_PATTERN, SCRUBBED_EXACT_NAMES, SCRUBBED_NAME_PREFIX
 from .profile import FsRuleKind, FsView, RuleId, SandboxProfile
 
 PROBE_MARKER = re.compile(r"^CGPROBE:([A-Za-z0-9_.-]+):([0-9]+)$", re.M)
@@ -470,7 +470,7 @@ def build_probe_plan(
         args=(
             ",".join(sorted(SCRUBBED_EXACT_NAMES)),
             SCRUBBED_NAME_PREFIX,
-            SCRUB_NAME_PATTERN.pattern,
+            SCRUB_COMBINED_PATTERN,
         ),
         rule_ids=(),
         expected=Expectation.BLOCKED,
