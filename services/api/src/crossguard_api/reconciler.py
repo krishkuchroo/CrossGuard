@@ -15,15 +15,29 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import Protocol
 
 from crossguard_pipeline import CHECK_RUN_NAME, PullRequestLocator
 
 from .config import ServiceConfig
+from .events import Trigger
 from .github_port import ServiceGitHub
-from .runner import AttemptRunner
 from .state import StateStore
 
 _LOG = logging.getLogger("crossguard_api.reconciler")
+
+
+class Submitter(Protocol):
+    """What the reconciler and the receiver need from a driver: ``AttemptRunner`` or Temporal."""
+
+    def submit(self, trigger: Trigger) -> str: ...
+
+    def active(self, repo: str, pr_number: int) -> tuple[str, ...]: ...
+
+    def settle_orphans(self, repo: str, pr_number: int) -> int: ...
+
+    def shutdown(self, *, supersede_running: bool) -> None: ...
+
 
 _STALE_SUMMARY = "CrossGuard stopped this run: the process that started it is gone."
 
@@ -45,7 +59,7 @@ def reconcile_once(
     config: ServiceConfig,
     github: ServiceGitHub,
     state: StateStore,
-    runner: AttemptRunner,
+    runner: Submitter,
 ) -> ReconcileReport:
     """One pass over every allowlisted repository.
 

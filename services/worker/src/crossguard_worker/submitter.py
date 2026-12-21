@@ -17,6 +17,11 @@ attempt that ``submit`` has begun but whose workflow is not started yet.
 The SDK client is asynchronous and the API is not: a ``LoopThread`` runs the client's coroutines
 on a private event loop.
 
+``build_temporal_submitter`` is what ``crossguard serve`` uses when ``driver = "temporal"``: it
+connects to the server, runs the workflow tasks and the github queue's activities on its loop
+(the App key stays in that process) and returns the submitter. Given a ``client`` it starts no
+worker, which is how the API's tests use it.
+
 Stated residual: a cancelled attempt's activities may still write one last Check Run update
 (``abort`` and ``conclude`` are idempotent but a straggler can conclude its own old Check Run).
 """
@@ -24,9 +29,10 @@ Stated residual: a cancelled attempt's activities may still write one last Check
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import logging
 import threading
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar
@@ -35,19 +41,26 @@ from temporalio.client import WorkflowExecutionStatus
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
+from temporalio.worker import Worker
 
+from crossguard_api.config import ConfigError
 from crossguard_api.events import Trigger
 from crossguard_api.github_port import ServiceGitHub
 from crossguard_api.state import AttemptStatus, StateStore
 from crossguard_pipeline import PullRequestLocator
 
 from . import codec
+from .activities import ReviewActivities, StageLedger, deps_for_queue
 from .messages import QUEUE_NAMES, WORKFLOW_NAME, ReviewWorkflowInput
-from .refs import ContentStore
-from .workflow import EXECUTION_TIMEOUT
+from .refs import ContentStore, SqlContentStore
+from .serving import connect_client, worker_options
+from .workflow import EXECUTION_TIMEOUT, PRReviewWorkflow
 
 if TYPE_CHECKING:
     from temporalio.client import Client
+
+    from crossguard_api.config import ServiceConfig
+    from crossguard_api.db import Database
 
 _LOG = logging.getLogger("crossguard_worker.submitter")
 _T = TypeVar("_T")
@@ -125,6 +138,10 @@ class LoopThread:
     def call(self, coro: Coroutine[Any, Any, _T], timeout: float = 30.0) -> _T:
         return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout=timeout)
 
+    def start(self, coro: Coroutine[Any, Any, _T]) -> concurrent.futures.Future[_T]:
+        """Run a long-lived coroutine (a worker) on the loop without waiting for it."""
+        return asyncio.run_coroutine_threadsafe(coro, self._loop)
+
     def stop(self) -> None:
         if self._loop.is_closed():
             return
@@ -145,7 +162,9 @@ class TemporalSubmitter:
         store: ContentStore,
         *,
         loop: LoopThread,
+        closers: Sequence[Callable[[], None]] = (),
     ) -> None:
+        self._closers = tuple(closers)
         self._client = client
         self._github = github
         self._state = state
@@ -218,6 +237,90 @@ class TemporalSubmitter:
         return settled
 
     def shutdown(self, *, supersede_running: bool) -> None:
-        """Stop the loop. Workflows are durable: nothing is cancelled, whatever the flag says."""
+        """Stop the worker and the loop. Workflows are durable: nothing is cancelled."""
         del supersede_running
+        for close in self._closers:
+            try:
+                close()
+            except Exception as exc:
+                _LOG.error("worker not stopped error=%s", type(exc).__name__)
         self._loop.stop()
+
+
+def _log_worker_end(done: concurrent.futures.Future[None]) -> None:
+    if done.cancelled():
+        return
+    error = done.exception()
+    if error is not None:
+        _LOG.error("the github queue worker stopped error=%s", type(error).__name__)
+
+
+def build_temporal_submitter(
+    config: ServiceConfig,
+    github: ServiceGitHub,
+    state: StateStore,
+    sink: StageLedger,
+    db: Database,
+    *,
+    client: WorkflowClient | None = None,
+) -> TemporalSubmitter:
+    """The submitter ``crossguard serve`` uses for ``driver = "temporal"``.
+
+    ``db`` is the state database; the content store lives in it. With ``client`` given nothing
+    is connected and no worker is started. Otherwise this connects to ``config.temporal_address``
+    (failure: ``ConfigError`` naming the address) and runs, on a private loop, a worker for the
+    workflow and for the github queue's activities: the only worker that holds the App key.
+    """
+    store = SqlContentStore(db)
+    store.ensure_schema()
+    loop = LoopThread()
+    if client is not None:
+        return TemporalSubmitter(client, github, state, store, loop=loop)
+    try:
+        started = loop.call(_start_worker(config, github, state, sink, store), timeout=60.0)
+    except Exception:
+        loop.stop()
+        raise ConfigError(
+            f"cannot reach Temporal at {config.temporal_address}: check temporal_address "
+            "and that the server is running"
+        ) from None
+    worker, sdk_client = started
+    run = loop.start(worker.run())
+    run.add_done_callback(_log_worker_end)
+
+    def stop_worker() -> None:
+        loop.call(worker.shutdown(), timeout=60.0)
+
+    return TemporalSubmitter(
+        TemporalWorkflowClient(sdk_client), github, state, store, loop=loop, closers=(stop_worker,)
+    )
+
+
+async def _start_worker(
+    config: ServiceConfig,
+    github: ServiceGitHub,
+    state: StateStore,
+    sink: StageLedger,
+    store: ContentStore,
+) -> tuple[Worker, Client]:
+    client = await connect_client(config.temporal_address, config.temporal_namespace)
+    deps = deps_for_queue(
+        "github",
+        store=store,
+        audit=sink,
+        checkouts_root=config.workdir,
+        github=github,
+        state=state,
+        service=config,
+        attempts=state,
+    )
+    options = worker_options(
+        ReviewActivities(deps).for_queue("github"), config.max_concurrent_runs + 2
+    )
+    worker = Worker(
+        client,
+        task_queue=QUEUE_NAMES["github"],
+        workflows=[PRReviewWorkflow],
+        **options,
+    )
+    return worker, client
