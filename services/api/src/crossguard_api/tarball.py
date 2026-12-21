@@ -32,6 +32,7 @@ from __future__ import annotations
 import errno
 import gzip
 import hashlib
+import logging
 import os
 import shutil
 import stat
@@ -45,10 +46,16 @@ from typing import Final
 
 from .github_port import GitHubError, TreeRefusedError
 
+_log = logging.getLogger(__name__)
+
 MAX_MEMBERS: Final = 50_000
 MAX_BYTES: Final = 500 * 1024 * 1024
-MAX_DEPTH: Final = 256
-"""Parts in a path. Removing a tree holds one open file per level, and 1024 is a usual limit."""
+MAX_DEPTH: Final = 100
+"""Parts in a path, the archive's top folder included.
+
+Removing a tree holds one open file per level. A process may often open only 256 (the macOS
+default), and it has other files open, so removing a deeper tree can fail.
+"""
 
 FILE: Final = "100644"
 EXECUTABLE: Final = "100755"
@@ -180,7 +187,8 @@ def extract_tarball(
 
     ``dest`` must not exist. The archive's single top-level directory becomes ``dest``, once it
     was found to hold exactly ``expected``: the commit's files, symbolic links and submodules by
-    path. On any failure neither ``dest`` nor the staging directory next to it remains.
+    path. On any failure neither ``dest`` nor the staging directory next to it remains, unless
+    removing them fails too, which is logged.
 
     Raises a plain ``GitHubError`` when ``_may_pass`` says another try can succeed, and
     ``TreeRefusedError`` for everything else. A download cut exactly between two members of a
@@ -229,5 +237,10 @@ def extract_tarball(
 
 
 def _cleanup(staging: Path, dest: Path) -> None:
-    _remove_tree(staging)
-    _remove_tree(dest)
+    """Remove what was written. It never raises: the caller is about to say why it stopped, and
+    another error in its place would turn a refusal into something that is tried again."""
+    for path in (staging, dest):
+        try:
+            _remove_tree(path)
+        except Exception as exc:
+            _log.error("tree not removed error=%s", type(exc).__name__)

@@ -6,9 +6,12 @@ import errno
 import gzip
 import hashlib
 import io
+import logging
 import os
 import secrets
+import shutil
 import subprocess
+import sys
 import tarfile
 import zlib
 from collections.abc import Callable, Mapping
@@ -176,6 +179,74 @@ def test_names_and_links_the_disk_cannot_hold_are_refused_for_good(
     with pytest.raises(TreeRefusedError, match="unsafe"):
         extract_tarball(_write(tmp_path, _archive([_dir("r"), *bad])), out, {})
     assert list(out.parent.iterdir()) == []
+
+
+def _deep(parts: int) -> tuple[bytes, dict[str, TreeEntry]]:
+    """An archive whose one file has ``parts`` path parts, GitHub's top folder included."""
+    path = "a/" * (parts - 2) + "f"
+    return _archive([_dir("r"), _file("r/" + path, b"1")]), {path: _entry(b"1")}
+
+
+def test_a_path_of_100_parts_is_accepted_and_one_of_101_is_refused(tmp_path: Path) -> None:
+    archive, tree = _deep(100)
+    out = extract_tarball(_write(tmp_path, archive), tmp_path / "out" / "head", tree)
+    shutil.rmtree(out)
+    archive, tree = _deep(101)
+    with pytest.raises(TreeRefusedError, match="too many directory levels"):
+        extract_tarball(_write(tmp_path, archive), out, tree)
+    assert list(out.parent.iterdir()) == []
+
+
+_FEW_OPEN_FILES = """
+import resource, sys
+from pathlib import Path
+from crossguard_api.github_port import GitHubError
+from crossguard_api.tarball import extract_tarball
+resource.setrlimit(resource.RLIMIT_NOFILE, (256, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+try:
+    extract_tarball(Path(sys.argv[1]), Path(sys.argv[2]), {})
+except GitHubError as error:
+    print(type(error).__name__)
+"""
+
+
+@pytest.mark.parametrize("parts", [100, 255])
+def test_a_deep_refused_tree_leaves_nothing_when_few_files_may_be_open(
+    tmp_path: Path, parts: int
+) -> None:
+    # removing a tree holds one open file per level, and 256 is the usual limit on macOS
+    archive, out = _write(tmp_path, _deep(parts)[0]), tmp_path / "out" / "head"
+    run = subprocess.run(
+        [sys.executable, "-c", _FEW_OPEN_FILES, str(archive), str(out)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert (run.stdout.strip(), run.stderr) == ("TreeRefusedError", "")
+    assert list(out.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("archive", "error"), [(_archive(GOOD), TreeRefusedError), (b"not a gzip", GitHubError)]
+)
+def test_a_cleanup_that_fails_does_not_replace_the_error_that_ended_the_extraction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    archive: bytes,
+    error: type[GitHubError],
+) -> None:
+    def fail(path: Path, **_kwargs: object) -> None:
+        raise OSError(errno.EMFILE, "SENTINEL", str(path))
+
+    monkeypatch.setattr(shutil, "rmtree", fail)
+    source = _write(tmp_path, archive)
+    with caplog.at_level(logging.DEBUG), pytest.raises(GitHubError) as caught:
+        extract_tarball(source, tmp_path / "out" / "head", {})
+    assert type(caught.value) is error
+    assert "error=OSError" in caplog.text
+    for private in ("SENTINEL", "staging", str(tmp_path)):
+        assert private not in caplog.text
 
 
 def _extraction_fails_with(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
