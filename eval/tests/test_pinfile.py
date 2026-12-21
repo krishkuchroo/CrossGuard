@@ -85,6 +85,15 @@ def counts_that_do_not_add_up(pin: Pin) -> None:
     pin["measured"]["counts"]["cases"] = 2
 
 
+def counts_of_another_suite(pin: Pin) -> None:
+    pin["measured"]["counts"] = {
+        "kind": "cve",
+        "advisories": 1,
+        "golden_cases": 2,
+        "packages": {"flask": 1},
+    }
+
+
 def test_a_measured_and_an_unmeasured_pin_load(tmp_path: Path) -> None:
     path = tmp_path / f"{SUITE}.json"
     pin = measured_pin()
@@ -109,6 +118,7 @@ def test_a_measured_and_an_unmeasured_pin_load(tmp_path: Path) -> None:
         (other_licence_keys, "top level"),
         (no_licence, "licences"),
         (counts_that_do_not_add_up, "measured.counts"),
+        (counts_of_another_suite, "top level"),
     ],
 )
 def test_a_pin_in_another_form_is_refused(

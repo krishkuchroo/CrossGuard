@@ -53,16 +53,16 @@ def _measured_pin(ctx: EvalContext, suite: str) -> tuple[SuitePin, Measurement]:
     return pin, pin.measured
 
 
-def _require(kind: Mismatch, expected: object, actual: object) -> None:
+def require(kind: Mismatch, expected: object, actual: object) -> None:
     if expected != actual:
         raise VerificationError(kind, shown(str(expected)), shown(str(actual)))
 
 
 def _require_export(pinned: ExportStats, actual: ExportStats) -> None:
-    _require(Mismatch.TREE, pinned.tree_sha256, actual.tree_sha256)
-    _require(Mismatch.FILES, pinned.file_count, actual.file_count)
-    _require(Mismatch.BYTES, pinned.total_bytes, actual.total_bytes)
-    _require(
+    require(Mismatch.TREE, pinned.tree_sha256, actual.tree_sha256)
+    require(Mismatch.FILES, pinned.file_count, actual.file_count)
+    require(Mismatch.BYTES, pinned.total_bytes, actual.total_bytes)
+    require(
         Mismatch.SKIPPED,
         f"{pinned.skipped_symlinks} links and {pinned.skipped_submodules} submodules",
         f"{actual.skipped_symlinks} links and {actual.skipped_submodules} submodules",
@@ -71,10 +71,10 @@ def _require_export(pinned: ExportStats, actual: ExportStats) -> None:
 
 def _require_licences(pinned: dict[str, str], actual: dict[str, str]) -> None:
     for path in sorted(pinned.keys() | actual.keys()):
-        _require(Mismatch.LICENCE, pinned.get(path), actual.get(path))
+        require(Mismatch.LICENCE, pinned.get(path), actual.get(path))
 
 
-def _require_counts(pinned: SuiteCounts, actual: SuiteCounts) -> None:
+def require_counts(pinned: SuiteCounts, actual: SuiteCounts) -> None:
     if pinned == actual:
         return
     # Both structures would be too long for one line, so the message has the first difference.
@@ -113,6 +113,46 @@ def _measure(ctx: EvalContext, pin: SuitePin, commit: str, staged: Path) -> Meas
     )
 
 
+def write_record(
+    layout: CacheLayout,
+    *,
+    suite: str,
+    repo: str,
+    commit: str,
+    export: ExportStats,
+    licence_sha256: dict[str, str],
+    counts: SuiteCounts,
+) -> FetchRecord:
+    """Record a fetch that agreed with its pin. Called last, when the files are in place."""
+    record = FetchRecord(
+        suite=suite,
+        repo=repo,
+        commit=commit,
+        export=export,
+        licence_sha256=licence_sha256,
+        counts=counts,
+        tool_version=version("crossguard-eval"),
+        fetched_on=datetime.now(UTC).date(),
+    )
+    path = layout.record_path(suite, commit)
+    write_atomic(path, record.model_dump_json(indent=2).encode() + b"\n")
+    return record
+
+
+def read_record(layout: CacheLayout, *, suite: str, repo: str, commit: str) -> FetchRecord:
+    """The record of the fetch of this commit. Without one the suite counts as not fetched."""
+    try:
+        data = layout.record_path(suite, commit).read_bytes()
+    except FileNotFoundError:
+        raise CacheError(
+            f"{suite} is not in the cache: run crossguard-eval fetch {suite}"
+        ) from None
+    record = parse_json(_RECORD, data, f"fetch record of {suite}")
+    if (record.suite, record.repo, record.commit) != (suite, repo, commit):
+        raise DataError(f"the fetch record of {suite} is not one of its pin")
+    return record
+
+
 def fetch_suite(ctx: EvalContext, suite: str) -> FetchRecord:
     """Download the pinned commit, compare it with the pin and count its cases again."""
     pin, measured = _measured_pin(ctx, suite)
@@ -123,20 +163,17 @@ def fetch_suite(ctx: EvalContext, suite: str) -> FetchRecord:
         found = _measure(ctx, pin, pin.commit, staged)
         _require_export(measured.export, found.export)
         _require_licences(measured.licence_sha256, found.licence_sha256)
-        _require_counts(measured.counts, found.counts)
+        require_counts(measured.counts, found.counts)
         replace_dir(staged / "tree", ctx.layout.tree_dir(suite, pin.commit))
-    record = FetchRecord(
+    return write_record(
+        ctx.layout,
         suite=suite,
         repo=pin.repo,
         commit=pin.commit,
         export=found.export,
         licence_sha256=found.licence_sha256,
         counts=found.counts,
-        tool_version=version("crossguard-eval"),
-        fetched_on=datetime.now(UTC).date(),
     )
-    write_atomic(record_path, record.model_dump_json(indent=2).encode() + b"\n")
-    return record
 
 
 def pin_suite(ctx: EvalContext, suite: str, commit: str) -> SuitePin:
@@ -164,24 +201,16 @@ def pin_suite(ctx: EvalContext, suite: str, commit: str) -> SuitePin:
 def open_export(ctx: EvalContext, suite: str) -> tuple[SuitePin, Path]:
     """The exported tree of a suite, when it still is what was fetched. Uses no network."""
     pin, measured = _measured_pin(ctx, suite)
-    try:
-        data = ctx.layout.record_path(suite, pin.commit).read_bytes()
-    except FileNotFoundError:
-        raise CacheError(
-            f"{suite} is not in the cache: run crossguard-eval fetch {suite}"
-        ) from None
-    record = parse_json(_RECORD, data, f"fetch record of {suite}")
-    if (record.suite, record.repo, record.commit) != (pin.suite, pin.repo, pin.commit):
-        raise DataError(f"the fetch record of {suite} is not one of its pin")
+    record = read_record(ctx.layout, suite=suite, repo=pin.repo, commit=pin.commit)
     _require_export(measured.export, record.export)
     _require_licences(measured.licence_sha256, record.licence_sha256)
-    _require_counts(measured.counts, record.counts)
+    require_counts(measured.counts, record.counts)
 
     tree = ctx.layout.tree_dir(suite, pin.commit)
     digest, file_count, total_bytes = digest_tree(tree)
-    _require(Mismatch.TREE, measured.export.tree_sha256, digest)
-    _require(Mismatch.FILES, measured.export.file_count, file_count)
-    _require(Mismatch.BYTES, measured.export.total_bytes, total_bytes)
+    require(Mismatch.TREE, measured.export.tree_sha256, digest)
+    require(Mismatch.FILES, measured.export.file_count, file_count)
+    require(Mismatch.BYTES, measured.export.total_bytes, total_bytes)
     return pin, tree
 
 
@@ -190,7 +219,7 @@ def count_suite(ctx: EvalContext, suite: str) -> SuiteCounts:
     _, measured = _measured_pin(ctx, suite)
     _, tree = open_export(ctx, suite)
     counts = SUITES[suite].count(tree)
-    _require_counts(measured.counts, counts)
+    require_counts(measured.counts, counts)
     return counts
 
 

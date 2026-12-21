@@ -219,6 +219,14 @@ class GitClient:
         self.run(["remote", "add", "origin", url], git_dir=git_dir)
         return BareRepository(self, git_dir)
 
+    def open_repository(self, git_dir: Path, repo: str) -> BareRepository:
+        """A repository that was made earlier, when ``repo`` still is its only remote address."""
+        out = self.run(["config", "--get-all", "remote.origin.url"], git_dir=git_dir)
+        expected = self.remote_url(repo)
+        if out != f"{expected}\n".encode():
+            raise DataError(f"the stored repository has another origin than {expected}")
+        return BareRepository(self, git_dir)
+
 
 class BareRepository:
     """A local repository that holds only what was asked for."""

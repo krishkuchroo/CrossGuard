@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Final
 
 from .errors import CacheError
+from .git import split_repo
 
 CACHE_VARIABLE: Final = "CROSSGUARD_EVAL_CACHE"
 
@@ -34,6 +35,17 @@ class CacheLayout:
 
     def record_path(self, suite: str, commit: str) -> Path:
         return self.source_dir(suite, commit) / "fetch-record.json"
+
+    def cve_advisories(self, commit: str) -> Path:
+        return self.root / "cve" / "advisories" / commit
+
+    @property
+    def cve_repos(self) -> Path:
+        return self.root / "cve" / "repos"
+
+    def cve_repo(self, repo: str) -> Path:
+        owner, name = split_repo(repo)
+        return self.cve_repos / f"{owner}__{name}.git"
 
     def cases_dir(self, suite: str) -> Path:
         return self.root / "cases" / suite

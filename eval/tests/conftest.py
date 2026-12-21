@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -12,6 +13,9 @@ from typing import Any, NoReturn
 import pytest
 
 from crossguard_eval.cache import CacheLayout
+from crossguard_eval.cve.lock import CveLock, load_lock, write_lock
+from crossguard_eval.cve.select import build_lock
+from crossguard_eval.fetching import EvalContext
 from crossguard_eval.git import GitClient
 
 # bytes: a regular file; None: delete the path; a pair: a mode and its content. For the mode
@@ -19,6 +23,7 @@ from crossguard_eval.git import GitClient
 type Content = bytes | tuple[str, bytes] | None
 type FixtureGit = Callable[..., bytes]
 type MakeRemote = Callable[[str, Sequence[Mapping[str, Content]]], list[str]]
+type MakeLock = Callable[[Sequence[Mapping[str, Any]]], CveLock]
 
 _NO_OBJECT = "0" * 40
 _REAL_RUN: Callable[..., Any] = subprocess.run
@@ -120,3 +125,48 @@ def git_client(tmp_path: Path, remotes: Path) -> GitClient:
 @pytest.fixture
 def layout(tmp_path: Path) -> CacheLayout:
     return CacheLayout(tmp_path / "cache")
+
+
+@pytest.fixture
+def cve_context(tmp_path: Path, layout: CacheLayout, git_client: GitClient) -> EvalContext:
+    """A context whose pins directory holds the shipped lock without its selection."""
+    pins_dir = tmp_path / "pins"
+    write_lock(load_lock().model_copy(update={"selection": None}), pins_dir)
+    return EvalContext(layout, git_client, pins_dir)
+
+
+@pytest.fixture
+def make_lock(make_remote: MakeRemote, cve_context: EvalContext) -> MakeLock:
+    """Run the selection over invented advisories, one per given fix, newest first.
+
+    A fix names its ``repo`` as the advisory spells it and its ``commit``; ``package``, ``cwe_ids``
+    and ``severity`` have defaults.
+    """
+
+    def make(fixes: Sequence[Mapping[str, Any]]) -> CveLock:
+        files: dict[str, Content] = {"LICENSE.md": b"Terms of the fixture.\n"}
+        for number, fix in enumerate(fixes):
+            ghsa_id = f"GHSA-2222-3333-444{'23456789'[number]}"
+            record = {
+                "id": ghsa_id,
+                "aliases": [f"CVE-2026-{1234 + number}"],
+                "published": f"2026-01-{28 - number}T03:04:05Z",
+                "affected": [
+                    {"package": {"ecosystem": "PyPI", "name": fix.get("package", "flask-thing")}}
+                ],
+                "references": [
+                    {"url": f"https://github.com/{fix['repo']}/commit/{fix['commit']}"},
+                ],
+                "database_specific": {
+                    "cwe_ids": fix.get("cwe_ids", ["CWE-79"]),
+                    "severity": fix.get("severity", "HIGH"),
+                },
+            }
+            path = f"advisories/github-reviewed/2026/01/{ghsa_id}/{ghsa_id}.json"
+            files[path] = json.dumps(record).encode()
+        [commit] = make_remote("github/advisory-database", [files])
+        lock = build_lock(cve_context, commit)
+        write_lock(lock, cve_context.pins_dir)
+        return lock
+
+    return make

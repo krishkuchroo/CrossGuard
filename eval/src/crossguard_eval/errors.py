@@ -35,6 +35,9 @@ class Mismatch(StrEnum):
     SKIPPED = "skipped entries"
     LICENCE = "licence digest"
     COUNTS = "counts"
+    ADVISORY = "advisory digest"
+    PARENT = "parent commit"
+    CHANGE = "change digest"
 
 
 class VerificationError(EvalError):

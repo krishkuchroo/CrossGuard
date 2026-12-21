@@ -15,6 +15,7 @@ from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cli import main
 from crossguard_eval.errors import Mismatch
 from crossguard_eval.git import GitClient
+from crossguard_eval.pinfile import OwaspCounts
 from crossguard_eval.suites import SUITES, SuiteTools
 
 type Content = bytes | tuple[str, bytes] | None
@@ -279,6 +280,7 @@ def test_count_compares_what_the_counter_finds_now(
 
     def count_less(tree: Path) -> Any:
         counts = tools.count(tree)
+        assert isinstance(counts, OwaspCounts)
         return counts.model_copy(update={"cwes": counts.cwes - 1})
 
     monkeypatch.setitem(SUITES, SUITE, SuiteTools(SUITE, count_less, tools.adapt))

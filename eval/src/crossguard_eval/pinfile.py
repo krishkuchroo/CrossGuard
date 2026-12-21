@@ -80,7 +80,29 @@ class OwaspCounts(_Model):
         )
 
 
-SuiteCounts = OwaspCounts
+class CveCounts(_Model):
+    kind: Literal["cve"]
+    advisories: Count
+    golden_cases: Count = Field(description="Two per advisory: the fix, and the fix reverted.")
+    packages: dict[str, Count] = Field(description="Advisories per package.")
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> Self:
+        if (
+            self.golden_cases != 2 * self.advisories
+            or sum(self.packages.values()) != self.advisories
+        ):
+            raise ValueError("the counts do not add up")
+        return self
+
+    def headline(self) -> str:
+        return (
+            f"{self.advisories} advisories, {self.golden_cases} golden cases, "
+            f"{len(self.packages)} packages"
+        )
+
+
+SuiteCounts = Annotated[OwaspCounts | CveCounts, Field(discriminator="kind")]
 
 
 def flat_counts(counts: SuiteCounts) -> dict[str, str]:

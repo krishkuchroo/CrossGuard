@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Final
 
 from .cache import CACHE_VARIABLE, CacheLayout, resolve_cache_root
+from .cve.fetching import SUITE as CVE_SUITE
+from .cve.fetching import count_cve, fetch_cve
 from .cve.lock import CveLock, load_lock, write_lock
 from .cve.select import build_lock
 from .errors import EvalError
@@ -30,7 +32,7 @@ EXIT_REFUSED: Final = 1
 
 
 def _suite_to_pin(name: str) -> str:
-    if name == "cve":
+    if name == CVE_SUITE:
         raise argparse.ArgumentTypeError(
             "the CVE lock comes from a selection: use crossguard-eval cve-select"
         )
@@ -64,7 +66,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument(
             "suite",
             type=_suite_to_pin if name == "pin" else str,
-            choices=sorted(SUITES),
+            choices=sorted([*SUITES, CVE_SUITE] if name in {"fetch", "count"} else SUITES),
             help="the suite",
         )
         _add_cache_option(command)
@@ -135,9 +137,11 @@ def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> Non
         return
     suite: str = args.suite
     if args.command == "fetch":
-        print(f"{suite}: {fetch_suite(ctx, suite).counts.headline()}")
+        record = fetch_cve(ctx) if suite == CVE_SUITE else fetch_suite(ctx, suite)
+        print(f"{suite}: {record.counts.headline()}")
     elif args.command == "count":
-        for key, value in sorted(flat_counts(count_suite(ctx, suite)).items()):
+        counts = count_cve(ctx) if suite == CVE_SUITE else count_suite(ctx, suite)
+        for key, value in sorted(flat_counts(counts).items()):
             print(shown(f"{key}: {value}"))
     elif args.command == "pin":
         _pin(ctx, suite, args.commit)
