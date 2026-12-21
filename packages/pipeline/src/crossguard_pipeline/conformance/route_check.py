@@ -311,23 +311,37 @@ def _pending(v: RouteViolation, novelty: Novelty) -> PendingFinding:
     )
 
 
-def _touched_predicate(
+def span_touched(
     changed: Sequence[ChangedFile], tables: RouteTables
-) -> Callable[[RouteViolation], bool]:
-    """Whether the diff touches a violation's span; an added file is touched
-    throughout. A file whose head or base bytes cannot be read counts as
-    touched (toward new)."""
+) -> Callable[[str, tuple[int, int]], bool]:
+    """Whether the diff touches ``span`` of the head file ``path``.
+
+    Changed lines come from ``line_changes`` over the merge-base bytes (at the
+    previous path for a rename) and the head bytes. An added file is touched
+    throughout, and so is a changed file whose head bytes cannot be read, or
+    any changed file when there is no head tree (toward new). A file that is
+    not among ``changed`` is never touched.
+    """
     by_path = {cf.path: cf for cf in changed if validate_repo_path(cf.path)}
     cache: dict[str, Callable[[int, int], bool]] = {}
+
+    def _never(start: int, end: int) -> bool:
+        del start, end
+        return False
+
+    def _always(start: int, end: int) -> bool:
+        del start, end
+        return True
 
     def for_file(path: str) -> Callable[[int, int], bool]:
         if path in cache:
             return cache[path]
         cf = by_path.get(path)
+        result: Callable[[int, int], bool]
         if cf is None:
-            result: Callable[[int, int], bool] = lambda _s, _e: False  # noqa: E731
+            result = _never
         elif cf.status == "added" or tables.head_tree is None:
-            result = lambda _s, _e: True  # noqa: E731
+            result = _always
         else:
             head = tables.head_tree.source(path)
             previous = cf.previous_path or path
@@ -336,17 +350,14 @@ def _touched_predicate(
                 if tables.base_tree is not None and validate_repo_path(previous)
                 else None
             )
-            if head is None:
-                result = lambda _s, _e: True  # noqa: E731
-            else:
-                result = line_changes(base, head, python=True).touches_range
+            result = (
+                _always if head is None else line_changes(base, head, python=True).touches_range
+            )
         cache[path] = result
         return result
 
-    def touched(v: RouteViolation) -> bool:
-        if v.file is None or v.span is None:
-            return False
-        return for_file(v.file)(*v.span)
+    def touched(path: str, span: tuple[int, int]) -> bool:
+        return for_file(path)(*span)
 
     return touched
 
@@ -417,8 +428,11 @@ def route_auth_pending(
             ),
         )
         base_pending = [_pending(v, Novelty.PRE_EXISTING) for v in base_violations]
-    touched_by_diff = _touched_predicate(ctx.changed_files, tables)
-    touched = [touched_by_diff(v) for v in head_violations]
+    diff_touches = span_touched(ctx.changed_files, tables)
+    touched = [
+        v.file is not None and v.span is not None and diff_touches(v.file, v.span)
+        for v in head_violations
+    ]
     provisional = [_pending(v, Novelty.NEW) for v in head_violations]
     novelties = _novelty(provisional, base_pending, touched)
     return [_pending(v, novelty) for v, novelty in zip(head_violations, novelties, strict=True)]

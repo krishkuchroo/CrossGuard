@@ -18,8 +18,13 @@ from crossguard_contracts import (
 )
 
 from ..analysis.imports import build_import_graph
+from ..analysis.pysource import is_python_file
+from ..conformance.fastapi_routes import Route, RouteTable
 from ..conformance.protected import changed_paths
-from ..scanning.fs import validate_repo_path
+from ..conformance.pytree import Symbol, resolve_qualified_name
+from ..conformance.route_check import RouteTables, route_tables, span_touched
+from ..escalation import new_direct_dependencies, serialization_touched
+from ..scanning.fs import read_regular, validate_repo_path
 from ..types import ReviewContext, TriageResult
 
 SECURITY_REVIEW_LABEL = "security-review"
@@ -35,6 +40,9 @@ class _TriageInputs:
     findings: tuple[Finding, ...]
     suppressed: frozenset[str]
     changed: tuple[str, ...]
+    routes: RouteTables | None = None
+    """Computed once per call, only when a route trigger is enabled, there is a
+    head checkout and the pull request changes files."""
 
 
 def _is_production(manifest: Manifest) -> Callable[[str], bool]:
@@ -108,12 +116,120 @@ def _fires_security_review_label(inputs: _TriageInputs) -> bool:
     return SECURITY_REVIEW_LABEL in inputs.ctx.pr.labels
 
 
+_ROUTE_TRIGGERS = frozenset({EscalationTrigger.ROUTE_CHANGE, EscalationTrigger.AUTH_CHANGE})
+
+
+def _route_keys(table: RouteTable) -> frozenset[tuple[str, str, str, str]]:
+    return frozenset((r.method, r.path, r.file, r.handler) for r in table.routes)
+
+
+@dataclass(frozen=True)
+class _Comparable:
+    tables: RouteTables
+    head: RouteTable
+    base: RouteTable
+
+
+def _comparable(inputs: _TriageInputs) -> _Comparable | bool:
+    """The tables to compare, or the answer without a comparison: False when
+    nothing changed, True for changed files with no head or no merge-base
+    checkout (toward escalation)."""
+    if not inputs.ctx.changed_files:
+        return False
+    tables = inputs.routes
+    if tables is None or tables.head is None or tables.base is None:
+        return True
+    return _Comparable(tables, tables.head, tables.base)
+
+
+def _fires_route_change(inputs: _TriageInputs) -> bool:
+    found = _comparable(inputs)
+    if isinstance(found, bool):
+        return found
+    if _route_keys(found.head) != _route_keys(found.base):
+        return True
+    touches = span_touched(inputs.ctx.changed_files, found.tables)
+    if any(touches(r.file, r.span) for r in found.head.routes):
+        return True
+    changed = set(inputs.changed)
+    constructs = (*found.head.unresolvable, *found.base.unresolvable)
+    return any(c.file is None or c.file in changed for c in constructs)
+
+
+def _dependency_sets(
+    routes: tuple[Route, ...],
+) -> dict[tuple[str, str], frozenset[frozenset[Symbol]]]:
+    grouped: dict[tuple[str, str], set[frozenset[Symbol]]] = {}
+    for route in routes:
+        grouped.setdefault((route.method, route.path), set()).add(route.dependencies)
+    return {key: frozenset(sets) for key, sets in grouped.items()}
+
+
+def _fires_auth_change(inputs: _TriageInputs) -> bool:
+    patterns = inputs.manifest.human_approval_paths
+    if any(match_any(patterns, path) for path in inputs.changed):
+        return True
+    found = _comparable(inputs)
+    if isinstance(found, bool):
+        return found
+    tables = found.tables
+    changed = set(inputs.changed)
+    for name in inputs.manifest.effective_trust_anchors().auth_dependencies:
+        at_head = resolve_qualified_name(tables.head_tree, name)
+        at_reference = resolve_qualified_name(tables.reference_tree, name)
+        if at_head != at_reference:
+            return True  # moved, shadowed or made unresolvable on one side
+        files = {s.file for s in (at_head, at_reference) if isinstance(s, Symbol)}
+        if files & changed:
+            return True
+    head_sets = _dependency_sets(found.head.routes)
+    base_sets = _dependency_sets(found.base.routes)
+    return any(base_sets[key] != deps for key, deps in head_sets.items() if key in base_sets)
+
+
+def _fires_serialization_change(inputs: _TriageInputs) -> bool:
+    ctx = inputs.ctx
+    limit = inputs.manifest.gate.limits.max_file_bytes
+    for changed in ctx.changed_files:
+        if changed.status == "removed" or not validate_repo_path(changed.path):
+            continue
+        try:
+            if ctx.head_dir is None:
+                raise OSError
+            head = read_regular(ctx.head_dir, changed.path, max_bytes=limit)
+        except OSError:
+            if is_python_file(changed.path, b""):
+                return True  # unreadable Python at the head: toward escalation
+            continue
+        if not is_python_file(changed.path, head[:256]):
+            continue
+        base: bytes | None = None
+        previous = changed.previous_path or changed.path
+        if changed.status != "added" and ctx.merge_base_dir is not None:
+            try:
+                base = read_regular(ctx.merge_base_dir, previous, max_bytes=limit)
+            except OSError:
+                base = None
+        if serialization_touched(base, head):
+            return True
+    return False
+
+
+def _fires_new_direct_dependency(inputs: _TriageInputs) -> bool:
+    limit = inputs.manifest.gate.limits.max_file_bytes
+    return bool(new_direct_dependencies(inputs.ctx, limit))
+
+
 _TRIGGERS: Mapping[EscalationTrigger, Callable[[_TriageInputs], bool]] = {
     EscalationTrigger.NEW_SAST_FINDING: _fires_new_sast_finding,
     EscalationTrigger.SENSITIVE_PATH: _fires_sensitive_path,
+    EscalationTrigger.ROUTE_CHANGE: _fires_route_change,
+    EscalationTrigger.AUTH_CHANGE: _fires_auth_change,
+    EscalationTrigger.SERIALIZATION_CHANGE: _fires_serialization_change,
+    EscalationTrigger.NEW_DIRECT_DEPENDENCY: _fires_new_direct_dependency,
     EscalationTrigger.SECURITY_REVIEW_LABEL: _fires_security_review_label,
 }
-"""The trigger table. A trigger missing from it never fires."""
+"""The trigger table, one predicate per ``EscalationTrigger``."""
 
 
 def triage(ctx: ReviewContext, findings: tuple[Finding, ...]) -> TriageResult:
@@ -131,25 +247,51 @@ def triage(ctx: ReviewContext, findings: tuple[Finding, ...]) -> TriageResult:
 
     Triggers: only those enabled in ``manifest.gate.escalation_triggers`` (all
     of them when there is no manifest) are evaluated, and those that fire are
-    listed in ``EscalationTrigger`` order, each once. Implemented so far:
-    ``new_sast_finding`` (its finding ids are ``escalated_finding_ids``),
-    ``sensitive_path`` and ``security_review_label``. ``route_change``,
-    ``auth_change``, ``serialization_change`` and ``new_direct_dependency``
-    are not in the trigger table yet and never fire.
+    listed in ``EscalationTrigger`` order, each once:
+
+    * ``new_sast_finding``: a new, unsuppressed SAST finding (its ids are
+      ``escalated_finding_ids``);
+    * ``sensitive_path``: a changed path matches ``sensitive_paths``;
+    * ``route_change``: the head and merge-base route tables differ on
+      ``(method, path, file, handler)``, the diff touches a head route's span,
+      or a changed path holds an unresolvable route construct;
+    * ``auth_change``: a changed path matches ``human_approval_paths``, is the
+      head or reference definition file of an effective auth dependency (or
+      that dependency resolves differently on the two sides), or a route keyed
+      by ``(method, path)`` has a different dependency set at base and head;
+    * ``serialization_change``: changed lines of a head Python file touch
+      serialization code (``escalation.serialization_touched``);
+    * ``new_direct_dependency``: ``escalation.new_direct_dependencies`` is
+      non-empty;
+    * ``security_review_label``: the pull request carries the label.
+
+    Route tables are read once per call, only when a route trigger is enabled
+    and files changed. Changed files with no head or no merge-base checkout
+    fire both route triggers (toward escalation).
+
+    Stated gaps: ``-r`` and ``-c`` includes in requirement files are not
+    followed; route-table gaps are those of ``conformance.fastapi_routes``
+    (re-exported routers unresolved, conditional includes add no edge).
     """
     manifest = ctx.manifest or Manifest()
     suppressed = _suppressed_by_path(ctx, manifest, findings)
+    enabled = (
+        frozenset(EscalationTrigger)
+        if ctx.manifest is None
+        else frozenset(manifest.gate.escalation_triggers)
+    )
+    routes = (
+        route_tables(ctx, manifest)
+        if enabled & _ROUTE_TRIGGERS and ctx.head_dir is not None and ctx.changed_files
+        else None
+    )
     inputs = _TriageInputs(
         ctx=ctx,
         manifest=manifest,
         findings=findings,
         suppressed=frozenset(suppressed),
         changed=changed_paths(ctx.changed_files),
-    )
-    enabled = (
-        frozenset(EscalationTrigger)
-        if ctx.manifest is None
-        else frozenset(manifest.gate.escalation_triggers)
+        routes=routes,
     )
     fired: list[EscalationTrigger] = []
     for trigger in EscalationTrigger:

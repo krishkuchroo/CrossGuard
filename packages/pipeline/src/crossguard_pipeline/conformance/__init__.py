@@ -66,6 +66,7 @@ from .route_check import (
     route_requirements,
     route_tables,
     route_violations,
+    span_touched,
 )
 
 __all__ = [
@@ -120,5 +121,6 @@ __all__ = [
     "route_tables",
     "route_violations",
     "scope_bindings",
+    "span_touched",
     "trust_anchor_pending",
 ]
