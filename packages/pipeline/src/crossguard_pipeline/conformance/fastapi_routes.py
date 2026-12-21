@@ -14,7 +14,8 @@ imported or executed. The adapter finds:
   then the router's prefix, then the route path, concatenated as FastAPI
   does) and its attached dependencies;
 * dependencies: handler parameters ``Depends(x)`` / ``Security(x)`` and
-  ``Annotated[T, Depends(x)]``, the decorator's ``dependencies=[...]``, router,
+  ``Annotated[T, Depends(x)]`` (also through a module-level alias of it with
+  one static binding in the same module), the decorator's ``dependencies=[...]``, router,
   include and app ``dependencies=[...]``, and the same declarations on each
   dependency function's (or class ``__init__``'s) own parameters, breadth
   first to depth 16. A dependency expression that does not resolve to one
@@ -727,22 +728,42 @@ class _Extractor:
         for param in [*positional, *args.kwonlyargs]:
             annotation = param.annotation
             base: ast.expr | None = annotation
-            if (
-                isinstance(annotation, ast.Subscript)
-                and self._qualified(scope, annotation.value) in ANNOTATED
-                and isinstance(annotation.slice, ast.Tuple)
-                and annotation.slice.elts
-            ):
-                base = annotation.slice.elts[0]
-                for meta in annotation.slice.elts[1:]:
-                    call = self._depends_call(scope, meta)
+            meta_scope, annotated = self._annotated(scope, annotation)
+            if annotated is not None:
+                base = annotated.elts[0]
+                for meta in annotated.elts[1:]:
+                    call = self._depends_call(meta_scope, meta)
                     if call is not None:
-                        self._add_target(scope, self._depends_argument(call) or base, found)
+                        target = self._depends_argument(call) or base
+                        self._add_target(meta_scope, target, found)
             default = defaults.get(id(param))
             call = None if default is None else self._depends_call(scope, default)
             if call is not None:
                 self._add_target(scope, self._depends_argument(call) or base, found)
         return frozenset(found)
+
+    def _annotated(
+        self, scope: _Scope, annotation: ast.expr | None
+    ) -> tuple[_Scope, ast.Tuple | None]:
+        """The ``Annotated[T, ...]`` arguments of a parameter annotation, and
+        the scope their names resolve in. A bare name counts when it is a
+        module-level alias with one static binding in the same module
+        (``AdminUser = Annotated[User, Depends(require_admin)]``)."""
+        if isinstance(annotation, ast.Name):
+            hit = self._lookup(scope, annotation.id)
+            if hit is not None and len(hit[1]) == 1 and hit[0].kind == "module":
+                owner, binding = hit[0], hit[1][0]
+                node = binding.node
+                if binding.kind is BindingKind.ASSIGNMENT and isinstance(node, ast.Assign):
+                    scope, annotation = owner, node.value
+        if (
+            isinstance(annotation, ast.Subscript)
+            and self._qualified(scope, annotation.value) in ANNOTATED
+            and isinstance(annotation.slice, ast.Tuple)
+            and annotation.slice.elts
+        ):
+            return scope, annotation.slice
+        return scope, None
 
     def _add_target(self, scope: _Scope, expr: ast.expr | None, found: set[Symbol]) -> None:
         symbol = None if expr is None else self._symbol(scope, expr)

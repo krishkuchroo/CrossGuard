@@ -470,3 +470,41 @@ def test_a_scanner_finding_in_a_look_alike_function_has_no_enclosing_function() 
     spans = scope_spans(module)
     assert enclosing_function(spans, 2) is None
     assert enclosing_function(spans, 6) is None
+
+
+# --- Annotated alias (reported false positive) ------------------------------------
+
+ALIAS_HEAD = (
+    GUARD
+    + """from typing import Annotated
+
+from fastapi import APIRouter, Depends
+from zzapp.auth.deps import require_admin
+
+router = APIRouter(prefix="/admin")
+"""
+)
+ALIAS_ROUTE = """
+
+@router.get("/users")
+def list_users(user: AdminUser):
+    return []
+"""
+ALIAS = "AdminUser = Annotated[str, Depends(require_admin)]\n"
+
+
+@pytest.mark.parametrize(
+    ("aliases", "expected"),
+    [
+        (ALIAS, set[str]()),
+        (ALIAS + ALIAS, {"route-auth.missing-dependency"}),
+        (f"if True:\n    {ALIAS}", {"route-auth.missing-dependency"}),
+        ("AdminUser = Annotated[str, Depends(print)]\n", {"route-auth.missing-dependency"}),
+    ],
+    ids=["single-binding", "bound-twice", "conditional", "other-dependency"],
+)
+def test_a_module_level_annotated_alias_attaches_its_dependency(
+    tmp_path: Path, aliases: str, expected: set[str]
+) -> None:
+    admin = ALIAS_HEAD + aliases + ALIAS_ROUTE
+    assert _rule_ids(tmp_path, {**BASE, "zzapp/routes/admin.py": admin}) == expected
