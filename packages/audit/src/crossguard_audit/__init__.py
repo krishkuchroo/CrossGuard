@@ -10,8 +10,10 @@ from .errors import (
     ChainFinishedError,
     EmptyChainError,
     ReservedChainError,
+    StoreUnavailableError,
 )
 from .ledger import LEDGER_COMPONENT, build_ledger_entry
+from .postgres_store import PostgresChainStore
 from .redaction import (
     REDACTED,
     SENSITIVE_KEY_NAMES,
@@ -42,11 +44,13 @@ __all__ = [
     "LedgerAuditSink",
     "LedgerSeal",
     "MemoryChainStore",
+    "PostgresChainStore",
     "ProblemKind",
     "Redactor",
     "ReservedChainError",
     "Seal",
     "SqliteChainStore",
+    "StoreUnavailableError",
     "VerifyProblem",
     "VerifyReport",
     "build_ledger_entry",

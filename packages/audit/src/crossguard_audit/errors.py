@@ -24,3 +24,7 @@ class EmptyChainError(AuditError):
 
 class AnchorError(AuditError):
     """Raised by the anchor when the ledger head is older than the last anchored head."""
+
+
+class StoreUnavailableError(AuditError):
+    """Raised when the Postgres store cannot connect. The message never holds settings."""

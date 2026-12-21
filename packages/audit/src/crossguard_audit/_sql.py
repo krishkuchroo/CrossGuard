@@ -38,6 +38,9 @@ SELECT_CHAIN: Final[LiteralString] = (
     "FROM audit_chains WHERE chain_id = %s"
 )
 
+SELECT_CHAIN_FOR_UPDATE: Final[LiteralString] = SELECT_CHAIN + " FOR UPDATE"
+"""Postgres only: lock the chain's row. SQLite has no row locks and uses BEGIN IMMEDIATE."""
+
 INSERT_EVENT: Final[LiteralString] = (
     "INSERT INTO audit_events (chain_id, seq, event_id, hash, stored) VALUES (%s, %s, %s, %s, %s)"
 )
