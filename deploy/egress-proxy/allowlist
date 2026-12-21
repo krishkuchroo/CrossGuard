@@ -1,0 +1,12 @@
+# Hostnames the model worker may reach through the proxy, one extended regular expression per
+# line, matched against the CONNECT host. Every active line must be anchored with ^ and $ and
+# have its dots escaped; a test refuses anything looser.
+#
+# Unverified: whether the Claude command line needs hosts other than this one has not been
+# checked against a live run.
+^api\.anthropic\.com$
+
+# Off by default: the host's Ollama endpoint, when a local model is used instead. It also needs
+# its port allowed in tinyproxy.conf (Ollama listens on 11434, not 443), which the checker
+# test refuses until it is changed deliberately.
+# ^host\.docker\.internal$
