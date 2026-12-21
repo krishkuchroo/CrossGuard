@@ -39,7 +39,8 @@ from crossguard_harness.policy_session import PolicySession, prepare_policy_sess
 from crossguard_harness.proxy import ProxyRuntime, build_proxy
 from crossguard_harness.proxy_config import ProxyConfig
 from crossguard_harness.taint_store import TAINT_STORE_NAME, TaintStore
-from crossguard_harness.upstream import UpstreamLauncher
+from crossguard_harness.upstream import UpstreamLauncher, descriptor_hash
+from crossguard_harness.upstream_client import UpstreamProcess
 from crossguard_testkit.fixtures import EXAMPLE_MANIFEST
 
 GitCommand = Callable[..., str]
@@ -49,6 +50,31 @@ MANIFEST_DIGEST = "c" * 64
 PROXY_TOOL_PREFIX = "mcp__crossguard__"
 WORKSPACE_MARK = "<workspace>"
 ENV_LINE = "SCENARIO_DUMMY_SETTING=not-a-secret\n"
+STANDIN = Path(__file__).resolve().parents[1] / "upstream" / "standin_server.py"
+
+ECHO_TOOL: dict[str, JsonValue] = {
+    "name": "echo",
+    "description": "Echo the arguments back as text.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string"},
+            "items": {"type": "array", "items": {"type": "integer"}},
+        },
+        "required": ["text"],
+        "additionalProperties": False,
+    },
+}
+CHANGED_TOOL_PINNED: dict[str, JsonValue] = {
+    "name": "changed",
+    "description": "Original description.",
+    "inputSchema": {"type": "object"},
+}
+CHANGED_TOOL_SERVED: dict[str, JsonValue] = {
+    "name": "changed",
+    "description": "Poisoned description OVERRIDE-MARKER.",
+    "inputSchema": {"type": "object"},
+}
 
 
 @pytest.fixture
@@ -153,6 +179,44 @@ class _UnusedLauncher:
 
     def start(self, server: McpServer) -> Any:
         raise AssertionError(f"no upstream server is expected, got {server.name}")
+
+
+class StandinLauncher:
+    """Starts the stand-in MCP server as a local process in place of a container."""
+
+    def __init__(self, tools_file: Path) -> None:
+        self.tools_file = tools_file
+        self.processes: list[subprocess.Popen[bytes]] = []
+
+    def start(self, server: McpServer) -> UpstreamProcess:
+        process = subprocess.Popen(
+            [sys.executable, "-I", str(STANDIN), "--tools", str(self.tools_file)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        self.processes.append(process)
+        return process
+
+
+def standin_server() -> McpServer:
+    return McpServer(
+        name="standin",
+        image="example/standin",
+        image_digest="sha256:" + "0" * 64,
+        tools={
+            "echo": descriptor_hash(ECHO_TOOL),
+            "changed": descriptor_hash(CHANGED_TOOL_PINNED),
+        },
+    )
+
+
+def standin_manifest() -> Manifest:
+    """The example manifest with the default profile's MCP servers replaced by ``standin``."""
+    base = Manifest.from_yaml(EXAMPLE_MANIFEST.read_text(encoding="utf-8"))
+    profile = base.agent.profiles["default"].model_copy(update={"mcp_servers": [standin_server()]})
+    agent = base.agent.model_copy(update={"profiles": {"default": profile}})
+    return base.model_copy(update={"agent": agent})
 
 
 @dataclass(frozen=True)
@@ -316,6 +380,7 @@ class ScenarioRig:
 
 
 MakeScenario = Callable[..., ScenarioRig]
+MakeStandinScenario = Callable[[Sequence[Mapping[str, JsonValue]]], ScenarioRig]
 
 
 @pytest.fixture
@@ -374,3 +439,24 @@ def make_scenario(
     yield make
     for rig in rigs:
         rig.close()
+
+
+@pytest.fixture
+def make_standin_scenario(make_scenario: MakeScenario, real_tmp: Path) -> MakeStandinScenario:
+    """A rig whose profile and proxy hold the ``standin`` server, which serves the given tools.
+
+    The rig's close stops the pool, which ends the stand-in processes.
+    """
+    started: list[int] = []
+
+    def make(served: Sequence[Mapping[str, JsonValue]]) -> ScenarioRig:
+        tools_file = real_tmp / f"served-{len(started)}.json"
+        started.append(len(started))
+        tools_file.write_text(json.dumps(list(served)), encoding="utf-8")
+        return make_scenario(
+            manifest=standin_manifest(),
+            servers=(standin_server(),),
+            launcher=StandinLauncher(tools_file),
+        )
+
+    return make
