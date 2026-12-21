@@ -6,6 +6,12 @@ from pathlib import Path
 
 from crossguard_contracts import Finding, FindingKind, Manifest
 
+from ..conformance.anchors import (
+    anchor_states,
+    definition_lines,
+    reference_root,
+    trust_anchor_pending,
+)
 from ..conformance.manifest_diff import (
     DOCUMENT,
     ManifestChange,
@@ -19,6 +25,7 @@ from ..conformance.protected import (
     manifest_status_pending,
     protected_file_pending,
 )
+from ..conformance.pytree import PythonTree
 from ..scanning.findings import PendingFinding, build_findings
 from ..scanning.fs import PathKind, classify_path, read_regular
 from ..types import ReviewContext
@@ -82,6 +89,10 @@ def manifest_change_pending(ctx: ReviewContext, manifest: Manifest) -> list[Pend
     return pending
 
 
+def _load_tree(root: Path | None, max_bytes: int) -> PythonTree | None:
+    return None if root is None else PythonTree.load(root, max_bytes=max_bytes)
+
+
 def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     """Policy findings from the manifest checks.
 
@@ -91,9 +102,9 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     defaults: default protected files, every path production, no route rules).
     The pull request's own ``security-arch.yaml`` is never used to judge.
 
-    Implemented so far: the manifest status, changed protected files, and the
-    field-by-field comparison of a changed ``security-arch.yaml``. Not yet
-    implemented: trust anchors and route auth.
+    Implemented so far: the manifest status, changed protected files, the
+    field-by-field comparison of a changed ``security-arch.yaml``, and changed
+    trust anchors (D-14). Not yet implemented: route auth.
 
     All pending findings go through one ``build_findings`` call, so finding ids
     are assigned over the whole stage.
@@ -105,6 +116,20 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
         pending.append(status)
     pending.extend(protected_file_pending(manifest, ctx.changed_files))
     pending.extend(manifest_change_pending(ctx, manifest))
-    # Later checks append their pending findings here, before build_findings:
-    # trust-anchor changes, then route-auth violations.
+    if ctx.changed_files:
+        # The trees are kept for the route-auth check, which runs over the same
+        # head and reference trees. With no head checkout every anchor is
+        # unresolvable at the head, so every anchor is a finding (fail closed).
+        limit = manifest.gate.limits.max_file_bytes
+        head_tree = _load_tree(ctx.head_dir, limit)
+        reference_tree = _load_tree(reference_root(ctx), limit)
+        states = anchor_states(ctx, manifest, head=head_tree, reference=reference_tree)
+        pending.extend(
+            trust_anchor_pending(
+                states,
+                changed_paths(ctx.changed_files),
+                lambda symbol: definition_lines(head_tree, symbol),
+            )
+        )
+        # Route-auth violations are appended here, before build_findings.
     return build_findings(pending)

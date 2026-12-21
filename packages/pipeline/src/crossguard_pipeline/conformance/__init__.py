@@ -4,6 +4,16 @@ Every finding here is a ``policy`` finding with source ``manifest_check``,
 built by ``manifest_check_pending``.
 """
 
+from .anchors import (
+    TRUST_ANCHOR_RULE_PREFIX,
+    AnchorState,
+    anchor_state,
+    anchor_states,
+    definition_digest,
+    definition_lines,
+    reference_root,
+    trust_anchor_pending,
+)
 from .manifest_diff import (
     DOCUMENT,
     HANDLED_FIELDS,
@@ -43,6 +53,8 @@ __all__ = [
     "MANIFEST_PATH",
     "PROTECTED_RULE_PREFIX",
     "STAGE_TOOL",
+    "TRUST_ANCHOR_RULE_PREFIX",
+    "AnchorState",
     "Binding",
     "BindingKind",
     "ManifestChange",
@@ -50,15 +62,21 @@ __all__ = [
     "PythonTree",
     "Symbol",
     "Unresolved",
+    "anchor_state",
+    "anchor_states",
     "changed_paths",
     "compare_manifest_sources",
     "compare_manifests",
+    "definition_digest",
+    "definition_lines",
     "definition_node",
     "manifest_check_pending",
     "manifest_status_pending",
     "protected_file_pending",
+    "reference_root",
     "resolve_in_module",
     "resolve_module_value",
     "resolve_qualified_name",
     "scope_bindings",
+    "trust_anchor_pending",
 ]
