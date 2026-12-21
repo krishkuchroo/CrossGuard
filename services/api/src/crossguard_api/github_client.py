@@ -40,7 +40,15 @@ from .github_port import (
     IssueComment,
     OpenPullRequest,
 )
-from .tarball import MAX_BYTES, extract_tarball
+from .tarball import (
+    EXECUTABLE,
+    FILE,
+    MAX_BYTES,
+    SUBMODULE,
+    SYMLINK,
+    TreeEntry,
+    extract_tarball,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -58,6 +66,7 @@ _REPO_RE: Final = re.compile(r"^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$")
 _SHA_RE: Final = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _JSON: Final = "application/vnd.github+json"
 _RAW: Final = "application/vnd.github.raw+json"
+_DIRECTORY: Final = "040000"
 
 
 def build_http_client(
@@ -588,8 +597,41 @@ class GitHubAppClient:
                 for item in _arr(page)
             )
 
+    def _branch_commit(self, repo: str, branch: str) -> str:
+        template = "/repos/{repo}/git/ref/heads/{branch}"
+        path = f"/repos/{repo}/git/ref/heads/{_quote_path(_check_ref(branch))}"
+        data = self._get_json(template, path, self._token(repo))
+        with _shape("GET", template):
+            return _sha(_obj(_obj(data).get("object")).get("sha"))
+
+    def _tree_entries(self, repo: str, commit: str) -> dict[str, TreeEntry]:
+        """Every file, symbolic link and submodule in ``commit``, by path."""
+        template = "/repos/{repo}/git/trees/{sha}"
+        path = f"/repos/{repo}/git/trees/{commit}"
+        data = self._get_json(template, path, self._token(repo), {"recursive": 1})
+        found: dict[str, TreeEntry] = {}
+        with _shape("GET", template):
+            body = _obj(data)
+            if body.get("truncated") is not False:
+                raise GitHubError(f"GET {template}: the listing may be truncated")
+            for item in _arr(body.get("tree")):
+                entry = _obj(item)
+                path = _str(entry.get("path"))
+                mode = _str(entry.get("mode"))
+                if mode == _DIRECTORY:
+                    continue  # its content is listed by full path
+                if mode not in {FILE, EXECUTABLE, SYMLINK, SUBMODULE} or path in found:
+                    raise _ShapeError
+                object_id = _sha(entry.get("sha"))
+                found[path] = TreeEntry(mode, None if mode == SUBMODULE else object_id)
+        return found
+
     def download_tree(self, repo: str, sha: str, dest: Path) -> Path:
         """Download the tree at ``sha`` (a commit sha or a branch name) into the new ``dest``.
+
+        A branch name is resolved to its commit first, and the listing and the archive are both
+        asked for by that commit's id: a push in between cannot make them describe two commits.
+        ``extract_tarball`` compares the two and says what counts as a difference.
 
         The API answers with one redirect to a download host. That hop is taken by hand: the
         second request is built fresh, carries none of the installation token, and is only
@@ -597,12 +639,13 @@ class GitHubAppClient:
         """
         repo = check_repo(repo)
         # a commit sha, or a branch name for the default branch's tip
-        target = sha if _SHA_RE.fullmatch(sha) else _quote_path(_check_ref(sha))
+        commit = sha if _SHA_RE.fullmatch(sha) else self._branch_commit(repo, sha)
+        expected = self._tree_entries(repo, commit)
         template = "/repos/{repo}/tarball/{ref}"
         first = self._call(
             "GET",
             template,
-            f"/repos/{repo}/tarball/{target}",
+            f"/repos/{repo}/tarball/{commit}",
             self._token(repo),
             also_ok=frozenset({302}),
         )
@@ -617,7 +660,7 @@ class GitHubAppClient:
         try:
             with os.fdopen(handle, "wb") as out:
                 self._stream_to(template, first.location, out)
-            return extract_tarball(archive, dest)
+            return extract_tarball(archive, dest, expected)
         finally:
             archive.unlink(missing_ok=True)
 

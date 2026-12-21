@@ -17,6 +17,15 @@ class GitHubError(Exception):
     """A GitHub call failed, or its answer could not be trusted. Nothing is guessed."""
 
 
+class TreeMismatch(GitHubError):
+    """A downloaded archive does not hold exactly what its commit holds.
+
+    A type of its own because only an exception's class name reaches the log and the Check Run.
+    The usual cause is a ``.gitattributes`` in that commit (``export-ignore``, ``export-subst``,
+    ``ident``, ``eol=crlf``, ``working-tree-encoding``), so trying again does not help.
+    """
+
+
 @dataclass(frozen=True)
 class OpenPullRequest:
     number: int
@@ -82,5 +91,8 @@ class ServiceGitHub(GitHubPort, Protocol):
         ...
 
     def download_tree(self, repo: str, sha: str, dest: Path) -> Path:
-        """Extract the repository at ``sha`` (a commit sha or a branch name) into ``dest``."""
+        """Extract the repository at ``sha`` (a commit sha or a branch name) into ``dest``.
+
+        Raises ``TreeMismatch`` when what was downloaded is not exactly that commit's tree.
+        """
         ...
