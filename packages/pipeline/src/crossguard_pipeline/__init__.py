@@ -1,4 +1,9 @@
-"""CrossGuard verifier pipeline: stages, ports and the one-shot driver."""
+"""CrossGuard verifier pipeline: stages, ports and the one-shot driver.
+
+The scan plumbing later stages reuse (config, tool runner seam, scanner runs,
+fingerprints, severities, recordings) is importable from here; the stage
+functions ``scan``, ``scan_one`` and ``assemble_scan`` from ``.stages``.
+"""
 
 from .audit_chain import InMemoryAuditSink, Redactor, no_redaction
 from .oneshot import ReviewOutcome, run_review
@@ -16,7 +21,31 @@ from .ports import (
     PatchSandboxResult,
     Ports,
 )
-from .stages import STAGE_ORDER
+from .scanning import (
+    GITLEAKS_ALLOWLISTED_PATHS,
+    TOOL_PINS,
+    FileEvidence,
+    RawResult,
+    RecordingRunner,
+    ReplayRunner,
+    RunResult,
+    ScanConfig,
+    Scanner,
+    ScannerRun,
+    SubprocessRunner,
+    ToolCall,
+    ToolRun,
+    ToolRunner,
+    assign_finding_ids,
+    case_context,
+    fingerprint,
+    materialize_case,
+    record_case,
+    run_scanner,
+    run_scanners,
+    severity_for,
+)
+from .stages import REAL_STAGES, STAGE_ORDER
 from .types import (
     CHECK_RUN_NAME,
     ChangedFile,
@@ -40,7 +69,10 @@ from .types import (
 
 __all__ = [
     "CHECK_RUN_NAME",
+    "GITLEAKS_ALLOWLISTED_PATHS",
+    "REAL_STAGES",
     "STAGE_ORDER",
+    "TOOL_PINS",
     "AuditSinkPort",
     "ChangedFile",
     "CheckRunHandle",
@@ -50,6 +82,7 @@ __all__ = [
     "CoverageEntry",
     "EligibilityFacts",
     "EntryPoint",
+    "FileEvidence",
     "GateResult",
     "GitHubPort",
     "InMemoryAuditSink",
@@ -65,14 +98,33 @@ __all__ = [
     "Ports",
     "PullRequestLocator",
     "PullRequestRef",
+    "RawResult",
+    "RecordingRunner",
     "Redactor",
+    "ReplayRunner",
     "ReviewContext",
     "ReviewOutcome",
+    "RunResult",
+    "ScanConfig",
     "ScanResult",
+    "Scanner",
+    "ScannerRun",
     "ServiceAllowlist",
+    "SubprocessRunner",
+    "ToolCall",
+    "ToolRun",
+    "ToolRunner",
     "TriageResult",
     "VerifyResult",
     "WebhookError",
+    "assign_finding_ids",
+    "case_context",
+    "fingerprint",
+    "materialize_case",
     "no_redaction",
+    "record_case",
     "run_review",
+    "run_scanner",
+    "run_scanners",
+    "severity_for",
 ]
