@@ -252,6 +252,7 @@ dependencies = [
     { name = "crossguard-pipeline" },
     { name = "crossguard-sandbox" },
     { name = "crossguard-testkit" },
+    { name = "crossguard-worker" },
 ]
 
 [package.metadata]
@@ -264,6 +265,7 @@ requires-dist = [
     { name = "crossguard-pipeline", editable = "packages/pipeline" },
     { name = "crossguard-sandbox", editable = "services/sandbox" },
     { name = "crossguard-testkit", editable = "packages/testkit" },
+    { name = "crossguard-worker", editable = "services/worker" },
 ]
 
 [[package]]

@@ -13,6 +13,7 @@ dependencies = [
     "crossguard-pipeline",
     "crossguard-sandbox",
     "crossguard-testkit",
+    "crossguard-worker",
 ]
 
 [project.scripts]
