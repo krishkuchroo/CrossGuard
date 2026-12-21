@@ -1,0 +1,34 @@
+name: CrossGuard advisory
+description: >-
+  Runs CrossGuard's deterministic stages on a pull_request event with no model call and no
+  configured secret. The result is advisory: it is not a merge gate and the workflow that
+  runs it comes from the pull request.
+author: CrossGuard
+
+inputs:
+  fail-on:
+    description: "Exit non-zero when the conclusion is failure or action_required (failure), or never (never)."
+    required: false
+    default: failure
+  manifest:
+    description: "Path, relative to the workspace, of a security-arch.yaml to check against. Optional."
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+    - name: Run the advisory review
+      shell: bash
+      env:
+        CROSSGUARD_FAIL_ON: ${{ inputs.fail-on }}
+        CROSSGUARD_MANIFEST: ${{ inputs.manifest }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        uv run --project "$GITHUB_ACTION_PATH/.." --package crossguard-cli --frozen --no-dev \
+          crossguard advisory --fail-on "$CROSSGUARD_FAIL_ON" \
+          ${CROSSGUARD_MANIFEST:+--manifest "$CROSSGUARD_MANIFEST"}
