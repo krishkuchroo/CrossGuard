@@ -69,10 +69,11 @@ class StandinLauncher:
         self.behaviour = behaviour
         self.page_size = page_size
         self.started: list[str] = []
+        self.processes: list[subprocess.Popen[bytes]] = []
 
     def start(self, server: McpServer) -> UpstreamProcess:
         self.started.append(server.name)
-        return subprocess.Popen(
+        process = subprocess.Popen(
             [
                 sys.executable,
                 "-I",
@@ -88,6 +89,8 @@ class StandinLauncher:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
         )
+        self.processes.append(process)
+        return process
 
 
 class FakeClock:

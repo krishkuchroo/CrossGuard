@@ -12,12 +12,17 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
+import math
 import re
+import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from jsonschema.validators import Draft202012Validator, validator_for
 from pydantic import JsonValue
+from referencing import Registry
 
 from crossguard_contracts import McpServer, canonical_json
 
@@ -30,10 +35,13 @@ from .upstream_client import (
 )
 
 __all__ = [
+    "BREAKER_OPEN_SECONDS",
+    "BREAKER_THRESHOLD",
     "CALL_TIMEOUT_SECONDS",
     "MAX_RESULT_BYTES",
     "RESERVED_SERVER_NAME",
     "UPSTREAM_START_TIMEOUT_SECONDS",
+    "CircuitBreaker",
     "PinOutcome",
     "PinnedTool",
     "PreparedCall",
@@ -44,10 +52,13 @@ __all__ = [
     "UpstreamUnavailable",
     "descriptor_hash",
     "pin_tools",
+    "validate_arguments",
 ]
 
 UPSTREAM_START_TIMEOUT_SECONDS = 20.0
 CALL_TIMEOUT_SECONDS = 30.0
+BREAKER_THRESHOLD = 3
+BREAKER_OPEN_SECONDS = 60.0
 MAX_TOOLS_PER_SERVER = 256
 MAX_TOOL_PAGES = 10
 # The policy pack exempts this server name, so no upstream may use it.
@@ -61,10 +72,16 @@ RULE_UNKNOWN = "proxy.tool_unknown"
 RULE_HASH_MISMATCH = "proxy.descriptor_hash_mismatch"
 RULE_NOT_IN_PROFILE = "proxy.tool_not_in_profile"
 RULE_TOOL_INVALID = "proxy.tool_invalid"
+RULE_ARGUMENTS_INVALID = "proxy.arguments_invalid"
+RULE_CIRCUIT_OPEN = "proxy.circuit_open"
 RULE_SERVER_UNAVAILABLE = "proxy.server_unavailable"
 RULE_UPSTREAM_FAILED = "proxy.upstream_failed"
 
 JsonObject = dict[str, JsonValue]
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_MAX_REASON_CHARS = 200
+_SCHEMA_NOT_APPLIED = "the input schema could not be applied"
 
 
 def _digest(value: str) -> str:
@@ -134,9 +151,103 @@ class PinOutcome:
     events: tuple[UpstreamEvent, ...]
 
 
+def _pointer(path: Sequence[object]) -> str:
+    return "".join("/" + str(part).replace("~", "~0").replace("/", "~1") for part in path)
+
+
+def validate_arguments(schema: Mapping[str, JsonValue], arguments: JsonValue) -> str | None:
+    """None when ``arguments`` fit ``schema``, else the first failing path and keyword.
+
+    No value is echoed. The registry is empty, so a ``$ref`` that points outside the schema
+    fails instead of being fetched; any error while validating fails closed.
+    """
+    try:
+        validator_class = validator_for(schema, default=Draft202012Validator)
+        validator = validator_class(schema, registry=Registry())  # pyright: ignore[reportCallIssue]
+        failures = sorted(
+            (_pointer(error.absolute_path), str(error.validator))
+            for error in validator.iter_errors(arguments)
+        )
+    except Exception:
+        return _SCHEMA_NOT_APPLIED
+    if not failures:
+        return None
+    path, keyword = failures[0]
+    text = _CONTROL.sub("", f"arguments refused at {path or '/'} ({keyword})")
+    return text[:_MAX_REASON_CHARS]
+
+
+def _schema_is_usable(schema: JsonValue) -> bool:
+    if not isinstance(schema, dict) or schema.get("type") != "object":
+        return False
+    try:
+        validator_for(schema, default=Draft202012Validator).check_schema(schema)
+    except Exception:
+        return False
+    return True
+
+
+class CircuitBreaker:
+    """Closed, open for ``open_seconds`` after ``threshold`` failures in a row, then one trial."""
+
+    def __init__(
+        self,
+        *,
+        threshold: int = BREAKER_THRESHOLD,
+        open_seconds: float = BREAKER_OPEN_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._threshold = threshold
+        self._open_seconds = open_seconds
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._failures = 0
+        self._opened_at: float | None = None
+        self._trial_at: float | None = None
+
+    def allow(self) -> bool:
+        with self._lock:
+            if self._opened_at is None:
+                return True
+            now = self._clock()
+            if now - self._opened_at < self._open_seconds:
+                return False
+            # Half open: one trial at a time. A trial that never reports back (the call was
+            # refused further on) is replaced once a full open period has passed.
+            if self._trial_at is not None and now - self._trial_at < self._open_seconds:
+                return False
+            self._trial_at = now
+            return True
+
+    def record_success(self) -> bool:
+        """True when this success closed the breaker."""
+        with self._lock:
+            closed = self._opened_at is not None
+            self._failures = 0
+            self._opened_at = None
+            self._trial_at = None
+            return closed
+
+    def record_failure(self) -> bool:
+        """True when this failure opened (or re-opened) the breaker."""
+        with self._lock:
+            self._failures += 1
+            if self._opened_at is None and self._failures < self._threshold:
+                return False
+            self._opened_at = self._clock()
+            self._trial_at = None
+            return True
+
+    def retry_after(self) -> float:
+        with self._lock:
+            if self._opened_at is None:
+                return 0.0
+            return max(0.0, self._open_seconds - (self._clock() - self._opened_at))
+
+
 def _expose(server: str, name: str, tool: Mapping[str, JsonValue]) -> PinnedTool | None:
     schema = tool.get("inputSchema")
-    if not isinstance(schema, dict) or schema.get("type") != "object":
+    if not isinstance(schema, dict) or not _schema_is_usable(schema):
         return None
     description = tool.get("description")
     exposed = f"{server}{_SEPARATOR}{name}"
@@ -188,7 +299,9 @@ def pin_tools(
             continue
         exposed.append(pinned)
     events.extend(
-        UpstreamEvent("tool_not_offered", server, name) for name in sorted(pins) if name not in seen
+        UpstreamEvent("tool_not_offered", server, _safe(name, TOOL_NAME))
+        for name in sorted(pins)
+        if name not in seen
     )
     return PinOutcome(tuple(exposed), tuple(refused), tuple(events))
 
@@ -199,10 +312,18 @@ class _ServerState:
     client: UpstreamClient | None = None
     tools: dict[str, PinnedTool] = field(default_factory=dict[str, PinnedTool])
     refused: dict[str, tuple[str, str]] = field(default_factory=dict[str, tuple[str, str]])
+    breaker: CircuitBreaker = field(default_factory=CircuitBreaker)
 
 
 class UpstreamPool:
-    def __init__(self, *, on_event: Callable[[UpstreamEvent], None], call_timeout: float) -> None:
+    def __init__(
+        self,
+        *,
+        on_event: Callable[[UpstreamEvent], None],
+        call_timeout: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._clock = clock
         self._on_event = on_event
         self._call_timeout = call_timeout
         self._servers: dict[str, _ServerState] = {}
@@ -227,8 +348,9 @@ class UpstreamPool:
         on_event: Callable[[UpstreamEvent], None],
         start_timeout: float = UPSTREAM_START_TIMEOUT_SECONDS,
         call_timeout: float = CALL_TIMEOUT_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> UpstreamPool:
-        pool = cls(on_event=on_event, call_timeout=call_timeout)
+        pool = cls(on_event=on_event, call_timeout=call_timeout, clock=clock)
         for server in servers:
             pool._start_one(server, launcher, start_timeout)
         pool._descriptors = tuple(
@@ -282,6 +404,7 @@ class UpstreamPool:
             return
         outcome = pin_tools(name, offered, server.tools)
         state = _ServerState(name, client)
+        state.breaker = CircuitBreaker(clock=self._clock)
         state.tools = {t.tool: t for t in outcome.exposed}
         state.refused = {tool: (rule, reason) for tool, rule, reason in outcome.refused}
         self._servers[name] = state
@@ -316,7 +439,15 @@ class UpstreamPool:
                 return Refusal(known[0], f"{shown}: {known[1]}")
             return Refusal(RULE_UNKNOWN, f"{shown}: not offered by the proxy")
         if not isinstance(arguments, dict):
-            return Refusal("proxy.arguments_invalid", f"{shown}: arguments refused at / (type)")
+            return Refusal(RULE_ARGUMENTS_INVALID, f"{shown}: arguments refused at / (type)")
+        problem = validate_arguments(tool.input_schema, arguments)
+        if problem is not None:
+            return Refusal(RULE_ARGUMENTS_INVALID, f"{shown}: {problem}")
+        if not state.breaker.allow():
+            wait = math.ceil(state.breaker.retry_after())
+            return Refusal(
+                RULE_CIRCUIT_OPEN, f"circuit open for server {state.name}; retry after {wait} s"
+            )
         return PreparedCall(tool, arguments)
 
     def forward(self, call: PreparedCall) -> JsonObject | Refusal:
@@ -326,7 +457,12 @@ class UpstreamPool:
         try:
             result = client.call_tool(call.tool.tool, call.arguments, timeout=self._call_timeout)
         except UpstreamFailure as failure:
+            self._emit(UpstreamEvent("upstream_failed", state.name, call.tool.tool, failure.kind))
+            if state.breaker.record_failure():
+                self._emit(UpstreamEvent("breaker_opened", state.name))
             return Refusal(RULE_UPSTREAM_FAILED, f"upstream {state.name} failed: {failure.kind}")
+        if state.breaker.record_success():
+            self._emit(UpstreamEvent("breaker_closed", state.name))
         return {"content": result["content"], "isError": result.get("isError") is True}
 
     def stop(self) -> None:
