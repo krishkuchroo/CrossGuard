@@ -26,6 +26,9 @@ READ_GROUP: Final[int] = 500
 _NAME: Final = re.compile(r"[A-Za-z0-9_.-]+")
 _OBJECT_ID: Final = re.compile(r"[0-9a-f]{40}")
 _TREE_RECORD: Final = re.compile(rb"([0-7]{6}) ([a-z]+) ([0-9a-f]{40})\t(.+)", re.DOTALL)
+_CHANGE_RECORD: Final = re.compile(rb":([0-7]{6}) ([0-7]{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) ([A-Z])")
+_LINES_RECORD: Final = re.compile(rb"([0-9]+|-)\t([0-9]+|-)\t(.+)", re.DOTALL)
+_PARENT_HEADER: Final = re.compile(rb"parent ([0-9a-f]{40})")
 _SIZE_RECORD: Final = re.compile(rb"([0-9a-f]{40}) blob ([0-9]+)")
 # At most 11 digits, so that every accepted value is a date Python can hold.
 _TIMESTAMP: Final = re.compile(r"[0-9]{1,11}")
@@ -115,6 +118,18 @@ class TreeEntry:
     mode: str
     kind: str
     oid: str
+    path: bytes
+
+
+@dataclass(frozen=True)
+class ChangedPath:
+    """One path that differs between two trees. The path is as downloaded and not validated."""
+
+    status: str
+    old_mode: str
+    new_mode: str
+    old_oid: str
+    new_oid: str
     path: bytes
 
 
@@ -250,6 +265,51 @@ class BareRepository:
             mode, kind, oid, path = match.groups()
             entries.append(TreeEntry(mode.decode(), kind.decode(), oid.decode(), path))
         return entries
+
+    def ask_remote(self) -> None:
+        """Ask the server for its default branch: a request that needs an answer to end well."""
+        self._run("ls-remote", "--exit-code", "origin", "HEAD", network=True)
+
+    def parents(self, commit: str) -> tuple[str, ...]:
+        """The parents that the commit itself names.
+
+        Not from ``rev-list``: in a shallow repository its answer depends on what was fetched last.
+        """
+        header, _, _ = self._run("cat-file", "commit", checked_commit(commit)).partition(b"\n\n")
+        matches = (_PARENT_HEADER.fullmatch(line) for line in header.split(b"\n"))
+        return tuple(match[1].decode("ascii") for match in matches if match is not None)
+
+    def changed_paths(self, old: str, new: str) -> list[ChangedPath]:
+        """Every path that differs between two commits. A renamed file is two of them."""
+        commits = (checked_commit(old), checked_commit(new))
+        out = self._run("diff-tree", "-r", "--no-renames", "--raw", "-z", *commits)
+        fields = out.split(b"\0")[:-1]
+        changes: list[ChangedPath] = []
+        for record, path in batched(fields, 2):
+            match = _CHANGE_RECORD.fullmatch(record)
+            if match is None:
+                raise DataError(f"git listed a change in an unknown form: {shown(record)}")
+            old_mode, new_mode, old_oid, new_oid, status = (
+                part.decode() for part in match.groups()
+            )
+            changes.append(ChangedPath(status, old_mode, new_mode, old_oid, new_oid, path))
+        return changes
+
+    def changed_lines(self, old: str, new: str, path: str) -> int | None:
+        """Lines added plus lines deleted in one file, or None when git calls it binary."""
+        out = self._run(
+            *("diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"),
+            *(checked_commit(old), checked_commit(new), "--", path),
+        )
+        # A file that became a directory of the same name gives a record for each file below too.
+        for record in out.split(b"\0")[:-1]:
+            match = _LINES_RECORD.fullmatch(record)
+            if match is None:
+                raise DataError(f"git counted lines in an unknown form: {shown(record)}")
+            added, deleted, found = match.groups()
+            if found == path.encode("utf-8"):
+                return None if b"-" in (added, deleted) else int(added) + int(deleted)
+        raise DataError(f"git counted no lines for {shown(path)}")
 
     def fetch_blobs(self, oids: Iterable[str]) -> None:
         """Fetch all the given blobs in one request."""
