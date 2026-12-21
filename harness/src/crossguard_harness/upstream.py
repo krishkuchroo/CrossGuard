@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
+import json
 import math
 import re
 import threading
@@ -51,6 +52,7 @@ __all__ = [
     "UpstreamPool",
     "UpstreamUnavailable",
     "descriptor_hash",
+    "hash_tool_json",
     "pin_tools",
     "validate_arguments",
 ]
@@ -91,6 +93,17 @@ def _digest(value: str) -> str:
 def descriptor_hash(tool: Mapping[str, object]) -> str:
     """SHA-256 hex over ``canonical_json`` of the whole tool object as the upstream returned it."""
     return _digest(canonical_json(tool))
+
+
+def hash_tool_json(text: str) -> str:
+    """The pin for one tool object given as JSON text (the ``mcp-hash`` helper, D-07)."""
+    try:
+        value: object = json.loads(text)
+    except (ValueError, RecursionError):
+        raise ValueError("the input is not valid JSON") from None
+    if not isinstance(value, dict) or not isinstance(value.get("name"), str):  # pyright: ignore[reportUnknownMemberType]
+        raise ValueError("the input must be one tool object with a string name")
+    return descriptor_hash(value)  # pyright: ignore[reportUnknownArgumentType]
 
 
 def _name_ref(value: object) -> str:
