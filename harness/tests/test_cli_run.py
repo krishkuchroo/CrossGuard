@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import shutil
-from collections.abc import Callable, Mapping
+import socket
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -23,9 +25,13 @@ from crossguard_harness.install import (
     install_refusals,
     read_install_record,
 )
+from crossguard_harness.launch import LaunchPlan
 from crossguard_harness.pdp_config import read_pdp_config
 from crossguard_harness.policy_bundle import bundle_version, default_policy_dir
 from crossguard_harness.policy_session import hook_registration
+from crossguard_harness.proxy_config import read_proxy_config
+from crossguard_harness.proxy_session import proxy_registration
+from crossguard_harness.upstream import descriptor_hash
 
 if TYPE_CHECKING:
     from conftest import GitRunner, Wired, WiredFactory
@@ -108,9 +114,15 @@ def test_run_launches_through_the_spawn_and_returns_the_childs_status(
 
     stderr = setup.err.getvalue()
     assert "hooks and policy decision point: active" in stderr
-    assert "MCP proxy: not_built" in stderr
+    assert "MCP proxy: active" in stderr
 
-    assert sorted(os.listdir(session)) == ["hook.json", "mcp.json", "pdp.json", "settings.json"]
+    assert sorted(os.listdir(session)) == [
+        "hook.json",
+        "mcp.json",
+        "pdp.json",
+        "proxy.json",
+        "settings.json",
+    ]
     assert PROBE_SETTINGS_NAME not in os.listdir(session)
     assert os.stat(session).st_mode & 0o777 == 0o700
     assert not os.path.exists(os.path.join(str(isolated_home), ".claude"))
@@ -362,7 +374,7 @@ def test_the_pdp_starts_before_the_child_and_stops_after_it(
     setup = wired(child_status=CHILD_STATUS)
     _init(setup, git_workspace)
     assert run(_run_args(git_workspace), setup.deps) == CHILD_STATUS
-    assert setup.events == ["pdp:start", "child", "pdp:stop"]
+    assert setup.events == ["pdp:start", "proxy:start", "child", "proxy:stop", "pdp:stop"]
     spec = setup.services[0].spec
     assert spec.session_dir == os.path.realpath(_kept_session(setup))
     assert spec.socket_path == os.path.join(_kept_session(setup), "pdp.sock")
@@ -459,3 +471,262 @@ def test_the_sandbox_digest_follows_the_hook_registration_shape(
     assert run(_run_args(git_workspace), setup.deps) == EXIT_REFUSED
     assert "differs from the one probed at init" in setup.err.getvalue()
     assert setup.spawned == []
+
+
+def _exchange(session_dir: str, messages: Sequence[dict[str, object]]) -> list[str]:
+    """Send each message to the running proxy; return one answer line per message."""
+    answers: list[str] = []
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(10)
+        sock.connect(os.path.join(session_dir, "proxy.sock"))
+        reader = sock.makefile("rb")
+        for message in messages:
+            sock.sendall(json.dumps(message).encode("utf-8") + b"\n")
+            answers.append(reader.readline().decode("utf-8"))
+    return answers
+
+
+def _stub_tool(directory: Path, name: str) -> None:
+    directory.mkdir(exist_ok=True)
+    path = directory / name
+    path.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+def test_run_writes_proxy_json_and_the_single_relay_entry_with_no_allow_rule_for_it(
+    wired: WiredFactory, git_workspace: str
+) -> None:
+    setup = wired(child_status=CHILD_STATUS)
+    _init(setup, git_workspace)
+    assert run(_run_args(git_workspace), setup.deps) == CHILD_STATUS, setup.err.getvalue()
+    session = _kept_session(setup)
+    config = read_proxy_config(session)
+    assert config.root_session == setup.spawned[0].env["CROSSGUARD_ROOT_SESSION"]
+    assert os.stat(os.path.join(session, "proxy.json")).st_mode & 0o777 == 0o600
+    assert [server.name for server in config.mcp_servers] == ["issues"]
+    mcp = json.loads(Path(session, "mcp.json").read_text(encoding="utf-8"))
+    assert mcp == proxy_registration(setup.deps.python, os.path.realpath(session))
+    assert list(mcp["mcpServers"]) == ["crossguard"]
+    settings = json.loads(Path(session, "settings.json").read_text(encoding="utf-8"))
+    assert not [rule for rule in settings["permissions"]["allow"] if rule.startswith("mcp__")]
+    assert "mcp__crossguard" not in json.dumps(settings)
+
+
+def test_the_proxy_starts_after_the_pdp_and_the_layer_line_shows_what_it_holds(
+    wired: WiredFactory, git_workspace: str, base_environ: dict[str, str], real_tmp: Path
+) -> None:
+    tools = real_tmp / "tools"
+    _stub_tool(tools, "gitleaks")
+    environ = {**base_environ, "PATH": f"{tools}{os.pathsep}{base_environ['PATH']}"}
+    setup = wired(child_status=CHILD_STATUS, environ=environ)
+    _init(setup, git_workspace)
+    assert run(_run_args(git_workspace), setup.deps) == CHILD_STATUS
+    assert setup.events == ["pdp:start", "proxy:start", "child", "proxy:stop", "pdp:stop"]
+    line = next(line for line in setup.err.getvalue().splitlines() if "layer MCP proxy" in line)
+    assert "MCP proxy: active" in line
+    assert "5 git tools" in line
+    assert "1 upstream servers declared" in line
+    assert "gitleaks found" in line
+    spec = setup.proxy_services[0].spec
+    assert spec.session_dir == os.path.realpath(_kept_session(setup))
+    assert spec.socket_path == os.path.join(spec.session_dir, "proxy.sock")
+    assert spec.upstream_servers == 1
+
+
+def test_the_layer_line_says_when_gitleaks_was_not_found(
+    wired: WiredFactory, git_workspace: str, base_environ: dict[str, str], real_tmp: Path
+) -> None:
+    git_path = shutil.which("git")
+    assert git_path is not None
+    only_git = real_tmp / "only-git"
+    only_git.mkdir()
+    (only_git / "git").symlink_to(git_path)
+    setup = wired(child_status=CHILD_STATUS, environ={**base_environ, "PATH": str(only_git)})
+    _init(setup, git_workspace)
+    assert run(_run_args(git_workspace), setup.deps) == CHILD_STATUS, setup.err.getvalue()
+    assert "gitleaks not found: every push is refused" in setup.err.getvalue()
+    assert read_proxy_config(_kept_session(setup)).gitleaks_path is None
+
+
+def test_a_proxy_that_does_not_start_ends_the_run_before_the_child(
+    wired: WiredFactory, git_workspace: str
+) -> None:
+    setup = wired(child_status=CHILD_STATUS, proxy_fails=True)
+    _init(setup, git_workspace)
+    assert run(_run_args(git_workspace), setup.deps) == EXIT_REFUSED
+    assert "MCP proxy" in setup.err.getvalue()
+    assert setup.spawned == []
+    assert "child" not in setup.events
+    assert setup.events == ["pdp:start", "proxy:start", "pdp:stop"]
+
+
+def test_run_without_a_proxy_service_is_refused(wired: WiredFactory, git_workspace: str) -> None:
+    setup = wired(child_status=CHILD_STATUS)
+    _init(setup, git_workspace)
+    assert run(_run_args(git_workspace), replace(setup.deps, proxy_service=None)) == EXIT_REFUSED
+    assert "no MCP proxy is configured" in setup.err.getvalue()
+    assert setup.spawned == []
+
+
+def test_the_real_proxy_runs_beside_the_child_and_reports_the_server_it_did_not_start(
+    wired: WiredFactory, git_workspace: str
+) -> None:
+    answers: list[str] = []
+
+    def during_child(plan: LaunchPlan) -> None:
+        answers.extend(
+            _exchange(
+                plan.session_dir,
+                [
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                ],
+            )
+        )
+
+    setup = wired(real_proxy=True, on_child=during_child)
+    _init(setup, git_workspace)
+    assert run(_run_args(git_workspace), setup.deps) == 0, setup.err.getvalue()
+    assert (
+        "crossguard harness run: MCP proxy: server issues unavailable: the egress proxy for "
+        "containers is not built; a server with an egress list is not started"
+    ) in setup.err.getvalue()
+    tool_names = [tool["name"] for tool in json.loads(answers[1])["result"]["tools"]]
+    assert sorted(tool_names) == [
+        "get_decision",
+        "git_fetch",
+        "git_push",
+        "open_pull_request",
+        "view_issue",
+    ]
+    assert not os.path.exists(os.path.join(_kept_session(setup), "proxy.sock"))
+
+
+def test_the_session_holds_no_credential_and_only_the_proxy_child_does(
+    wired: WiredFactory, git_workspace: str, base_environ: dict[str, str]
+) -> None:
+    token = "ghp_" + "F4keT0ken" * 4
+    agent_socket = "/tmp/fake-agent.sock"
+    environ = {**base_environ, "GH_TOKEN": token, "SSH_AUTH_SOCK": agent_socket}
+    results: list[str] = []
+
+    def during_child(plan: LaunchPlan) -> None:
+        results.extend(
+            _exchange(
+                plan.session_dir,
+                [
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "get_decision", "arguments": {"id": "no-such-id"}},
+                    },
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "view_issue",
+                            "arguments": {"repository": "a/b", "number": 1},
+                        },
+                    },
+                ],
+            )
+        )
+
+    setup = wired(
+        child_status=CHILD_STATUS, environ=environ, real_proxy=True, on_child=during_child
+    )
+    _init(setup, git_workspace)
+    assert run(_run_args(git_workspace), setup.deps) == CHILD_STATUS, setup.err.getvalue()
+
+    plan = setup.spawned[0]
+    assert "GH_TOKEN" not in plan.env
+    assert "SSH_AUTH_SOCK" not in plan.env
+    assert token not in " ".join(plan.env.values())
+    assert agent_socket not in " ".join(plan.env.values())
+    assert token not in " ".join(plan.argv)
+    assert token not in setup.err.getvalue()
+    session = _kept_session(setup)
+    names = sorted(os.listdir(session))
+    for expected in (
+        "hook.json",
+        "mcp.json",
+        "pdp.json",
+        "proxy.json",
+        "proxy.log",
+        "settings.json",
+    ):
+        assert expected in names
+    for name in names:
+        path = os.path.join(session, name)
+        if os.path.isfile(path):
+            text = Path(path).read_text(encoding="utf-8", errors="replace")
+            assert token not in text, name
+            assert agent_socket not in text, name
+    assert all(token not in answer for answer in results)
+    assert len(results) == 3
+    assert "proxy.pdp_unavailable" in results[1]
+    assert "proxy.pdp_unavailable" in results[2]
+
+
+def test_the_proxy_spec_environment_holds_the_credentials_the_plan_lacks(
+    wired: WiredFactory, git_workspace: str, base_environ: dict[str, str]
+) -> None:
+    token = "ghp_" + "F4keT0ken" * 4
+    environ = {**base_environ, "GH_TOKEN": token, "SSH_AUTH_SOCK": "/tmp/fake-agent.sock"}
+    setup = wired(child_status=CHILD_STATUS, environ=environ)
+    _init(setup, git_workspace)
+    assert run(_run_args(git_workspace), setup.deps) == CHILD_STATUS
+    spec = setup.proxy_services[0].spec
+    assert spec.environ["GH_TOKEN"] == token
+    assert spec.environ["SSH_AUTH_SOCK"] == "/tmp/fake-agent.sock"
+    assert token not in repr(spec)
+    plan = setup.spawned[0]
+    assert "GH_TOKEN" not in plan.env
+    assert "SSH_AUTH_SOCK" not in plan.env
+
+
+def test_the_probe_session_of_init_keeps_an_empty_mcp_config(
+    wired: WiredFactory, git_workspace: str
+) -> None:
+    setup = wired()
+    _init(setup, git_workspace)
+    assert setup.runner.mcp == {"mcpServers": {}}
+
+
+def test_the_sandbox_digest_follows_the_proxy_registration_shape(
+    wired: WiredFactory, git_workspace: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setup = wired(child_status=CHILD_STATUS)
+    _init(setup, git_workspace)
+
+    def other_shape() -> dict[str, object]:
+        return {"mcpServers": {"other": {}}}
+
+    monkeypatch.setattr("crossguard_harness.settings.proxy_registration_shape", other_shape)
+    assert run(_run_args(git_workspace), setup.deps) == EXIT_REFUSED
+    assert "differs from the one probed at init" in setup.err.getvalue()
+    assert setup.spawned == []
+
+
+def test_mcp_hash_prints_the_descriptor_hash_of_the_tool_on_standard_input(
+    wired: WiredFactory,
+) -> None:
+    tool = {"name": "echo", "description": "d", "inputSchema": {"type": "object"}}
+    setup = wired()
+    deps = replace(setup.deps, stdin=io.StringIO(json.dumps(tool)))
+    assert run(_parse("mcp-hash"), deps) == EXIT_OK
+    assert setup.out.getvalue() == descriptor_hash(tool) + "\n"
+
+
+@pytest.mark.parametrize(
+    "text", ["", "not json", "[]", '{"description": "no name"}', "x" * 2_000_000]
+)
+def test_mcp_hash_refuses_input_that_is_not_one_tool_object(wired: WiredFactory, text: str) -> None:
+    setup = wired()
+    deps = replace(setup.deps, stdin=io.StringIO(text))
+    assert run(_parse("mcp-hash"), deps) == EXIT_REFUSED
+    assert "the input is not one MCP tool object" in setup.err.getvalue()
+    assert setup.out.getvalue() == ""

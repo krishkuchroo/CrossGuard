@@ -25,6 +25,7 @@ from .install import SessionDir
 from .paths import AbsGlob, write_private_file
 from .policy_session import hook_registration_shape
 from .profile import FsRuleKind, PermissionForm, ProfileExpansion, SandboxProfile
+from .proxy_session import proxy_registration_shape
 
 GENERATOR_VERSION = "1"
 SETTINGS_MAX_BYTES = 2 * 1024 * 1024
@@ -229,6 +230,7 @@ def compute_digests(profile: SandboxProfile) -> ProfileDigests:
                 "generator": GENERATOR_VERSION,
                 "hooks": hook_registration_shape(),
                 "intent": profile.intent.model_dump(mode="json"),
+                "mcp": proxy_registration_shape(),
                 "settings": _dump(render_settings(bare, probe=False)),
             }
         )
@@ -243,6 +245,7 @@ def write_session_files(
     *,
     include_probe_variant: bool,
     hooks: Mapping[str, object] | None = None,
+    mcp_config: Mapping[str, object] | None = None,
 ) -> None:
     write_private_file(session.settings_path, settings_json(render_settings(profile, hooks=hooks)))
     if include_probe_variant:
@@ -250,7 +253,12 @@ def write_session_files(
             session.probe_settings_path,
             settings_json(render_settings(profile, probe=True, hooks=hooks)),
         )
-    mcp = json.dumps(EMPTY_MCP_CONFIG, sort_keys=True, indent=2) + "\n"
+    mcp = (
+        json.dumps(
+            EMPTY_MCP_CONFIG if mcp_config is None else dict(mcp_config), sort_keys=True, indent=2
+        )
+        + "\n"
+    )
     write_private_file(session.mcp_config_path, mcp.encode("utf-8"))
 
 

@@ -84,11 +84,20 @@ from .profile import (
     discover_toolchain_dirs,
     select_profile,
 )
+from .proxy_session import (
+    PROXY_SOCKET_NAME,
+    ProxyService,
+    ProxyServiceSpec,
+    prepare_proxy_session,
+    proxy_registration,
+)
 from .settings import compute_digests, write_session_files
+from .upstream import hash_tool_json
 
 EXIT_OK = 0
 EXIT_PROBES_FAILED = 1
 EXIT_REFUSED = 2
+MCP_HASH_MAX_BYTES = 1_048_576
 
 USER_SETTINGS_NOTICE = (
     "user-level settings: ~/.claude/settings.json still merges into harness sessions "
@@ -119,9 +128,11 @@ class HarnessDeps:
     spawn: Callable[[LaunchPlan], int] | None = None
     locate_opa: Callable[[Mapping[str, str], str], str | None] | None = None
     pdp_service: Callable[[PdpServiceSpec], SessionService] | None = None
+    proxy_service: Callable[[ProxyServiceSpec], SessionService] | None = None
     policy_dir: str | None = None
     python: str = field(default_factory=lambda: os.path.abspath(sys.executable))
     clock: Callable[[], datetime] = _utc_now
+    stdin: TextIO = field(default_factory=lambda: sys.stdin)
     stdout: TextIO = field(default_factory=lambda: sys.stdout)
     stderr: TextIO = field(default_factory=lambda: sys.stderr)
 
@@ -136,6 +147,7 @@ def default_deps() -> HarnessDeps:
         spawn=execute_launch,
         locate_opa=locate_opa,
         pdp_service=PdpService.from_spec,
+        proxy_service=ProxyService.from_spec,
     )
 
 
@@ -172,6 +184,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         nargs="*",
         metavar="CLAUDE_ARGS",
         help="arguments after -- are passed to claude",
+    )
+    commands.add_parser(
+        "mcp-hash",
+        allow_abbrev=False,
+        help="print the descriptor hash of one MCP tool object read as JSON on standard input",
     )
 
 
@@ -409,6 +426,9 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
     if deps.pdp_service is None:
         print("crossguard harness run: no policy decision point is configured", file=deps.stderr)
         return EXIT_REFUSED
+    if deps.proxy_service is None:
+        print("crossguard harness run: no MCP proxy is configured", file=deps.stderr)
+        return EXIT_REFUSED
     profile_name: str = args.profile
     platform = _platform(deps)
     where = _locations(args, deps)
@@ -457,6 +477,11 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
     git_path = find_executable(
         "git", path_env=deps.environ.get("PATH", ""), workspace=where.workspace
     )
+    path_env = deps.environ.get("PATH", "")
+    gitleaks_path = find_executable("gitleaks", path_env=path_env, workspace=where.workspace)
+    gh_path = find_executable("gh", path_env=path_env, workspace=where.workspace)
+    docker_path = find_executable("docker", path_env=path_env, workspace=where.workspace)
+    git_dirs = resolve_git_dirs(where.workspace, environ=deps.environ)
     headless = is_headless(passthrough)
     mode = PolicyMode.AUDIT_ONLY if args.audit_only else PolicyMode.ENFORCE
     token = new_root_session()
@@ -477,8 +502,32 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
             git_path=git_path,
             python=deps.python,
         )
-        # The auto-allow settings variant exists only for init's throwaway probe session.
-        write_session_files(session, profile, include_probe_variant=False, hooks=policy.hooks)
+        session_dir = policy.pdp_config.session_dir
+        proxy = prepare_proxy_session(
+            session=session,
+            workspace=where.workspace,
+            manifest=loaded.manifest,
+            manifest_digest=loaded.source.digest,
+            profile_name=profile_name,
+            root_session=token,
+            user_home=where.user_home,
+            harness_home=where.home,
+            git_dir=git_dirs.git_dir,
+            git_common_dir=git_dirs.common_dir,
+            git_path=git_path,
+            gitleaks_path=gitleaks_path,
+            gh_path=gh_path,
+            docker_path=docker_path,
+        )
+        # The auto-allow settings variant exists only for init's throwaway probe session. No
+        # allow rule is added for the proxy's tools: the hook and the policy decide (D-18).
+        write_session_files(
+            session,
+            profile,
+            include_probe_variant=False,
+            hooks=policy.hooks,
+            mcp_config=proxy_registration(deps.python, session_dir),
+        )
         service = deps.pdp_service(
             PdpServiceSpec(
                 python=deps.python,
@@ -486,6 +535,18 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
                 policy_dir=policy_dir,
                 socket_path=session.socket_path,
             )
+        )
+        proxy_service = deps.proxy_service(
+            ProxyServiceSpec(
+                python=deps.python,
+                session_dir=session_dir,
+                socket_path=os.path.join(session_dir, PROXY_SOCKET_NAME),
+                upstream_servers=len(proxy.mcp_servers),
+                environ=deps.environ,
+            )
+        )
+        scanner_note = (
+            "gitleaks found" if gitleaks_path else "gitleaks not found: every push is refused"
         )
         plan = build_launch_plan(
             claude=claude,
@@ -496,7 +557,12 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
             environ=deps.environ,
             root_session=token,
             hooks_registered=True,
-            services=(service,),
+            mcp_proxy=True,
+            services=(service, proxy_service),
+            proxy_detail=(
+                f"crossguard server; 5 git tools; {len(proxy.mcp_servers)} upstream servers "
+                f"declared; {scanner_note}"
+            ),
             hooks_detail=(
                 f"PreToolUse on every tool; policy {policy.pdp_config.policy_bundle_version}; "
                 f"mode {mode.value}; {'headless' if headless else 'interactive'}"
@@ -510,6 +576,22 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
     return deps.spawn(plan)
 
 
+def _mcp_hash(deps: HarnessDeps) -> int:
+    """Print the descriptor hash of the tool object on standard input (D-07)."""
+    text = deps.stdin.read(MCP_HASH_MAX_BYTES + 1)
+    try:
+        if len(text) > MCP_HASH_MAX_BYTES:
+            raise ValueError("too large")
+        digest = hash_tool_json(text)
+    except ValueError:
+        raise HarnessError(
+            "the input is not one MCP tool object",
+            remedy="pass one tool object from a tools/list answer",
+        ) from None
+    print(digest, file=deps.stdout)
+    return EXIT_OK
+
+
 def run(args: argparse.Namespace, deps: HarnessDeps | None = None) -> int:
     active = deps if deps is not None else default_deps()
     command: str = args.harness_command
@@ -518,6 +600,8 @@ def run(args: argparse.Namespace, deps: HarnessDeps | None = None) -> int:
             return _init(args, active)
         if command == "run":
             return _run_command(args, active)
+        if command == "mcp-hash":
+            return _mcp_hash(active)
         print(f"crossguard harness: unknown command {command!r}", file=active.stderr)
         return EXIT_REFUSED
     except HarnessError as exc:

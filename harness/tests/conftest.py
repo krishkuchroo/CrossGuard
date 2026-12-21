@@ -31,6 +31,7 @@ from crossguard_harness.probes import (
     ProbePlan,
 )
 from crossguard_harness.profile import Platform
+from crossguard_harness.proxy_session import ProxyService, ProxyServiceSpec
 from crossguard_harness.settings import ClaudeSettings
 from crossguard_testkit.fixtures import EXAMPLE_MANIFEST
 
@@ -241,6 +242,28 @@ class FakePdpService:
         self._events.append("pdp:stop")
 
 
+class FakeProxyService:
+    """Stands in for the MCP proxy: records when it starts and stops."""
+
+    name = "MCP proxy"
+
+    def __init__(self, spec: ProxyServiceSpec, events: list[str], *, fails: bool) -> None:
+        self.spec = spec
+        self._events = events
+        self._fails = fails
+
+    def start(self) -> None:
+        self._events.append("proxy:start")
+        if self._fails:
+            raise HarnessError(
+                "the MCP proxy exited with status 3 before it listened",
+                remedy="fix the cause shown in proxy.log, then run again",
+            )
+
+    def stop(self) -> None:
+        self._events.append("proxy:stop")
+
+
 @dataclass
 class Wired:
     deps: HarnessDeps
@@ -251,6 +274,7 @@ class Wired:
     spawned: list[LaunchPlan]
     services: list[FakePdpService]
     events: list[str]
+    proxy_services: list[FakeProxyService]
 
 
 WiredFactory = Callable[..., Wired]
@@ -279,6 +303,8 @@ def wired(
         real_pdp: bool = False,
         opa_found: bool = True,
         pdp_fails: bool = False,
+        real_proxy: bool = False,
+        proxy_fails: bool = False,
         on_child: Callable[[LaunchPlan], None] | None = None,
     ) -> Wired:
         used = ScriptedRunner(fail=fail, skip=skip, issues=issues)
@@ -289,6 +315,7 @@ def wired(
         out, err = io.StringIO(), io.StringIO()
         spawned: list[LaunchPlan] = []
         services: list[FakePdpService] = []
+        proxy_services: list[FakeProxyService] = []
         events: list[str] = []
 
         def child(plan: LaunchPlan) -> FakeChild:
@@ -302,6 +329,14 @@ def wired(
             service = FakePdpService(spec, events, fails=pdp_fails)
             services.append(service)
             return service
+
+        def fake_proxy_service(spec: ProxyServiceSpec) -> SessionService:
+            service = FakeProxyService(spec, events, fails=proxy_fails)
+            proxy_services.append(service)
+            return service
+
+        def real_proxy_service(spec: ProxyServiceSpec) -> SessionService:
+            return ProxyService(spec, stderr=err)
 
         def spawn(plan: LaunchPlan) -> int:
             """The real supervision code with a fake child, so the layer list reaches ``err``."""
@@ -323,10 +358,11 @@ def wired(
                 else (lambda _env, _workspace: "/opt/fake/opa" if opa_found else None)
             ),
             pdp_service=PdpService.from_spec if real_pdp else fake_service,
+            proxy_service=real_proxy_service if real_proxy else fake_proxy_service,
             policy_dir=default_policy_dir(),
             stdout=out,
             stderr=err,
         )
-        return Wired(deps, out, err, used, binary, spawned, services, events)
+        return Wired(deps, out, err, used, binary, spawned, services, events, proxy_services)
 
     return make

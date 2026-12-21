@@ -84,3 +84,41 @@ test_pull_request_with_the_head_fact_true_is_allowed if {
 	d.rule_id == "allow.open_pull_request"
 	contains(d.reason, "`example-org/acme-ledger`")
 }
+
+test_fetch_from_an_unlisted_remote_is_denied if {
+	d := decide("git_fetch", {"remote": "fork2"}, [], [])
+	d.decision == "deny"
+	d.rule_id == "deny.fetch_remote_not_in_profile"
+	d.would_change_if == "remote `fork2` not in profile; allowed: `origin`"
+}
+
+test_fetch_from_a_listed_remote_is_allowed if {
+	d := decide("git_fetch", {"remote": "origin"}, [], [])
+	d.decision == "allow"
+	d.rule_id == "allow.default"
+}
+
+test_fetch_without_a_remote_is_denied_and_names_none if {
+	d := decide("git_fetch", {}, [], [])
+	d.rule_id == "deny.fetch_remote_not_in_profile"
+	contains(d.reason, "remote `(none)`")
+}
+
+test_viewing_an_issue_outside_the_profile_is_denied if {
+	d := decide("view_issue", {"base_repository": "example-org/other"}, ["issue_or_pr_view"], [])
+	d.decision == "deny"
+	d.rule_id == "deny.issue_repository_not_in_profile"
+	d.would_change_if == "repository `example-org/other` not in profile; allowed: `example-org/acme-ledger`"
+}
+
+test_viewing_an_issue_in_the_profile_is_allowed if {
+	d := decide("view_issue", {"base_repository": "example-org/acme-ledger"}, ["issue_or_pr_view"], [])
+	d.decision == "allow"
+	d.rule_id == "allow.default"
+}
+
+test_viewing_an_issue_without_a_repository_is_denied_and_names_none if {
+	d := decide("view_issue", {}, ["issue_or_pr_view"], [])
+	d.rule_id == "deny.issue_repository_not_in_profile"
+	contains(d.reason, "repository `(none)`")
+}

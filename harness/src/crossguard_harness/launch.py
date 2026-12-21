@@ -158,6 +158,7 @@ def build_launch_plan(
     mcp_proxy: bool = False,
     services: Sequence[SessionService] = (),
     hooks_detail: str | None = None,
+    proxy_detail: str | None = None,
 ) -> LaunchPlan:
     """Build the launch without running it. Project and local settings are not loaded."""
     extra = validate_passthrough(passthrough)
@@ -188,7 +189,9 @@ def build_launch_plan(
         )
     )
     proxy = (
-        EnforcementLayer("MCP proxy", LayerState.ACTIVE, "configured in the session mcp.json")
+        EnforcementLayer(
+            "MCP proxy", LayerState.ACTIVE, proxy_detail or "configured in the session mcp.json"
+        )
         if mcp_proxy
         else EnforcementLayer(
             "MCP proxy",
