@@ -6,6 +6,8 @@ import threading
 from collections.abc import Callable
 from dataclasses import replace
 
+import pytest
+
 from crossguard_api.config import AllowlistConfig, RepositoryEntry, ServiceConfig
 from crossguard_api.reconciler import reconcile_once
 from crossguard_api.runner import AttemptRunner
