@@ -207,6 +207,38 @@ def test_a_try_that_runs_on_and_the_next_one_leave_each_others_trees_alone(
     assert (root / "default" / "nested" / "dir" / "f.txt").read_text() == "x"
 
 
+@pytest.mark.parametrize("slow_in", ["default_branch", "file_at", "compare", "issue_comments"])
+def test_a_try_that_is_slow_before_its_download_never_removes_the_next_ones_trees(
+    tmp_path: Path, slow_in: str
+) -> None:
+    github, config, workdir = _seeded(), _config(tmp_path), tmp_path / "work"
+    head = attempt_dir(workdir, _pr().run_id) / "head" / "app" / "a.py"
+    waiting = True
+    there: list[bool] = []
+
+    def finish_the_next_try_first(method: str) -> None:
+        nonlocal waiting
+        if method == slow_in and waiting:
+            waiting = False
+            build_context(_pr(), github, config, workdir)
+        elif method == "download_tree" and head.parents[1].exists():
+            there.append(head.exists())
+
+    github.hook = finish_the_next_try_first
+    with pytest.raises(GitHubError, match="faster"):
+        build_context(_pr(), github, config, workdir)
+    assert there == [True, True, True]  # at each download of the slow try
+    assert head.read_text() == "head\n"
+
+
+def test_a_failure_before_the_download_leaves_no_directory(tmp_path: Path) -> None:
+    github, workdir = _seeded(), tmp_path / "work"
+    github.fail_on("compare")
+    with pytest.raises(GitHubError):
+        build_context(_pr(), github, _config(tmp_path), workdir)
+    assert not attempt_dir(workdir, _pr().run_id).exists()
+
+
 def test_a_directory_removed_under_a_try_is_not_the_commits_fault(tmp_path: Path) -> None:
     github, workdir = _seeded(), tmp_path / "work"
 

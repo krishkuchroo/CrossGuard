@@ -31,6 +31,9 @@ Stated residuals:
   Check Run with this run id as ``external_id``; a listing that does not yet show the one just
   created can still lead to a second, which ``abort`` without a descriptor or the API's
   reconciler settles.
+* A refused commit can get two finished Check Runs, both ``failure``: when GitHub applies the
+  conclusion but its answer is lost, and when ``prepare`` runs on past its time limit and the
+  next try is refused as well.
 * The trees live under ``checkouts_root`` of the worker that downloaded them. Workers that run
   later stages need the same directory (a shared volume); this module does not provide one.
 """

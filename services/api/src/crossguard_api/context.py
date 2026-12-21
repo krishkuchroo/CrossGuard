@@ -56,27 +56,29 @@ def build_context(
     mid-run) are replaced. On failure what this call made is removed before the error propagates.
 
     A driver may give up on a call that takes too long and make another while the first still
-    runs. Each therefore downloads into a directory of its own and moves the trees into place at
-    the end; the one that comes second fails and leaves the other's trees alone. If its directory
-    is gone, the driver ended the attempt: that is a plain ``GitHubError``, whatever failed.
+    runs. Each therefore removes stale trees before it asks GitHub for anything, downloads into a
+    directory of its own and moves the trees into place at the end; the one that comes second
+    fails and leaves the other's trees alone. If its directory is gone, the driver ended the
+    attempt: that is a plain ``GitHubError``, whatever failed.
     """
-    branch = github.default_branch(pr.repo)
-    manifest = _load_manifest(github.file_at(pr.repo, branch, MANIFEST_PATH))
-    comparison = github.compare(pr.repo, pr.base_sha, pr.head_sha)
-    commands: list[ReviewCommand] = []
-    for comment in github.issue_comments(pr.repo, pr.pr_number):
-        command = parse_command(
-            comment.body, approver_id=comment.author_id, comment_id=comment.comment_id
-        )
-        if command is not None:
-            commands.append(command)
     root = attempt_dir(workdir, pr.run_id)
     head, merge_base, default = root / "head", root / "merge_base", root / "default"
     root.mkdir(parents=True, exist_ok=True)
+    # before the first request: any later, these can be the trees another try has just finished
     for stale in (head, merge_base, default):
         shutil.rmtree(stale, ignore_errors=True)
     own = Path(tempfile.mkdtemp(prefix=".try-", dir=root))
     try:
+        branch = github.default_branch(pr.repo)
+        manifest = _load_manifest(github.file_at(pr.repo, branch, MANIFEST_PATH))
+        comparison = github.compare(pr.repo, pr.base_sha, pr.head_sha)
+        commands: list[ReviewCommand] = []
+        for comment in github.issue_comments(pr.repo, pr.pr_number):
+            command = parse_command(
+                comment.body, approver_id=comment.author_id, comment_id=comment.comment_id
+            )
+            if command is not None:
+                commands.append(command)
         github.download_tree(pr.repo, pr.head_sha, own / head.name)
         github.download_tree(pr.repo, comparison.merge_base_sha, own / merge_base.name)
         github.download_tree(pr.repo, branch, own / default.name)
