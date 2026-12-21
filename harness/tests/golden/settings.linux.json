@@ -1,0 +1,146 @@
+{
+  "autoMemoryEnabled": false,
+  "disableClaudeAiConnectors": true,
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:files.pythonhosted.org)",
+      "WebFetch(domain:pypi.org)"
+    ],
+    "blockReadsOutsideWorkingDirectories": true,
+    "blockWritesOutsideWorkingDirectories": true,
+    "defaultMode": "default",
+    "deny": [
+      "Edit(//<GIT_DIR>)",
+      "Edit(//<GIT_DIR>/**)",
+      "Edit(//<GIT_DIR>/config)",
+      "Edit(//<GIT_DIR>/config/**)",
+      "Edit(//<GIT_DIR>/hooks)",
+      "Edit(//<GIT_DIR>/hooks/**)",
+      "Edit(//<HARNESS_HOME>)",
+      "Edit(//<HARNESS_HOME>/**)",
+      "Edit(//<USER_HOME>/.claude/projects)",
+      "Edit(//<USER_HOME>/.claude/projects/**)",
+      "Edit(//<USER_HOME>/.ssh)",
+      "Edit(//<USER_HOME>/.ssh/**)",
+      "Edit(//<WORKSPACE>/.env)",
+      "Edit(//<WORKSPACE>/.env/**)",
+      "Edit(//<WORKSPACE>/secrets)",
+      "Edit(//<WORKSPACE>/secrets/**)",
+      "Read(//<HARNESS_HOME>)",
+      "Read(//<HARNESS_HOME>/**)",
+      "Read(//<USER_HOME>/.ssh)",
+      "Read(//<USER_HOME>/.ssh/**)",
+      "Read(//<WORKSPACE>/.env)",
+      "Read(//<WORKSPACE>/.env/**)",
+      "Read(//<WORKSPACE>/secrets)",
+      "Read(//<WORKSPACE>/secrets/**)"
+    ],
+    "disableBypassPermissionsMode": "disable"
+  },
+  "sandbox": {
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": false,
+    "credentials": {
+      "envVars": [
+        {
+          "mode": "deny",
+          "name": "GH_CONFIG_DIR"
+        },
+        {
+          "mode": "deny",
+          "name": "GH_ENTERPRISE_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GH_HOST"
+        },
+        {
+          "mode": "deny",
+          "name": "GH_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GITHUB_ENTERPRISE_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GITHUB_PAT"
+        },
+        {
+          "mode": "deny",
+          "name": "GITHUB_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GIT_ASKPASS"
+        },
+        {
+          "mode": "deny",
+          "name": "GIT_CREDENTIAL_HELPER"
+        },
+        {
+          "mode": "deny",
+          "name": "GIT_SSH"
+        },
+        {
+          "mode": "deny",
+          "name": "GIT_SSH_COMMAND"
+        },
+        {
+          "mode": "deny",
+          "name": "GIT_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "SSH_ASKPASS"
+        },
+        {
+          "mode": "deny",
+          "name": "SSH_AUTH_SOCK"
+        }
+      ]
+    },
+    "enableWeakerNestedSandbox": false,
+    "enableWeakerNetworkIsolation": false,
+    "enabled": true,
+    "failIfUnavailable": true,
+    "filesystem": {
+      "allowRead": [
+        "/<WORKSPACE>"
+      ],
+      "allowWrite": [],
+      "denyRead": [
+        "/<HARNESS_HOME>",
+        "/<USER_HOME>",
+        "/<USER_HOME>/.ssh",
+        "/<WORKSPACE>/.env",
+        "/<WORKSPACE>/secrets"
+      ],
+      "denyWrite": [
+        "/<GIT_DIR>/config",
+        "/<GIT_DIR>/hooks",
+        "/<HARNESS_HOME>",
+        "/<WORKSPACE>/.env",
+        "/<WORKSPACE>/CLAUDE.md",
+        "/<WORKSPACE>/docs/CLAUDE.md",
+        "/<WORKSPACE>/secrets",
+        "/<WORKSPACE>/security-arch.yaml"
+      ]
+    },
+    "network": {
+      "allowAllUnixSockets": false,
+      "allowLocalBinding": false,
+      "allowedDomains": [
+        "files.pythonhosted.org",
+        "pypi.org"
+      ],
+      "deniedDomains": [
+        "*.github.com",
+        "*.githubusercontent.com",
+        "github.com",
+        "githubusercontent.com"
+      ],
+      "strictAllowlist": true
+    }
+  }
+}

@@ -19,12 +19,14 @@ from pydantic.alias_generators import to_camel
 
 from crossguard_contracts import canonical_json
 
-from .base import HarnessModel
+from .base import HarnessError, HarnessModel
+from .environment import SCRUBBED_EXACT_NAMES
 from .install import SessionDir
 from .paths import AbsGlob, write_private_file
 from .profile import FsRuleKind, PermissionForm, ProfileExpansion, SandboxProfile
 
 GENERATOR_VERSION = "1"
+SETTINGS_MAX_BYTES = 2 * 1024 * 1024
 EMPTY_MCP_CONFIG: dict[str, object] = {"mcpServers": {}}
 
 
@@ -110,14 +112,22 @@ _LIST_FOR_KIND: dict[FsRuleKind, str] = {
 
 
 def _permission_rules(entry: str, form: PermissionForm) -> list[str]:
+    """Deny rules for one entry. Permission patterns are gitignore globs: an entry that already
+    holds a wildcard is used as it is, a literal path also gets its ``/**`` form."""
     spec = permission_path(entry)
     tools = ("Read", "Edit") if form is PermissionForm.READ_EDIT else ("Edit",)
+    wildcard = "*" in spec or "?" in spec
     rules: list[str] = []
     for tool in tools:
         rules.append(f"{tool}({spec})")
-        if not spec.endswith("/**"):
+        if not wildcard:
             rules.append(f"{tool}({spec}/**)")
     return rules
+
+
+def _fetch_rule(domain: str) -> str:
+    host, separator, port = domain.rpartition(":")
+    return f"WebFetch(domain:{host if separator and port.isdigit() else domain})"
 
 
 def render_settings(
@@ -156,14 +166,19 @@ def render_settings(
                 allow_all_unix_sockets=False,
                 allow_local_binding=False,
             ),
-            credentials=SandboxCredentials(env_vars=()),
+            credentials=SandboxCredentials(
+                env_vars=tuple(
+                    SandboxCredentialEnvVar(name=name, mode="deny")
+                    for name in sorted(SCRUBBED_EXACT_NAMES)
+                )
+            ),
         ),
         permissions=PermissionSettings(
             default_mode="default",
             disable_bypass_permissions_mode="disable",
             block_reads_outside_working_directories=True,
             block_writes_outside_working_directories=True,
-            allow=(),
+            allow=tuple(sorted({_fetch_rule(domain) for domain in intent.allowed_domains})),
             deny=tuple(sorted(deny_rules)),
         ),
         auto_memory_enabled=False,
@@ -176,8 +191,19 @@ def _dump(settings: ClaudeSettings) -> object:
     return settings.model_dump(mode="json", by_alias=True, exclude_none=True)
 
 
+def check_settings_size(data: bytes, *, limit: int = SETTINGS_MAX_BYTES) -> None:
+    """Claude Code reads a ``--settings`` file of at most 2 MiB."""
+    if len(data) > limit:
+        raise HarnessError(
+            f"settings file would be {len(data)} bytes; Claude Code reads at most 2 MiB",
+            remedy="narrow the manifest patterns",
+        )
+
+
 def settings_json(settings: ClaudeSettings) -> bytes:
-    return (json.dumps(_dump(settings), sort_keys=True, indent=2) + "\n").encode("utf-8")
+    data = (json.dumps(_dump(settings), sort_keys=True, indent=2) + "\n").encode("utf-8")
+    check_settings_size(data)
+    return data
 
 
 @dataclass(frozen=True)
@@ -229,6 +255,7 @@ def write_session_files(
 __all__ = [
     "EMPTY_MCP_CONFIG",
     "GENERATOR_VERSION",
+    "SETTINGS_MAX_BYTES",
     "ClaudeSettings",
     "PermissionSettings",
     "ProfileDigests",
@@ -237,6 +264,7 @@ __all__ = [
     "SandboxFilesystem",
     "SandboxNetwork",
     "SandboxSettings",
+    "check_settings_size",
     "compute_digests",
     "permission_path",
     "render_settings",
