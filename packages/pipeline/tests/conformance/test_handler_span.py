@@ -251,6 +251,77 @@ def test_a_refused_loop_covers_all_that_sees_its_name(
     assert _novelties(tmp_path / "outside", base, outside_head) == {(INTERNALS, "pre_existing")}
 
 
+HOOKED = """
+
+@app.{}
+{} hook(request, other):
+    x = 1
+    return x
+
+
+def other():
+    return 1
+"""
+
+
+@pytest.mark.parametrize(
+    ("hook", "kind", "rule"),
+    [
+        ("middleware('http')", "async def", "middleware-may-answer-request"),
+        ("exception_handler(403)", "def", "exception-handler-may-answer-request"),
+    ],
+    ids=["middleware", "exception-handler"],
+)
+def test_a_decorator_hook_covers_the_whole_function(
+    tmp_path: Path, hook: str, kind: str, rule: str
+) -> None:
+    text = MAIN + HOOKED.format(hook, kind)
+    base = {**BASE, "zzapp/main.py": text}
+    body = {**BASE, "zzapp/main.py": text.replace("return x", "return 1")}
+    outside = {**BASE, "zzapp/main.py": text.replace("    return 1", "    return 2")}
+    assert _novelties(tmp_path / "body", base, body) == {(PREFIX + rule, "new")}
+    assert _novelties(tmp_path / "outside", base, outside) == {(PREFIX + rule, "pre_existing")}
+
+
+def test_a_decorator_hook_covers_the_whole_class(tmp_path: Path) -> None:
+    text = MAIN + "\n\n@app.exception_handler(403)\nclass Refuse:\n    y = 1\n    x = 1\n"
+    base = {**BASE, "zzapp/main.py": text}
+    head = {**BASE, "zzapp/main.py": text.replace("x = 1", "x = 2")}
+    assert _novelties(tmp_path, base, head) == {(PREFIX + "router-hook", "new")}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "known bypass: a change to the class given to add_middleware, or the function given to "
+        "add_exception_handler, in another place does not make the finding new"
+    ),
+)
+@pytest.mark.parametrize(
+    ("definition", "use", "rule"),
+    [
+        (
+            "class Given:\n    x = 1\n",
+            "app.add_middleware(Given)\n",
+            "middleware-may-answer-request",
+        ),
+        (
+            "def given(request, exc):\n    x = 1\n    return x\n",
+            "app.add_exception_handler(403, given)\n",
+            "exception-handler-may-answer-request",
+        ),
+    ],
+    ids=["middleware-class", "exception-handler"],
+)
+def test_known_bypass_what_a_hook_call_is_given_changed_elsewhere(
+    tmp_path: Path, definition: str, use: str, rule: str
+) -> None:
+    text = f"{MAIN}\n\n{definition}\n\n{use}"
+    base = {**BASE, "zzapp/main.py": text}
+    head = {**BASE, "zzapp/main.py": text.replace("x = 1", "x = 2")}
+    assert (PREFIX + rule, "new") in _novelties(tmp_path, base, head)
+
+
 @pytest.mark.xfail(
     strict=True,
     reason=(

@@ -89,18 +89,24 @@ def _extra(text: str) -> dict[str, str]:
 
 
 UNTRACKED: dict[str, dict[str, str]] = {
-    "star-import-app": _extra("from zzapp.main import *\n" + FN + "app.get('/admin/x')(fn)\n"),
-    "star-import-router": _extra(
-        "from zzapp.routes.admin import *\n" + FN + "router.get('/admin/x')(fn)\n"
-    ),
     "package-init-reexport": {
         "zzapp/__init__.py": "from zzapp.main import app\n",
         **_extra("from zzapp import app\n" + FN + "app.get('/admin/x')(fn)\n"),
     },
-    "import-bound-twice": _extra(
-        "try:\n    from zzapp.main import app\nexcept ImportError:\n    app = None\n"
+    "module-reexport": {
+        "zzapp/names.py": GUARD + "from zzapp.main import app\n",
+        **_extra("from zzapp.names import app\n" + FN + "app.get('/admin/x')(fn)\n"),
+    },
+    "module-under-another-name": _extra(
+        "import zzapp.main as m\n" + FN + "n = m\nn.app.get('/admin/x')(fn)\n"
+    ),
+    "made-beside-a-star-import": _extra(
+        "from fastapi import FastAPI\nfrom zzapp.auth.deps import *\n"
         + FN
-        + "app.get('/admin/x')(fn)\n"
+        + "a = FastAPI()\na.add_middleware(fn)\n"
+    ),
+    "module-in-a-class-body": _extra(
+        FN + "class H:\n    import zzapp.main as m\n\n\nH.m.app.get('/admin/x')(fn)\n"
     ),
     "returned-get": _extra(
         "from zzapp.main import get_app\n" + FN + "get_app().get('/admin/x')(fn)\n"
@@ -154,6 +160,28 @@ UNTRACKED: dict[str, dict[str, str]] = {
 }
 
 
+FOLLOWED: dict[str, dict[str, str]] = {
+    "star-import-app": _extra("from zzapp.main import *\n" + FN + "app.get('/admin/x')(fn)\n"),
+    "star-import-router": _extra(
+        "from zzapp.routes.admin import *\n" + FN + "router.get('/admin/x')(fn)\n"
+    ),
+    "import-bound-twice": _extra(
+        "try:\n    from zzapp.main import app\nexcept ImportError:\n    app = None\n"
+        + FN
+        + "app.get('/admin/x')(fn)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("extra", list(FOLLOWED.values()), ids=list(FOLLOWED))
+def test_a_router_under_an_import_with_a_second_meaning_is_judged(
+    tmp_path: Path, extra: dict[str, str]
+) -> None:
+    assert _rule_ids(tmp_path, {**BASE, **extra}) == {
+        "route-auth.unresolvable.route-method-not-decorator"
+    }
+
+
 @pytest.mark.xfail(
     strict=True,
     reason="known bypass: call form or add_*/mount on a router the adapter does not track",
@@ -174,6 +202,15 @@ UNNAMED: dict[str, dict[str, str]] = {
     ),
     "exec": _extra("from zzapp.main import app\n\nexec(\"app.get('/admin/x')(lambda: 1)\")\n"),
     "eval": _extra("from zzapp.main import app\n" + FN + "eval(\"app.get('/admin/x')\")(fn)\n"),
+    "getattr-of-a-module": _extra(
+        "import zzapp.main as m\n" + FN + "getattr(m, 'app').get('/admin/x')(fn)\n"
+    ),
+    "app-of-a-request": _extra(FN + "def view(request):\n    request.app.add_middleware(fn)\n"),
+    "loop-name-in-a-closure-cell": {
+        "zzapp/main.py": MAIN + "\n\ndef show():\n    for r in app.routes:\n\n        def path():\n"
+        "            return r.path\n\n"
+        "        path.__closure__[0].cell_contents.dependencies.clear()\n"
+    },
 }
 
 
@@ -186,3 +223,75 @@ def test_known_bypass_router_reached_without_naming_it(
     tmp_path: Path, extra: dict[str, str]
 ) -> None:
     assert _rule_ids(tmp_path, {**BASE, **extra}) != set()
+
+
+ROUTING = "from fastapi.routing import APIRoute\n"
+LIFE = "@asynccontextmanager\nasync def life(a):\n    yield\n\n\napp3 = FastAPI(lifespan=life)\n"
+PATCHED: dict[str, dict[str, str]] = {
+    "alias-of-a-framework-class": _extra(ROUTING + FN + "R = APIRoute\nR.get_route_handler = fn\n"),
+    "framework-class-bound-twice": _extra(
+        "try:\n    from fastapi.routing import APIRoute\nexcept ImportError:\n    APIRoute = None\n"
+        + FN
+        + "APIRoute.get_route_handler = fn\n"
+    ),
+    "dict-of-a-framework-module": _extra(
+        "import fastapi.routing\n" + FN + "fastapi.routing.__dict__['request_response'] = fn\n"
+    ),
+    "patch-object": _extra(
+        "from unittest.mock import patch\n"
+        + ROUTING
+        + FN
+        + "patch.object(APIRoute, 'get_route_handler', fn).start()\n"
+    ),
+    "setattr-beside-a-comprehension": _extra(
+        ROUTING
+        + FN
+        + "def g():\n    [0 for setattr in ()]\n    setattr(APIRoute, 'get_route_handler', fn)\n"
+    ),
+    "contextlib-around-a-lifespan": _extra(
+        "import contextlib\nfrom fastapi import FastAPI\n"
+        + FN
+        + "contextlib.asynccontextmanager = fn\nfrom contextlib import asynccontextmanager\n\n\n"
+        + LIFE
+    ),
+    "code-of-a-lifespan-function": _extra(
+        "from contextlib import asynccontextmanager\nfrom fastapi import FastAPI\n"
+        + FN
+        + LIFE
+        + "life.__wrapped__.__code__ = fn.__code__\n"
+    ),
+}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="known bypass: library code replaced in a form the adapter does not read",
+)
+@pytest.mark.parametrize("extra", list(PATCHED.values()), ids=list(PATCHED))
+def test_known_bypass_library_code_replaced(tmp_path: Path, extra: dict[str, str]) -> None:
+    assert _rule_ids(tmp_path, {**BASE, **extra}) != set()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="known bypass: a dependency's name rebound through nonlocal still counts",
+)
+def test_known_bypass_a_dependency_rebound_through_nonlocal(tmp_path: Path) -> None:
+    text = """from fastapi import Depends
+from zzapp.main import app
+
+
+def setup(other):
+    from zzapp.auth.deps import require_admin
+
+    def swap():
+        nonlocal require_admin
+        require_admin = other
+
+    swap()
+
+    @app.get("/admin/x")
+    def handler(user=Depends(require_admin)):
+        return 1
+"""
+    assert _rule_ids(tmp_path, {**BASE, **_extra(text)}) != set()

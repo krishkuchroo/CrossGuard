@@ -101,9 +101,24 @@ def _import_target(base: tuple[str, ...], name: str) -> str:
     return ".".join((*base, name)) if base else name
 
 
-def _from_base(node: ast.ImportFrom, package: tuple[str, ...]) -> tuple[str, ...]:
+def import_targets(
+    node: ast.Import | ast.ImportFrom, package: tuple[str, ...]
+) -> Iterable[tuple[str, str]]:
+    """Every name an import statement binds and the dotted name it stands for.
+    ``import a.b`` binds ``a``. A star import gives ``STAR`` and its module.
+    ``package`` is the file's package (``package_of``)."""
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            root = alias.name.split(".")[0]
+            yield (alias.asname, alias.name) if alias.asname else (root, root)
+        return
     module = tuple(part for part in (node.module or "").split(".") if part)
-    return relative_base(package, node.level) + module if node.level else module
+    base = relative_base(package, node.level) + module if node.level else module
+    for alias in node.names:
+        if alias.name == STAR:
+            yield STAR, ".".join(base)
+        else:
+            yield alias.asname or alias.name, _import_target(base, alias.name)
 
 
 def _global_names(node: ast.AST) -> Iterable[str]:
@@ -147,22 +162,12 @@ def _statement_bindings(stmt: ast.stmt, package: tuple[str, ...]) -> Iterable[tu
         for name in _global_names(stmt):
             yield name, Binding(BindingKind.OTHER, stmt)
         return
-    if isinstance(stmt, ast.Import):
-        for alias in stmt.names:
-            if alias.asname:
-                yield alias.asname, Binding(BindingKind.IMPORT, stmt, alias.name)
-            else:
-                root = alias.name.split(".")[0]
-                yield root, Binding(BindingKind.IMPORT, stmt, root)
-        return
-    if isinstance(stmt, ast.ImportFrom):
-        base = _from_base(stmt, package)
-        for alias in stmt.names:
-            if alias.name == "*":
+    if isinstance(stmt, ast.Import | ast.ImportFrom):
+        for name, target in import_targets(stmt, package):
+            if name == STAR:
                 yield STAR, Binding(BindingKind.OTHER, stmt)
             else:
-                target = _import_target(base, alias.name)
-                yield alias.asname or alias.name, Binding(BindingKind.IMPORT, stmt, target)
+                yield name, Binding(BindingKind.IMPORT, stmt, target)
         return
     if (
         isinstance(stmt, ast.Assign)

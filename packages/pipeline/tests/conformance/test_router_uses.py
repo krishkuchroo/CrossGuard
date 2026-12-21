@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from crossguard_contracts import FindingKind, Manifest, Novelty
-from crossguard_pipeline.conformance import PythonTree, check_route_tree
+from crossguard_pipeline.conformance import PythonTree, check_route_tree, fastapi_routes
 from crossguard_pipeline.stages import manifest_checks
 from crossguard_pipeline.types import ChangedFile, PullRequestRef, ReviewContext
 from crossguard_testkit.fixtures import load_webhook
@@ -245,6 +245,218 @@ def test_a_call_form_route_added_by_a_pull_request_is_a_new_finding(tmp_path: Pa
     assert finding.rule_id == PREFIX + "route-method-not-decorator"
     assert finding.file == "zzapp/main.py"
     assert finding.novelty is Novelty.NEW
+
+
+# --- what a name may mean ---------------------------------------------------------------
+
+
+def _new_rule_ids(tmp_path: Path, base: dict[str, str], head: dict[str, str]) -> set[str]:
+    """The rule ids of the new route findings when ``base`` is turned into ``head``."""
+    ctx = ReviewContext(
+        pr=PullRequestRef.from_pull_request_event(load_webhook()),
+        manifest=_manifest(),
+        head_dir=_write(tmp_path / "head", head),
+        merge_base_dir=_write(tmp_path / "base", base),
+        default_branch_dir=_write(tmp_path / "default", BASE),
+        changed_files=tuple(
+            ChangedFile(path=path, status="modified" if path in base else "added")
+            for path in sorted(head)
+            if head[path] != base.get(path)
+        ),
+    )
+    return {
+        f.rule_id
+        for f in manifest_checks(ctx)
+        if f.kind is FindingKind.ROUTE_AUTH_VIOLATION and f.novelty is Novelty.NEW
+    }
+
+
+IMPORT = "from zzapp.main import app\n"
+MANY = "".join(f"    from other{i} import app\n" for i in range(17))
+PLACES = {
+    "rebound": IMPORT + FN + "app = None\nUSE\n",
+    "deleted": IMPORT + FN + "del app\nUSE\n",
+    "bound-to-itself": IMPORT + FN + "app = app\nUSE\n",
+    "walrus": IMPORT + FN + "print((app := 1))\nUSE\n",
+    "walrus-in-a-comprehension": IMPORT + FN + "[(app := 1) for _ in ()]\nUSE\n",
+    "try-except": (
+        "try:\n    from zzapp.main import app\nexcept ImportError:\n    app = None\n" + FN + "USE\n"
+    ),
+    "import-in-an-if": FN + "if fn:\n    from zzapp.main import app\nUSE\n",
+    "import-in-an-if-of-a-function": (
+        FN + "def g():\n    if fn:\n        from zzapp.main import app\n    USE\n"
+    ),
+    "one-of-many-imports": FN + "try:\n" + MANY + "finally:\n    " + IMPORT + "USE\n",
+    "star-import": "from zzapp.main import *\n" + FN + "USE\n",
+    "one-of-many-star-imports": (
+        "".join(f"from other{i} import *\n" for i in range(20)) + FN + "USE\n"
+    ),
+    "beside-a-comprehension": IMPORT + FN + "def g():\n    [0 for app in ()]\n    USE\n",
+    "in-the-first-iterator": IMPORT + FN + "[0 for app in [USE]]\n",
+    "loop-target-on-the-app": IMPORT + FN + "[USE for app.x in [1]]\n",
+    "class-body": (
+        IMPORT
+        + FN
+        + "def g():\n    app = 1\n\n    class H:\n        USE\n        app = 1\n\n    return app\n"
+    ),
+    "comprehension-in-a-class-body": (
+        "from zzapp.main import app as main_app\n"
+        + FN
+        + "def g():\n    app = main_app\n\n    class H:\n        app = 1\n"
+        + "        x = [USE for _ in (1,)]\n"
+    ),
+    "global": (
+        IMPORT
+        + FN
+        + "def g():\n    app = 1\n\n    def k():\n        global app\n        USE\n\n"
+        + "    return app, k\n"
+    ),
+    "imported-under-a-global-name": (
+        FN + "def g():\n    global app\n    from zzapp.main import app\n\n\ng()\nUSE\n"
+    ),
+    "second-function-of-a-name": (
+        FN
+        + "def g():\n    from other import app\n    app.x()\n\n\n"
+        + "def g():\n    from zzapp.main import app\n    USE\n"
+    ),
+}
+NAMED_USES = {
+    "call-form": ("app.get('/admin/y')(fn)", "route-method-not-decorator"),
+    "add-middleware": ("app.add_middleware(fn)", "middleware-may-answer-request"),
+}
+
+
+@pytest.mark.parametrize("use", list(NAMED_USES))
+@pytest.mark.parametrize("place", list(PLACES))
+def test_a_use_under_a_name_that_may_be_the_app_is_new(
+    tmp_path: Path, place: str, use: str
+) -> None:
+    text, rule = NAMED_USES[use]
+    base = {**BASE, "zzapp/extra.py": GUARD + PLACES[place].replace("USE", "fn()")}
+    head = {**BASE, "zzapp/extra.py": GUARD + PLACES[place].replace("USE", text)}
+    assert PREFIX + rule in _new_rule_ids(tmp_path, base, head)
+
+
+@pytest.mark.parametrize("use", list(NAMED_USES))
+def test_a_comprehension_does_not_hide_the_app_in_its_own_module(tmp_path: Path, use: str) -> None:
+    text, rule = NAMED_USES[use]
+    place = FN + "def g():\n    [0 for app in ()]\n    USE\n"
+    base, head = _main(place.replace("USE", "fn()")), _main(place.replace("USE", text))
+    assert _new_rule_ids(tmp_path, base, head) == {PREFIX + rule}
+
+
+def test_a_name_with_two_meanings_is_judged_as_each(tmp_path: Path) -> None:
+    either = "if fn:\n    import zzapp.main as m\nelse:\n    from zzapp.main import app as m\n"
+    files = {**_main("\nstate = app\n"), "zzapp/extra.py": GUARD + FN + either}
+    # On the app ``m.state`` is plain data; in the module it is an alias of the app.
+    head = {**files, "zzapp/extra.py": files["zzapp/extra.py"] + "m.state.add_middleware(fn)\n"}
+    assert _new_rule_ids(tmp_path, files, head) == {PREFIX + "middleware-may-answer-request"}
+
+
+@pytest.mark.parametrize("call", ["mount('/admin', fn)", "add_api_route('/admin/y', fn)"])
+def test_an_add_call_under_a_second_binding_is_judged(tmp_path: Path, call: str) -> None:
+    extra = "from zzapp.main import app\napp = app\n" + FN + f"app.{call}\n"
+    base = {**BASE, "zzapp/extra.py": GUARD + extra.replace(f"app.{call}", "fn()")}
+    assert _new_rule_ids(tmp_path, base, {**BASE, "zzapp/extra.py": GUARD + extra})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        IMPORT + "\n\nclass H:\n    app = app\n",
+        "class H:\n    from zzapp.main import app\n",
+        "def g():\n    global a\n    from zzapp.main import app as a\n",
+        "def g():\n    a = 1\n\n    def k():\n        nonlocal a\n"
+        "        from zzapp.main import app as a\n\n    return a, k\n",
+    ],
+    ids=["class-body", "import-in-a-class-body", "import-under-global", "import-under-nonlocal"],
+)
+def test_a_name_that_other_code_can_reach_is_an_alias(tmp_path: Path, text: str) -> None:
+    files = {**BASE, "zzapp/extra.py": GUARD + text}
+    assert _rule_ids(tmp_path, files) == {PREFIX + "router-aliased"}
+
+
+STARS = "".join(f"from .m{i} import *\n" for i in range(20))
+SUM = "\n__all__ = (m0.__all__ + m1.__all__)\nprint(len(__all__))\n"
+MODULES = {f"zzapp/all/m{i}.py": GUARD + "__all__ = ['x']\nx = 1\n" for i in range(20)}
+OTHER_NAMES = {
+    "parameter": "def g(app):\n    app.go()\n    return app\n",
+    "parameter-seen-by-a-nested-function": (
+        "def g(app):\n    def k():\n        return app.go()\n\n    return k\n"
+    ),
+    "parameter-and-an-import-in-a-nested-function": (
+        "def g(app):\n    def k():\n        from zzapp.main import app\n\n"
+        "        return app.state.db\n\n    return app.go(), k\n"
+    ),
+    "for": "def g(xs):\n    for app in xs:\n        app.go()\n",
+    "with": "def g(make):\n    with make() as app:\n        app.go()\n",
+    "except": (
+        "def g():\n    try:\n        fn()\n    except ValueError as app:\n        print(app.args)\n"
+    ),
+    "match-star": "def g(x):\n    match x:\n        case [*app]:\n            app.go()\n",
+    "match-name": "def g(x):\n    match x:\n        case [app, _]:\n            app.go()\n",
+    "match-rest": "def g(x):\n    match x:\n        case {1: _, **app}:\n            app.go()\n",
+    "assigned": "def g(request):\n    app = request.app\n    return app.go()\n",
+    "nested-definition": "def g():\n    def app():\n        return 1\n\n    return [app]\n",
+    "comprehension": "def g(apps):\n    return [app.name() for app in apps]\n",
+    "nested-comprehension": (
+        "def g(apps):\n    return [[app.go(b) for b in app.items()] for app in apps]\n"
+    ),
+    "comprehension-condition": "x = {app: 1 for app in () for y in app.z if app.go(y)}\n",
+    "global-in-another-function": (
+        "def h():\n    global app\n    return app.state.db\n\n\ndef g(app):\n    return app.go()\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("text", list(OTHER_NAMES.values()), ids=list(OTHER_NAMES))
+def test_a_name_that_is_certainly_another_one_is_not_judged(tmp_path: Path, text: str) -> None:
+    assert _rule_ids(tmp_path, {**BASE, "zzapp/extra.py": GUARD + IMPORT + FN + text}) == set()
+
+
+def test_many_star_imports_do_not_make_every_name_a_router(tmp_path: Path) -> None:
+    package = {**BASE, **MODULES, "zzapp/all/__init__.py": GUARD + STARS + SUM}
+    assert _rule_ids(tmp_path / "quiet", package) == set()
+    use = {**package, "zzapp/all/__init__.py": GUARD + STARS + SUM + "app.add_middleware(print)\n"}
+    found = _rule_ids(tmp_path / "used", use)
+    assert found == {PREFIX + "middleware-may-answer-request"}
+
+
+def _costly(kind: str, count: int) -> str:
+    """``count`` uses of a name with ``count`` bindings (16 for ``few-imports``)."""
+    bindings = {
+        "few-imports": "".join(f"import pkg{i}.main as app\n" for i in range(16)),
+        "imports": "".join(f"import pkg{i}.main as app\n" for i in range(count)),
+        "imports-in-an-if": "if 1:\n"
+        + "".join(f"    import pkg{i}.main as app\n" for i in range(count)),
+        "star-imports": "".join(f"from pkg{i} import *\n" for i in range(count)),
+        "bindings": IMPORT + "app = 1\n" * count,
+    }
+    return GUARD + bindings[kind] + "app.app.x\n" * count
+
+
+@pytest.mark.parametrize(
+    "kind", ["few-imports", "imports", "imports-in-an-if", "star-imports", "bindings"]
+)
+def test_resolving_import_targets_grows_with_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    calls = 0
+    real = fastapi_routes._Extractor._imported_router  # pyright: ignore[reportPrivateUsage]
+
+    def counted(self: fastapi_routes._Extractor, qualname: str) -> object:  # pyright: ignore[reportPrivateUsage]
+        nonlocal calls
+        calls += 1
+        return real(self, qualname)
+
+    monkeypatch.setattr(fastapi_routes._Extractor, "_imported_router", counted)  # pyright: ignore[reportPrivateUsage]
+    seen: list[int] = []
+    for count in (100, 200, 400):
+        calls = 0
+        _rule_ids(tmp_path / str(count), {**BASE, "zzapp/extra.py": _costly(kind, count)})
+        seen.append(calls)
+    assert seen[0]
+    assert seen[2] - seen[1] <= 2 * (seen[1] - seen[0]) + 10
 
 
 @pytest.mark.xfail(

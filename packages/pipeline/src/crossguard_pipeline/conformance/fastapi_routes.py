@@ -42,9 +42,11 @@ file of that directory is run as a script, so the table is still read.
 
 What makes a construct new. The differential asks whether the diff touches the
 construct's lines, or its ``span`` when it has one. A construct that stands for
-one route handler has the handler's whole definition as its span, and a ``for``
-over ``R.routes`` that is a violation has its whole function (outside a
-function, the whole ``for``), because its loop name may be used anywhere there.
+one route handler has the handler's whole definition as its span, and so has a
+hook written as a decorator (``@R.middleware(...)``), because the body is what
+answers the request. A ``for`` over ``R.routes`` that is a violation has its
+whole function (outside a function, the whole ``for``), because its loop name
+may be used anywhere there.
 
 Router uses (fail closed). Every reference to a known router object (a name,
 or a dotted name through an import, that resolves to a router the adapter
@@ -63,8 +65,15 @@ construct. The list is closed. The understood forms are:
 * ``R.add_*(...)`` and ``R.mount(...)`` calls (themselves constructs);
 * ``R.dependency_overrides`` (judged by the test-surface rule above) and
   ``R.state``;
-* ``FastAPI(lifespan=...)`` (on ``APIRouter(...)`` it is ``router-hook``) and
-  ``@R.on_event(...)`` directly in a ``def``'s decorator list;
+* ``FastAPI(lifespan=f)`` with ``f`` the literal ``None``, or the name of one
+  function: a ``def`` of the same file, or a module-level one of the tree
+  through one import, with one binding, no decorator but
+  ``contextlib.asynccontextmanager`` (in a tree with no ``contextlib`` of its
+  own), and a first plain positional parameter that can be followed (below).
+  FastAPI passes the app as that parameter, so every use of it is judged as a
+  use of a router. Any other value, and ``lifespan=`` on ``APIRouter(...)``, is
+  ``router-hook``;
+* ``@R.on_event(...)`` directly in a ``def``'s decorator list;
 * ``R.add_middleware(C, ...)`` with ``C`` one of four framework middleware
   classes (CORS, GZip, TrustedHost, HTTPSRedirect), named through one import
   binding of ``fastapi.middleware.<module>`` or ``starlette.middleware.<module>``;
@@ -111,6 +120,22 @@ there, is still judged as for a tracked router, and so are the uses of a
 ``router-rebound`` one: only new findings gate, so a use that a pull request
 adds must be a finding of its own also when the router was there before.
 
+What a name may mean. A use is judged whenever its name may be a router by
+Python's own lookup, outward from the scope of the use; a second binding hides
+nothing. In each scope the name counts when it is a router or an accepted alias
+there, is not followed there, or any import of it there, also in a compound
+statement or a star import, leads to a router. The search ends at a function
+that binds the name itself. It goes on at module level from a class body that
+binds the name, for what stands directly in that body, and from a scope that
+declares it ``global``. A comprehension's loop name, and a ``global`` in a nested
+definition, bind nothing in the scope around them; inside the comprehension the
+loop name is its own and is not judged. Where a name can mean two things, each
+is judged. An import that gives a router a name in a class body, or under a name
+the function declares ``global`` or ``nonlocal``, is ``router-aliased``. Only an
+expression that holds the name of a known router is resolved; past
+``IMPORT_TARGET_LIMIT`` import targets of its first name it counts as that router
+without being resolved.
+
 Anything else is a construct with a reason: a route method used other than as
 a decorator on a ``def`` (``app.get(p)(fn)``, ``g = app.get(p)``)
 ``route-method-not-decorator``; ``.routes`` / ``.router`` / ``.route_class``
@@ -144,25 +169,39 @@ Known bypasses that give no construct (each has a strict expected-fail test,
 the file named, under ``tests/conformance``):
 
 * the call form (``X.get(p)(fn)``), ``X.add_*`` / ``X.mount`` and
-  ``X.router.routes`` on a router the adapter does not track: bound by a star
-  import, re-exported through a package ``__init__``, imported in two places
-  (``try`` / ``except``), bound inside an ``if``, ``with`` or ``try`` of another
-  module, returned by a function (``get_app().get(...)``),
-  made from an aliased base class, through ``FastAPI.__new__`` or
-  ``type(...)``, reached through a non-literal ``importlib.import_module``, or
-  a parameter of a helper that a test file calls with the router;
+  ``X.router.routes`` on a router the adapter does not track: re-exported
+  through a package ``__init__`` or any other module, bound inside an ``if``,
+  ``with`` or ``try`` of another module, returned by a function
+  (``get_app().get(...)``), made from an aliased base class, through
+  ``FastAPI.__new__`` or ``type(...)``, made where ``FastAPI`` itself has a
+  second binding (a star import counts), reached through a non-literal
+  ``importlib.import_module``, through a module kept under another name
+  (``n = m``, a class attribute, a parameter), or a parameter of a helper that a
+  test file calls with the router;
 * a use added through a place that is not followed, of a router that is a
-  construct already: a class attribute (``H.app``), the module-level name of a
-  ``global``, a container item, a kept ``R.routes``, a refused alias, an import
-  of a rebound router;
-* a router reached without naming it: ``sys.modules[...]``, ``gc``,
-  ``globals()``, ``importlib.import_module('m').app``, ``__import__``,
-  ``exec`` and ``eval`` of a string. The same holds inside a loop over
-  ``R.routes`` that is accepted: ``exec``, ``locals()``, a frame or a closure
-  cell, and a replaced builtin reach the route without naming T;
+  construct already: the parameter of a helper that is given the router, a class
+  attribute (``H.app``), the module-level name of a ``global``, a container
+  item, a kept ``R.routes``, a refused alias, an import of a rebound router. The
+  first is the most likely of these in ordinary code: many projects have a
+  ``register(app)`` function;
+* a router reached without naming it: ``request.app``, ``getattr(m, "app")`` on
+  its module, ``sys.modules[...]``, ``gc``, ``globals()``,
+  ``importlib.import_module('m').app``, ``__import__``, ``exec`` and ``eval`` of
+  a string. The same holds inside a loop over ``R.routes`` that is accepted:
+  ``exec``, ``locals()``, a frame or a closure cell, and a replaced builtin reach
+  the route without naming T;
+* library code replaced in another form than a plain store or ``setattr``: on
+  another name of a framework class (``R = APIRoute``) or one with a second
+  binding, through ``__dict__``, with ``mock.patch.object``, or with ``setattr``
+  where that name has a second binding; and for an accepted lifespan function,
+  ``contextlib.asynccontextmanager`` or the function's own ``__code__`` replaced;
 * a framework module imported with a non-literal name;
-* a change to the definition of a decorator in another place: the route's
-  ``handler-decorated`` finding stays pre-existing (``test_handler_span.py``).
+* a change in another place to what a finding is about: the definition of a
+  decorator, the class given to ``add_middleware`` or the function given to
+  ``add_exception_handler``. The finding stays pre-existing
+  (``test_handler_span.py``);
+* a dependency whose name a nested function binds again through ``nonlocal``: the
+  import or ``def`` it had before still counts.
 """
 
 from __future__ import annotations
@@ -180,6 +219,7 @@ from typing import Final, Literal
 from ..analysis.imports import package_of
 from ..analysis.pysource import split_lines
 from .pytree import (
+    STAR,
     Binding,
     BindingKind,
     PythonTree,
@@ -187,6 +227,7 @@ from .pytree import (
     Unresolved,
     bindings_of,
     definition_node,
+    import_targets,
     resolve_in_module,
     resolve_module_value,
     resolve_qualified_name,
@@ -214,6 +255,12 @@ MAX_CHAIN_VISITS: Final = 100_000
 with an ``INCLUDE_CYCLE`` construct where it stopped."""
 ALIAS_CHAIN_LIMIT: Final = 4
 """The most plain aliases between a name and its router."""
+IMPORT_TARGET_LIMIT: Final = 16
+"""The most import targets of one name (star imports counted) that each use of
+it is resolved against. Past it, an expression that holds the name of a known
+router counts as that router, so the work per use stays bounded."""
+LIFESPAN_DECORATOR: Final = "contextlib.asynccontextmanager"
+"""The one decorator a lifespan function may have and still be read."""
 
 _CONDITIONAL = (
     ast.If,
@@ -227,6 +274,7 @@ _CONDITIONAL = (
     ast.Match,
 )
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 _SHARED_LEAVES = (ast.expr_context, ast.boolop, ast.operator, ast.unaryop, ast.cmpop)
 
 
@@ -452,6 +500,59 @@ class RouteTable:
 
 
 @dataclass(eq=False)
+class _ScopeNames:
+    """What the statements of one scope do to names.
+
+    ``_Scope.bindings`` holds more: it counts a comprehension's loop names, and a
+    ``global`` in a nested definition, as bindings of the scope around them.
+    That is on the careful side where a name must have one binding. Here it would
+    not be: neither binds anything there, and a search for what a name may mean
+    must not end at them."""
+
+    bound: set[str] = field(default_factory=set[str])
+    declared_global: set[str] = field(default_factory=set[str])
+    declared_nonlocal: set[str] = field(default_factory=set[str])
+    imports: dict[str, set[str]] = field(default_factory=dict[str, set[str]])
+    """The dotted names that imports anywhere in the scope give each name, and
+    under ``STAR`` the modules of its star imports. A module's also holds the
+    imports of a function or class body under a name declared ``global`` there."""
+    loop_targets: set[int] = field(default_factory=set[int])
+    """``id`` of every name a comprehension binds as its loop name."""
+
+    def add(self, node: ast.AST, package: tuple[str, ...]) -> None:
+        """Take in one node of ``_own_nodes``, which yields a node before its parts."""
+        if isinstance(node, ast.Name):
+            if not isinstance(node.ctx, ast.Load) and id(node) not in self.loop_targets:
+                self.bound.add(node.id)
+        elif isinstance(node, ast.comprehension):
+            self.loop_targets.update(id(name) for name in _stored_names(node.target))
+        elif isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
+            self.bound.add(node.name)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            for name, target in import_targets(node, package):
+                self.bound.add(name)
+                self.imports.setdefault(name, set()).add(target)
+        elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar):
+            if node.name is not None:
+                self.bound.add(node.name)
+        elif isinstance(node, ast.MatchMapping):
+            if node.rest is not None:
+                self.bound.add(node.rest)
+        elif isinstance(node, ast.Global):
+            self.declared_global.update(node.names)
+        elif isinstance(node, ast.Nonlocal):
+            self.declared_nonlocal.update(node.names)
+
+    def binds(self, name: str) -> bool:
+        """Whether ``name`` is a variable of this very scope."""
+        return (
+            name in self.bound
+            and name not in self.declared_global
+            and name not in self.declared_nonlocal
+        )
+
+
+@dataclass(eq=False)
 class _Scope:
     file: str
     qualname: str
@@ -460,6 +561,14 @@ class _Scope:
     body: list[ast.stmt]
     parent: _Scope | None
     bindings: dict[str, tuple[Binding, ...]]
+    names: _ScopeNames = field(default_factory=_ScopeNames)
+
+
+def _stored_names(target: ast.expr) -> Iterable[ast.Name]:
+    """The names a target binds: ``x`` in ``for x in xs``, none in ``for app.x in xs``."""
+    for node in ast.walk(target):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            yield node
 
 
 def _parameters(args: ast.arguments) -> list[ast.arg]:
@@ -549,10 +658,12 @@ def _lines(node: ast.AST) -> tuple[int, int]:
     return start, end if isinstance(end, int) and end >= start else start
 
 
-def _definition_span(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[int, int]:
+def _definition_span(
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+) -> tuple[int, int]:
     """The first decorator through the last line of the body."""
-    start = min([fn.lineno, *(d.lineno for d in fn.decorator_list)])
-    return start, fn.end_lineno if fn.end_lineno is not None else fn.lineno
+    start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+    return start, node.end_lineno if node.end_lineno is not None else node.lineno
 
 
 def _keyword(call: ast.Call, name: str) -> ast.expr | None:
@@ -670,6 +781,17 @@ class _Extractor:
         self._alias_nodes: set[int] = set()
         """``id`` of every assignment that makes an accepted alias."""
         self._loop_indexes: dict[str, _LoopIndex] = {}
+        self.own_contextlib = False
+        """Whether the tree holds a module or package named ``contextlib``."""
+        self._read_lifespans: set[int] = set()
+        """``id`` of every ``FastAPI(...)`` call whose ``lifespan`` is read."""
+        self._named_routers: dict[tuple[int, str], bool] = {}
+        """``id`` of a scope and a name, and whether an import there makes the
+        name itself a known router."""
+        self._inner: dict[int, ast.expr | None] = {}
+        """``id`` of a node, and the answer of ``_inner_scope``."""
+        self._loop_names: dict[int, frozenset[str]] = {}
+        """``id`` of a comprehension, and the names its loops bind."""
 
     def construct(
         self,
@@ -726,7 +848,10 @@ class _Extractor:
         pending = [root]
         while pending:
             scope = pending.pop()
+            if isinstance(scope.node, _FUNCTIONS):
+                scope.names.bound.update(p.arg for p in _parameters(scope.node.args))
             for node, _ in _own_nodes(scope):
+                scope.names.add(node, package)
                 if not isinstance(node, (*_FUNCTIONS, ast.ClassDef)) or node is scope.node:
                     continue
                 qualname = f"{scope.qualname}.{node.name}" if scope.qualname else node.name
@@ -741,11 +866,16 @@ class _Extractor:
                 self.scopes.setdefault((rel, qualname), child)
                 ordered.append(child)
                 pending.append(child)
+            for name in scope.names.declared_global & scope.names.imports.keys():
+                root.names.imports.setdefault(name, set()).update(scope.names.imports[name])
         self.scopes[(rel, "")] = root
         self.file_scopes[rel] = ordered
 
     def _find_routers(self, scope: _Scope) -> None:
         for node, _ in _own_nodes(scope):
+            if isinstance(node, ast.Call):
+                self._find_lifespan(scope, node)
+                continue
             if isinstance(node, ast.ClassDef):
                 factories = APP_FACTORIES | ROUTER_FACTORIES | _ROUTE_OBJECTS
                 if any(self._qualified(scope, base) in factories for base in node.bases):
@@ -781,6 +911,59 @@ class _Extractor:
                 self.construct(poison, scope.file, lines, scope.qualname)
             self.routers[key] = _Router(key, factory in APP_FACTORIES, prefix, dependencies, poison)
             self._router_names.add(target.id)
+
+    def _find_lifespan(self, scope: _Scope, call: ast.Call) -> None:
+        """Accept ``FastAPI(lifespan=...)`` when the value is ``None``, or one
+        function of the tree whose first parameter can be followed.
+
+        FastAPI calls the function with the app, so the parameter is judged like
+        the name of a router. The anchor is the module's own ``def`` and import
+        statements: a value that is not read this way stays a ``router-hook``."""
+        value = _keyword(call, "lifespan")
+        if value is None or self._qualified(scope, call.func) not in APP_FACTORIES:
+            return
+        if isinstance(value, ast.Constant) and value.value is None:
+            self._read_lifespans.add(id(call))
+            return
+        found = self._one_function(scope, value)
+        if found is None or not isinstance(found.node, _FUNCTIONS) or found.parent is None:
+            return
+        fn = found.node
+        if len(fn.decorator_list) > 1:
+            return
+        for decorator in fn.decorator_list:
+            if self.own_contextlib or (
+                self._qualified(found.parent, decorator) != LIFESPAN_DECORATOR
+            ):
+                return
+        first = next(iter([*fn.args.posonlyargs, *fn.args.args]), None)
+        if first is None or not self._followable(found, first.arg):
+            return
+        self._unfollowed.add((found.file, found.qualname, first.arg))
+        self._read_lifespans.add(id(call))
+
+    def _one_function(self, scope: _Scope, expr: ast.expr) -> _Scope | None:
+        """The scope of the one ``def`` that ``expr`` names: one of the same file
+        by its plain name, or a module-level one through one import."""
+        parts = _dotted(expr)
+        hit = None if parts is None else self._lookup(scope, parts[0])
+        if parts is None or hit is None or len(hit[1]) != 1:
+            return None
+        owner, binding = hit[0], hit[1][0]
+        # ``nonlocal`` in a nested function can bind the name again, and
+        # ``bindings`` does not hold that.
+        if not self._followable(owner, parts[0]):
+            return None
+        if binding.kind is BindingKind.IMPORT:
+            symbol = self._symbol(scope, expr)
+            if symbol is None or "." in symbol.name:
+                return None
+            key = (symbol.file, symbol.name)
+        elif binding.kind is BindingKind.DEFINITION and len(parts) == 1:
+            key = (owner.file, f"{owner.qualname}.{parts[0]}" if owner.qualname else parts[0])
+        else:
+            return None
+        return self.scopes.get(key)
 
     def _followable(self, scope: _Scope, name: str) -> bool:
         """Whether ``name`` bound in ``scope`` is the only name of what it holds.
@@ -939,6 +1122,147 @@ class _Extractor:
         """The router created under ``key``, or that an accepted alias is."""
         return self.routers.get(self._aliases.get(key, key))
 
+    # What a name may mean. ``_lookup`` and ``_router_for`` answer when a name has
+    # one meaning; whether a use is judged must not depend on that.
+
+    def _router_parts(self, scope: _Scope, name: ast.Name) -> Iterable[ast.expr]:
+        """The parts of the dotted expression at ``name`` that may be a router,
+        the shortest of a scope first: ``app`` itself, or ``m.app``.
+
+        This is Python's own lookup, outward from ``scope``, with every import of
+        the name in a scope taken as a possible meaning. It ends at a function
+        that binds the name. A class body that binds it reads the module's
+        variable until it does, never an enclosing function's; what is nested in
+        a class body does not see its names. A ``global`` goes on at module
+        level, after the scope itself: a router created under it is recorded
+        there."""
+        module = self.scopes[(scope.file, "")]
+        current: _Scope | None = scope
+        loop_name: bool | None = None
+        while current is not None:
+            if current.kind == "class" and current is not scope:
+                current = current.parent
+                continue
+            for part in self._parts_in(current, name):
+                if loop_name is None:
+                    loop_name = self._is_loop_name(name)
+                if loop_name:
+                    return
+                yield part
+            if current is module:
+                return
+            if name.id in current.names.declared_global:
+                current = module
+            elif not current.names.binds(name.id):
+                current = current.parent
+            elif current.kind == "function":
+                return
+            else:
+                current = module if self._inner_scope(name) is None else current.parent
+
+    def _parts_in(self, owner: _Scope, name: ast.Name) -> Iterable[ast.expr]:
+        """``_router_parts`` if the name is the one ``owner`` binds.
+
+        Only an expression with the name of a known router in it is resolved, so
+        a file with many imports does not make its other names routers."""
+        if self._names_a_router(owner, name.id):
+            yield name
+        targets = owner.names.imports.get(name.id, set())
+        stars = owner.names.imports.get(STAR, set())
+        if not targets and not stars:
+            return
+        over = len(targets) + len(stars) > IMPORT_TARGET_LIMIT
+        expr: ast.expr = name
+        rest = ""
+        while True:
+            parent = self._parents.get(id(expr))
+            if not isinstance(parent, ast.Attribute) or parent.value is not expr:
+                return
+            expr = parent
+            rest = f"{rest}.{parent.attr}"
+            if parent.attr in self._router_names and (
+                over
+                or any(self._imported_router(target + rest) for target in targets)
+                or any(self._imported_router(f"{star}.{name.id}{rest}") for star in stars)
+            ):
+                yield expr
+
+    def _names_a_router(self, owner: _Scope, name: str) -> bool:
+        """Whether ``name`` bound in ``owner`` may itself be a router."""
+        key = (owner.file, owner.qualname, name)
+        if key in self._unfollowed or self._known(key) is not None:
+            return True
+        # By scope, not by ``key``: two functions can share a qualified name.
+        asked = (id(owner), name)
+        if asked not in self._named_routers:
+            imports = owner.names.imports
+            stars = imports.get(STAR, set()) if name in self._router_names else set[str]()
+            self._named_routers[asked] = (
+                len(stars) > IMPORT_TARGET_LIMIT
+                or any(self._imported_router(target) for target in imports.get(name, ()))
+                or any(self._imported_router(f"{star}.{name}") for star in stars)
+            )
+        return self._named_routers[asked]
+
+    def _inner_scope(self, node: ast.AST) -> ast.expr | None:
+        """The nearest comprehension or lambda that ``node`` is evaluated in. The
+        first iterator of a comprehension and the defaults of a lambda are
+        evaluated in the scope around it.
+
+        The answer is kept for every node on the way up, so many names in one
+        deep expression do not each walk all of it."""
+        passed: list[int] = []
+        found: ast.expr | None = None
+        while True:
+            if id(node) in self._inner:
+                found = self._inner[id(node)]
+                break
+            parent = self._parents.get(id(node))
+            if parent is None or isinstance(parent, ast.stmt):
+                break
+            passed.append(id(node))
+            if isinstance(parent, _COMPREHENSIONS) or (
+                isinstance(parent, ast.Lambda) and node is parent.body
+            ):
+                found = parent
+                break
+            if isinstance(parent, ast.comprehension):
+                whole = self._parents[id(parent)]
+                assert isinstance(whole, _COMPREHENSIONS)
+                if parent is not whole.generators[0] or node is not parent.iter:
+                    found = whole
+                    break
+                node = whole
+            else:
+                node = parent
+        self._inner.update(dict.fromkeys(passed, found))
+        return found
+
+    def _is_loop_name(self, name: ast.Name) -> bool:
+        """Whether ``name`` is the loop name of a comprehension around it."""
+        inner = self._inner_scope(name)
+        while inner is not None:
+            if isinstance(inner, _COMPREHENSIONS):
+                if id(inner) not in self._loop_names:
+                    self._loop_names[id(inner)] = frozenset(
+                        stored.id
+                        for generator in inner.generators
+                        for stored in _stored_names(generator.target)
+                    )
+                if name.id in self._loop_names[id(inner)]:
+                    return True
+            inner = self._inner_scope(inner)
+        return False
+
+    def _may_be_router(self, scope: _Scope, expr: ast.expr) -> bool:
+        """Whether the dotted expression ``expr`` may be a router."""
+        first = expr
+        while isinstance(first, ast.Attribute):
+            first = first.value
+        return isinstance(first, ast.Name) and any(
+            part is expr for part in self._router_parts(scope, first)
+        )
+
     # Dependencies.
 
     def _depends_call(self, scope: _Scope, expr: ast.AST) -> ast.Call | None:
@@ -1079,12 +1403,26 @@ class _Extractor:
                         reason = UnresolvableRoute.DEPENDENCY_OVERRIDES
                         self.construct(reason, rel, _lines(node), scope.qualname)
                 for node, deferred in _evaluated_nodes(scope):
-                    if isinstance(node, ast.Call):
+                    if isinstance(node, ast.Import | ast.ImportFrom):
+                        self._router_import(scope, node)
+                    elif isinstance(node, ast.Call):
                         self._framework_call(scope, node)
                     elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                         self._router_reference(scope, node, deferred)
                     elif isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
                         self._framework_store(scope, node)
+
+    def _router_import(self, scope: _Scope, stmt: ast.Import | ast.ImportFrom) -> None:
+        """An import that makes a router an attribute of a class, or a variable of
+        another scope (``global``, ``nonlocal``). Uses through those places are
+        not all read, so the import is the finding, as an assignment there is."""
+        if scope.kind == "module":
+            return
+        elsewhere = scope.names.declared_global | scope.names.declared_nonlocal
+        for name, target in import_targets(stmt, package_of(scope.file)):
+            if (scope.kind == "class" or name in elsewhere) and self._imported_router(target):
+                reason = UnresolvableRoute.ROUTER_ALIASED
+                self.construct(reason, scope.file, _lines(stmt), scope.qualname)
 
     # Router uses (fail closed).
 
@@ -1138,8 +1476,8 @@ class _Extractor:
                 if keyword.arg == "routes":
                     reason = UnresolvableRoute.ROUTES_ARGUMENT
                     self.construct(reason, scope.file, lines, scope.qualname)
-                elif keyword.arg == "lifespan" and func in APP_FACTORIES:
-                    continue  # runs at startup and shutdown, sees no request
+                elif keyword.arg == "lifespan" and id(call) in self._read_lifespans:
+                    continue  # sees no request, and what it does to the app is judged
                 elif keyword.arg in _HOOK_KEYWORDS:
                     reason = _KEYWORD_REASONS.get(keyword.arg, UnresolvableRoute.ROUTER_HOOK)
                     self.construct(reason, scope.file, lines, scope.qualname)
@@ -1172,35 +1510,19 @@ class _Extractor:
                 self.construct(reason, scope.file, lines, scope.qualname)
 
     def _router_reference(self, scope: _Scope, name: ast.Name, deferred: bool) -> None:
-        """A construct unless this reference to a known router is an understood form."""
-        expr: ast.expr = name
-        if self._router_for(scope, name) is None:
-            # Only a name bound by an import can lead to a router through
-            # attributes (``m.app``); the chain is extended one part at a time.
-            # A name whose router is not followed is judged all the same.
-            hit = self._lookup(scope, name.id)
-            if hit is None:
-                return
-            if (hit[0].file, hit[0].qualname, name.id) not in self._unfollowed:
-                if len(hit[1]) != 1:
-                    return
-                binding = hit[1][0]
-                if binding.kind is not BindingKind.IMPORT or binding.target is None:
-                    return
-                qualname = binding.target
-                while True:
-                    parent = self._parents.get(id(expr))
-                    if not isinstance(parent, ast.Attribute) or parent.value is not expr:
-                        return
-                    expr = parent
-                    qualname = f"{qualname}.{parent.attr}"
-                    if self._imported_router(qualname) is not None:
-                        break
-        reason = UnresolvableRoute.ROUTER_UNKNOWN_USE if deferred else self._use_reason(scope, expr)
-        if reason is not None:
+        """A construct unless this reference to a known router is an understood
+        form. A name with several meanings must be one under each of them."""
+        for expr in self._router_parts(scope, name):
+            reason = UnresolvableRoute.ROUTER_UNKNOWN_USE
+            if not deferred:
+                read = self._use_reason(scope, expr)
+                if read is None:
+                    continue
+                reason = read
             lines = self._statement_lines(expr)
-            span = self._loop_span(scope, expr)
+            span = self._loop_span(scope, expr) or self._hook_span(expr)
             self.construct(reason, scope.file, lines, scope.qualname, span=span)
+            return
 
     def _loop_span(self, scope: _Scope, ref: ast.expr) -> tuple[int, int] | None:
         """For ``ref.routes`` as the iterable of a ``for`` statement, all the
@@ -1213,6 +1535,18 @@ class _Extractor:
         if not isinstance(loop, ast.For | ast.AsyncFor) or loop.iter is not attribute:
             return None
         return _definition_span(scope.node) if isinstance(scope.node, _FUNCTIONS) else _lines(loop)
+
+    def _hook_span(self, ref: ast.expr) -> tuple[int, int] | None:
+        """For ``@ref.hook(...)`` on a ``def`` or a class, the whole definition: it
+        is what answers the request, so a change of its body is a change of what
+        the finding is about."""
+        call = self._parents.get(id(self._parents.get(id(ref))))
+        holder = self._parents.get(id(call))
+        if isinstance(holder, (*_FUNCTIONS, ast.ClassDef)) and any(
+            decorator is call for decorator in holder.decorator_list
+        ):
+            return _definition_span(holder)
+        return None
 
     def _use_reason(self, scope: _Scope, ref: ast.expr) -> UnresolvableRoute | None:
         parent = self._parents.get(id(ref))
@@ -1420,7 +1754,7 @@ class _Extractor:
             # Backwards, so every part of a node has told it its last number.
             for node, at in reversed(visited):
                 end = last.get(id(node), at)
-                if isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
+                if isinstance(node, _COMPREHENSIONS):
                     index.extents[id(node)] = (at, end)
                 parent = id(self._parents.get(id(node)))
                 last[parent] = max(last.get(parent, 0), end)
@@ -1542,7 +1876,7 @@ class _Extractor:
             return
         lines = _lines(call)
         if func.attr in _ADD_CALLS:
-            if scope.file in self.framework_files or self._router_for(scope, func.value):
+            if scope.file in self.framework_files or self._may_be_router(scope, func.value):
                 self.construct(_ADD_CALLS[func.attr], scope.file, lines, scope.qualname)
             return
         if func.attr != "include_router":
@@ -1656,11 +1990,16 @@ class _Extractor:
 _IMPORTABLE_SUFFIXES: Final = tuple(importlib.machinery.all_suffixes())
 
 
-def _shadowed_by(name: str, is_dir: bool) -> bool:
+def _is_module(name: str, is_dir: bool, modules: frozenset[str]) -> bool:
+    """Whether a file or directory of this name can be imported as one of ``modules``."""
     if is_dir:
-        return name in SHADOWABLE_MODULES
+        return name in modules
     stem = name.split(".", 1)[0]
-    return stem in SHADOWABLE_MODULES and name != stem and name.endswith(_IMPORTABLE_SUFFIXES)
+    return stem in modules and name != stem and name.endswith(_IMPORTABLE_SUFFIXES)
+
+
+def _shadowed_by(name: str, is_dir: bool) -> bool:
+    return _is_module(name, is_dir, SHADOWABLE_MODULES)
 
 
 @dataclass(frozen=True)
@@ -1672,6 +2011,8 @@ class _FrameworkNames:
     in_packages: tuple[tuple[str, bool], ...]
     unreadable: bool
     """Whether some directory could not be listed."""
+    own_contextlib: bool
+    """Whether a module or package named ``contextlib`` stands anywhere."""
 
 
 def _framework_names(tree: PythonTree) -> _FrameworkNames:
@@ -1679,6 +2020,8 @@ def _framework_names(tree: PythonTree) -> _FrameworkNames:
     in_source_roots: list[tuple[str, bool]] = []
     in_packages: list[tuple[str, bool]] = []
     unreadable: list[OSError] = []
+    own_contextlib = False
+    contextlib = frozenset({LIFESPAN_DECORATOR.split(".")[0]})
     for dirpath, dirnames, filenames in os.walk(root, onerror=unreadable.append):
         dirnames[:] = sorted(d for d in dirnames if d != ".git")
         rel = os.path.relpath(dirpath, root).replace(os.sep, "/")
@@ -1687,7 +2030,14 @@ def _framework_names(tree: PythonTree) -> _FrameworkNames:
         found = in_packages if package else in_source_roots
         found.extend((base + d, True) for d in dirnames if _shadowed_by(d, True))
         found.extend((base + f, False) for f in sorted(filenames) if _shadowed_by(f, False))
-    return _FrameworkNames(tuple(in_source_roots), tuple(in_packages), bool(unreadable))
+        own_contextlib = (
+            own_contextlib
+            or any(_is_module(d, True, contextlib) for d in dirnames)
+            or any(_is_module(f, False, contextlib) for f in filenames)
+        )
+    return _FrameworkNames(
+        tuple(in_source_roots), tuple(in_packages), bool(unreadable), own_contextlib
+    )
 
 
 def framework_shadow(tree: PythonTree) -> tuple[bool, str | None]:
@@ -1777,6 +2127,7 @@ def extract_route_table(tree: PythonTree, *, is_test_path: Callable[[str], bool]
             reason = UnresolvableRoute.FRAMEWORK_SHADOWED
             return RouteTable(routes=(), unresolvable=(RouteConstruct(reason, where, None, None),))
         extractor.constructs.update(_in_packages(tree, names))
+        extractor.own_contextlib = names.own_contextlib
         extractor.load()
         extractor.scan()
         extractor.walk()

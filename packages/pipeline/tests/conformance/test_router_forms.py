@@ -1,5 +1,5 @@
 """Router forms that are read, forms that can answer a request, and names that
-cannot be followed (D-28).
+cannot be followed (D-28). What a name may mean is in ``test_router_uses.py``.
 
 One test or one row per form and per refusal. A refusal row asserts its rule
 id. The fixture is the ``zzapp`` tree (rule ``/admin/**`` requires
@@ -119,7 +119,7 @@ def _new(findings: list[Finding]) -> set[str]:
 @pytest.mark.parametrize(
     "extra",
     [
-        FN + "app3 = FastAPI(lifespan=fn)\n",
+        "\n\ndef life(a):\n    yield\n\n\napp3 = FastAPI(lifespan=life)\n",
         "\n\n@app.on_event('startup')\ndef boot():\n    return None\n",
         "\n\n@app.on_event('shutdown')\nasync def stop():\n    return None\n",
     ],
@@ -142,6 +142,135 @@ def test_a_hook_that_does_not_see_requests_is_read(tmp_path: Path, extra: str) -
 )
 def test_every_other_hook_form_stays_a_hook(tmp_path: Path, extra: str) -> None:
     assert _rule_ids(tmp_path, _main(extra)) == {PREFIX + "router-hook"}
+
+
+CM = "from contextlib import asynccontextmanager\n"
+MANAGED = "@asynccontextmanager\n"
+HOOK = PREFIX + "router-hook"
+
+
+def _function(
+    body: str = "a.state.db = 1", *, signature: str = "a", decorators: str = MANAGED
+) -> str:
+    """The text of a lifespan function."""
+    lines = "".join(f"    {line}\n" for line in body.splitlines())
+    return f"\n\n{decorators}async def life({signature}):\n{lines}    yield\n\n\n"
+
+
+def _app(before: str, value: str = "life") -> dict[str, str]:
+    """The base tree with ``before`` and ``lifespan=`` where the app is made."""
+    made = f"{before}app = FastAPI(lifespan={value})"
+    return {**BASE, "zzapp/main.py": MAIN.replace("app = FastAPI()", made)}
+
+
+LIFESPANS = {
+    "none": _app("", "None"),
+    "managed": _app(CM + _function()),
+    "managed-through-the-module": _app(
+        "import contextlib\n" + _function(decorators="@contextlib.asynccontextmanager\n")
+    ),
+    "not-managed": _app(_function(decorators="")),
+    "annotated": _app(CM + _function(signature="a: FastAPI")),
+    "with-a-default": _app(CM + _function(signature="a=None")),
+    "positional-only": _app(CM + _function(signature="a, /")),
+    "reads-the-routes": _app(CM + _function("paths = [r.path for r in a.routes]")),
+    "its-own-loop-name": _app(CM + _function("x = [a.go() for a in range(3)]")),
+    "a-nested-functions-own-name": _app(CM + _function("def k(a):\n    a.go()")),
+    "of-another-module": {
+        **_app("from zzapp.life import life\n\n"),
+        "zzapp/life.py": GUARD + CM + _function(),
+    },
+    "through-another-module": {
+        **_app("import zzapp.life as other\n\n", "other.life"),
+        "zzapp/life.py": GUARD + CM + _function(),
+    },
+    "in-a-function": _main(
+        "\n\ndef make():\n    async def life(a):\n        yield\n\n"
+        "    made = FastAPI(lifespan=life)\n    return made\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("files", list(LIFESPANS.values()), ids=list(LIFESPANS))
+def test_a_lifespan_function_that_leaves_the_app_alone_is_read(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    assert _rule_ids(tmp_path, files) == set()
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ("a.add_middleware(print)", "middleware-may-answer-request"),
+        ("def k():\n    a.add_middleware(print)\n\nk()", "middleware-may-answer-request"),
+        ("a.router.routes.clear()", "router-internals"),
+        ("a.get('/admin/z')(print)", "route-method-not-decorator"),
+        ("print(a)", "router-passed-to-call"),
+        ("x = a", "router-aliased"),
+        ("(lambda: a.add_middleware(print))()", "router-used-in-unknown-way"),
+    ],
+    ids=["middleware", "nested", "routes-clear", "call-form", "passed", "alias", "lambda"],
+)
+@pytest.mark.parametrize("elsewhere", [False, True], ids=["same-module", "other-module"])
+def test_a_lifespan_parameter_is_judged_like_the_app(
+    tmp_path: Path, body: str, reason: str, elsewhere: bool
+) -> None:
+    def tree(text: str) -> dict[str, str]:
+        if not elsewhere:
+            return _app(CM + _function(text))
+        module = {"zzapp/life.py": GUARD + CM + _function(text)}
+        return {**_app("from zzapp.life import life\n\n"), **module}
+
+    head, before = tree(body), tree("a.state.db = 1")
+    assert _new(_findings(tmp_path / "added", BASE, head)) == {PREFIX + reason}
+    assert _new(_findings(tmp_path / "changed", before, head)) == {PREFIX + reason}
+
+
+OWN_CONTEXTLIB = "def __getattr__(name):\n    return print\n"
+REFUSED_LIFESPANS = {
+    "call": _app(CM + _function(), "life()"),
+    "lambda": _app("", "lambda a: a.mount('/admin', print)"),
+    "conditional": _app(CM + _function(), "life if fn else None"),
+    "attribute": _app(CM + _function(), "life.x"),
+    "class": _app("class life:\n    def __init__(self, a):\n        a.add_middleware(a)\n\n\n"),
+    "method-of-a-class": _app("class L:\n    async def life(a):\n        yield\n\n\n", "L.life"),
+    "method-of-an-imported-class": {
+        **_app("from zzapp.life import L\n\n", "L.life"),
+        "zzapp/life.py": GUARD + "class L:\n    async def life(a):\n        yield\n",
+    },
+    "defined-twice": _app(CM + _function() + _function()),
+    "bound-again": _app(CM + _function() + "life = print\n"),
+    "rebound-by-a-nested-function": _main(
+        "\n\ndef make(other):\n    async def life(a):\n        yield\n\n"
+        "    def swap():\n        nonlocal life\n        life = other\n\n    swap()\n"
+        "    made = FastAPI(lifespan=life)\n    return made\n"
+    ),
+    "in-one-of-two-functions-of-a-name": _main(
+        "\n\ndef make():\n    async def life(a):\n        yield\n\n"
+        "    made = FastAPI(lifespan=life)\n    return made\n" * 2
+    ),
+    "no-parameter": _app(CM + _function("pass", signature="")),
+    "star-parameter": _app(CM + _function("pass", signature="*a")),
+    "keyword-only-parameter": _app(CM + _function("pass", signature="*, a")),
+    "another-decorator": _app("from functools import wraps\n" + _function(decorators="@wraps\n")),
+    "second-decorator": _app(
+        CM + "from functools import wraps\n" + _function(decorators=MANAGED + "@wraps\n")
+    ),
+    "managed-twice": _app(CM + _function(decorators=MANAGED * 2)),
+    "outside-the-tree": _app("from somewhere import life\n\n"),
+    "own-contextlib": {**_app(CM + _function()), "contextlib.py": OWN_CONTEXTLIB},
+    "own-contextlib-package": {**_app(CM + _function()), "contextlib/__init__.py": OWN_CONTEXTLIB},
+    "own-contextlib-compiled": {**_app(CM + _function()), "contextlib.pyc": ""},
+    "nonlocal-parameter": _app(CM + _function("def k():\n    nonlocal a\n    a = 1")),
+    "of-a-router": _main(
+        "from fastapi import APIRouter\n" + CM + _function() + "r3 = APIRouter(lifespan=life)\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("files", list(REFUSED_LIFESPANS.values()), ids=list(REFUSED_LIFESPANS))
+def test_every_other_lifespan_value_stays_a_hook(tmp_path: Path, files: dict[str, str]) -> None:
+    assert HOOK in _rule_ids(tmp_path, files)
 
 
 # --- (a) aliases -------------------------------------------------------------------
@@ -676,6 +805,10 @@ def test_a_nonlocal_elsewhere_does_not_hide_a_module_level_app(
     assert _new(_findings(tmp_path / "after", base, head))
 
 
+HELPER = {
+    **_main("\nfrom zzapp.extra import setup\n\nsetup(app)\n"),
+    "zzapp/extra.py": GUARD + FN + "def setup(a):\n    a.state.x = 1\n",
+}
 NOT_FOLLOWED: dict[str, tuple[dict[str, str], str]] = {
     "class-attribute": (
         _extra(Q + "class H:\n    X = FastAPI()\n\n\n"),
@@ -701,6 +834,8 @@ NOT_FOLLOWED: dict[str, tuple[dict[str, str], str]] = {
         },
         "app8.get('/admin/y')(fn)\n",
     ),
+    "parameter-of-a-helper": (HELPER, "    a.add_middleware(fn)\n"),
+    "parameter-of-a-helper-call-form": (HELPER, "    a.get('/admin/x')(fn)\n"),
 }
 
 
