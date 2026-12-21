@@ -2,6 +2,10 @@
 
 The dispatcher in ``cli/`` owns the process; this module owns the subcommands and also
 ships a console script, ``crossguard-harness``, so they can be used before it registers them.
+
+``init`` generates the sandbox profile from the manifest on the default branch, probes it in a
+throwaway session and writes an install record only when every probe passed. ``run`` regenerates
+the profile, refuses when it no longer matches the record, and starts the coding agent.
 """
 
 from __future__ import annotations
@@ -17,15 +21,25 @@ from pathlib import Path
 from typing import Protocol, TextIO
 
 from .base import HarnessError
-from .claude import ClaudeBinary
-from .environment import (
-    DISABLE_AUTO_MEMORY_VAR,
-    ROOT_SESSION_VAR,
-    new_root_session,
-    scrub_environment,
+from .claude import ClaudeBinary, check_version_floor, locate_claude
+from .environment import new_root_session
+from .gitsource import LoadedManifest, load_manifest, resolve_git_dirs
+from .install import (
+    InstallRecord,
+    SessionDir,
+    create_session_dir,
+    install_refusals,
+    read_install_record,
+    workspace_id,
+    write_install_record,
 )
-from .gitsource import load_manifest, resolve_git_dirs
-from .install import InstallRecord, create_session_dir, workspace_id, write_install_record
+from .launch import (
+    LaunchPlan,
+    build_launch_plan,
+    build_session_environment,
+    execute_launch,
+    validate_passthrough,
+)
 from .paths import (
     check_workspace_root,
     ensure_private_dir,
@@ -33,21 +47,41 @@ from .paths import (
     resolve_dir,
     resolve_harness_home,
 )
+from .probe_session import HttpsReachability, RealProbeRunner
 from .probes import (
     HostReachability,
     ProbeLaunch,
+    ProbeOutcome,
+    ProbePlan,
     ProbeResult,
     ProbeRunner,
     all_passed,
     build_probe_plan,
     evaluate,
 )
-from .profile import OS_FS, FsView, Platform, ProfileInputs, build_profile, select_profile
+from .profile import (
+    OS_FS,
+    FsView,
+    Platform,
+    ProfileInputs,
+    SandboxProfile,
+    build_profile,
+    discover_toolchain_dirs,
+    select_profile,
+)
 from .settings import compute_digests, write_session_files
 
 EXIT_OK = 0
 EXIT_PROBES_FAILED = 1
 EXIT_REFUSED = 2
+
+USER_SETTINGS_NOTICE = (
+    "user-level settings: ~/.claude/settings.json still merges into harness sessions "
+    "(--setting-sources user); lists there can widen the sandbox, and only probed rules show it"
+)
+PROJECT_SETTINGS_NOTICE = (
+    "project settings are not loaded; project CLAUDE.md and rules may not load either"
+)
 
 
 def _utc_now() -> datetime:
@@ -67,13 +101,21 @@ class HarnessDeps:
     probe_runner: ProbeRunner | None = None
     locate_claude: Callable[[Mapping[str, str], str], ClaudeBinary] | None = None
     reachability: HostReachability | None = None
+    spawn: Callable[[LaunchPlan], int] | None = None
     clock: Callable[[], datetime] = _utc_now
     stdout: TextIO = field(default_factory=lambda: sys.stdout)
     stderr: TextIO = field(default_factory=lambda: sys.stderr)
 
 
 def default_deps() -> HarnessDeps:
-    return HarnessDeps(environ=dict(os.environ), user_home=os.path.realpath(Path.home()))
+    return HarnessDeps(
+        environ=dict(os.environ),
+        user_home=os.path.realpath(Path.home()),
+        probe_runner=RealProbeRunner(),
+        locate_claude=locate_claude,
+        reachability=HttpsReachability(),
+        spawn=execute_launch,
+    )
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -91,6 +133,19 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         help="a directory the session may read besides the workspace (repeatable)",
+    )
+    launch = commands.add_parser(
+        "run",
+        allow_abbrev=False,
+        help="start a session with the sandbox profile that init probed",
+    )
+    launch.add_argument("--profile", required=True, help="agent profile name from the manifest")
+    launch.add_argument("--workspace", default=".", help="the repository the session works in")
+    launch.add_argument(
+        "claude_args",
+        nargs="*",
+        metavar="CLAUDE_ARGS",
+        help="arguments after -- are passed to claude",
     )
 
 
@@ -121,15 +176,15 @@ def _platform(deps: HarnessDeps) -> Platform:
     )
 
 
-def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
-    if deps.probe_runner is None:
-        print("crossguard harness init: no probe runner is configured", file=deps.stderr)
-        return EXIT_REFUSED
-    if deps.locate_claude is None:
-        print("crossguard harness init: no claude locator is configured", file=deps.stderr)
-        return EXIT_REFUSED
-    profile_name: str = args.profile
-    platform = _platform(deps)
+@dataclass(frozen=True)
+class _Locations:
+    user_home: str
+    workspace: str
+    home: str
+
+
+def _locations(args: argparse.Namespace, deps: HarnessDeps) -> _Locations:
+    """Resolve and check the user home, the workspace and the harness home."""
     user_home = os.path.realpath(deps.user_home)
     workspace = check_workspace_root(
         resolve_dir(str(args.workspace), what="workspace"), user_home=user_home
@@ -144,39 +199,75 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
         environ=deps.environ,
         allow_temp_home=deps.allow_temp_home,
     )
-    ensure_private_dir(home)
-    loaded = load_manifest(workspace, ref=args.manifest_ref, environ=deps.environ)
+    return _Locations(user_home=user_home, workspace=workspace, home=home)
+
+
+def _generate(
+    *,
+    loaded: LoadedManifest,
+    profile_name: str,
+    platform: Platform,
+    where: _Locations,
+    toolchain: tuple[str, ...],
+    deps: HarnessDeps,
+) -> SandboxProfile:
     select_profile(loaded.manifest, profile_name)
-    git_dirs = resolve_git_dirs(workspace, environ=deps.environ)
-    toolchain = tuple(
-        resolve_dir(str(entry), what="toolchain directory") for entry in args.toolchain_dir
-    )
-    profile = build_profile(
+    git_dirs = resolve_git_dirs(where.workspace, environ=deps.environ)
+    return build_profile(
         ProfileInputs(
             manifest=loaded.manifest,
             manifest_digest=loaded.source.digest,
             profile_name=profile_name,
             platform=platform,
-            workspace_root=workspace,
-            harness_home=home,
-            user_home=user_home,
+            workspace_root=where.workspace,
+            harness_home=where.home,
+            user_home=where.user_home,
             toolchain_dirs=toolchain,
             git_dir=git_dirs.git_dir,
             git_common_dir=git_dirs.common_dir,
         ),
         deps.fs,
     )
+
+
+def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
+    if deps.probe_runner is None:
+        print("crossguard harness init: no probe runner is configured", file=deps.stderr)
+        return EXIT_REFUSED
+    if deps.locate_claude is None:
+        print("crossguard harness init: no claude locator is configured", file=deps.stderr)
+        return EXIT_REFUSED
+    if deps.reachability is None:
+        print("crossguard harness init: no reachability check is configured", file=deps.stderr)
+        return EXIT_REFUSED
+    profile_name: str = args.profile
+    platform = _platform(deps)
+    where = _locations(args, deps)
+    ensure_private_dir(where.home)
+    loaded = load_manifest(where.workspace, ref=args.manifest_ref, environ=deps.environ)
+    toolchain = discover_toolchain_dirs(
+        user_home=where.user_home, extra=tuple(args.toolchain_dir), fs=deps.fs
+    )
+    profile = _generate(
+        loaded=loaded,
+        profile_name=profile_name,
+        platform=platform,
+        where=where,
+        toolchain=toolchain,
+        deps=deps,
+    )
+    claude = deps.locate_claude(deps.environ, where.workspace)
+    check_version_floor(claude.version)
     token = new_root_session()
-    session = create_session_dir(home, token)
+    session = create_session_dir(where.home, token)
     try:
         write_session_files(session, profile, include_probe_variant=True)
         digests = compute_digests(profile)
-        claude = deps.locate_claude(deps.environ, workspace)
-        env = scrub_environment(deps.environ).env
-        env[DISABLE_AUTO_MEMORY_VAR] = "1"
-        env[ROOT_SESSION_VAR] = token
         plan = build_probe_plan(profile, token=token, session_dir=session.path, fs=deps.fs)
-        tools = tuple(sorted({*profile.intent.allowed_tools, "Bash"}))
+        # Computed here, outside any sandbox: a refusal inside the session shows nothing when the
+        # host cannot be reached from outside it.
+        hosts = sorted({p.network_host for p in plan.probes if p.network_host is not None})
+        reachable = {host: deps.reachability.reachable(host) for host in hosts}
         observations = deps.probe_runner.run(
             plan,
             ProbeLaunch(
@@ -184,23 +275,29 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
                 claude_version=claude.version_text,
                 settings_path=session.probe_settings_path,
                 mcp_config_path=session.mcp_config_path,
-                workspace=workspace,
-                env=env,
-                tools=tools,
+                workspace=where.workspace,
+                env=build_session_environment(deps.environ, root_session=token).env,
+                tools=profile.intent.allowed_tools,
             ),
         )
-        reachable: dict[str, bool] = {}
-        if deps.reachability is not None:
-            hosts = {p.network_host for p in plan.probes if p.network_host is not None}
-            reachable = {host: deps.reachability.reachable(host) for host in sorted(hosts)}
         results = evaluate(plan, observations, reachable=reachable)
     finally:
         shutil.rmtree(session.path, ignore_errors=True)
+    _print_report(
+        deps.stdout,
+        workspace=where.workspace,
+        loaded=loaded,
+        profile_name=profile_name,
+        claude=claude,
+        profile=profile,
+        plan=plan,
+        results=results,
+    )
     if all_passed(results) and not observations.session_issues:
         record = InstallRecord(
             record_version=1,
-            workspace_root=workspace,
-            workspace_id=workspace_id(workspace),
+            workspace_root=where.workspace,
+            workspace_id=workspace_id(where.workspace),
             profile_name=profile_name,
             manifest_ref=loaded.source.ref,
             manifest_commit=loaded.source.commit,
@@ -214,20 +311,123 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
             created_at=deps.clock().strftime("%Y-%m-%dT%H:%M:%SZ"),
             probes=results,
         )
-        print(f"install record: {write_install_record(home, record)}", file=deps.stdout)
+        print(f"install record: {write_install_record(where.home, record)}", file=deps.stdout)
         return EXIT_OK
     _report_failures(results, observations.session_issues, deps.stderr)
     return EXIT_PROBES_FAILED
+
+
+def _print_report(
+    stream: TextIO,
+    *,
+    workspace: str,
+    loaded: LoadedManifest,
+    profile_name: str,
+    claude: ClaudeBinary,
+    profile: SandboxProfile,
+    plan: ProbePlan,
+    results: Sequence[ProbeResult],
+) -> None:
+    """What was anchored on, what is not enforced or not probed, and what each probe saw."""
+    source = loaded.source
+    print(f"workspace: {workspace}", file=stream)
+    print(
+        f"manifest: {source.ref} at {source.commit[:12]} (sha256 {source.digest[:16]}); "
+        "the working-tree copy is not read",
+        file=stream,
+    )
+    print(f"profile: {profile_name}", file=stream)
+    print(f"claude: {claude.path} {claude.version_text}", file=stream)
+    print(USER_SETTINGS_NOTICE, file=stream)
+    print(PROJECT_SETTINGS_NOTICE, file=stream)
+    limits = profile.expansion.unenforced_for_new_files
+    if not limits:
+        print("unenforced_for_new_files: none", file=stream)
+    for limit in limits:
+        print(
+            f"unenforced_for_new_files: {limit.rule_id.value} {limit.pattern}: {limit.reason}",
+            file=stream,
+        )
+    for entry in plan.unprobed:
+        print(f"not probed: {entry}", file=stream)
+    for result in results:
+        if result.outcome is ProbeOutcome.PASS:
+            print(f"probe {result.probe_id}: observed {result.expected.value}", file=stream)
 
 
 def _report_failures(
     results: Sequence[ProbeResult], session_issues: Sequence[str], stream: TextIO
 ) -> None:
     for result in results:
-        if result.outcome.value != "pass":
+        if result.outcome is not ProbeOutcome.PASS:
             print(f"probe {result.probe_id}: {result.outcome.value} - {result.detail}", file=stream)
     for issue in session_issues:
         print(f"session: {issue}", file=stream)
+    print("no install record written", file=stream)
+
+
+def _discard(session: SessionDir) -> None:
+    shutil.rmtree(session.path, ignore_errors=True)
+
+
+def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
+    if deps.locate_claude is None:
+        print("crossguard harness run: no claude locator is configured", file=deps.stderr)
+        return EXIT_REFUSED
+    if deps.spawn is None:
+        print("crossguard harness run: no launcher is configured", file=deps.stderr)
+        return EXIT_REFUSED
+    profile_name: str = args.profile
+    platform = _platform(deps)
+    where = _locations(args, deps)
+    init_command = f"crossguard harness init --profile {profile_name} --workspace {where.workspace}"
+    record = read_install_record(where.home, where.workspace, profile_name)
+    if record is None:
+        raise HarnessError(
+            f"no install record for workspace {where.workspace} and profile {profile_name}",
+            remedy=f"run `{init_command}`",
+        )
+    passthrough = validate_passthrough(args.claude_args)
+    claude = deps.locate_claude(deps.environ, where.workspace)
+    # The manifest as the default branch holds it now, never the working-tree copy (D-26).
+    loaded = load_manifest(where.workspace, ref=record.manifest_ref, environ=deps.environ)
+    profile = _generate(
+        loaded=loaded,
+        profile_name=profile_name,
+        platform=platform,
+        where=where,
+        toolchain=record.toolchain_dirs,
+        deps=deps,
+    )
+    refusals = install_refusals(
+        record, claude=claude, sandbox_digest=compute_digests(profile).sandbox_digest
+    )
+    if refusals:
+        for message in refusals:
+            print(f"crossguard harness run: {message}", file=deps.stderr)
+        print(f"  would change it: run `{init_command}` again", file=deps.stderr)
+        return EXIT_REFUSED
+    token = new_root_session()
+    ensure_private_dir(where.home)
+    session = create_session_dir(where.home, token)
+    try:
+        # The auto-allow settings variant exists only for init's throwaway probe session.
+        write_session_files(session, profile, include_probe_variant=False)
+        plan = build_launch_plan(
+            claude=claude,
+            session=session,
+            workspace=where.workspace,
+            allowed_tools=profile.intent.allowed_tools,
+            passthrough=passthrough,
+            environ=deps.environ,
+            root_session=token,
+        )
+    except Exception:
+        _discard(session)
+        raise
+    # The session directory is kept: later phases keep their socket, taint store and audit
+    # log in it.
+    return deps.spawn(plan)
 
 
 def run(args: argparse.Namespace, deps: HarnessDeps | None = None) -> int:
@@ -236,6 +436,8 @@ def run(args: argparse.Namespace, deps: HarnessDeps | None = None) -> int:
     try:
         if command == "init":
             return _init(args, active)
+        if command == "run":
+            return _run_command(args, active)
         print(f"crossguard harness: unknown command {command!r}", file=active.stderr)
         return EXIT_REFUSED
     except HarnessError as exc:

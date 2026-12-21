@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .base import HarnessError, HarnessModel
+from .claude import ClaudeBinary, check_version_floor
 from .paths import ensure_private_dir, write_private_file
 from .probes import ProbeResult
 from .profile import Platform
@@ -115,3 +116,32 @@ def read_install_record(home: str, workspace_root: str, profile_name: str) -> In
             f"install record {path} cannot be read: {exc}",
             remedy=f"run `crossguard harness init --profile {profile_name}` again",
         ) from exc
+
+
+def install_refusals(
+    record: InstallRecord, *, claude: ClaudeBinary, sandbox_digest: str
+) -> tuple[str, ...]:
+    """One message per way the launch now differs from what ``init`` probed.
+
+    The expansion digest is not compared: it follows the files on disk and moves with every new
+    file, while the sandbox digest follows what was asked for (D-30).
+    """
+    found: list[str] = []
+    if claude.path != record.claude_path:
+        found.append(f"init probed {record.claude_path}; PATH now resolves {claude.path}")
+    if claude.version_text != record.claude_version:
+        found.append(
+            f"init probed Claude Code {record.claude_version}; "
+            f"{claude.path} is now {claude.version_text}"
+        )
+    try:
+        check_version_floor(claude.version)
+    except HarnessError as exc:
+        found.append(exc.message)
+    if sandbox_digest != record.sandbox_digest:
+        found.append(
+            f"the profile generated now ({sandbox_digest[:12]}) differs from the one probed at "
+            f"init ({record.sandbox_digest[:12]}): the manifest on {record.manifest_ref}, "
+            "the git directories or the toolchain dirs changed"
+        )
+    return tuple(found)
