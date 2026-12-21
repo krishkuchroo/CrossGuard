@@ -214,6 +214,7 @@ _CONDITIONAL = (
     ast.Match,
 )
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_SHARED_LEAVES = (ast.expr_context, ast.boolop, ast.operator, ast.unaryop, ast.cmpop)
 
 
 class UnresolvableRoute(StrEnum):
@@ -1364,7 +1365,10 @@ class _Extractor:
             visited: list[tuple[ast.AST, int]] = []
             for node, _ in _evaluated_nodes(scope):
                 number += 1
-                visited.append((node, number))
+                # ``ast.parse`` shares one object per kind of these, so ``_parents``
+                # holds only the last place each stands, not this one.
+                if not isinstance(node, _SHARED_LEAVES):
+                    visited.append((node, number))
                 if isinstance(node, ast.comprehension):
                     names = (n for n in ast.walk(node.target) if isinstance(n, ast.Name))
                     loop_names.update((id(scope), n.id) for n in names)

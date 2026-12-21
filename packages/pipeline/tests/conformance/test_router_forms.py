@@ -293,11 +293,28 @@ def test_a_loop_that_reads_route_facts_is_read(tmp_path: Path, body: str) -> Non
         "class H:\n    paths = {r.path for r in app.routes}\n",
         "a = [r.dependencies for r in y]\nb = [r.path for r in app.routes]\n"
         "c = [r.dependencies for r in y]\n",
+        "def f(other):\n    x = [r.path for r in app.routes]\n    r = other\n    r.foo()\n"
+        "    return x\n",
+        "x = [r.path for r in app.routes]\nr = open\nr('x')\n",
     ],
-    ids=["list", "dict-with-a-condition", "generator", "len", "in-a-class-body", "between-others"],
+    ids=[
+        "list",
+        "dict-with-a-condition",
+        "generator",
+        "len",
+        "in-a-class-body",
+        "between-others",
+        "name-reused-later-in-a-function",
+        "name-reused-later-in-the-module",
+    ],
 )
 def test_a_comprehension_that_reads_route_facts_is_read(tmp_path: Path, extra: str) -> None:
-    assert _rule_ids(tmp_path, _main(ROUTE_NAMES + "\n" + extra)) == set()
+    text = ROUTE_NAMES + "\n" + extra
+    assert _rule_ids(tmp_path / "main", _main(text)) == set()
+    # The module read last too: ``ast.parse`` shares some nodes between files,
+    # and only there does the last place such a node stands lie in this text.
+    last = {**BASE, "zzapp/zz.py": GUARD + "from zzapp.main import app\n" + text}
+    assert _rule_ids(tmp_path / "last", last) == set()
 
 
 INTERNALS = PREFIX + "router-internals"
@@ -384,6 +401,7 @@ REFUSED_ROUTES = {
     "condition": "x = [0 for r in app.routes if r.dependencies.clear()]\n",
     "format-specification": "x = [f'{r.path:{r.dependencies}}' for r in app.routes]\n",
     "lambda-parameter-named-print": "x = [(lambda print: print(r))(y) for r in app.routes]\n",
+    "last-part-in-a-lambda": "x = [0 for r in app.routes if (lambda: 1 + r.endpoint)]\n",
 }
 
 
