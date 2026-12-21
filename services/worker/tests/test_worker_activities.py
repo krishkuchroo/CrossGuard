@@ -402,6 +402,50 @@ def test_a_refused_tree_leaves_one_failed_check_run_and_is_not_retried(tmp_path:
     assert not attempt_dir(seeded.checkouts_root, seeded.run_id).exists()
 
 
+def test_a_try_that_runs_past_its_time_limit_does_not_spoil_the_next(tmp_path: Path) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    github = seeded.activities["github"]
+    call = StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
+    second: list[StageResult] = []
+
+    def start_the_second(method: str) -> None:
+        if method == "download_tree":
+            seeded.github.hook = None
+            second.append(github.prepare(call))
+
+    seeded.github.hook = start_the_second
+    late = application_error(github.prepare, call)
+    assert (late.type, late.non_retryable) == ("GitHubError", False)
+    assert [result.status for result in second] == ["completed"]
+    (run,) = seeded.github.check_run_list
+    assert run.status == "in_progress"
+    root = attempt_dir(seeded.checkouts_root, seeded.run_id)
+    assert (root / "head" / "app" / "main.py").read_text() == f"# {MARKER}\n"
+    assert sorted(path.name for path in root.iterdir()) == ["default", "head", "merge_base"]
+
+
+@pytest.mark.parametrize("refused", [True, False])
+def test_a_try_that_outlives_its_attempt_changes_nothing(tmp_path: Path, refused: bool) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+
+    def end_the_attempt(method: str) -> None:
+        if method == "download_tree":
+            seeded.github.hook = None
+            seeded.state.end_attempt(seeded.run_id, AttemptStatus.COMPLETED)
+            if refused:
+                raise TreeRefusedError(MARKER)
+
+    seeded.github.hook = end_the_attempt
+    prepare = seeded.activities["github"].prepare
+    call = StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
+    if refused:
+        assert application_error(prepare, call).type == "TreeRefusedError"
+    else:
+        assert prepare(call) == StageResult(seeded.run_id, "prepare", None, "superseded")
+    assert seeded.github.check_run_list == []
+    assert not attempt_dir(seeded.checkouts_root, seeded.run_id).exists()
+
+
 def test_a_download_that_fails_on_the_way_is_retried_without_a_check_run(tmp_path: Path) -> None:
     seeded = seeded_review(tmp_path, marker=MARKER)
     seeded.github.fail_on("download_tree")

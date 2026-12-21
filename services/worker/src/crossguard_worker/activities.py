@@ -382,8 +382,15 @@ class ReviewActivities:
             except TreeRefusedError:
                 # this commit's result: without a Check Run that says so nobody sees it, and the
                 # reconciler starts the same head again on every pass
-                self._conclude_failure(run, self._check_run(run, pr).check_run_id, "prepare")
+                if self._in_flight(run):
+                    self._conclude_failure(run, self._check_run(run, pr).check_run_id, "prepare")
                 raise
+            if not self._in_flight(run):
+                # the attempt ended while this thread ran on past its time limit
+                shutil.rmtree(
+                    attempt_dir(self.deps.checkouts_root, call.run_id), ignore_errors=True
+                )
+                return StageResult(call.run_id, "prepare", None, _SUPERSEDED)
             handle = self._check_run(run, ctx.pr)
             try:
                 manifest_text = github.file_at(
