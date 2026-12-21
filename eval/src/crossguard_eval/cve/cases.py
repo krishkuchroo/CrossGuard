@@ -4,7 +4,7 @@ The parent of the fix has the vulnerability. A pull request that takes the fix b
 the vulnerable one, and the fix is a clean one that touches the same code. The labels follow from
 the fix commit and the advisory's CWE ids alone.
 
-A fix gives no clean case when another advisory of the lock is about the version it leaves behind.
+A fix gives no clean case when another fix of the lock changed one of its files later.
 """
 
 from __future__ import annotations
@@ -27,11 +27,10 @@ from crossguard_contracts import (
 from ..cache import remove_dir
 from ..errors import DataError
 from ..fetching import EvalContext
-from ..git import BareRepository
 from ..golden import AdaptedCase, expected_severity, write_cases
 from ..untrusted import shown
-from .changes import FileChange, incomplete_fixes, is_modification, python_sources
-from .fetching import SUITE, naming, open_change, open_cve
+from .changes import FetchedFix, fixes_with_a_later_one, is_modification, python_sources
+from .fetching import SUITE, naming, open_cve, open_fixes
 from .lock import CveEntry, SelectionCriteria, load_lock
 
 BENCHMARK: Final = "github-advisory-database"
@@ -77,20 +76,18 @@ def parent_lines(hunk: Hunk) -> LineRange:
     return LineRange(start=hunk.old_start, end=hunk.old_start + hunk.old_count - 1)
 
 
-def _findings(
-    repository: BareRepository,
-    entry: CveEntry,
-    changes: Sequence[FileChange],
-    criteria: SelectionCriteria,
-) -> list[ExpectedFinding]:
+def _findings(fix: FetchedFix, criteria: SelectionCriteria) -> list[ExpectedFinding]:
     """One per CWE id, Python source file that the fix modified, and hunk in that file."""
+    entry = fix.entry
     paths = sorted(
-        change.path for change in python_sources(changes, criteria) if is_modification(change)
+        change.path for change in python_sources(fix.changes, criteria) if is_modification(change)
     )
     places = [
         (path, parent_lines(hunk))
         for path in paths
-        for hunk in parse_hunks(repository.diff(entry.parent_sha, entry.fix_sha, [path], context=0))
+        for hunk in parse_hunks(
+            fix.repository.diff(entry.parent_sha, entry.fix_sha, [path], context=0)
+        )
     ]
     if not places:
         raise DataError("the fix gives no expected finding")
@@ -143,15 +140,13 @@ def adapt_cve(ctx: EvalContext) -> int:
     # Before the checks, so that a refusal leaves no cases that look current.
     remove_dir(ctx.layout.cases_dir(SUITE, load_lock(ctx.pins_dir).commit))
     lock, selection, _ = open_cve(ctx)
-    opened: list[tuple[CveEntry, BareRepository, list[FileChange]]] = []
-    for entry in selection.cases:
-        with naming(entry.ghsa_id):
-            opened.append((entry, *open_change(ctx, entry)))
-    not_clean = incomplete_fixes([(entry, changes) for entry, _, changes in opened], lock.criteria)
+    fixes = open_fixes(ctx, selection)
+    not_clean = fixes_with_a_later_one(fixes, lock.criteria)
     adapted: list[AdaptedCase] = []
-    for entry, repository, changes in opened:
+    for fix in fixes:
+        entry, repository = fix.entry, fix.repository
         with naming(entry.ghsa_id):
-            findings = _findings(repository, entry, changes, lock.criteria)
+            findings = _findings(fix, lock.criteria)
             cases = [_case(entry, lock.commit, findings=findings)]
             if entry.ghsa_id not in not_clean:
                 cases.append(_case(entry, lock.commit, findings=None))

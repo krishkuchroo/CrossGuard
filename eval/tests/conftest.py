@@ -62,7 +62,7 @@ def unguarded_popen() -> Callable[..., subprocess.Popen[bytes]]:
 def fixture_git() -> FixtureGit:
     """Run git in a fixture repository, with a fixed identity and date and no user settings."""
 
-    def run(directory: Path, *args: str, stdin: bytes = b"") -> bytes:
+    def run(directory: Path, *args: str, stdin: bytes = b"", second: int = 5) -> bytes:
         env = {
             "PATH": os.environ["PATH"],
             "HOME": str(directory),
@@ -73,7 +73,7 @@ def fixture_git() -> FixtureGit:
             "GIT_AUTHOR_DATE": "2026-01-02T03:04:05Z",
             "GIT_COMMITTER_NAME": "Fixture",
             "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
-            "GIT_COMMITTER_DATE": "2026-01-02T03:04:05Z",
+            "GIT_COMMITTER_DATE": f"2026-01-02T03:04:{second:02}Z",
         }
         command = ["git", f"--git-dir={directory}", "-c", "protocol.allow=never", *args]
         done = subprocess.run(command, cwd=directory, env=env, input=stdin, capture_output=True)
@@ -118,7 +118,10 @@ def make_remote(remotes: Path, fixture_git: FixtureGit) -> MakeRemote:
             tree = fixture_git(directory, "write-tree").decode().strip()
             parents = ["-p", ids[-1]] if ids else []
             message = f"commit {number}\n".encode()
-            commit = fixture_git(directory, "commit-tree", tree, *parents, stdin=message)
+            # Each commit is made one second after its parent.
+            commit = fixture_git(
+                *(directory, "commit-tree", tree, *parents), stdin=message, second=5 + number
+            )
             ids.append(commit.decode().strip())
             fixture_git(directory, "update-ref", "refs/heads/main", ids[-1])
         return ids

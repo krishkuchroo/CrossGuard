@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
@@ -82,25 +81,46 @@ def is_modification(change: FileChange) -> bool:
     return change.status == "M" and change.old_oid != change.new_oid
 
 
-def incomplete_fixes(
-    fixes: Sequence[tuple[CveEntry, Sequence[FileChange]]], criteria: SelectionCriteria
-) -> set[str]:
-    """The GHSA ids of the fixes that leave a file as another advisory of the set found it.
+@dataclass(frozen=True)
+class FetchedFix:
+    """An entry of the lock with its stored change."""
 
-    A later advisory can be about what an earlier fix left open. The version of a Python source file
-    that the later fix replaces is a vulnerable one, so a change that ends in it is not clean. Whole
-    versions are compared: when a commit between the two touched the file, this does not see it.
+    entry: CveEntry
+    repository: BareRepository
+    changes: Sequence[FileChange]
+
+
+def fixes_with_a_later_one(fixes: Sequence[FetchedFix], criteria: SelectionCriteria) -> set[str]:
+    """The GHSA ids of the fixes after which another fix of the set changed one of their files.
+
+    A later advisory can be about what an earlier fix left open, or about code next to it, so the
+    file in which the earlier fix ends may be a vulnerable one. This goes by the times of the
+    commits, where the same time counts as later, and by the paths of Python source files. It does
+    not ask whether the later vulnerability was there already, so it can leave out a clean fix.
     """
-    vulnerable: defaultdict[tuple[str, str, str], set[str]] = defaultdict(set)
-    for entry, changes in fixes:
-        for change in python_sources(changes, criteria):
-            if is_modification(change):
-                vulnerable[entry.repo, change.path, change.old_oid].add(entry.ghsa_id)
+    times: dict[str, int] = {}
+    left: dict[str, set[str]] = {}
+    modified: dict[str, set[str]] = {}
+    for fix in fixes:
+        ghsa_id, sources = fix.entry.ghsa_id, python_sources(fix.changes, criteria)
+        times[ghsa_id] = fix.repository.commit_time(fix.entry.fix_sha)
+        left[ghsa_id] = {change.path for change in sources if change.status != "D"}
+        modified[ghsa_id] = {change.path for change in sources if is_modification(change)}
+
+    def is_later(other: CveEntry, entry: CveEntry) -> bool:
+        # A project that was renamed has another repository name, and the same package.
+        return (
+            other.ghsa_id != entry.ghsa_id
+            and (other.repo == entry.repo or other.package == entry.package)
+            and times[other.ghsa_id] >= times[entry.ghsa_id]
+        )
+
+    entries = [fix.entry for fix in fixes]
     return {
         entry.ghsa_id
-        for entry, changes in fixes
-        for change in changes
-        if vulnerable.get((entry.repo, change.path, change.new_oid), set()) - {entry.ghsa_id}
+        for entry in entries
+        for other in entries
+        if is_later(other, entry) and left[entry.ghsa_id] & modified[other.ghsa_id]
     }
 
 

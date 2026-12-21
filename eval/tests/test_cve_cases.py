@@ -294,44 +294,79 @@ def test_a_set_that_cannot_be_labelled_leaves_no_case(
     assert list(cve_context.layout.root.glob("cases/cve/*")) == []
 
 
-# --- a fix that is not clean ---------------------------------------------------------------------
+# --- fixes that are not clean --------------------------------------------------------------------
+
+FIRST, SECOND = "cve-2026-1234-fix", "cve-2026-1235-fix"
+LATER = {"src/app.py": b"one\nTWO!\n"}
+
+
+def clean_cases(run: Run, layout: CacheLayout, lock: CveLock, out: Callable[[], str]) -> list[str]:
+    """The ids of the clean cases, once all three commands agree on how many cases there are."""
+    out()
+    assert run("fetch") == 0
+    fetched = out()
+    assert run("count") == 0
+    counted = out()
+    assert run("adapt") == 0
+    cases = read_cases(layout, "cve", lock.commit)
+    assert f"2 advisories, {len(cases)} golden cases" in fetched
+    assert f"golden_cases: {len(cases)}\n" in counted
+    assert out() == f"{len(cases)}\n"
+    assert [case.case_id for case in cases if case.suite is Suite.CVE] == [
+        "cve-2026-1234-revert",
+        "cve-2026-1235-revert",
+    ]
+    return [case.case_id for case in cases if case.suite is Suite.CLEAN]
 
 
 @pytest.mark.parametrize(
-    ("between", "clean"),
+    ("after_the_first", "clean"),
     [
-        # The second fix replaces the very file that the first one made.
-        ([], ["cve-2026-1235-fix"]),
-        # Whole files are compared, so a commit between the two hides the relation.
-        ([{"src/app.py": b"one\nTWO\n"}], ["cve-2026-1234-fix", "cve-2026-1235-fix"]),
-        # Another file changed in between does not.
-        ([{"README.txt": b"other\n"}], ["cve-2026-1235-fix"]),
+        pytest.param([LATER], [SECOND], id="same-file"),
+        pytest.param([{"src/app.py": b"one\n"}, LATER], [SECOND], id="commit-between"),
+        pytest.param([{"src/views.py": b"1\n"}], [FIRST, SECOND], id="other-file"),
     ],
 )
-def test_a_fix_that_a_later_advisory_calls_vulnerable_is_no_clean_case(
+def test_a_fix_is_not_clean_when_a_later_one_changes_its_file(
     run: Run,
     make_remote: MakeRemote,
     make_lock: MakeLock,
     layout: CacheLayout,
     capsys: pytest.CaptureFixture[str],
-    between: list[dict[str, bytes]],
+    after_the_first: list[dict[str, bytes]],
     clean: list[str],
 ) -> None:
-    first, second = {"src/app.py": b"one\nTWO\n\n"}, {"src/app.py": b"one\nTWO!\n"}
-    ids = make_remote(REPO, [BEFORE, first, *between, second])
+    first = {"src/app.py": b"one\nTWO\n"}
+    ids = make_remote(REPO, [BEFORE, first, *after_the_first])
+    # The advisories are given in the other order, which makes no difference.
     lock = make_lock([{"repo": REPO, "commit": ids[1]}, {"repo": REPO, "commit": ids[-1]}])
-    capsys.readouterr()
+    assert clean_cases(run, layout, lock, lambda: capsys.readouterr().out) == clean
 
-    assert run("fetch") == 0
-    count = 2 + len(clean)
-    assert f"2 advisories, {count} golden cases" in capsys.readouterr().out
-    assert run("count") == 0
-    assert f"golden_cases: {count}\n" in capsys.readouterr().out
-    assert run("adapt") == 0
-    assert capsys.readouterr().out == f"{count}\n"
-    cases = read_cases(layout, "cve", lock.commit)
-    assert [case.case_id for case in cases if case.suite is Suite.CLEAN] == clean
-    assert [case.case_id for case in cases if case.suite is Suite.CVE] == [
-        "cve-2026-1234-revert",
-        "cve-2026-1235-revert",
-    ]
+
+@pytest.mark.parametrize(
+    ("package", "earlier", "clean"),
+    [
+        pytest.param("flask-thing", [], [], id="renamed-same-time"),
+        pytest.param("flask-thing", [{"README.txt": b"x\n"}], [SECOND], id="renamed-later"),
+        pytest.param("flask-other", [{"README.txt": b"x\n"}], [FIRST, SECOND], id="other-project"),
+    ],
+)
+def test_two_repositories_of_one_package_are_one_project(
+    run: Run,
+    make_remote: MakeRemote,
+    make_lock: MakeLock,
+    layout: CacheLayout,
+    capsys: pytest.CaptureFixture[str],
+    package: str,
+    earlier: list[dict[str, bytes]],
+    clean: list[str],
+) -> None:
+    old = make_remote("acme/old-name", [BEFORE, {"src/app.py": b"one\nTWO\n"}])
+    new = make_remote("acme/new-name", [BEFORE, *earlier, LATER])
+    lock = make_lock(
+        [
+            {"repo": "acme/old-name", "commit": old[1]},
+            {"repo": "acme/new-name", "commit": new[-1], "package": package},
+        ]
+    )
+    assert clean_cases(run, layout, lock, lambda: capsys.readouterr().out) == clean

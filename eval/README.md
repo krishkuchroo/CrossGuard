@@ -15,7 +15,7 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 | `uv run crossguard-eval suites` | lists the suites with their pins, licences and recorded counts | no |
 | `uv run crossguard-eval fetch <suite>` | downloads a suite at its pin, checks it and counts its cases | yes |
 | `uv run crossguard-eval fetch all` | the same for every suite; goes on when one is refused | yes |
-| `uv run crossguard-eval count <suite>` | counts a fetched suite again and compares it with the pin | no |
+| `uv run crossguard-eval count <suite>` | counts a fetched suite again and compares it with its pin and its fetch record | no |
 | `uv run crossguard-eval adapt <suite>` | writes the golden cases of a fetched suite and prints how many | no |
 
 Two commands are for maintainers. They change the pin files of this package:
@@ -99,10 +99,9 @@ that keeps the commit, run both again.
   - The expected findings of a reverted fix are all the places in Python source files that the fix
     changed, for each CWE id of the advisory. They are alternatives, tagged `expected:any-of`. Some
     are an import, a comment or the line before an insertion.
-  - "Clean" means that no other advisory of the set is about what the fix left behind. Where the
-    fix ends in the very version of a file that another listed fix replaces, there is no clean
-    case. That gives 56 cases for the 30 advisories. Other vulnerabilities in the same files are
-    not known to this tool, and a file that was changed again between the two fixes is not matched.
+  - There is no clean case for a fix when another fix of the set changed one of the same Python
+    source files later: the file may still have held what the later advisory is about. "Clean"
+    means no more than that. Vulnerabilities outside the set are not known to this tool.
 - The benchmarks state no severity per finding. It is filled in by rule: from CrossGuard's severity
   map, then from the advisory's own rating, else medium.
 

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from itertools import batched
 from pathlib import Path
-from typing import Final
+from typing import Final, NoReturn
 
 from .errors import CacheError, DataError, EvalError, Mismatch, VerificationError
 from .untrusted import checked, shown
@@ -31,6 +31,7 @@ READ_GROUP: Final[int] = 500
 MAX_LISTING_BYTES: Final[int] = 32 * 2**20
 # No process may write a larger file. A fetch always writes one pack, so this bounds a download.
 MAX_FILE_BYTES: Final[int] = 2**30
+MAX_MESSAGE_BYTES: Final[int] = 2**16
 
 _NAME: Final = re.compile(r"[A-Za-z0-9_.-]+")
 _OBJECT_ID: Final = re.compile(r"[0-9a-f]{40}")
@@ -166,6 +167,30 @@ def _file_size_limit() -> Generator[None]:
         resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
 
 
+@contextmanager
+def exit_on_signals() -> Generator[None]:
+    """Turn a closed terminal and a polite kill into an exit, which ends git and cleans up.
+
+    A signal to this program does not reach git, which is in a group of its own.
+    """
+
+    def leave(number: int, frame: object) -> NoReturn:
+        raise SystemExit(128 + number)
+
+    # What is ignored stays ignored, as under nohup.
+    numbers = [
+        number
+        for number in (signal.SIGHUP, signal.SIGTERM)
+        if signal.getsignal(number) is not signal.SIG_IGN
+    ]
+    before = {number: signal.signal(number, leave) for number in numbers}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
 def _end_group(process: subprocess.Popen[bytes]) -> None:
     """End a process and all it started: git leaves a transfer to a child of its own."""
     # On macOS a group in which every process has ended gives a permission error.
@@ -268,7 +293,9 @@ class GitClient:
                     raise
                 finally:
                     timer.cancel()
-            messages.seek(0)
+            # The end says what went wrong. Before it there can be a line for every object.
+            size = messages.seek(0, os.SEEK_END)
+            messages.seek(max(0, size - MAX_MESSAGE_BYTES))
             stderr = messages.read().decode("utf-8", "backslashreplace")
         if timed_out.is_set():
             raise GitError(name, None, "", timed_out=True)
@@ -326,10 +353,13 @@ class BareRepository:
         if found != commit:
             raise VerificationError(Mismatch.COMMIT, commit, shown(found))
 
-    def commit_date(self, commit: str) -> date:
+    def commit_time(self, commit: str) -> int:
+        """When the commit was made, in seconds, as it says itself."""
         out = self._run("log", "-1", "--format=%ct", checked_commit(commit))
-        seconds = checked(_TIMESTAMP, out.decode("ascii", "backslashreplace").strip(), "date")
-        return datetime.fromtimestamp(int(seconds), UTC).date()
+        return int(checked(_TIMESTAMP, out.decode("ascii", "backslashreplace").strip(), "date"))
+
+    def commit_date(self, commit: str) -> date:
+        return datetime.fromtimestamp(self.commit_time(commit), UTC).date()
 
     def list_tree(self, commit: str, paths: Sequence[str] = ()) -> list[TreeEntry]:
         """Every file entry below the paths, or of the whole tree."""

@@ -24,7 +24,7 @@ from .cve.lock import CveLock, load_lock, write_lock
 from .cve.select import build_lock
 from .errors import EvalError
 from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite, pin_suite
-from .git import GitClient
+from .git import GitClient, exit_on_signals
 from .pinfile import LicenceRef, SuitePin, default_pins_dir, flat_counts, load_pin
 from .suites import SUITES
 from .untrusted import shown
@@ -214,7 +214,8 @@ def main(
     """Run one command. ``git`` and ``pins_dir`` are for the tests; no option sets them."""
     args = _parser().parse_args(argv)
     try:
-        return _run(args, git, default_pins_dir() if pins_dir is None else pins_dir)
+        with exit_on_signals():
+            return _run(args, git, default_pins_dir() if pins_dir is None else pins_dir)
     except (EvalError, OSError) as error:
         # The cache can be unreadable, or the disk full, at almost any step.
         return _refused(str(error))

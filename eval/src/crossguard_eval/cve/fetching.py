@@ -20,7 +20,14 @@ from ..fetching import EvalContext, read_record, require, require_counts, write_
 from ..git import BareRepository
 from ..pinfile import CveCounts, FetchRecord
 from ..untrusted import shown
-from .changes import FileChange, change_digest, check_paths, fetch_change, incomplete_fixes
+from .changes import (
+    FetchedFix,
+    FileChange,
+    change_digest,
+    check_paths,
+    fetch_change,
+    fixes_with_a_later_one,
+)
 from .lock import CveEntry, CveLock, CveSelection, load_lock
 
 SUITE: Final[Literal["cve"]] = "cve"
@@ -89,9 +96,7 @@ def _require_change(repository: BareRepository, entry: CveEntry, changes: list[F
     require(Mismatch.CHANGE, entry.change_sha256, change_digest(repository, changes))
 
 
-def recount(
-    lock: CveLock, advisories: Path, fixes: Sequence[tuple[CveEntry, Sequence[FileChange]]]
-) -> CveCounts:
+def recount(lock: CveLock, advisories: Path, fixes: Sequence[FetchedFix]) -> CveCounts:
     """Count the advisory files stored below a directory, which have to be those of the lock.
 
     The lock checks its own sums when it loads, so comparing its numbers again would show nothing.
@@ -110,7 +115,7 @@ def recount(
     return CveCounts(
         kind=SUITE,
         advisories=len(stored),
-        golden_cases=2 * len(stored) - len(incomplete_fixes(fixes, lock.criteria)),
+        golden_cases=2 * len(stored) - len(fixes_with_a_later_one(fixes, lock.criteria)),
         packages=dict(sorted(packages.items())),
     )
 
@@ -128,7 +133,7 @@ def fetch_cve(ctx: EvalContext) -> FetchRecord:
     # First of all, so that a fetch that fails never leaves the record of an earlier one.
     ctx.layout.record_path(SUITE, lock.commit).unlink(missing_ok=True)
     remove_dir(ctx.layout.cases_dir(SUITE, lock.commit))
-    fixes: list[tuple[CveEntry, list[FileChange]]] = []
+    fixes: list[FetchedFix] = []
     with staging_dir(ctx.layout.root / "cve") as staged:
         # The same paths as in the cache, below another root.
         new = CacheLayout(staged)
@@ -143,7 +148,7 @@ def fetch_cve(ctx: EvalContext) -> FetchRecord:
                     changes = _changes(repository, entry)
                     fetch_change(repository, changes, lock.criteria)
                     _require_change(repository, entry, changes)
-                fixes.append((entry, changes))
+                fixes.append(FetchedFix(entry, repository, changes))
         counts = recount(lock, stored, fixes)
         replace_dir(stored, ctx.layout.cve_advisories(lock.commit))
         replace_dir(new.cve_repos, ctx.layout.cve_repos)
@@ -173,22 +178,21 @@ def open_cve(ctx: EvalContext) -> tuple[CveLock, CveSelection, FetchRecord]:
     return lock, selection, record
 
 
-def open_change(ctx: EvalContext, entry: CveEntry) -> tuple[BareRepository, list[FileChange]]:
-    """The stored change of an entry, when its parent and its bytes still agree with the lock."""
-    repository = ctx.git.open_repository(ctx.layout.cve_repo(entry.repo), entry.repo)
-    changes = _changes(repository, entry)
-    _require_change(repository, entry, changes)
-    return repository, changes
+def open_fixes(ctx: EvalContext, selection: CveSelection) -> list[FetchedFix]:
+    """The stored changes of all entries, when parents and bytes still agree with the lock."""
+    fixes: list[FetchedFix] = []
+    for entry in selection.cases:
+        with naming(entry.ghsa_id):
+            repository = ctx.git.open_repository(ctx.layout.cve_repo(entry.repo), entry.repo)
+            changes = _changes(repository, entry)
+            _require_change(repository, entry, changes)
+        fixes.append(FetchedFix(entry, repository, changes))
+    return fixes
 
 
 def count_cve(ctx: EvalContext) -> CveCounts:
     """Check the stored set against the lock, count it again and compare that with the record."""
     lock, selection, record = open_cve(ctx)
-    fixes: list[tuple[CveEntry, list[FileChange]]] = []
-    for entry in selection.cases:
-        with naming(entry.ghsa_id):
-            _, changes = open_change(ctx, entry)
-        fixes.append((entry, changes))
-    counts = recount(lock, ctx.layout.cve_advisories(lock.commit), fixes)
+    counts = recount(lock, ctx.layout.cve_advisories(lock.commit), open_fixes(ctx, selection))
     require_counts(record.counts, counts)
     return counts

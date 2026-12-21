@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import os
 import resource
+import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -291,6 +293,45 @@ def test_nothing_that_git_started_goes_on(
     while is_running(child) and time.monotonic() < deadline:
         time.sleep(0.01)
     assert not is_running(child)
+
+
+@pytest.mark.parametrize("number", [signal.SIGHUP, signal.SIGTERM])
+def test_git_ends_with_the_command(tmp_path: Path, number: signal.Signals) -> None:
+    program, note, cache = tmp_path / "bin" / "git", tmp_path / "child", tmp_path / "cache"
+    program.parent.mkdir()
+    # In place of git, so the command cannot use the network.
+    program.write_text(f"#!/bin/sh\n/bin/sleep 30 &\necho $! > '{note}'\nwait\n")
+    program.chmod(0o755)
+    command = [sys.executable, "-m", "crossguard_eval", "fetch", "owasp-benchmark-python"]
+    with subprocess.Popen(
+        [*command, "--cache-dir", str(cache)], env={"PATH": str(program.parent)}
+    ) as process:
+        while not (note.exists() and note.read_text().endswith("\n")):
+            assert process.poll() is None
+            time.sleep(0.01)
+        process.send_signal(number)
+        assert process.wait(timeout=10) == 128 + number
+    child = int(note.read_text())
+    deadline = time.monotonic() + 5
+    while is_running(child) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not is_running(child)
+    # It also cleaned up.
+    assert [path for path in cache.rglob("*") if path.name.startswith(".staging-")] == []
+
+
+def test_only_the_end_of_long_messages_is_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = tmp_path / "bin" / "git"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\necho 'first' >&2\necho 'and the last' >&2\nexit 3\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(program.parent))
+    monkeypatch.setattr(git_module, "MAX_MESSAGE_BYTES", len("the last\n"))
+    with pytest.raises(GitError, match="git version failed with status 3: the last") as caught:
+        GitClient(tmp_path / "home").run(["version"])
+    assert caught.value.stderr == "the last\n"
 
 
 def test_a_missing_git_program_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

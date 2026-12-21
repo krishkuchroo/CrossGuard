@@ -141,7 +141,7 @@ def test_the_set_is_fetched_from_its_lock(
     assert record["counts"] == {
         "kind": "cve",
         "advisories": 3,
-        # The second fix replaces the file that the first one made, so the first is not clean.
+        # The second fix changes the file of the first one again, so the first is not clean.
         "golden_cases": 5,
         "packages": {"django-thing": 1, "flask-thing": 2},
     }
