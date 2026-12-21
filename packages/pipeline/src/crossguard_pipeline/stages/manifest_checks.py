@@ -2,11 +2,84 @@
 
 from __future__ import annotations
 
-from crossguard_contracts import Finding, Manifest
+from pathlib import Path
 
-from ..conformance.protected import manifest_status_pending, protected_file_pending
+from crossguard_contracts import Finding, FindingKind, Manifest
+
+from ..conformance.manifest_diff import (
+    DOCUMENT,
+    ManifestChange,
+    ManifestDirection,
+    compare_manifest_sources,
+)
+from ..conformance.policy import manifest_check_pending
+from ..conformance.protected import (
+    MANIFEST_PATH,
+    changed_paths,
+    manifest_status_pending,
+    protected_file_pending,
+)
 from ..scanning.findings import PendingFinding, build_findings
+from ..scanning.fs import PathKind, classify_path, read_regular
 from ..types import ReviewContext
+
+MANIFEST_RULE_PREFIX = "manifest."
+"""Followed by the changed field path, for example ``manifest.gate.mode``."""
+
+
+class _Unreadable(Exception):
+    """A checkout is absent or its manifest cannot be read as a regular file."""
+
+
+def _read_manifest(root: Path | None, max_bytes: int) -> bytes | None:
+    """The bytes of ``security-arch.yaml`` under ``root``; ``None`` when absent."""
+    if root is None:
+        raise _Unreadable
+    try:
+        if classify_path(root, MANIFEST_PATH) is PathKind.MISSING:
+            return None
+        return read_regular(root, MANIFEST_PATH, max_bytes=max_bytes)
+    except OSError as exc:  # UnsafePathError is an OSError
+        raise _Unreadable from exc
+
+
+def _manifest_changes(ctx: ReviewContext, manifest: Manifest) -> tuple[ManifestChange, ...]:
+    limit = manifest.gate.limits.max_file_bytes
+    try:
+        base = _read_manifest(ctx.merge_base_dir, limit)
+        head = _read_manifest(ctx.head_dir, limit)
+    except _Unreadable:
+        return (ManifestChange(DOCUMENT, ManifestDirection.LOOSENED),)
+    return compare_manifest_sources(base, head)
+
+
+def manifest_change_pending(ctx: ReviewContext, manifest: Manifest) -> list[PendingFinding]:
+    """One ``manifest_tightened`` or ``manifest_loosened`` finding per changed
+    field path when the pull request changes ``security-arch.yaml``.
+
+    The merge-base and head files are compared as data; neither judges. A
+    missing checkout, or a file that cannot be read as a regular file within
+    ``manifest.gate.limits.max_file_bytes``, is one loosening at ``document``.
+    Raw keys from either file reach only the fingerprint.
+    """
+    if MANIFEST_PATH not in changed_paths(ctx.changed_files):
+        return []
+    pending: list[PendingFinding] = []
+    for change in _manifest_changes(ctx, manifest):
+        kind = (
+            FindingKind.MANIFEST_TIGHTENED
+            if change.direction is ManifestDirection.TIGHTENED
+            else FindingKind.MANIFEST_LOOSENED
+        )
+        pending.append(
+            manifest_check_pending(
+                kind,
+                MANIFEST_RULE_PREFIX + change.field_path,
+                f"{kind.value}:{change.field_path}:{change.key}",
+                file=MANIFEST_PATH,
+            )
+        )
+    return pending
 
 
 def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
@@ -18,8 +91,9 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     defaults: default protected files, every path production, no route rules).
     The pull request's own ``security-arch.yaml`` is never used to judge.
 
-    Implemented so far: the manifest status and changed protected files.
-    Not yet implemented: the manifest comparison, trust anchors and route auth.
+    Implemented so far: the manifest status, changed protected files, and the
+    field-by-field comparison of a changed ``security-arch.yaml``. Not yet
+    implemented: trust anchors and route auth.
 
     All pending findings go through one ``build_findings`` call, so finding ids
     are assigned over the whole stage.
@@ -30,6 +104,7 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     if status is not None:
         pending.append(status)
     pending.extend(protected_file_pending(manifest, ctx.changed_files))
+    pending.extend(manifest_change_pending(ctx, manifest))
     # Later checks append their pending findings here, before build_findings:
     # trust-anchor changes, then route-auth violations.
     return build_findings(pending)
