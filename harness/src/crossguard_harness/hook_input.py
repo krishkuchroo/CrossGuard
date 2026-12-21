@@ -148,7 +148,35 @@ def _glob_may_escape(pattern: str) -> bool:
     Any ``..`` (a brace or extglob alternative can expand to one), a ``~`` or ``$`` a glob
     engine might expand, or a brace alternative that starts at the filesystem root.
     """
-    return ".." in pattern or "~" in pattern or "$" in pattern or "{/" in pattern or ",/" in pattern
+    if ".." in pattern or "~" in pattern or "$" in pattern or "{/" in pattern or ",/" in pattern:
+        return True
+    expansions = _brace_expansions(pattern)
+    return expansions is None or any(".." in expansion for expansion in expansions)
+
+
+MAX_BRACE_EXPANSIONS = 256
+
+
+def _brace_expansions(pattern: str) -> list[str] | None:
+    """Every string the innermost-first brace groups of ``pattern`` expand to.
+
+    ``None`` when there are more than ``MAX_BRACE_EXPANSIONS``; the caller then treats the
+    pattern as one that may escape.
+    """
+    pending = [pattern]
+    done: list[str] = []
+    while pending:
+        if len(pending) + len(done) > MAX_BRACE_EXPANSIONS:
+            return None
+        current = pending.pop()
+        close = current.find("}")
+        opened = current.rfind("{", 0, close) if close != -1 else -1
+        if opened == -1:
+            done.append(current)
+            continue
+        head, body, tail = current[:opened], current[opened + 1 : close], current[close + 1 :]
+        pending.extend(head + alternative + tail for alternative in body.split(","))
+    return done
 
 
 def _host_of(url: str) -> str | None:
