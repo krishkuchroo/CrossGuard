@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
 
@@ -74,6 +75,21 @@ def docker_environment(environ: Mapping[str, str], docker_path: str) -> dict[str
     return env
 
 
+SYSTEM_MOUNT_ROOTS: tuple[str, ...] = (
+    "/etc",
+    "/private/etc",
+    "/var/run",
+    "/private/var/run",
+    "/run",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/boot",
+    "/root",
+)
+"""Never mounted into an upstream container, whatever the manifest says."""
+
+
 def check_mount(mount: McpMount, *, forbidden_roots: Sequence[str]) -> str:
     """The ``--mount`` argument for one mount, or ``UpstreamUnavailable``."""
     source, target = mount.source, mount.target
@@ -94,6 +110,11 @@ def check_mount(mount: McpMount, *, forbidden_roots: Sequence[str]) -> str:
         )
     if real == "/":
         raise UpstreamUnavailable("a mount source is the filesystem root")
+    if stat.S_ISSOCK(os.stat(real).st_mode):
+        raise UpstreamUnavailable("a mount source is a socket")
+    for system_root in SYSTEM_MOUNT_ROOTS:
+        if is_within(real, system_root):
+            raise UpstreamUnavailable("a mount source lies inside a system directory")
     for root in forbidden_roots:
         if is_within(real, root) or is_within(root, real):
             raise UpstreamUnavailable(

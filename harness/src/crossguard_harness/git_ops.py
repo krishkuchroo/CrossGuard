@@ -83,7 +83,7 @@ class ArgumentError(GitToolError):
 
 def check_ref_name(value: str, *, field: str) -> str:
     """A branch or remote name a command line can carry without being read as something else."""
-    if not isinstance(value, str) or not REF_NAME.match(value):  # pyright: ignore[reportUnnecessaryIsInstance]
+    if not isinstance(value, str) or not REF_NAME.fullmatch(value):  # pyright: ignore[reportUnnecessaryIsInstance]
         raise ArgumentError(field, "is not a plain name (letters, digits, . _ - /)")
     if (
         ".." in value
@@ -225,7 +225,7 @@ def _remote_heads(runner: GitRunner, remote: str, branch: str) -> tuple[str | No
     head_sha: str | None = None
     for line in listed.stdout.decode("utf-8", errors="replace").splitlines():
         sha, _, name = line.partition("\t")
-        if not OBJECT_ID.match(sha):
+        if not OBJECT_ID.fullmatch(sha):
             continue
         if name == "HEAD":
             head_sha = sha
@@ -242,7 +242,7 @@ def outgoing(runner: GitRunner, remote: str, branch: str) -> Outgoing:
     """The commits a push of ``branch`` would send, with their patches and changed paths."""
     resolved = runner.local("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}")
     local_sha = resolved.stdout.decode("ascii", errors="replace").strip()
-    if resolved.returncode != 0 or not OBJECT_ID.match(local_sha):
+    if resolved.returncode != 0 or not OBJECT_ID.fullmatch(local_sha):
         raise GitToolError("the branch does not exist in this repository")
     branch_sha, head_sha = _remote_heads(runner, remote, branch)
     base: str | None = None
@@ -255,11 +255,20 @@ def outgoing(runner: GitRunner, remote: str, branch: str) -> Outgoing:
             raise GitToolError(_FETCH_FIRST)
         merged = runner.local("merge-base", head_sha, local_sha)
         found = merged.stdout.decode("ascii", errors="replace").strip()
-        base = found if merged.returncode == 0 and OBJECT_ID.match(found) else None
+        base = found if merged.returncode == 0 and OBJECT_ID.fullmatch(found) else None
     revisions = [local_sha] if base is None else [f"{base}..{local_sha}"]
-    shared = ("--no-color", "--no-ext-diff", "--no-textconv", "--diff-merges=first-parent")
+    # ``--text`` prints every file as text, so a file git would call binary (a NUL byte, or a
+    # ``-diff``/``binary`` attribute the session committed) still reaches the scanner. ``%B``
+    # puts each commit message in the scanned text as well.
+    shared = (
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--text",
+        "--diff-merges=first-parent",
+    )
     patch = runner.local(
-        "log", "-p", *shared, "--format=%H", *revisions, "--", limit=MAX_PATCH_BYTES
+        "log", "-p", *shared, "--format=%H%n%B", *revisions, "--", limit=MAX_PATCH_BYTES
     )
     listing = runner.local(
         "log",
@@ -371,6 +380,7 @@ class GitleaksScanner:
             "stdin",
             "--no-banner",
             "--redact",
+            "--ignore-gitleaks-allow",
             "--report-format",
             "json",
             "--report-path",
@@ -409,7 +419,7 @@ def _read_report(returncode: int, stdout: bytes) -> ScanOutcome:
     rules: set[str] = set()
     for entry in entries:
         rule = entry.get("RuleID") if isinstance(entry, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        if isinstance(rule, str) and RULE_ID_TEXT.match(rule):
+        if isinstance(rule, str) and RULE_ID_TEXT.fullmatch(rule):
             rules.add(rule)
     return ScanOutcome(False, SCAN_FINDINGS, findings=len(entries), rule_ids=tuple(sorted(rules)))
 
