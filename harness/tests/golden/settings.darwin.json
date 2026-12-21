@@ -1,0 +1,208 @@
+{
+  "autoMemoryEnabled": false,
+  "disableClaudeAiConnectors": true,
+  "permissions": {
+    "allow": [
+      "WebFetch(domain:files.pythonhosted.org)",
+      "WebFetch(domain:pypi.org)"
+    ],
+    "blockReadsOutsideWorkingDirectories": true,
+    "blockWritesOutsideWorkingDirectories": true,
+    "defaultMode": "default",
+    "deny": [
+      "Edit(//<GIT_DIR>)",
+      "Edit(//<GIT_DIR>/**)",
+      "Edit(//<GIT_DIR>/config)",
+      "Edit(//<GIT_DIR>/config.worktree)",
+      "Edit(//<GIT_DIR>/config.worktree/**)",
+      "Edit(//<GIT_DIR>/config/**)",
+      "Edit(//<GIT_DIR>/hooks)",
+      "Edit(//<GIT_DIR>/hooks/**)",
+      "Edit(//<HARNESS_HOME>)",
+      "Edit(//<HARNESS_HOME>/**)",
+      "Edit(//<USER_HOME>/.claude/projects)",
+      "Edit(//<USER_HOME>/.claude/projects/**)",
+      "Edit(//<USER_HOME>/.config/gh)",
+      "Edit(//<USER_HOME>/.config/gh/**)",
+      "Edit(//<USER_HOME>/.config/git/credentials)",
+      "Edit(//<USER_HOME>/.config/git/credentials/**)",
+      "Edit(//<USER_HOME>/.git-credentials)",
+      "Edit(//<USER_HOME>/.git-credentials/**)",
+      "Edit(//<USER_HOME>/.gnupg)",
+      "Edit(//<USER_HOME>/.gnupg/**)",
+      "Edit(//<USER_HOME>/.netrc)",
+      "Edit(//<USER_HOME>/.netrc/**)",
+      "Edit(//<USER_HOME>/.ssh)",
+      "Edit(//<USER_HOME>/.ssh/**)",
+      "Edit(//<USER_HOME>/Library/Keychains)",
+      "Edit(//<USER_HOME>/Library/Keychains/**)",
+      "Edit(//<WORKSPACE>/.env)",
+      "Edit(//<WORKSPACE>/.env/**)",
+      "Edit(//<WORKSPACE>/secrets)",
+      "Edit(//<WORKSPACE>/secrets/**)",
+      "Read(//<HARNESS_HOME>)",
+      "Read(//<HARNESS_HOME>/**)",
+      "Read(//<USER_HOME>/.config/gh)",
+      "Read(//<USER_HOME>/.config/gh/**)",
+      "Read(//<USER_HOME>/.config/git/credentials)",
+      "Read(//<USER_HOME>/.config/git/credentials/**)",
+      "Read(//<USER_HOME>/.git-credentials)",
+      "Read(//<USER_HOME>/.git-credentials/**)",
+      "Read(//<USER_HOME>/.gnupg)",
+      "Read(//<USER_HOME>/.gnupg/**)",
+      "Read(//<USER_HOME>/.netrc)",
+      "Read(//<USER_HOME>/.netrc/**)",
+      "Read(//<USER_HOME>/.ssh)",
+      "Read(//<USER_HOME>/.ssh/**)",
+      "Read(//<USER_HOME>/Library/Keychains)",
+      "Read(//<USER_HOME>/Library/Keychains/**)",
+      "Read(//<WORKSPACE>/.env)",
+      "Read(//<WORKSPACE>/.env/**)",
+      "Read(//<WORKSPACE>/secrets)",
+      "Read(//<WORKSPACE>/secrets/**)"
+    ],
+    "disableBypassPermissionsMode": "disable"
+  },
+  "sandbox": {
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": false,
+    "credentials": {
+      "envVars": [
+        {
+          "mode": "deny",
+          "name": "GH_CONFIG_DIR"
+        },
+        {
+          "mode": "deny",
+          "name": "GH_ENTERPRISE_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GH_HOST"
+        },
+        {
+          "mode": "deny",
+          "name": "GH_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GITHUB_ENTERPRISE_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GITHUB_PAT"
+        },
+        {
+          "mode": "deny",
+          "name": "GITHUB_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "GIT_ASKPASS"
+        },
+        {
+          "mode": "deny",
+          "name": "GIT_CREDENTIAL_HELPER"
+        },
+        {
+          "mode": "deny",
+          "name": "GIT_SSH"
+        },
+        {
+          "mode": "deny",
+          "name": "GIT_SSH_COMMAND"
+        },
+        {
+          "mode": "deny",
+          "name": "GIT_TOKEN"
+        },
+        {
+          "mode": "deny",
+          "name": "SSH_ASKPASS"
+        },
+        {
+          "mode": "deny",
+          "name": "SSH_AUTH_SOCK"
+        }
+      ]
+    },
+    "enableWeakerNestedSandbox": false,
+    "enableWeakerNetworkIsolation": false,
+    "enabled": true,
+    "failIfUnavailable": true,
+    "filesystem": {
+      "allowRead": [
+        "/<USER_HOME>/.config/git/attributes",
+        "/<USER_HOME>/.config/git/config",
+        "/<USER_HOME>/.config/git/ignore",
+        "/<USER_HOME>/.gitconfig",
+        "/<WORKSPACE>"
+      ],
+      "allowWrite": [],
+      "denyRead": [
+        "/<HARNESS_HOME>",
+        "/<USER_HOME>",
+        "/<USER_HOME>/.config/gh",
+        "/<USER_HOME>/.config/git/credentials",
+        "/<USER_HOME>/.git-credentials",
+        "/<USER_HOME>/.gnupg",
+        "/<USER_HOME>/.netrc",
+        "/<USER_HOME>/.ssh",
+        "/<USER_HOME>/Library/Keychains",
+        "/<WORKSPACE>/.env",
+        "/<WORKSPACE>/secrets",
+        "/<WORKSPACE>/secrets/**"
+      ],
+      "denyWrite": [
+        "/<GIT_DIR>/config",
+        "/<GIT_DIR>/config.worktree",
+        "/<GIT_DIR>/hooks",
+        "/<HARNESS_HOME>",
+        "/<WORKSPACE>/**/.claude/**",
+        "/<WORKSPACE>/**/AGENTS.md",
+        "/<WORKSPACE>/**/CLAUDE.local.md",
+        "/<WORKSPACE>/**/CLAUDE.md",
+        "/<WORKSPACE>/.bandit",
+        "/<WORKSPACE>/.claude/**",
+        "/<WORKSPACE>/.env",
+        "/<WORKSPACE>/.github/CODEOWNERS",
+        "/<WORKSPACE>/.github/workflows/**",
+        "/<WORKSPACE>/.gitleaks.toml",
+        "/<WORKSPACE>/.gitleaksignore",
+        "/<WORKSPACE>/.mcp.json",
+        "/<WORKSPACE>/.semgrep.yaml",
+        "/<WORKSPACE>/.semgrep.yml",
+        "/<WORKSPACE>/.semgrep/**",
+        "/<WORKSPACE>/.semgrepignore",
+        "/<WORKSPACE>/AGENTS.md",
+        "/<WORKSPACE>/CLAUDE.local.md",
+        "/<WORKSPACE>/CLAUDE.md",
+        "/<WORKSPACE>/CODEOWNERS",
+        "/<WORKSPACE>/bandit.yaml",
+        "/<WORKSPACE>/bandit.yml",
+        "/<WORKSPACE>/docs/CLAUDE.md",
+        "/<WORKSPACE>/docs/CODEOWNERS",
+        "/<WORKSPACE>/osv-scanner.toml",
+        "/<WORKSPACE>/pyproject.toml",
+        "/<WORKSPACE>/secrets",
+        "/<WORKSPACE>/secrets/**",
+        "/<WORKSPACE>/security-arch.yaml"
+      ]
+    },
+    "network": {
+      "allowAllUnixSockets": false,
+      "allowLocalBinding": false,
+      "allowedDomains": [
+        "files.pythonhosted.org",
+        "pypi.org"
+      ],
+      "deniedDomains": [
+        "*.github.com",
+        "*.githubusercontent.com",
+        "github.com",
+        "githubusercontent.com"
+      ],
+      "strictAllowlist": true
+    }
+  }
+}
