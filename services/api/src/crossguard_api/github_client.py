@@ -10,15 +10,17 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal, cast
-from urllib.parse import quote
+from typing import BinaryIO, Final, Literal, cast
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -38,6 +40,7 @@ from .github_port import (
     IssueComment,
     OpenPullRequest,
 )
+from .tarball import MAX_BYTES, extract_tarball
 
 _log = logging.getLogger(__name__)
 
@@ -576,7 +579,51 @@ class GitHubAppClient:
             )
 
     def download_tree(self, repo: str, sha: str, dest: Path) -> Path:
-        raise NotImplementedError  # filled in by the tarball task
+        """Download the tree at ``sha`` and extract it into the new directory ``dest``.
+
+        The API answers with one redirect to a download host. That hop is taken by hand: the
+        second request is built fresh, carries none of the installation token, and is only
+        made for an ``https`` location.
+        """
+        repo = check_repo(repo)
+        sha = check_sha(sha)
+        template = "/repos/{repo}/tarball/{sha}"
+        first = self._call(
+            "GET",
+            template,
+            f"/repos/{repo}/tarball/{sha}",
+            self._token(repo),
+            also_ok=frozenset({302}),
+        )
+        if first.status != 302 or first.location is None:
+            raise GitHubError(f"GET {template}: expected a redirect")
+        location = urlsplit(first.location)
+        if location.scheme != "https" or not location.hostname:
+            raise GitHubError(f"GET {template}: the redirect is not an https location")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        handle, name = tempfile.mkstemp(prefix=f".{dest.name}-download-", dir=dest.parent)
+        archive = Path(name)
+        try:
+            with os.fdopen(handle, "wb") as out:
+                self._stream_to(template, first.location, out)
+            return extract_tarball(archive, dest)
+        finally:
+            archive.unlink(missing_ok=True)
+
+    def _stream_to(self, template: str, url: str, out: BinaryIO) -> None:
+        total = 0
+        try:
+            # a fresh request: only the client's non-secret default headers, no Authorization
+            with self._http.stream("GET", url, headers={"Accept": "application/octet-stream"}) as r:
+                if r.status_code != 200:
+                    raise GitHubError(f"GET {template}: download answered status {r.status_code}")
+                for chunk in r.iter_bytes():
+                    total += len(chunk)
+                    if total > MAX_BYTES:
+                        raise GitHubError(f"GET {template}: download too large")
+                    out.write(chunk)
+        except (httpx.HTTPError, httpx.InvalidURL):
+            raise GitHubError(f"GET {template}: transport error during download") from None
 
 
 class _TooLarge(Exception):
