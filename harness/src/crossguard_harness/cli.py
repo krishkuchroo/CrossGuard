@@ -22,6 +22,8 @@ from typing import Protocol, TextIO
 
 from pydantic import ValidationError
 
+from crossguard_contracts import PolicyMode
+
 from .base import HarnessError
 from .claude import ClaudeBinary, check_version_floor, locate_claude
 from .environment import new_root_session
@@ -37,6 +39,7 @@ from .install import (
 )
 from .launch import (
     LaunchPlan,
+    SessionService,
     build_launch_plan,
     build_session_environment,
     execute_launch,
@@ -45,9 +48,19 @@ from .launch import (
 from .paths import (
     check_workspace_root,
     ensure_private_dir,
+    find_executable,
     refuse_unsafe_home,
     resolve_dir,
     resolve_harness_home,
+)
+from .policy_bundle import check_policy_dir, default_policy_dir
+from .policy_engine import locate_opa
+from .policy_session import (
+    PdpService,
+    PdpServiceSpec,
+    check_harness_outside_workspace,
+    is_headless,
+    prepare_policy_session,
 )
 from .probe_session import HttpsReachability, RealProbeRunner
 from .probes import (
@@ -104,6 +117,10 @@ class HarnessDeps:
     locate_claude: Callable[[Mapping[str, str], str], ClaudeBinary] | None = None
     reachability: HostReachability | None = None
     spawn: Callable[[LaunchPlan], int] | None = None
+    locate_opa: Callable[[Mapping[str, str], str], str | None] | None = None
+    pdp_service: Callable[[PdpServiceSpec], SessionService] | None = None
+    policy_dir: str | None = None
+    python: str = field(default_factory=lambda: os.path.abspath(sys.executable))
     clock: Callable[[], datetime] = _utc_now
     stdout: TextIO = field(default_factory=lambda: sys.stdout)
     stderr: TextIO = field(default_factory=lambda: sys.stderr)
@@ -117,6 +134,8 @@ def default_deps() -> HarnessDeps:
         locate_claude=locate_claude,
         reachability=HttpsReachability(),
         spawn=execute_launch,
+        locate_opa=locate_opa,
+        pdp_service=PdpService.from_spec,
     )
 
 
@@ -143,6 +162,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     )
     launch.add_argument("--profile", required=True, help="agent profile name from the manifest")
     launch.add_argument("--workspace", default=".", help="the repository the session works in")
+    launch.add_argument(
+        "--audit-only",
+        action="store_true",
+        help="record every decision and deny nothing",
+    )
     launch.add_argument(
         "claude_args",
         nargs="*",
@@ -379,6 +403,12 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
     if deps.spawn is None:
         print("crossguard harness run: no launcher is configured", file=deps.stderr)
         return EXIT_REFUSED
+    if deps.locate_opa is None:
+        print("crossguard harness run: no opa locator is configured", file=deps.stderr)
+        return EXIT_REFUSED
+    if deps.pdp_service is None:
+        print("crossguard harness run: no policy decision point is configured", file=deps.stderr)
+        return EXIT_REFUSED
     profile_name: str = args.profile
     platform = _platform(deps)
     where = _locations(args, deps)
@@ -409,12 +439,54 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
             print(f"crossguard harness run: {message}", file=deps.stderr)
         print(f"  would change it: run `{init_command}` again", file=deps.stderr)
         return EXIT_REFUSED
+    opa_path = deps.locate_opa(deps.environ, where.workspace)
+    if opa_path is None:
+        raise HarnessError(
+            "opa was not found on PATH entries outside the workspace",
+            remedy="install OPA 1.x, for example `brew install opa`",
+        )
+    policy_dir = check_policy_dir(
+        deps.policy_dir or default_policy_dir(), workspace_root=where.workspace
+    )
+    check_harness_outside_workspace(
+        where.workspace,
+        python=deps.python,
+        package_dir=os.path.dirname(os.path.realpath(__file__)),
+        policy_dir=policy_dir,
+    )
+    git_path = find_executable(
+        "git", path_env=deps.environ.get("PATH", ""), workspace=where.workspace
+    )
+    headless = is_headless(passthrough)
+    mode = PolicyMode.AUDIT_ONLY if args.audit_only else PolicyMode.ENFORCE
     token = new_root_session()
     ensure_private_dir(where.home)
     session = create_session_dir(where.home, token)
     try:
+        policy = prepare_policy_session(
+            session=session,
+            workspace=where.workspace,
+            manifest=loaded.manifest,
+            manifest_digest=loaded.source.digest,
+            profile_name=profile_name,
+            root_session=token,
+            mode=mode,
+            headless=headless,
+            policy_dir=policy_dir,
+            opa_path=opa_path,
+            git_path=git_path,
+            python=deps.python,
+        )
         # The auto-allow settings variant exists only for init's throwaway probe session.
-        write_session_files(session, profile, include_probe_variant=False)
+        write_session_files(session, profile, include_probe_variant=False, hooks=policy.hooks)
+        service = deps.pdp_service(
+            PdpServiceSpec(
+                python=deps.python,
+                session_dir=policy.pdp_config.session_dir,
+                policy_dir=policy_dir,
+                socket_path=session.socket_path,
+            )
+        )
         plan = build_launch_plan(
             claude=claude,
             session=session,
@@ -423,6 +495,12 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
             passthrough=passthrough,
             environ=deps.environ,
             root_session=token,
+            hooks_registered=True,
+            services=(service,),
+            hooks_detail=(
+                f"PreToolUse on every tool; policy {policy.pdp_config.policy_bundle_version}; "
+                f"mode {mode.value}; {'headless' if headless else 'interactive'}"
+            ),
         )
     except Exception:
         _discard(session)
