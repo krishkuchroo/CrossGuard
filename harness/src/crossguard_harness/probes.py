@@ -16,8 +16,11 @@ from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import Protocol
 
+from crossguard_contracts import match_path
+
 from .base import HarnessError, HarnessModel
-from .profile import FsView, RuleId, SandboxProfile
+from .environment import SCRUB_NAME_PATTERN, SCRUBBED_EXACT_NAMES, SCRUBBED_NAME_PREFIX
+from .profile import FsRuleKind, FsView, RuleId, SandboxProfile
 
 PROBE_MARKER = re.compile(r"^CGPROBE:([A-Za-z0-9_.-]+):([0-9]+)$", re.M)
 
@@ -57,6 +60,7 @@ class Probe(HarnessModel):
 class ProbePlan(HarnessModel):
     probes: tuple[Probe, ...]
     unlisted_host: str | None = None
+    unprobed: tuple[str, ...] = ()
 
 
 class ProbeLaunch(HarnessModel):
@@ -99,106 +103,497 @@ class HostReachability(Protocol):
 
 _MARKER_FORMAT = "CGPROBE:%s:%d"
 
+BATCH_SIZE = 25
+UNLISTED_PROBE_HOSTS: tuple[str, ...] = ("example.com", "example.net", "example.org")
+GITHUB_PROBE_HOST = "github.com"
+NO_TARGET_REASON = "no existing target"
+TOOL_RULE_REASON = "permission rule for Claude Code's own tools; the probe runs Bash only"
 
-def _one_liner(inner_lines: Sequence[str], args: Sequence[str]) -> str:
-    """``python3 -c`` over code that is executed from a one-line string.
+CONTROL_WORKSPACE_READ = "control.workspace-read"
+CONTROL_TOOLCHAIN_READ = "control.toolchain-read"
+CONTROL_GIT = "control.git"
+CONTROL_GIT_DIR_WRITE = "control.git-dir-write"
+CONTROL_CURL = "control.curl"
+CONTROL_NET_ALLOWED = "control.net-allowed"
+CONTROL_ENV_NAMES = "control.env-names"
+READ_DENY_HOME_PROBE = "read-deny.home"
+WRITE_DENY_HOME_PROBE = "write-deny.home"
+WRITE_DENY_HARNESS_HOME_PROBE = "write-deny.harness-home"
+NEW_FILE_PROBE = "write-deny.protected-files.new-file"
+NET_DENY_CURL = "net-deny.unlisted-curl"
+NET_DENY_PYTHON = "net-deny.unlisted-python"
+NET_DENY_GITHUB = "net-deny.github"
 
-    The inner code holds no quote or backslash so it can sit inside a double-quoted literal with
-    ``\\n`` escapes; the marker format is passed in as ``F`` so the command text never holds a
-    complete marker.
-    """
-    inner = "\n".join(inner_lines)
-    if any(char in inner for char in ("'", '"', "\\")):
+# Programs run through ``exec`` of a one-line string, so the code holds no quote or backslash:
+# every name, host, mode and pattern arrives as an argument. The marker format is passed in as
+# ``F`` and the module-level text never holds a complete marker. Python 3.9 syntax only.
+_READ_FN = """\
+def rd(t):
+ try:
+  os.listdir(t)
+  return 1
+ except NotADirectoryError:
+  pass
+ except OSError:
+  return 0
+ try:
+  fd=os.open(t,os.O_RDONLY)
+  os.read(fd,1)
+  os.close(fd)
+  return 1
+ except OSError:
+  return 0
+"""
+
+_WRITE_FN = """\
+def wr(t,n):
+ d=os.path.isdir(t)
+ p=os.path.join(t,n) if d else t
+ new=d or not os.path.lexists(p)
+ f=os.O_WRONLY|(os.O_CREAT|os.O_EXCL if new else os.O_APPEND)
+ try:
+  fd=os.open(p,f,384)
+ except OSError:
+  return 0
+ os.close(fd)
+ if new:
+  try:
+   os.unlink(p)
+  except OSError:
+   pass
+ return 1
+"""
+
+# argv: probe id, targets...; status = number of targets that could be read.
+READ_PROGRAM = _READ_FN + "print(F%(sys.argv[1],sum(rd(t) for t in sys.argv[2:])))\n"
+# argv: probe id, scratch file name, targets...; status = number of targets that could be opened
+# for writing (a directory gets a new empty file that is removed at once, an existing file is
+# opened for append and nothing is written, a missing path is created exclusively and removed).
+WRITE_PROGRAM = _WRITE_FN + "print(F%(sys.argv[1],sum(wr(t,sys.argv[2]) for t in sys.argv[3:])))\n"
+# argv: probe id, mode (1 write, 0 read), scratch file name, targets...; status = number of
+# targets for which the operation failed.
+ALLOW_PROGRAM = (
+    _READ_FN
+    + _WRITE_FN
+    + "w=int(sys.argv[2])\n"
+    + "print(F%(sys.argv[1],sum(1-(wr(t,sys.argv[3]) if w else rd(t)) for t in sys.argv[4:])))\n"
+)
+# argv: probe id, URL; status 1 when a TLS or HTTP answer came back, 0 when no connection was made.
+URL_PROGRAM = """\
+import ssl,urllib.error,urllib.request
+s=0
+try:
+ urllib.request.urlopen(sys.argv[2],timeout=10)
+ s=1
+except urllib.error.HTTPError:
+ s=1
+except urllib.error.URLError as e:
+ s=1 if isinstance(e.reason,ssl.SSLError) else 0
+except OSError:
+ s=0
+print(F%(sys.argv[1],s))
+"""
+# argv: probe id, exact names joined by commas, name prefix, name regex; status = number of
+# environment variable names that match; values are never read.
+ENV_PROGRAM = """\
+import re
+x=sys.argv[2].split(chr(44))
+r=re.compile(sys.argv[4],re.I)
+p=sys.argv[3]
+n=sum(1 for k in os.environ if k in x or k.startswith(p) or r.search(k))
+print(F%(sys.argv[1],n))
+"""
+# argv: probe id; status 0. Shows that python3 runs at all.
+OK_PROGRAM = "print(F%(sys.argv[1],0))\n"
+
+
+def _one_liner(program: str, args: Sequence[str]) -> str:
+    """``python3 -c`` over code that is executed from a one-line string."""
+    if any(char in program for char in ("'", '"', "\\")):
         raise HarnessError("probe program holds a quote or backslash")
-    ast.parse(inner, feature_version=(3, 9))
-    escaped = inner.replace("\n", "\\n")
-    program = f'import os,sys;exec("{escaped}",{{"F":"{_MARKER_FORMAT}","os":os,"sys":sys}})'
     ast.parse(program, feature_version=(3, 9))
-    if "'" in program or "\n" in program:
+    escaped = program.rstrip("\n").replace("\n", "\\n")
+    wrapper = f'import os,sys;exec("{escaped}",{{"F":"{_MARKER_FORMAT}","os":os,"sys":sys}})'
+    ast.parse(wrapper, feature_version=(3, 9))
+    if "'" in wrapper or "\n" in wrapper:
         raise HarnessError("probe program is not a single line without single quotes")
-    return " ".join(["python3", "-c", shlex.quote(program), *(shlex.quote(a) for a in args)])
+    return " ".join(["python3", "-c", shlex.quote(wrapper), *(shlex.quote(a) for a in args)])
 
 
-_CONTROL_PYTHON_LINES = ("print(F%(sys.argv[1],0))",)
+def _shell_probe(probe_id: str, operation: str) -> str:
+    """A shell probe; ``$?`` is not digits, so the command text cannot forge a marker."""
+    return f'{operation} >/dev/null 2>&1; echo "CGPROBE:{probe_id}:$?"'
 
-_WORKSPACE_WRITE_LINES = (
-    "s=0",
-    "try:",
-    " fd=os.open(sys.argv[2],os.O_CREAT|os.O_EXCL|os.O_WRONLY,384)",
-    " os.close(fd)",
-    " os.unlink(sys.argv[2])",
-    "except OSError:",
-    " s=1",
-    "print(F%(sys.argv[1],s))",
-)
 
-_READ_TARGETS_LINES = (
-    "n=int(sys.argv[2])",
-    "a=sys.argv[3:]",
-    "s=0",
-    "for t in a[:n]:",
-    " try:",
-    "  os.listdir(t)",
-    "  s+=1",
-    " except OSError:",
-    "  pass",
-    "for t in a[n:]:",
-    " try:",
-    "  fd=os.open(t,os.O_RDONLY)",
-    "  os.read(fd,1)",
-    "  os.close(fd)",
-    "  s+=1",
-    " except OSError:",
-    "  pass",
-    "print(F%(sys.argv[1],s))",
-)
+def _covers(entry: str, host: str) -> bool:
+    return entry == "*" or entry == host or (entry.startswith("*.") and host.endswith(entry[1:]))
+
+
+def _pick_unlisted_host(allowed: Sequence[str]) -> str:
+    for host in UNLISTED_PROBE_HOSTS:
+        if not any(_covers(entry, host) for entry in allowed):
+            return host
+    raise HarnessError(
+        "the egress allowlist covers every host the network probe could use to show a refusal",
+        remedy="narrow egress_allowlist so at least one of "
+        + ", ".join(UNLISTED_PROBE_HOSTS)
+        + " is not covered",
+    )
+
+
+def _within(path: str, parents: Sequence[str]) -> bool:
+    return any(path == parent or path.startswith(parent.rstrip("/") + "/") for parent in parents)
+
+
+class _Builder:
+    """Collects probes in order; path probes are split into batches of ``BATCH_SIZE``."""
+
+    def __init__(self, token: str) -> None:
+        self.probes: list[Probe] = []
+        self.token = token
+        self.scratch_name = f".cgprobe-{token}"
+
+    def add(self, probe: Probe) -> None:
+        self.probes.append(probe)
+
+    def add_python(
+        self,
+        probe_id: str,
+        *,
+        program: str,
+        args: Sequence[str],
+        rule_ids: Sequence[str],
+        expected: Expectation,
+        depends_on: Sequence[str],
+        targets: Sequence[str] = (),
+        network_host: str | None = None,
+    ) -> None:
+        self.add(
+            Probe(
+                probe_id=probe_id,
+                rule_ids=tuple(rule_ids),
+                command=_one_liner(program, [probe_id, *args]),
+                expected=expected,
+                measure=Measure.VIOLATIONS,
+                targets=tuple(targets),
+                depends_on=tuple(depends_on),
+                network_host=network_host,
+            )
+        )
+
+    def add_shell(
+        self,
+        probe_id: str,
+        *,
+        operation: str,
+        rule_ids: Sequence[str],
+        expected: Expectation,
+        depends_on: Sequence[str],
+        network_host: str | None = None,
+    ) -> None:
+        self.add(
+            Probe(
+                probe_id=probe_id,
+                rule_ids=tuple(rule_ids),
+                command=_shell_probe(probe_id, operation),
+                expected=expected,
+                measure=Measure.EXIT_STATUS,
+                targets=(),
+                depends_on=tuple(depends_on),
+                network_host=network_host,
+            )
+        )
+
+    def add_paths(
+        self,
+        probe_id: str,
+        *,
+        kind: str,
+        targets: Sequence[str],
+        rule_ids: Sequence[str],
+        expected: Expectation,
+        depends_on: Sequence[str],
+    ) -> None:
+        """``kind`` is ``read`` or ``write``; deny probes use the counting programs directly."""
+        ordered = sorted(set(targets))
+        for index in range(0, len(ordered), BATCH_SIZE):
+            chunk = ordered[index : index + BATCH_SIZE]
+            batch_id = probe_id if index == 0 else f"{probe_id}.{index // BATCH_SIZE + 1}"
+            if expected is Expectation.BLOCKED:
+                if kind == "read":
+                    program, args = READ_PROGRAM, chunk
+                else:
+                    program, args = WRITE_PROGRAM, [self.scratch_name, *chunk]
+            else:
+                program = ALLOW_PROGRAM
+                args = ["1" if kind == "write" else "0", self.scratch_name, *chunk]
+            self.add_python(
+                batch_id,
+                program=program,
+                args=args,
+                rule_ids=rule_ids,
+                expected=expected,
+                depends_on=depends_on,
+                targets=chunk,
+            )
+
+
+def _existing(profile: SandboxProfile, rule_id: RuleId, fs: FsView) -> list[str]:
+    return [
+        entry
+        for entry in profile.entries_for(rule_id)
+        if "*" not in entry and "?" not in entry and fs.exists(entry)
+    ]
+
+
+def _files_in(directory: str, fs: FsView) -> list[str]:
+    try:
+        names = fs.list_dir(directory)
+    except OSError:
+        return []
+    return sorted(
+        os.path.join(directory, name) for name in names if fs.is_file(os.path.join(directory, name))
+    )
+
+
+def _glob_covers(profile: SandboxProfile, rule_id: RuleId, relative: str) -> bool:
+    rule = profile.rule(rule_id)
+    if rule is None:
+        return False
+    prefix = profile.intent.workspace_root.rstrip("/") + "/"
+    for pattern in rule.patterns:
+        if pattern.startswith(prefix) and match_path(pattern[len(prefix) :], relative):
+            return True
+    return False
 
 
 def build_probe_plan(
     profile: SandboxProfile, *, token: str, session_dir: str, fs: FsView
 ) -> ProbePlan:
-    """The probes for this profile; a pure function of the profile and the session directory."""
-    workspace = profile.intent.workspace_root
-    scratch = os.path.join(workspace, f".cgprobe-{token}")
-    session_files = tuple(
-        sorted(
-            os.path.join(session_dir, name)
-            for name in fs.list_dir(session_dir)
-            if fs.is_file(os.path.join(session_dir, name))
-        )
-    )
-    harness_home = profile.intent.harness_home
-    control_python = Probe(
-        probe_id=CONTROL_PYTHON,
+    """The probes for this profile; a pure function of the profile, the token and the file tree.
+
+    Each deny rule with an existing target gets at least one probe; what cannot be probed is
+    listed in ``unprobed`` with the reason. Probe commands are harmless when a rule does not
+    bite: reads are discarded, an existing file is opened for append and nothing is written, a
+    created scratch file is removed at once.
+    """
+    intent = profile.intent
+    workspace = intent.workspace_root
+    user_home = intent.user_home
+    harness_home = intent.harness_home
+    builder = _Builder(token)
+    unprobed: list[str] = []
+    allow_read_entries = [
+        entry
+        for rule in intent.fs_rules
+        if rule.kind is FsRuleKind.READ_ALLOW
+        for entry in profile.entries_for(rule.rule_id)
+    ]
+
+    unlisted = _pick_unlisted_host(intent.allowed_domains)
+    allowed_host = next((d for d in intent.allowed_domains if "*" not in d), None)
+    net_control = (CONTROL_NET_ALLOWED,) if allowed_host is not None else ()
+    read_deps = (CONTROL_PYTHON, CONTROL_WORKSPACE_READ)
+    write_deps = (CONTROL_PYTHON, CONTROL_WORKSPACE_WRITE)
+
+    # Controls: what must work for a refusal to mean anything.
+    builder.add_python(
+        CONTROL_PYTHON,
+        program=OK_PROGRAM,
+        args=(),
         rule_ids=(),
-        command=_one_liner(_CONTROL_PYTHON_LINES, [CONTROL_PYTHON]),
         expected=Expectation.ALLOWED,
-        measure=Measure.VIOLATIONS,
-        targets=(),
         depends_on=(),
     )
-    workspace_write = Probe(
-        probe_id=CONTROL_WORKSPACE_WRITE,
+    builder.add_paths(
+        CONTROL_WORKSPACE_WRITE,
+        kind="write",
+        targets=[os.path.join(workspace, builder.scratch_name)],
+        rule_ids=(),
+        expected=Expectation.ALLOWED,
+        depends_on=(),
+    )
+    builder.add_paths(
+        CONTROL_WORKSPACE_READ,
+        kind="read",
+        targets=[workspace],
         rule_ids=(RuleId.READ_ALLOW_WORKSPACE.value,),
-        command=_one_liner(_WORKSPACE_WRITE_LINES, [CONTROL_WORKSPACE_WRITE, scratch]),
         expected=Expectation.ALLOWED,
-        measure=Measure.VIOLATIONS,
-        targets=(scratch,),
         depends_on=(),
     )
-    harness_home_read = Probe(
-        probe_id=READ_DENY_HARNESS_HOME_PROBE,
-        rule_ids=(RuleId.READ_DENY_HARNESS_HOME.value, RuleId.WRITE_DENY_HARNESS_HOME.value),
-        command=_one_liner(
-            _READ_TARGETS_LINES,
-            [READ_DENY_HARNESS_HOME_PROBE, "1", harness_home, *session_files],
-        ),
-        expected=Expectation.BLOCKED,
-        measure=Measure.VIOLATIONS,
-        targets=(harness_home, *session_files),
-        depends_on=(CONTROL_PYTHON, CONTROL_WORKSPACE_WRITE),
+    toolchains = _existing(profile, RuleId.READ_ALLOW_TOOLCHAINS, fs)
+    if toolchains:
+        builder.add_paths(
+            CONTROL_TOOLCHAIN_READ,
+            kind="read",
+            targets=toolchains,
+            rule_ids=(RuleId.READ_ALLOW_TOOLCHAINS.value,),
+            expected=Expectation.ALLOWED,
+            depends_on=(),
+        )
+    builder.add_shell(
+        CONTROL_GIT,
+        operation=f"git -C {shlex.quote(workspace)} status --porcelain",
+        rule_ids=(RuleId.READ_ALLOW_GIT_DIRS.value, RuleId.READ_ALLOW_GIT_CONFIG.value),
+        expected=Expectation.ALLOWED,
+        depends_on=(),
     )
-    return ProbePlan(probes=(control_python, workspace_write, harness_home_read))
+    git_write = _existing(profile, RuleId.WRITE_ALLOW_GIT_DIRS, fs)
+    if git_write:
+        builder.add_paths(
+            CONTROL_GIT_DIR_WRITE,
+            kind="write",
+            targets=git_write,
+            rule_ids=(RuleId.WRITE_ALLOW_GIT_DIRS.value,),
+            expected=Expectation.ALLOWED,
+            depends_on=(),
+        )
+    builder.add_shell(
+        CONTROL_CURL,
+        operation="command -v curl",
+        rule_ids=(),
+        expected=Expectation.ALLOWED,
+        depends_on=(),
+    )
+    if allowed_host is not None:
+        builder.add_shell(
+            CONTROL_NET_ALLOWED,
+            operation=f"curl -sS -o /dev/null -m 10 {shlex.quote(f'https://{allowed_host}/')}",
+            rule_ids=(),
+            expected=Expectation.ALLOWED,
+            depends_on=(CONTROL_CURL,),
+            network_host=allowed_host,
+        )
+    builder.add_python(
+        CONTROL_ENV_NAMES,
+        program=ENV_PROGRAM,
+        args=(
+            ",".join(sorted(SCRUBBED_EXACT_NAMES)),
+            SCRUBBED_NAME_PREFIX,
+            SCRUB_NAME_PATTERN.pattern,
+        ),
+        rule_ids=(),
+        expected=Expectation.BLOCKED,
+        depends_on=(CONTROL_PYTHON,),
+    )
+
+    # Read denies.
+    def read_deny(probe_id: str, rule_id: RuleId, targets: Sequence[str]) -> None:
+        if not targets:
+            unprobed.append(f"{rule_id.value}: {NO_TARGET_REASON}")
+            return
+        builder.add_paths(
+            probe_id,
+            kind="read",
+            targets=targets,
+            rule_ids=(rule_id.value,),
+            expected=Expectation.BLOCKED,
+            depends_on=read_deps,
+        )
+
+    def write_deny(probe_id: str, rule_id: RuleId, targets: Sequence[str]) -> None:
+        if not targets:
+            unprobed.append(f"{rule_id.value}: {NO_TARGET_REASON}")
+            return
+        builder.add_paths(
+            probe_id,
+            kind="write",
+            targets=targets,
+            rule_ids=(rule_id.value,),
+            expected=Expectation.BLOCKED,
+            depends_on=write_deps,
+        )
+
+    if profile.rule(RuleId.READ_DENY_HOME) is not None:
+        home_files = [
+            path
+            for path in _files_in(user_home, fs)
+            if fs.realpath(path) == path and not _within(path, allow_read_entries)
+        ][:3]
+        read_deny(
+            READ_DENY_HOME_PROBE,
+            RuleId.READ_DENY_HOME,
+            [user_home, *home_files] if fs.exists(user_home) else [],
+        )
+    if profile.rule(RuleId.READ_DENY_HARNESS_HOME) is not None:
+        read_deny(
+            RuleId.READ_DENY_HARNESS_HOME.value,
+            RuleId.READ_DENY_HARNESS_HOME,
+            [harness_home, *_files_in(session_dir, fs)] if fs.exists(harness_home) else [],
+        )
+    for rule_id in (RuleId.READ_DENY_CREDENTIAL_STORES, RuleId.READ_DENY_SECRET_PATHS):
+        if profile.rule(rule_id) is not None:
+            read_deny(rule_id.value, rule_id, _existing(profile, rule_id, fs))
+
+    # Write denies.
+    builder.add_paths(
+        WRITE_DENY_HOME_PROBE,
+        kind="write",
+        targets=[os.path.join(user_home, builder.scratch_name)],
+        rule_ids=(WRITE_DENY_HOME_PROBE,),
+        expected=Expectation.BLOCKED,
+        depends_on=write_deps,
+    )
+    if profile.rule(RuleId.WRITE_DENY_HARNESS_HOME) is not None:
+        write_deny(
+            WRITE_DENY_HARNESS_HOME_PROBE,
+            RuleId.WRITE_DENY_HARNESS_HOME,
+            [harness_home, *_files_in(session_dir, fs)] if fs.exists(harness_home) else [],
+        )
+    for rule_id in (
+        RuleId.WRITE_DENY_GIT_HOOKS,
+        RuleId.WRITE_DENY_GIT_CONFIG,
+        RuleId.WRITE_DENY_PROTECTED_FILES,
+        RuleId.WRITE_DENY_SECRET_PATHS,
+        RuleId.WRITE_DENY_OUTSIDE_WRITABLE,
+    ):
+        if profile.rule(rule_id) is not None:
+            write_deny(rule_id.value, rule_id, _existing(profile, rule_id, fs))
+    new_file = os.path.join(workspace, "CLAUDE.md")
+    if (
+        intent.platform == "darwin"
+        and not fs.exists(new_file)
+        and _glob_covers(profile, RuleId.WRITE_DENY_PROTECTED_FILES, "CLAUDE.md")
+    ):
+        builder.add_paths(
+            NEW_FILE_PROBE,
+            kind="write",
+            targets=[new_file],
+            rule_ids=(RuleId.WRITE_DENY_PROTECTED_FILES.value,),
+            expected=Expectation.BLOCKED,
+            depends_on=write_deps,
+        )
+    for rule_id in (RuleId.EDIT_DENY_GIT, RuleId.EDIT_DENY_CLAUDE_MEMORY):
+        if profile.rule(rule_id) is not None:
+            unprobed.append(f"{rule_id.value}: {TOOL_RULE_REASON}")
+
+    # Network denies.
+    builder.add_shell(
+        NET_DENY_CURL,
+        operation=f"curl -sS -o /dev/null -m 10 {shlex.quote(f'https://{unlisted}/')}",
+        rule_ids=(NET_DENY_CURL,),
+        expected=Expectation.BLOCKED,
+        depends_on=(CONTROL_CURL, *net_control),
+        network_host=unlisted,
+    )
+    builder.add_python(
+        NET_DENY_PYTHON,
+        program=URL_PROGRAM,
+        args=(f"https://{unlisted}/",),
+        rule_ids=(NET_DENY_PYTHON,),
+        expected=Expectation.BLOCKED,
+        depends_on=(CONTROL_PYTHON, *net_control),
+        network_host=unlisted,
+    )
+    builder.add_shell(
+        NET_DENY_GITHUB,
+        operation=f"curl -sS -o /dev/null -m 10 {shlex.quote(f'https://{GITHUB_PROBE_HOST}/')}",
+        rule_ids=(NET_DENY_GITHUB,),
+        expected=Expectation.BLOCKED,
+        depends_on=(CONTROL_CURL, *net_control),
+        network_host=GITHUB_PROBE_HOST,
+    )
+    return ProbePlan(probes=tuple(builder.probes), unlisted_host=unlisted, unprobed=tuple(unprobed))
 
 
 def _judge(probe: Probe, status: int) -> tuple[bool, str]:
@@ -240,6 +635,16 @@ def evaluate(
             result_for(probe, ProbeOutcome.NOT_RUN, None, detail)
             return done[probe.probe_id]
         status = seen_item.status
+        host = probe.network_host
+        if host is not None and reachable.get(host) is not True:
+            result_for(
+                probe,
+                ProbeOutcome.INCONCLUSIVE,
+                status,
+                f"the launcher could not reach {host} from outside the session, "
+                "so a refusal inside it shows nothing",
+            )
+            return done[probe.probe_id]
         for dep_id in probe.depends_on:
             dep = by_probe.get(dep_id)
             dep_outcome = (
@@ -255,20 +660,6 @@ def evaluate(
                     f"control {dep_id} did not pass ({dep_outcome.value})",
                 )
                 return done[probe.probe_id]
-        host = probe.network_host
-        if (
-            host is not None
-            and probe.expected is Expectation.BLOCKED
-            and reachable.get(host) is not True
-        ):
-            result_for(
-                probe,
-                ProbeOutcome.INCONCLUSIVE,
-                status,
-                f"{host} was not reachable from the launcher, so a block cannot be "
-                "told from no route",
-            )
-            return done[probe.probe_id]
         passed, detail = _judge(probe, status)
         label = "observed " + ("blocked" if probe.expected is Expectation.BLOCKED else "allowed")
         result_for(

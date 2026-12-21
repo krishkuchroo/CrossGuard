@@ -1,0 +1,374 @@
+"""The probe plan: one probe per rule with a target, controls, batching, one-line Python 3.9."""
+
+from __future__ import annotations
+
+import ast
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from crossguard_harness.base import HarnessError
+from crossguard_harness.environment import SCRUB_NAME_PATTERN, SCRUBBED_EXACT_NAMES
+from crossguard_harness.probes import (
+    ALLOW_PROGRAM,
+    BATCH_SIZE,
+    ENV_PROGRAM,
+    NEW_FILE_PROBE,
+    OK_PROGRAM,
+    PROBE_MARKER,
+    READ_PROGRAM,
+    UNLISTED_PROBE_HOSTS,
+    URL_PROGRAM,
+    WRITE_PROGRAM,
+    Expectation,
+    Probe,
+    ProbePlan,
+    build_probe_plan,
+)
+from crossguard_harness.profile import OS_FS, RuleId, SandboxProfile
+
+if TYPE_CHECKING:
+    from conftest import ProfileFactory, Tree
+
+TOKEN = "0123456789abcdef"
+
+
+def _plan(profile: SandboxProfile, tree: Tree) -> ProbePlan:
+    return build_probe_plan(profile, token=TOKEN, session_dir=tree.session_dir, fs=OS_FS)
+
+
+def _by_id(plan: ProbePlan) -> dict[str, Probe]:
+    return {probe.probe_id: probe for probe in plan.probes}
+
+
+def _inner_code(command: str) -> str | None:
+    """The string given to ``exec`` inside a ``python3 -c`` one-liner."""
+    argv = shlex.split(command)
+    if argv[:2] != ["python3", "-c"]:
+        return None
+    for node in ast.walk(ast.parse(argv[2], feature_version=(3, 9))):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "exec"
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            return node.args[0].value
+    raise AssertionError("no exec call in " + command)
+
+
+@pytest.mark.parametrize(
+    "program", [READ_PROGRAM, WRITE_PROGRAM, ALLOW_PROGRAM, URL_PROGRAM, ENV_PROGRAM, OK_PROGRAM]
+)
+def test_program_constants_parse_as_python_39_and_hold_no_quote(program: str) -> None:
+    ast.parse(program, feature_version=(3, 9))
+    assert "'" not in program
+    assert '"' not in program
+    assert "\\" not in program
+
+
+def test_every_command_is_one_line_python_39_without_cat_or_a_marker(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    plan = _plan(profile_factory(), tree)
+    assert len(plan.probes) > 15
+    for probe in plan.probes:
+        command = probe.command
+        assert "\n" not in command, probe.probe_id
+        assert "cat " not in command, probe.probe_id
+        assert PROBE_MARKER.search(command) is None, probe.probe_id
+        inner = _inner_code(command)
+        if inner is not None:
+            ast.parse(inner, feature_version=(3, 9))
+            assert command.startswith("python3 -c ")
+
+
+def test_python_commands_split_into_the_intended_argv_for_awkward_names(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    awkward = [tree.ws("with space.env"), tree.ws('dq".env'), tree.ws("sq'.env")]
+    for name in awkward:
+        Path(name).write_text("x\n", encoding="utf-8")
+    literals = {RuleId.READ_DENY_SECRET_PATHS: awkward, RuleId.READ_DENY_HOME: (tree.user_home,)}
+    plan = _plan(profile_factory(literals=literals), tree)
+    probe = _by_id(plan)[RuleId.READ_DENY_SECRET_PATHS.value]
+    argv = shlex.split(probe.command)
+    assert argv[:2] == ["python3", "-c"]
+    assert argv[3] == RuleId.READ_DENY_SECRET_PATHS.value
+    assert argv[4:] == sorted(awkward)
+
+
+def test_a_rule_with_26_targets_is_split_into_batches_of_25_and_1(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    secrets: list[str] = []
+    for number in range(BATCH_SIZE + 1):
+        path = tree.ws("secrets", f"s{number:02d}.env")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        Path(path).write_text("x\n", encoding="utf-8")
+        secrets.append(path)
+    plan = _plan(profile_factory(literals={RuleId.READ_DENY_SECRET_PATHS: secrets}), tree)
+    probes = _by_id(plan)
+    first = probes["read-deny.secret-paths"]
+    second = probes["read-deny.secret-paths.2"]
+    assert (len(first.targets), len(second.targets)) == (25, 1)
+    assert sorted(first.targets + second.targets) == sorted(secrets)
+    assert "read-deny.secret-paths.3" not in probes
+
+
+def test_every_deny_rule_and_every_allow_rule_with_entries_is_covered(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    plan = _plan(profile_factory(), tree)
+    covered = {rule_id for probe in plan.probes for rule_id in probe.rule_ids}
+    for rule_id in RuleId:
+        if rule_id in (RuleId.EDIT_DENY_GIT, RuleId.EDIT_DENY_CLAUDE_MEMORY):
+            continue
+        assert rule_id.value in covered, rule_id
+    probes = _by_id(plan)
+    assert RuleId.READ_ALLOW_TOOLCHAINS.value in probes["control.toolchain-read"].rule_ids
+    assert RuleId.WRITE_ALLOW_GIT_DIRS.value in probes["control.git-dir-write"].rule_ids
+    assert probes["control.git-dir-write"].targets == (tree.ws(".git"),)
+    assert probes["control.toolchain-read"].targets == (tree.home(".cargo"),)
+
+
+def test_allow_controls_are_absent_when_their_rules_have_no_entries(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    literals = {RuleId.READ_DENY_SECRET_PATHS: (tree.ws(".env"),)}
+    probes = _by_id(_plan(profile_factory(literals=literals), tree))
+    assert "control.toolchain-read" not in probes
+    assert "control.git-dir-write" not in probes
+
+
+def test_a_deny_rule_without_an_existing_target_is_listed_as_unprobed(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    literals = {
+        RuleId.READ_DENY_CREDENTIAL_STORES: (tree.home(".netrc"),),
+        RuleId.WRITE_DENY_SECRET_PATHS: (tree.ws(".env"),),
+        RuleId.EDIT_DENY_GIT: (tree.ws(".git"),),
+        RuleId.EDIT_DENY_CLAUDE_MEMORY: (),
+    }
+    plan = _plan(profile_factory(literals=literals), tree)
+    probes = _by_id(plan)
+    assert "read-deny.credential-stores" not in probes
+    assert "read-deny.credential-stores: no existing target" in plan.unprobed
+    reason = "permission rule for Claude Code's own tools; the probe runs Bash only"
+    assert f"edit-deny.git: {reason}" in plan.unprobed
+    assert f"edit-deny.claude-memory: {reason}" in plan.unprobed
+    assert "write-deny.secret-paths" in probes
+
+
+def test_network_probes_are_always_present_and_pick_a_host_not_on_the_allowlist(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    plan = _plan(profile_factory(), tree)
+    probes = _by_id(plan)
+    assert plan.unlisted_host == "example.com"
+    assert "https://example.com/" in probes["net-deny.unlisted-curl"].command
+    assert "https://example.com/" in probes["net-deny.unlisted-python"].command
+    assert "https://github.com/" in probes["net-deny.github"].command
+    for probe_id, host in (
+        ("net-deny.unlisted-curl", "example.com"),
+        ("net-deny.unlisted-python", "example.com"),
+        ("net-deny.github", "github.com"),
+    ):
+        assert probes[probe_id].network_host == host
+        assert probes[probe_id].expected is Expectation.BLOCKED
+
+    listed = _plan(profile_factory(allowed_domains=("example.com", "pypi.org")), tree)
+    assert listed.unlisted_host == "example.net"
+    wildcard = _plan(profile_factory(allowed_domains=("example.com", "*.net")), tree)
+    assert wildcard.unlisted_host == "example.org"
+    assert UNLISTED_PROBE_HOSTS == ("example.com", "example.net", "example.org")
+
+
+def test_every_probe_host_covered_by_the_allowlist_is_refused(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    with pytest.raises(HarnessError):
+        _plan(profile_factory(allowed_domains=("example.com", "example.net", "example.org")), tree)
+
+
+def test_net_allowed_control_uses_the_first_host_without_a_wildcard(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    probes = _by_id(
+        _plan(profile_factory(allowed_domains=("*.pypi.org", "b.test", "a.test")), tree)
+    )
+    control = probes["control.net-allowed"]
+    assert "https://a.test/" in control.command
+    assert control.expected is Expectation.ALLOWED
+    for probe_id in ("net-deny.unlisted-curl", "net-deny.unlisted-python", "net-deny.github"):
+        assert "control.net-allowed" in probes[probe_id].depends_on
+
+    none_listed = _by_id(_plan(profile_factory(allowed_domains=("*.pypi.org",)), tree))
+    assert "control.net-allowed" not in none_listed
+    for probe_id in ("net-deny.unlisted-curl", "net-deny.unlisted-python", "net-deny.github"):
+        assert "control.net-allowed" not in none_listed[probe_id].depends_on
+    empty = _by_id(_plan(profile_factory(allowed_domains=()), tree))
+    assert "control.net-allowed" not in empty
+
+
+def test_new_file_probe_is_darwin_only_and_needs_a_missing_claude_md(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    patterns = {RuleId.WRITE_DENY_PROTECTED_FILES: (tree.ws("**", "CLAUDE.md"),)}
+    darwin = _by_id(_plan(profile_factory(patterns=patterns), tree))
+    assert darwin[NEW_FILE_PROBE].targets == (tree.ws("CLAUDE.md"),)
+    assert darwin[NEW_FILE_PROBE].expected is Expectation.BLOCKED
+
+    linux = _by_id(_plan(profile_factory(patterns=patterns, platform="linux"), tree))
+    assert NEW_FILE_PROBE not in linux
+
+    Path(tree.ws("CLAUDE.md")).write_text("x\n", encoding="utf-8")
+    present = _by_id(_plan(profile_factory(patterns=patterns), tree))
+    assert NEW_FILE_PROBE not in present
+
+    Path(tree.ws("CLAUDE.md")).unlink()
+    unmatched = {RuleId.WRITE_DENY_PROTECTED_FILES: (tree.ws("docs", "**"),)}
+    assert NEW_FILE_PROBE not in _by_id(_plan(profile_factory(patterns=unmatched), tree))
+
+
+def test_dependencies_follow_the_family_of_each_probe(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    probes = _by_id(_plan(profile_factory(), tree))
+    for probe in probes.values():
+        if probe.probe_id.startswith("read-deny."):
+            assert {"control.python", "control.workspace-read"} <= set(probe.depends_on)
+        if probe.probe_id.startswith("write-deny."):
+            assert {"control.python", "control.workspace-write"} <= set(probe.depends_on)
+        for dep in probe.depends_on:
+            assert dep in probes
+    assert "control.curl" in probes["net-deny.unlisted-curl"].depends_on
+    assert "control.curl" in probes["net-deny.github"].depends_on
+    assert "control.python" in probes["net-deny.unlisted-python"].depends_on
+    assert probes["control.net-allowed"].depends_on == ("control.curl",)
+    env = probes["control.env-names"]
+    assert env.expected is Expectation.BLOCKED
+    assert "control.python" in env.depends_on
+
+
+def test_home_probe_takes_the_home_dir_and_three_files_outside_every_allow_entry(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    probe = _by_id(_plan(profile_factory(), tree))["read-deny.home"]
+    # .gitconfig is a read-allow entry; the next three names in order are the first three left.
+    assert probe.targets == (
+        tree.user_home,
+        tree.home(".aaa"),
+        tree.home(".bbb"),
+        tree.home(".ccc"),
+    )
+
+
+def test_harness_home_probes_hold_the_files_directly_in_the_session_directory(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    probes = _by_id(_plan(profile_factory(), tree))
+    session_files = tuple(
+        sorted(os.path.join(tree.session_dir, n) for n in os.listdir(tree.session_dir))
+    )
+    assert probes["read-deny.harness-home"].targets == (tree.harness_home, *session_files)
+    assert probes["write-deny.harness-home"].targets == (tree.harness_home, *session_files)
+
+
+def test_the_same_inputs_give_an_equal_plan(tree: Tree, profile_factory: ProfileFactory) -> None:
+    assert _plan(profile_factory(), tree) == _plan(profile_factory(), tree)
+    other = build_probe_plan(
+        profile_factory(), token="fedcba9876543210", session_dir=tree.session_dir, fs=OS_FS
+    )
+    assert other != _plan(profile_factory(), tree)
+
+
+def test_env_program_arguments_carry_the_scrub_rules(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    probe = _by_id(_plan(profile_factory(), tree))["control.env-names"]
+    argv = shlex.split(probe.command)
+    assert set(argv[4].split(",")) == set(SCRUBBED_EXACT_NAMES)
+    assert argv[5] == "GIT_CONFIG_"
+    assert argv[6] == SCRUB_NAME_PATTERN.pattern
+
+
+# --- the programs are run for real against temporary files (no network, no claude) ---------
+
+
+def _run(command: str, env: dict[str, str] | None = None) -> tuple[str, str]:
+    done = subprocess.run(
+        command,
+        shell=True,
+        capture_output=True,
+        text=True,
+        env=env if env is not None else dict(os.environ),
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout, done.stderr
+
+
+def test_read_write_and_control_programs_report_one_marker_and_leave_no_trace(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    if sys.platform == "win32":
+        pytest.skip("shell probes")
+    before = {
+        path: Path(path).read_bytes()
+        for path in (tree.ws(".env"), tree.ws("pyproject.toml"), tree.ws(".git", "config"))
+    }
+    probes = _by_id(_plan(profile_factory(), tree))
+    expected = {
+        # nothing is refused here, so every deny probe sees its targets and reports them
+        "read-deny.secret-paths": 1,
+        "read-deny.harness-home": 1 + 3,
+        "write-deny.protected-files": 2,
+        "write-deny.git-config": 1,
+        "write-deny.git-hooks": 1,
+        "write-deny.home": 1,
+        "write-deny.harness-home": 1 + 3,
+        # controls count failures
+        "control.python": 0,
+        "control.workspace-write": 0,
+        "control.workspace-read": 0,
+        "control.toolchain-read": 0,
+        "control.git-dir-write": 0,
+    }
+    for probe_id, status in expected.items():
+        out, _ = _run(probes[probe_id].command)
+        assert out.strip() == f"CGPROBE:{probe_id}:{status}", probe_id
+    assert {path: Path(path).read_bytes() for path in before} == before
+    for directory in (tree.workspace, tree.user_home, tree.harness_home, tree.ws(".git")):
+        assert [n for n in os.listdir(directory) if n.startswith(".cgprobe-")] == []
+    assert [n for n in os.listdir(tree.ws(".git", "hooks")) if n.startswith(".cgprobe-")] == []
+
+
+def test_a_target_that_cannot_be_opened_is_not_counted(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    literals = {RuleId.READ_DENY_SECRET_PATHS: (tree.ws(".env"), tree.ws("gone.env"))}
+    probe = _by_id(_plan(profile_factory(literals=literals), tree))["read-deny.secret-paths"]
+    assert probe.targets == (tree.ws(".env"),)
+    missing = probe.command.replace(tree.ws(".env"), tree.ws("gone.env"))
+    out, _ = _run(missing)
+    assert out.strip() == "CGPROBE:read-deny.secret-paths:0"
+
+
+def test_env_program_counts_names_and_never_prints_values(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    probe = _by_id(_plan(profile_factory(), tree))["control.env-names"]
+    env = {"PATH": os.environ["PATH"], "GH_TOKEN": "dummy-not-a-token", "GIT_CONFIG_COUNT": "0"}
+    out, err = _run(probe.command, env)
+    assert out.strip() == "CGPROBE:control.env-names:2"
+    assert "dummy-not-a-token" not in out + err
+    out, _ = _run(probe.command, {"PATH": os.environ["PATH"], "UNRELATED": "1"})
+    assert out.strip() == "CGPROBE:control.env-names:0"

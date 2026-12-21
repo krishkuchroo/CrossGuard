@@ -23,7 +23,10 @@ from crossguard_harness.cli import (
 )
 from crossguard_harness.install import InstallRecord
 from crossguard_harness.probes import (
+    Expectation,
+    Measure,
     Observation,
+    Probe,
     ProbeLaunch,
     ProbeObservations,
     ProbeOutcome,
@@ -35,8 +38,13 @@ from crossguard_testkit.fixtures import EXAMPLE_MANIFEST
 StubFactory = Callable[..., Path]
 
 
+class AllReachable:
+    def reachable(self, host: str) -> bool:
+        return True
+
+
 class AllPassRunner:
-    """Reports status 0 for every probe and keeps what the launcher handed it."""
+    """Reports the status that makes every probe pass and keeps what the launcher handed it."""
 
     failing: str | None = None
 
@@ -57,13 +65,18 @@ class AllPassRunner:
             observations=tuple(
                 Observation(
                     probe_id=probe.probe_id,
-                    status=1 if probe.probe_id == self.failing else 0,
+                    status=1 if probe.probe_id == self.failing or _blocked_by_status(probe) else 0,
                     issue=None,
                 )
                 for probe in plan.probes
             ),
             session_issues=(),
         )
+
+
+def _blocked_by_status(probe: Probe) -> bool:
+    """A blocked probe judged by an exit status passes on a non-zero status."""
+    return probe.expected is Expectation.BLOCKED and probe.measure is Measure.EXIT_STATUS
 
 
 class FailingRunner(AllPassRunner):
@@ -94,6 +107,7 @@ def _deps(
         allow_temp_home=True,
         platform="darwin",
         probe_runner=runner,
+        reachability=AllReachable(),
         locate_claude=lambda _env, _workspace: binary,
         stdout=out,
         stderr=err,
