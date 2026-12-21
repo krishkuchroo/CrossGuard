@@ -13,7 +13,7 @@ from .errors import (
 from .ledger import LEDGER_COMPONENT, build_ledger_entry
 from .sink import LedgerAuditSink, Redactor
 from .sqlite_store import SqliteChainStore
-from .store import LEDGER_CHAIN_ID, ChainHead, ChainStore, LedgerSeal, Seal
+from .store import LEDGER_CHAIN_ID, ChainHead, ChainStore, LedgerSeal, MemoryChainStore, Seal
 
 __all__ = [
     "LEDGER_CHAIN_ID",
@@ -26,6 +26,7 @@ __all__ = [
     "EmptyChainError",
     "LedgerAuditSink",
     "LedgerSeal",
+    "MemoryChainStore",
     "Redactor",
     "ReservedChainError",
     "Seal",
