@@ -33,7 +33,8 @@ from crossguard_contracts import (
 from ..scanning.differential import mark_novelty
 from ..scanning.execute import run_scanner
 from ..scanning.findings import PendingFinding, build_findings, policy_pending, severity_for
-from ..scanning.ledger import build_ledger, gitleaks_allowlist_gaps
+from ..scanning.fs import PathKind
+from ..scanning.ledger import base_failure, build_ledger, gitleaks_allowlist_gaps
 from ..scanning.model import (
     TOOL_PINS,
     RawResult,
@@ -44,12 +45,22 @@ from ..scanning.model import (
     Side,
     ToolRun,
 )
-from ..scanning.targets import classify_changed, targets_for
+from ..scanning.targets import ChangedEntry, classify_changed, targets_for
 from ..types import ReviewContext, ScanResult
 
 ARTIFACT_PREFIX = "crossguard-artifacts-"
 NO_MERGE_BASE = "no-merge-base-checkout"
 VERSION_MISMATCH = "version-mismatch"
+STAGE_TOOL = "crossguard"
+NO_HEAD_CHECKOUT = "no-head-checkout"
+INVALID_PATH = "invalid-path"
+MISSING_AT_HEAD = "missing-at-head"
+NOTEBOOK = "notebook"
+UNSCANNABLE_RULES: dict[PathKind, str] = {
+    PathKind.SYMLINK: "symlink",
+    PathKind.DIRECTORY: "submodule-or-directory",
+    PathKind.OTHER: "not-regular-file",
+}
 
 
 def _pinned(scanner: Scanner, version: str | None) -> bool:
@@ -175,18 +186,99 @@ def _scanner_pending(ctx: ReviewContext, raw: RawResult, novelty_value: Novelty)
     )
 
 
+def _entry_findings(ctx: ReviewContext, entries: Sequence[ChangedEntry]) -> list[PendingFinding]:
+    """Blocking findings for changed paths no scanner can be trusted to cover.
+
+    No head checkout at all is one tool_error. A path that is not a normalised
+    repository-relative path, or that is a symlink, a directory (a submodule
+    gitlink), a non-regular file or a notebook at the head, is
+    unscannable_content; a changed file that is not at the head is a
+    tool_error. A removed file is none of these.
+    """
+    pending: list[PendingFinding] = []
+    if ctx.changed_files and ctx.head_dir is None:
+        pending.append(
+            policy_pending(FindingKind.TOOL_ERROR, tool=STAGE_TOOL, rule_id=NO_HEAD_CHECKOUT)
+        )
+    for entry in entries:
+        path = entry.change.path
+        if not entry.valid:
+            pending.append(
+                policy_pending(
+                    FindingKind.UNSCANNABLE_CONTENT, tool=STAGE_TOOL, rule_id=INVALID_PATH
+                )
+            )
+            continue
+        kind = entry.head_kind
+        if entry.change.status == "removed" or kind is None:
+            continue
+        if kind is PathKind.MISSING:
+            pending.append(
+                policy_pending(
+                    FindingKind.TOOL_ERROR, tool=STAGE_TOOL, rule_id=MISSING_AT_HEAD, file=path
+                )
+            )
+        elif kind in UNSCANNABLE_RULES:
+            pending.append(
+                policy_pending(
+                    FindingKind.UNSCANNABLE_CONTENT,
+                    tool=STAGE_TOOL,
+                    rule_id=UNSCANNABLE_RULES[kind],
+                    file=path,
+                )
+            )
+        elif entry.is_notebook:
+            pending.append(
+                policy_pending(
+                    FindingKind.UNSCANNABLE_CONTENT, tool=STAGE_TOOL, rule_id=NOTEBOOK, file=path
+                )
+            )
+    return pending
+
+
+def _sast_gaps(ctx: ReviewContext, entries: Sequence[ChangedEntry]) -> list[str]:
+    """Changed regular non-Python files on a production surface, in changed-file order."""
+    return [
+        entry.change.path
+        for entry in entries
+        if entry.valid
+        and entry.change.status != "removed"
+        and entry.head_kind is PathKind.REGULAR
+        and not entry.is_python
+        and _on_production(ctx, entry.change.path)
+    ]
+
+
+def _files_not_analysed(
+    entries: Sequence[ChangedEntry], sast_gaps: Sequence[str], allowlist_gaps: Sequence[str]
+) -> tuple[str, ...]:
+    listed = set(sast_gaps) | set(allowlist_gaps)
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for entry in entries:
+        path = entry.change.path
+        if path in listed and path not in seen:
+            seen.add(path)
+            ordered.append(path)
+    ordered.extend(sorted(listed - seen))
+    return tuple(ordered)
+
+
 def assemble_scan(
     ctx: ReviewContext, runs: Sequence[ScannerRun], *, config: ScanConfig | None = None
 ) -> ScanResult:
     """Findings, ledger and SARIF references from the per-scanner runs.
 
     A head run that failed is one tool_error or tool_timeout finding; a
-    merge-base run that failed is none (every head result is then new). With
-    ``enforce_pins``, a head run whose tool reported a version other than its
-    pin, or none, is one tool_error ``version-mismatch`` and its results stay.
+    merge-base run that failed or was unavailable is none, and every head
+    result of that scanner is then new. With ``enforce_pins``, a head run
+    whose tool reported a version other than its pin, or none, is one
+    tool_error ``version-mismatch`` and its results stay. Changed paths that
+    no scanner can cover are findings of their own (``_entry_findings``).
     """
     config = config or ScanConfig()
-    pending: list[PendingFinding] = []
+    entries = classify_changed(ctx)
+    pending: list[PendingFinding] = _entry_findings(ctx, entries)
     sarif_refs: set[str] = set()
     for run in runs:
         head, base = run.head, run.base
@@ -210,17 +302,19 @@ def assemble_scan(
                 )
             )
         base_results = None
-        if base is not None and base.status is RunStatus.OK and run.base_unavailable == "":
+        if base is not None and not base_failure(run):
             base_results = base.results
         novelty = mark_novelty(head.results, base_results)
         pending.extend(
             _scanner_pending(ctx, raw, mark)
             for raw, mark in zip(head.results, novelty, strict=True)
         )
-    entries = classify_changed(ctx)
+    sast_gaps = _sast_gaps(ctx, entries)
     return ScanResult(
         findings=build_findings(pending),
-        coverage=build_ledger(entries, runs),
+        coverage=build_ledger(
+            entries, runs, head_checkout=ctx.head_dir is not None, sast_gaps=sast_gaps
+        ),
         sarif_refs=tuple(sorted(sarif_refs)),
-        files_not_analysed=gitleaks_allowlist_gaps(runs),
+        files_not_analysed=_files_not_analysed(entries, sast_gaps, gitleaks_allowlist_gaps(runs)),
     )

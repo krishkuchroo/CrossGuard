@@ -137,7 +137,7 @@ def test_default_allowlisted_paths_are_listed_not_scanned(tmp_path: Path) -> Non
         assert "default allowlist" in entry.note
         assert path in result.files_not_analysed
         assert not [f for f in result.findings if f.file == path]
-    assert "config/app.cfg" not in result.files_not_analysed
+    assert "default allowlist" not in ledger["config/app.cfg"].note
     assert "gitleaks" in ledger["config/app.cfg"].scanned_by
 
 

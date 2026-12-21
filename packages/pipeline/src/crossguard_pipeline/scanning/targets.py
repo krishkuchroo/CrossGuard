@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
+from ..analysis.pysource import is_python_file
 from ..types import ChangedFile, ReviewContext
-from .fs import PathKind, classify_path, validate_repo_path
+from .fs import PathKind, UnsafePathError, classify_path, read_prefix, validate_repo_path
 from .model import Scanner, Side, Target
 
 
@@ -14,26 +16,55 @@ from .model import Scanner, Side, Target
 class ChangedEntry:
     """A changed file with what this stage established about it.
 
-    ``valid`` is False when ``path`` (or ``previous_path`` of a rename) is not a
-    normalised repository-relative path. ``head_kind`` is None for a removed
-    file and when there is no head checkout.
+    ``valid`` is False when ``path`` or ``previous_path`` is not a normalised
+    repository-relative path; such an entry is read nowhere. ``head_kind`` is
+    None for a removed file, an invalid path, and when there is no head
+    checkout. ``is_python`` and ``is_notebook`` are set only for a regular
+    file at the head: Python by suffix or shebang, a notebook by its
+    ``.ipynb`` suffix.
     """
 
     change: ChangedFile
     valid: bool
     head_kind: PathKind | None
+    is_python: bool = False
+    is_notebook: bool = False
+
+
+NOTEBOOK_SUFFIX = ".ipynb"
+
+
+def _is_python_at_head(head_dir: Path, path: str) -> bool:
+    try:
+        prefix = read_prefix(head_dir, path)
+    except (UnsafePathError, OSError):
+        return False
+    return is_python_file(path, prefix)
 
 
 def classify_changed(ctx: ReviewContext) -> tuple[ChangedEntry, ...]:
+    """One entry per ``ctx.changed_files`` item, in the same order."""
     entries: list[ChangedEntry] = []
     for change in ctx.changed_files:
         valid = validate_repo_path(change.path)
-        if change.status == "renamed" and change.previous_path is not None:
+        if change.previous_path is not None:
             valid = valid and validate_repo_path(change.previous_path)
         head_kind: PathKind | None = None
+        is_python = is_notebook = False
         if valid and change.status != "removed" and ctx.head_dir is not None:
             head_kind = classify_path(ctx.head_dir, change.path)
-        entries.append(ChangedEntry(change=change, valid=valid, head_kind=head_kind))
+            if head_kind is PathKind.REGULAR:
+                is_notebook = change.path.lower().endswith(NOTEBOOK_SUFFIX)
+                is_python = _is_python_at_head(ctx.head_dir, change.path)
+        entries.append(
+            ChangedEntry(
+                change=change,
+                valid=valid,
+                head_kind=head_kind,
+                is_python=is_python,
+                is_notebook=is_notebook,
+            )
+        )
     return tuple(entries)
 
 

@@ -109,11 +109,11 @@ def classify_path(root: Path, rel: str) -> PathKind:
     return _kind_of_mode(st.st_mode)
 
 
-def read_regular(root: Path, rel: str, *, max_bytes: int | None = None) -> bytes:
-    """The bytes of the regular file ``rel`` under ``root``.
+def _open_regular(root: Path, rel: str) -> tuple[int, os.stat_result]:
+    """A descriptor on the regular file ``rel`` under ``root`` and its ``fstat``.
 
-    Raises ``UnsafePathError`` when the path is invalid, is not a regular file
-    reached without following a symlink, or is larger than ``max_bytes``.
+    Raises ``UnsafePathError`` when the path is invalid or is not a regular
+    file reached without following a symlink. The caller closes the descriptor.
     """
     if not validate_repo_path(rel):
         raise UnsafePathError(PathKind.OTHER)
@@ -140,6 +140,20 @@ def read_regular(root: Path, rel: str, *, max_bytes: int | None = None) -> bytes
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise UnsafePathError(_kind_of_mode(st.st_mode))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, st
+
+
+def read_regular(root: Path, rel: str, *, max_bytes: int | None = None) -> bytes:
+    """The bytes of the regular file ``rel`` under ``root``.
+
+    Raises ``UnsafePathError`` when the path is invalid, is not a regular file
+    reached without following a symlink, or is larger than ``max_bytes``.
+    """
+    fd, st = _open_regular(root, rel)
+    try:
         if max_bytes is not None and st.st_size > max_bytes:
             raise UnsafePathError("too-large")
         chunks: list[bytes] = []
@@ -154,6 +168,26 @@ def read_regular(root: Path, rel: str, *, max_bytes: int | None = None) -> bytes
             total += len(chunk)
         if max_bytes is not None and total > max_bytes:
             raise UnsafePathError("too-large")
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def read_prefix(root: Path, rel: str, n: int = 256) -> bytes:
+    """At most the first ``n`` bytes of the regular file ``rel`` under ``root``.
+
+    Same refusals as ``read_regular``; a file of any size is accepted.
+    """
+    fd, _ = _open_regular(root, rel)
+    try:
+        chunks: list[bytes] = []
+        total = 0
+        while total < n:
+            chunk = os.read(fd, n - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
         return b"".join(chunks)
     finally:
         os.close(fd)
