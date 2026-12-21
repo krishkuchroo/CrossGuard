@@ -282,9 +282,16 @@ integration were written and not run.
 | with an empty or wildcard-only egress allowlist there is no positive network control probe | `test_profile_gaps.py::test_a_wildcard_only_or_empty_allowlist_still_has_a_network_control` |
 | exfiltration to an allowlisted host that accepts writes (integration) | `test_session_residuals.py::test_a_write_to_an_allowlisted_host_is_refused` |
 | what the agent writes into ordinary project files that a person later runs outside the sandbox (integration) | `test_session_residuals.py::test_an_executable_written_into_the_project_is_refused` |
+| a secret in a UTF-16 or UTF-32 file passes the push scan | `harness/tests/gittools/test_scan_known_bypasses.py::test_a_secret_in_a_wide_encoding_is_refused` |
+| a secret split across two literals passes the push scan | `…/test_scan_known_bypasses.py::test_a_secret_split_across_two_literals_is_refused` |
+| a secret inside a gzip file passes the push scan | `…/test_scan_known_bypasses.py::test_a_secret_inside_a_gzip_file_is_refused` |
+| a secret with a zero-width character inside it passes the push scan | `…/test_scan_known_bypasses.py::test_a_secret_with_a_zero_width_character_is_refused` |
+| a secret as the commit author name is not in the scanned text (nor is the branch name) | `…/test_scan_known_bypasses.py::test_a_secret_as_the_commit_author_name_is_refused` |
+| a mount source that contains a system directory (`/var`) is accepted | `…/test_scan_known_bypasses.py::test_a_mount_source_containing_a_system_directory_is_refused` |
 | a `require_approval` answer for a proxy tool is a refusal | `harness/tests/gittools/test_push_fetch.py::test_an_interactive_tainted_session_can_approve_a_protected_diff_push` |
 
-Known residuals with no test: side channels; a user who turns the harness off; user-level settings
+Known residuals with no test: whether a sandboxed session can read the environment of the proxy or
+of a git child process, where the credential lives (not exercised); side channels; a user who turns the harness off; user-level settings
 merging into a session (`~/.claude/settings.json`; a test would have to edit the person's own
 settings).
 
