@@ -71,7 +71,8 @@ def _read_table(tree: Path) -> list[_Row]:
             real=checked(_TRUTH, fields[2], f"{where}: real vulnerability") == "true",
             cwe="CWE-" + checked(_CWE, fields[3], f"{where}: cwe"),
         )
-    files = {path.stem for path in (tree / TEST_DIR).glob("BenchmarkTest*.py")}
+    tests = (tree / TEST_DIR).glob("BenchmarkTest*.py")
+    files = {path.stem for path in tests if path.is_file()}
     unmatched = sorted(files ^ rows.keys())
     if unmatched:
         raise DataError(
