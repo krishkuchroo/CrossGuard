@@ -39,3 +39,27 @@ class SyncClient:
         headers: Mapping[str, str] | None = None,
     ) -> httpx.Response:
         return asyncio.run(self._send("POST", path, content, headers))
+
+
+def asgi_transport(app: FastAPI) -> httpx.MockTransport:
+    """A transport that replays each request into ``app`` (for a client under test)."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        async def replay() -> httpx.Response:
+            transport = httpx.ASGITransport(app=app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as c:
+                return await c.request(
+                    request.method,
+                    request.url.path,
+                    content=request.content,
+                    headers=request.headers,
+                )
+
+        answer = asyncio.run(replay())
+        return httpx.Response(
+            answer.status_code,
+            content=answer.content,
+            headers={"content-type": answer.headers.get("content-type", "application/json")},
+        )
+
+    return httpx.MockTransport(handle)
