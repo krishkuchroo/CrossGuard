@@ -8,7 +8,7 @@ protected_diff if "diff_touches_protected_file" in labels
 protected_diff if "diff_touches_human_approval_path" in labels
 
 approvals contains hit if {
-	request.tool in edit_tools
+	edits_files
 	"protected_file" in labels
 	tainted
 	hit := {
@@ -32,7 +32,7 @@ approvals contains hit if {
 }
 
 allows contains hit if {
-	request.tool in edit_tools
+	edits_files
 	"protected_file" in labels
 	not tainted
 	hit := {

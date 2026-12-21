@@ -7,9 +7,11 @@ request := input.request
 
 args := input.request.args
 
-file_tools := {"Read", "Edit", "Write", "NotebookEdit", "Grep", "Glob"}
+# Tools that only read. Any other tool whose call names a protected file is treated as an
+# edit, so a tool this pack has no entry for cannot edit one unnoticed.
+read_tools := {"Read", "Grep", "Glob", "LS", "NotebookRead"}
 
-edit_tools := {"Edit", "Write", "NotebookEdit"}
+edits_files if not request.tool in read_tools
 
 # The harness's own MCP proxy; its tools are decided again when the proxy asks.
 harness_mcp_server := "crossguard"

@@ -33,7 +33,6 @@ egress_change(host) := sprintf("the host could not be determined; allowed: %s", 
 
 denies contains hit if {
 	"outside_workspace" in labels
-	request.tool in file_tools
 	hit := {
 		"order": 30,
 		"rule_id": "deny.outside_workspace",

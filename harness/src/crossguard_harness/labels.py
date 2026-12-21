@@ -121,12 +121,24 @@ def path_labels(
             labels.add(ArgLabel.DEPENDENCY_FILE)
         if rel == ".":
             continue
+        # Matched as written and case-folded: on a case-insensitive volume ``.ENV`` is ``.env``.
+        folded = rel.lower()
+        secret_folded = [pattern.lower() for pattern in secret_paths]
+        protected_folded = [pattern.lower() for pattern in protected_files]
         try:
-            if match_any(secret_paths, rel) or (
-                directories and match_any(secret_paths, f"{rel}/{PROBE_NAME}")
+            if (
+                match_any(secret_paths, rel)
+                or match_any(secret_folded, folded)
+                or (
+                    directories
+                    and (
+                        match_any(secret_paths, f"{rel}/{PROBE_NAME}")
+                        or match_any(secret_folded, f"{folded}/{PROBE_NAME.lower()}")
+                    )
+                )
             ):
                 labels.add(ArgLabel.SECRET_PATH)
-            if match_any(protected_files, rel):
+            if match_any(protected_files, rel) or match_any(protected_folded, folded):
                 labels.add(ArgLabel.PROTECTED_FILE)
         except ValueError:
             labels.add(ArgLabel.SECRET_PATH)

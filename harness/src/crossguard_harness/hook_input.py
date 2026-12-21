@@ -95,6 +95,17 @@ def _resolve(event: HookInput, config: HookConfig, raw: str) -> str:
     return os.path.realpath(os.path.join(_base_directory(event, config), raw))
 
 
+def _expanded(raw: str) -> str | None:
+    """The path a ``~`` or ``$VAR`` form would name if the tool expands it, else ``None``."""
+    if not raw.startswith("~") and "$" not in raw:
+        return None
+    return os.path.realpath(os.path.expandvars(os.path.expanduser(raw)))
+
+
+GENERIC_PATH_KEYS = ("file_path", "path", "notebook_path")
+"""Argument names read as paths for a tool this module has no entry for."""
+
+
 def _glob_prefix(search_root: str, pattern: str) -> str:
     """The directory a Glob pattern names before its first wildcard, as a realpath.
 
@@ -110,10 +121,25 @@ def _glob_prefix(search_root: str, pattern: str) -> str:
     return os.path.realpath(joined)
 
 
+def _glob_may_escape(pattern: str) -> bool:
+    """Whether a pattern could leave its search root in a way the fixed prefix does not show.
+
+    A ``..`` segment anywhere, or a brace alternative that starts at the filesystem root.
+    """
+    return ".." in pattern.split("/") or "{/" in pattern or ",/" in pattern
+
+
 def _host_of(url: str) -> str | None:
+    # Parsers disagree about backslashes, userinfo and control characters, so a URL holding
+    # any of them has no host here and is labelled as egress outside the allowlist.
+    if any(char in url for char in "\\@") or any(ord(char) <= 0x20 for char in url):
+        return None
     try:
-        host = urlsplit(url).hostname
+        parts = urlsplit(url)
+        host = parts.hostname
     except ValueError:
+        return None
+    if parts.scheme not in ("http", "https"):
         return None
     return host.lower().rstrip(".") if host else None
 
@@ -141,11 +167,17 @@ def normalise(
         else:
             root = _resolve(event, config, _string_field(event, key))
         paths.append(root)
+        raw_path = event.tool_input.get(key)
+        expanded = _expanded(raw_path) if isinstance(raw_path, str) else None
+        if expanded is not None:
+            paths.append(expanded)
         pattern = event.tool_input.get("pattern")
         if tool == "Glob" and isinstance(pattern, str) and pattern:
             prefix = _glob_prefix(root, pattern)
             if prefix != root:
                 paths.append(prefix)
+            if _glob_may_escape(pattern):
+                paths.append("/")
     elif tool == "Bash":
         command = _string_field(event, "command")
         try:
@@ -159,6 +191,14 @@ def normalise(
         url_host = _host_of(url) if isinstance(url, str) else None
     elif tool.startswith(MCP_PREFIX):
         mcp_server, mcp_tool = _mcp_parts(tool)
+    else:
+        for generic_key in GENERIC_PATH_KEYS:
+            value = event.tool_input.get(generic_key)
+            if isinstance(value, str) and value:
+                paths.append(_resolve(event, config, value))
+                expanded = _expanded(value)
+                if expanded is not None:
+                    paths.append(expanded)
     args = NormalisedArgs(
         argv=argv, paths=paths, url_host=url_host, mcp_server=mcp_server, mcp_tool=mcp_tool
     )

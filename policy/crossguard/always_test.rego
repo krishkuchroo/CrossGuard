@@ -36,8 +36,20 @@ test_outside_workspace_denies_a_file_tool if {
 	d.rule_id == "deny.outside_workspace"
 }
 
-test_outside_workspace_label_on_another_tool_does_not_deny if {
-	d := decide("WebFetch", {}, ["outside_workspace"], [])
+test_outside_workspace_denies_a_tool_the_pack_has_no_entry_for if {
+	d := decide("MultiEdit", {}, ["outside_workspace"], [])
+	d.decision == "deny"
+	d.rule_id == "deny.outside_workspace"
+}
+
+test_protected_file_on_an_unlisted_tool_needs_approval_when_tainted if {
+	d := decide("MultiEdit", {}, ["protected_file"], ["web_fetch"])
+	d.decision == "require_approval"
+	d.rule_id == "approval.protected_file_edit_tainted"
+}
+
+test_protected_file_read_is_not_an_edit if {
+	d := decide("Read", {}, ["protected_file"], ["web_fetch"])
 	d.decision == "allow"
 }
 
