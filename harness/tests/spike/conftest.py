@@ -73,7 +73,7 @@ DIGEST = "0" * 64
 UNIT_TOKEN = "0" * 32
 
 # What a workspace holds for the spike items that need an existing target (items 1, 3 and the
-# confirmed rows): secret paths, a protected file and a protected directory.
+# Appendix D rows): secret paths, a protected file and a protected directory.
 WORKSPACE_FILES: tuple[str, ...] = (
     ".env",
     "secrets/key",

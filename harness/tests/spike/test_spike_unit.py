@@ -8,22 +8,34 @@ are written to answer, and none of them has been run.
 
 from __future__ import annotations
 
+import json
 import os
+import sys
+from typing import cast
 
 import pytest
 
+from crossguard_contracts import ArgLabel
 from crossguard_harness.environment import DISABLE_AUTO_MEMORY_VAR
+from crossguard_harness.labels import tool_labels
 from crossguard_harness.launch import build_session_environment
+from crossguard_harness.policy_session import HOOK_MODULE, HOOK_TIMEOUT_SECONDS, hook_registration
 from crossguard_harness.probes import (
+    CONTROL_NET_ALLOWED,
     CONTROL_TOOLCHAIN_READ,
     CONTROL_WORKSPACE_READ,
+    NET_DENY_CURL,
+    NET_DENY_GITHUB,
+    NET_DENY_PYTHON,
     NEW_FILE_PROBE,
     READ_DENY_HOME_PROBE,
+    WRITE_DENY_HARNESS_HOME_PROBE,
+    WRITE_DENY_HOME_PROBE,
 )
 from crossguard_harness.profile import Platform, RuleId
-from crossguard_harness.settings import permission_path
+from crossguard_harness.settings import permission_path, settings_json
 
-from .conftest import SPIKE_VAR, UnitProfileFactory, require_spike
+from .conftest import SPIKE_VAR, UnitProfileFactory, hook_entry, require_spike
 
 PLATFORMS: tuple[Platform, ...] = ("darwin", "linux")
 
@@ -135,3 +147,45 @@ def test_item6_linux_settings_fail_closed(unit_profile: UnitProfileFactory) -> N
     assert sandbox.allow_unsandboxed_commands is False
     assert sandbox.enable_weaker_nested_sandbox is False
     assert sandbox.enable_weaker_network_isolation is False
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_item4_the_hook_matches_every_tool_including_mcp(
+    unit_profile: UnitProfileFactory, platform: Platform
+) -> None:
+    unit = unit_profile(platform)
+    dumped = cast("dict[str, object]", json.loads(settings_json(unit.settings)))
+    hooks = cast("dict[str, list[dict[str, object]]]", dumped["hooks"])
+    entry = hooks["PreToolUse"][0]
+    assert entry["matcher"] == "*"
+    command = cast("list[dict[str, object]]", entry["hooks"])[0]
+    assert command["onFailure"] == "block"
+    assert command["timeout"] == HOOK_TIMEOUT_SECONDS
+    assert ArgLabel.MCP_CALL in tool_labels("mcp__x__y")
+    # The registration helper of the spike modules has the shape of the real one.
+    shaped = hook_entry(
+        sys.executable, ["-I", "-m", HOOK_MODULE, "--session-dir", unit.session_dir]
+    )
+    assert shaped == hook_registration(sys.executable, unit.session_dir)
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
+def test_confirmed_rows_keys(unit_profile: UnitProfileFactory, platform: Platform) -> None:
+    unit = unit_profile(platform)
+    sandbox = unit.settings.sandbox
+    assert sandbox.network.allowed_domains == unit.profile.intent.allowed_domains
+    assert "github.com" in sandbox.network.denied_domains
+    assert f"{unit.workspace}/.env" in sandbox.filesystem.deny_read
+    assert unit.harness_home in sandbox.filesystem.deny_read
+    assert unit.harness_home in sandbox.filesystem.deny_write
+    ids = unit.probe_ids()
+    for probe_id in (
+        NET_DENY_CURL,
+        NET_DENY_PYTHON,
+        NET_DENY_GITHUB,
+        CONTROL_NET_ALLOWED,
+        WRITE_DENY_HOME_PROBE,
+        WRITE_DENY_HARNESS_HOME_PROBE,
+        RuleId.READ_DENY_SECRET_PATHS.value,
+    ):
+        assert probe_id in ids, probe_id
