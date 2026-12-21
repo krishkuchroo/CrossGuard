@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 from pathlib import Path
 
 import pytest
+from temporalio import exceptions as temporal_exceptions
 from temporalio.api.failure.v1 import Failure
 from temporalio.converter import DataConverter
 from temporalio.exceptions import ApplicationError
@@ -13,7 +15,7 @@ from temporalio.exceptions import ApplicationError
 from crossguard_api.context import attempt_dir
 from crossguard_api.state import AttemptStatus
 from crossguard_audit import LedgerAuditSink
-from crossguard_contracts import AuditEvent
+from crossguard_contracts import AuditEvent, AuditEventDraft
 from crossguard_pipeline import CHECK_RUN_NAME, stages
 from crossguard_worker import codec
 from crossguard_worker.activities import ReviewActivities, deps_for_queue
@@ -450,3 +452,84 @@ def test_each_queue_registers_only_its_own_activities(tmp_path: Path) -> None:
             assert hasattr(method, "__temporal_activity_definition")
     assert sorted(seen) == sorted(ACTIVITY_QUEUES)
     assert len(seen) == 14
+
+
+class FlakyAudit:
+    """An audit ledger whose first ``emit`` fails, as a transient storage error would."""
+
+    def __init__(self, inner: LedgerAuditSink) -> None:
+        self._inner = inner
+        self.failed = False
+
+    def emit(self, draft: AuditEventDraft) -> AuditEvent:
+        if not self.failed:
+            self.failed = True
+            raise OSError("transient")
+        return self._inner.emit(draft)
+
+    def stored(self, chain_id: str) -> tuple[str, ...]:
+        return self._inner.stored(chain_id)
+
+    def finish_chain(self, chain_id: str) -> AuditEvent:
+        return self._inner.finish_chain(chain_id)
+
+
+def test_a_prepare_that_fails_after_creating_the_check_run_and_is_retried_leaves_one(
+    tmp_path: Path,
+) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    flaky = ReviewActivities(
+        deps_for_queue(
+            "github",
+            store=seeded.store,
+            audit=FlakyAudit(seeded.sink),
+            checkouts_root=seeded.checkouts_root,
+            github=seeded.github,
+            state=seeded.state,
+            service=seeded.config,
+        )
+    )
+    call = StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
+    error = application_error(flaky.prepare, call)
+    assert not error.non_retryable
+    assert len(seeded.github.check_run_list) == 1  # created before the failure
+    result = flaky.prepare(call)
+    assert result.status == "completed"
+    assert len(seeded.github.check_run_list) == 1
+    assert len(seeded.github.in_progress) == 1
+
+
+def test_prepare_does_not_reuse_a_check_run_while_another_attempt_shares_the_head(
+    tmp_path: Path,
+) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    newer = dataclasses.replace(seeded.pr, attempt=2)
+    seeded.state.begin_attempt(
+        newer.run_id, newer.repo, newer.pr_number, newer.head_sha, newer.attempt, newer.entry
+    )
+    other = seeded.github.create_check_run(newer, CHECK_RUN_NAME)  # the newer attempt's
+    seeded.activities["github"].prepare(
+        StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
+    )
+    assert len(seeded.github.check_run_list) == 2
+    assert seeded.github.get(other).status == "in_progress"
+
+
+@pytest.mark.parametrize(
+    "cancellation", [asyncio.CancelledError(), temporal_exceptions.CancelledError("cancelled")]
+)
+def test_a_cancellation_inside_a_stage_is_not_turned_into_an_application_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cancellation: BaseException
+) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    refs = advance(seeded, "prepare")
+
+    def cancelled(*args: object) -> None:
+        del args
+        raise cancellation
+
+    monkeypatch.setattr(stages, "scan", cancelled)
+    call = StageCall(seeded.run_id, "scan", {"context": refs["context"]})
+    with pytest.raises(type(cancellation)) as caught:
+        seeded.activities["scan"].scan(call)
+    assert caught.value is cancellation

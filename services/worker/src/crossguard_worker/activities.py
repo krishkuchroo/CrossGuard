@@ -27,15 +27,17 @@ Stated residuals:
 * ``abort`` without a descriptor sweeps the Check Runs of the head SHA. It skips the sweep while
   another attempt of the same pull request and head SHA is in flight, so it cannot cancel that
   attempt's Check Run; the older attempt's orphan is then left to the API's reconciler.
-* ``prepare`` creates the Check Run before it stores the descriptor. A retry after a lost
-  completion creates a second Check Run; the first is left for the cleanup in ``abort`` (when the
-  workflow never saw ``prepare`` finish) or the API's reconciler.
+* ``prepare`` creates the Check Run before it stores the descriptor. A retry reuses an unfinished
+  Check Run of the same head SHA (unless another attempt on that head is in flight, when it makes
+  a new one); a Check Run list that does not yet show the one just created can still lead to a
+  second, which the cleanup in ``abort`` or the API's reconciler settles.
 * The trees live under ``checkouts_root`` of the worker that downloaded them. Workers that run
   later stages need the same directory (a shared volume); this module does not provide one.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import html
 import shutil
@@ -47,6 +49,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
+import temporalio.exceptions
 from pydantic import JsonValue
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -222,6 +225,9 @@ def _boundary(stage: str) -> Generator[None]:
     """Turn any exception into an ``ApplicationError`` carrying the class name and nothing else."""
     try:
         yield
+    except (asyncio.CancelledError, temporalio.exceptions.CancelledError):
+        # a cancellation is the SDK's signal, not a failure: it must not become a retryable error
+        raise
     except Exception as exc:
         name = type(exc).__name__
         raise ApplicationError(
@@ -368,7 +374,9 @@ class ReviewActivities:
             if pr.run_id != call.run_id:
                 raise StageInputError("the stored pull request belongs to another run")
             ctx = build_context(pr, github, self.deps.service_config(), self.deps.checkouts_root)
-            handle = stages.create_check_run(ctx.pr, github)
+            handle = self._reusable_check_run(run, github) or stages.create_check_run(
+                ctx.pr, github
+            )
             try:
                 manifest_text = github.file_at(
                     pr.repo, github.default_branch(pr.repo), MANIFEST_PATH
@@ -493,6 +501,19 @@ class ReviewActivities:
                 if not self._check_run_completed(run, descriptor.check_run_id):
                     self._abort_check_run(run, descriptor.check_run_id, result.status, stage)
             return StageResult(result.run_id, "abort", None, result.status)
+
+    def _reusable_check_run(self, run: _Run, github: ServiceGitHub) -> CheckRunHandle | None:
+        """An unfinished Check Run for this head, so a retry of ``prepare`` makes no second one.
+
+        Not reused while another attempt of this pull request on the same head SHA is in flight:
+        a Check Run carries no attempt id, so it could be that attempt's.
+        """
+        if self._shares_head_with_another_attempt(run, run.call.run_id):
+            return None
+        for info in github.check_runs(run.repo, run.head_sha, CHECK_RUN_NAME):
+            if info.status != "completed":
+                return CheckRunHandle(info.check_run_id, CHECK_RUN_NAME)
+        return None
 
     def _shares_head_with_another_attempt(self, run: _Run, run_id: str) -> bool:
         rows = self.deps.attempt_lookup().in_flight(run.repo, run.pr_number)
