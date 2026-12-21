@@ -1,0 +1,14 @@
+{
+  "suite": "owasp-benchmark-python",
+  "repo": "OWASP-Benchmark/BenchmarkPython",
+  "commit": "f1291485808b66e20ddb6b01b10dc71b3df8c8ba",
+  "licences": [
+    {
+      "spdx": "GPL-3.0-only",
+      "path": "LICENSE",
+      "covers": "the whole repository"
+    }
+  ],
+  "export_paths": [],
+  "measured": null
+}

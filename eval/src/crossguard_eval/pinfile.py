@@ -1,0 +1,137 @@
+"""Pins: which commit of a suite is used, and what was measured when it was pinned.
+
+A pin is read from the installed package, never from a download, so the material that is checked
+against it cannot change it. It changes only through a commit to this repository.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+from importlib.resources import files
+from pathlib import Path
+from typing import Annotated, Final, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
+
+from .errors import DataError, PinError
+from .export import Count, ExportStats, Sha256
+from .untrusted import checked, parse_json
+
+_SUITE_NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]*")
+
+NonEmpty = Annotated[str, StringConstraints(min_length=1)]
+RepoName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")]
+CommitId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
+
+
+class _Model(BaseModel):
+    """Our own files hold exactly the known fields, with exactly the known types."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class LicenceRef(_Model):
+    spdx: NonEmpty
+    path: NonEmpty
+    covers: NonEmpty
+
+
+class CategoryCount(_Model):
+    total: Count
+    real: Count
+    false: Count
+
+
+class OwaspCounts(_Model):
+    kind: Literal["owasp-benchmark-python"]
+    cases: Count
+    real: Count
+    false_positive_traps: Count
+    categories: dict[str, CategoryCount]
+    cwes: Count
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> Self:
+        parts = self.categories.values()
+        if (
+            self.real + self.false_positive_traps != self.cases
+            or any(part.real + part.false != part.total for part in parts)
+            or sum(part.total for part in parts) != self.cases
+            or sum(part.real for part in parts) != self.real
+        ):
+            raise ValueError("the counts do not add up")
+        return self
+
+    def headline(self) -> str:
+        return (
+            f"{self.cases} cases, {self.real} real, {self.false_positive_traps} false-positive "
+            f"traps, {len(self.categories)} categories, {self.cwes} CWEs"
+        )
+
+
+SuiteCounts = OwaspCounts
+
+
+class Measurement(_Model):
+    """What the tool measured at the pinned commit."""
+
+    commit_date: date
+    export: ExportStats
+    licence_sha256: dict[str, Sha256]
+    counts: SuiteCounts
+
+
+class SuitePin(_Model):
+    suite: NonEmpty
+    repo: RepoName
+    commit: CommitId
+    licences: list[LicenceRef] = Field(min_length=1)
+    export_paths: list[NonEmpty] = Field(description="Empty for the whole tree.")
+    measured: Measurement | None = Field(description="Null until the tool measured this commit.")
+
+    @model_validator(mode="after")
+    def _measurement_fits(self) -> Self:
+        if self.measured is None:
+            return self
+        if set(self.measured.licence_sha256) != {licence.path for licence in self.licences}:
+            raise ValueError("the licence digests are not those of the licence files")
+        if self.measured.counts.kind != self.suite:
+            raise ValueError("the counts are those of another suite")
+        return self
+
+
+class FetchRecord(_Model):
+    """Written to the cache after a fetch that agreed with its pin."""
+
+    suite: NonEmpty
+    repo: RepoName
+    commit: CommitId
+    export: ExportStats
+    licence_sha256: dict[str, Sha256]
+    counts: SuiteCounts
+    tool_version: NonEmpty
+    fetched_on: date
+
+
+_PIN: Final = TypeAdapter(SuitePin)
+
+
+def default_pins_dir() -> Path:
+    """The pins that ship with this package."""
+    return Path(str(files("crossguard_eval") / "pins"))
+
+
+def load_pin(suite: str, pins_dir: Path | None = None) -> SuitePin:
+    """Read and validate the pin of one suite."""
+    directory = default_pins_dir() if pins_dir is None else pins_dir
+    try:
+        name = checked(_SUITE_NAME, suite, "suite name")
+        pin = parse_json(_PIN, (directory / f"{name}.json").read_bytes(), f"pin {name}")
+    except FileNotFoundError:
+        raise PinError(f"there is no pin for {suite}") from None
+    except DataError as error:
+        raise PinError(str(error)) from None
+    if pin.suite != suite:
+        raise PinError(f"the pin file of {suite} names another suite")
+    return pin
