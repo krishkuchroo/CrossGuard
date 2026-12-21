@@ -142,6 +142,10 @@ UNTRACKED: dict[str, dict[str, str]] = {
         + FN
         + "m = importlib.import_module('zzapp.' + 'main')\nm.app.get('/admin/x')(fn)\n"
     ),
+    "bound-in-an-if-elsewhere": {
+        "zzapp/main.py": MAIN.replace("app = FastAPI()\n", "if True:\n    app = FastAPI()\n"),
+        **_extra("from zzapp.main import app\n" + FN + "app.get('/admin/x')(fn)\n"),
+    },
     "helper-called-from-a-test-file": {
         "zzapp/util.py": GUARD + FN + "def reg(a):\n    a.get('/admin/x')(fn)\n",
         "tests/t.py": GUARD

@@ -182,7 +182,10 @@ HANDLER = "def h():\n    return 1\n"
             UnresolvableRoute.ADD_API_WEBSOCKET_ROUTE,
             HANDLER + "app.add_api_websocket_route('/x', h)\n",
         ),
-        (UnresolvableRoute.MOUNT, "app.mount('/static', object())\n"),
+        (
+            UnresolvableRoute.MOUNTED_APP_NOT_ROUTE_CHECKED,
+            "app.mount('/static', object())\n",
+        ),
         (UnresolvableRoute.STARLETTE_ROUTE_DECORATOR, "@app.route('/x')\n" + HANDLER),
         (UnresolvableRoute.NON_LITERAL_PATH, "P = '/x'\n\n@app.get(P)\n" + HANDLER),
         (
