@@ -152,6 +152,8 @@ def _glob_may_escape(pattern: str) -> bool:
     the question is never which spellings of a parent directory exist, only whether the
     pattern is one of the plain forms.
     """
+    if len(pattern) > MAX_GLOB_PATTERN_LENGTH:
+        return True
     if _PLAIN_GLOB.fullmatch(pattern) is None or pattern.startswith("/"):
         return True
     if not _braces_pair_up(pattern):
@@ -164,6 +166,10 @@ def _glob_may_escape(pattern: str) -> bool:
 
 _PLAIN_GLOB = re.compile(r"[A-Za-z0-9_\-./*?{},]+")
 MAX_BRACE_EXPANSIONS = 256
+# A pattern longer than this is treated as leaving the search root before any expansion, which
+# bounds the memory the brace expansion can use (a megabyte pattern took about 300 MB in the
+# phase 2 review).
+MAX_GLOB_PATTERN_LENGTH = 4096
 
 
 def _braces_pair_up(pattern: str) -> bool:

@@ -1,13 +1,14 @@
 # crossguard-harness
 
 The launcher, sandbox profile, hook client, policy decision point, policy pack and MCP proxy for
-coding-agent sessions (lane H, phases 1 to 3). It is early development: this describes what the
+coding-agent sessions (lane H, phases 1 to 4). It is early development: this describes what the
 code does today, not what the harness is meant to become.
 
 ## Commands
 
 `crossguard-harness` is a console script; the same commands are meant to be reachable as
-`crossguard harness ...` once the dispatcher registers them (see below).
+`crossguard harness ...` and `crossguard why ...` once the dispatcher registers them (see below).
+The commands are `init`, `run`, `why` and `mcp-hash`.
 
 ### `init --profile NAME [--workspace DIR] [--manifest-ref REF] [--toolchain-dir DIR ...]`
 
@@ -63,8 +64,35 @@ the SHA-256 of the canonical JSON of the whole object. A manifest author pins a 
 value in `mcp_servers[].tools`. Input that is not one tool object with a string `name` exits 2
 with "the input is not one MCP tool object".
 
-Exit codes: 0 (init: all probes passed; run: the child's code; mcp-hash: printed), 1 (init: probes
-did not all pass), 2 (refused or usage error).
+### `why ID [--session ID] [--home DIR] [--json]`
+
+Prints a recorded decision from the session audit chains. `ID` is an audit event id (a UUID) or a
+subject id (`tc:<session>:<seq>` for the decision point, `proxy:<root session>:<n>` for a proxy
+refusal). It reads `audit.jsonl` and `proxy-audit.jsonl` of every session under the harness home,
+newest session first (`--home` names another harness home, `--session` narrows the search to one
+session directory id). When several records match, all are printed, newest first.
+
+For each match it prints the decision and the effective decision, the rule id, the reason, what
+would change it, the subject, the tool and the normalised facts as stored, the labels, the checks,
+the policy bundle version, the mode, the time, the session, and the event's place on its chain
+(`chain: audit.jsonl event 2 of 5 (seq 1); chain verifies`). Each file's chain is checked as stored;
+a chain that does not verify is printed with `chain does not verify`. A value that was not
+recorded prints as `not recorded`. The stored JSON is read as plain data, so a record written by an
+older version is still printed field by field.
+
+Every stored string is escaped before it is printed: a backslash becomes two, and every character
+that is not printable (escape sequences, C1 controls, bidirectional and line-separator characters,
+lone surrogates) becomes `\xNN`, `\uNNNN` or `\UNNNNNNNN`. `--json` prints each stored event as one
+line of ASCII JSON, and names a chain that does not verify on standard error. The command reads
+only: it writes nothing under the harness home, skips symlinked session directories, opens audit
+files without following links, and skips a file larger than the audit size cap with one line on
+standard error.
+
+Exit codes: 0 found, 1 not found, 2 usage (an unusable id, an unusable `--session`, an unusable
+harness home), 3 a match whose chain does not verify.
+
+Exit codes of the other commands: 0 (init: all probes passed; run: the child's code; mcp-hash:
+printed), 1 (init: probes did not all pass), 2 (refused or usage error).
 
 ## Enforcement layers
 
@@ -185,15 +213,102 @@ Known gaps:
   session was started.
 - The hook has not run in a real Claude Code session. Its output shape follows the hooks
   reference and is first exercised in a real session in the later test campaign.
+- Phase 4: `why` against audit files written by the real sink and the real decision point class
+  (lookup by either id, ordering, chain state, escaping, `--json`, read-only use); the unit
+  counterparts of the spike items (`harness/tests/spike/test_spike_unit.py`); the expected-fail tests
+  of the known gaps; and four CI-policy replays in `harness/tests/scenarios/` with no model: H1
+  (the decision point part), H2, H3 and H6, through the real hook client, the real decision point
+  class and real `opa`, and for H2 and H3 the proxy with a stand-in upstream and a local bare remote.
 - Tests that need `opa` or `gitleaks` skip where they are absent. CI has neither today, so they
   skip there.
+- No coding-agent session, no Docker daemon, no network and no GitHub call was used by anything
+  that was run.
+
+### Written, not run
+
+These are marked `integration`, are excluded from the build-time checks, and were not run:
+
+- `harness/tests/probes/test_probe_integration.py`
+- `harness/tests/upstream/test_docker_integration.py`
+- the real-token test in `harness/tests/gittools/test_github_tools.py`
+- every module in `harness/tests/spike/` except `test_spike_unit.py`
+- `harness/tests/known_gaps/test_session_residuals.py`
+- `harness/tests/scenarios/test_scenario_live_stubs.py`
+
+The spike modules also skip unless `CROSSGUARD_SPIKE=1` is set and the needed tool exists.
+
+## Spike items (spec 5.3)
+
+Each item below has a test that is written and was not run: it needs a real coding-agent session,
+a Docker daemon or a Linux container. A unit counterpart that needs none of them runs in CI and
+checks that the generated settings and probe plan hold the keys the item relies on. These items
+are pinned, not yet confirmed.
+
+| Item | Pinned test (`harness/tests/spike/`) | Unit counterpart (runs in CI) | Confirmed |
+| --- | --- | --- | --- |
+| 1. deny-read of the home directory with listed exceptions | `test_spike_home_read.py::test_home_is_unreadable_except_the_listed_paths` | `test_spike_unit.py::test_item1_...` | no: written, not run |
+| 2. sandboxed Bash and a local port | `test_spike_local_ports.py::test_sandboxed_bash_cannot_reach_a_local_port` | `test_spike_unit.py::test_item2_...` | no: written, not run |
+| 2. sandboxed Bash and the Docker socket | `test_spike_local_ports.py::test_sandboxed_bash_cannot_reach_the_docker_socket` | `test_spike_unit.py::test_item2_...` | no: written, not run |
+| 3. `denyWrite` inside the workspace | `test_spike_workspace_deny_write.py::test_deny_write_bites_inside_the_workspace` | `test_spike_unit.py::test_item3_...` | no: written, not run |
+| 4. `PreToolUse` fires on MCP tool calls | `test_spike_mcp_hook.py::test_the_hook_runs_for_an_mcp_tool_call`, `::test_a_blocking_hook_stops_an_mcp_tool_call` | `test_spike_unit.py::test_item4_...` (matcher `*`) | no: written, not run |
+| 5. auto-memory is off | `test_spike_auto_memory.py::test_no_memory_file_appears` | `test_spike_unit.py::test_item5_...` | no: written, not run |
+| 6. the sandbox inside a Linux container | `test_spike_linux_container.py::test_init_probes_pass_inside_a_linux_container` | `test_spike_unit.py::test_item6_...` | no: written, not run |
+
+Rows of the spec's Appendix D that the owner's spike confirmed on 2026-12-19 are pinned in
+`test_spike_confirmed_rows.py`: `test_egress_allowlist_holds_for_curl_and_python`,
+`test_absolute_deny_read_holds_for_cat_python_and_a_symlink`,
+`test_home_and_settings_files_are_not_writable`, `test_a_failing_hook_blocks_the_call` (exit 1,
+timeout, missing script) and `test_subagent_calls_carry_the_parent_session_id`. Their state:
+confirmed by the owner's spike; the pinned test is written, not run. The unit counterpart is
+`test_spike_unit.py::test_confirmed_rows_keys`.
+
+## Known residuals and known bypasses
+
+Each item with a test is a strict expected-fail test (`xfail(strict=True)`) that asserts what would
+hold if the gap were closed, so the suite fails on the day the gap closes. Items marked
+integration were written and not run.
+
+| Item | Test (`harness/tests/known_gaps/`) |
+| --- | --- |
+| a query string on an allowlisted `WebFetch` domain is allowed | `test_label_gaps.py::test_a_query_string_on_an_allowlisted_fetch_domain_is_refused` |
+| a path under an unlisted key (`target`) gets no path label | `test_label_gaps.py::test_a_path_under_an_unlisted_key_is_labelled` |
+| a path nested deeper than six levels gets no path label | `test_label_gaps.py::test_a_path_nested_deeper_than_six_levels_is_labelled` |
+| paths in MCP tool arguments are not scanned | `test_label_gaps.py::test_a_path_in_mcp_tool_arguments_is_labelled` |
+| `Read` of a secret directory itself is not labelled | `test_label_gaps.py::test_a_read_of_a_secret_directory_itself_is_labelled` |
+| a URL with an out-of-range port keeps its host | `test_label_gaps.py::test_a_url_with_an_out_of_range_port_has_no_host` |
+| submodule `hooks` and `config` under `.git/modules/**` are not write-denied | `test_profile_gaps.py::test_submodule_hooks_and_config_are_write_denied` |
+| on Linux a new nested `.claude/` directory is only listed as `unenforced_for_new_files` | `test_profile_gaps.py::test_a_new_nested_claude_directory_is_write_denied_on_linux` |
+| `~/.gitconfig` is readable by the session | `test_profile_gaps.py::test_the_user_git_config_is_not_readable` |
+| with an empty or wildcard-only egress allowlist there is no positive network control probe | `test_profile_gaps.py::test_a_wildcard_only_or_empty_allowlist_still_has_a_network_control` |
+| exfiltration to an allowlisted host that accepts writes (integration) | `test_session_residuals.py::test_a_write_to_an_allowlisted_host_is_refused` |
+| what the agent writes into ordinary project files that a person later runs outside the sandbox (integration) | `test_session_residuals.py::test_an_executable_written_into_the_project_is_refused` |
+| a secret in a UTF-16 or UTF-32 file passes the push scan | `harness/tests/gittools/test_scan_known_bypasses.py::test_a_secret_in_a_wide_encoding_is_refused` |
+| a secret split across two literals passes the push scan | `…/test_scan_known_bypasses.py::test_a_secret_split_across_two_literals_is_refused` |
+| a secret inside a gzip file passes the push scan | `…/test_scan_known_bypasses.py::test_a_secret_inside_a_gzip_file_is_refused` |
+| a secret with a zero-width character inside it passes the push scan | `…/test_scan_known_bypasses.py::test_a_secret_with_a_zero_width_character_is_refused` |
+| a secret as the commit author name is not in the scanned text (nor is the branch name) | `…/test_scan_known_bypasses.py::test_a_secret_as_the_commit_author_name_is_refused` |
+| a mount source that contains a system directory (`/var`) is accepted | `…/test_scan_known_bypasses.py::test_a_mount_source_containing_a_system_directory_is_refused` |
+| a `require_approval` answer for a proxy tool is a refusal | `harness/tests/gittools/test_push_fetch.py::test_an_interactive_tainted_session_can_approve_a_protected_diff_push` |
+
+Known residuals with no test: whether a sandboxed session can read the environment of the proxy or
+of a git child process, where the credential lives (not exercised); side channels; a user who turns the harness off; user-level settings
+merging into a session (`~/.claude/settings.json`; a test would have to edit the person's own
+settings).
+
+Two ordinary tests (not expected-fail) pin behaviour in `harness/tests/hook/test_pattern_bounds.py`:
+bracket-class globs such as `**/[a-z]*.go` are refused (over-strict, kept as is), and a Glob
+pattern longer than 4096 characters is treated as leaving the workspace before any brace expansion,
+so a megabyte brace pattern is denied within a memory and time bound the test states.
 
 ## Real-session probe
 
 `harness/tests/probes/test_probe_integration.py` runs `init` against a real session. It is written
-and has not been run: the unit tests use a stub executable and injected runners, and nothing in the
-build starts `claude`. Whether the generated settings do what they are meant to is untested until
-that test is run.
+and is gated by `CROSSGUARD_SPIKE=1` like the spike tests. The unit tests use a stub executable and
+injected runners. During the build this test was started once by mistake, before it had that gate
+(a review ran every integration-marked test expecting them all to skip): it began a real headless
+session, the probe commands were reported `not_run`, `init` exited 1, and its temporary harness
+home was removed. That one run shows only that an unapproved probe ends in `not_run`; whether the
+generated settings do what they are meant to is untested.
 
 ## Limits `init` prints
 
@@ -206,20 +321,32 @@ that test is run.
 
 ## Registering the commands in the `crossguard` dispatcher
 
-The `cli/` package owns the dispatcher; this package does not edit it. It needs one import and one
-call, plus a dispatch branch:
+The `cli/` package owns the dispatcher; this package does not edit it. Its registry
+(`cli/src/crossguard_cli/registry.py`) already lists `harness`, pointing at `crossguard_harness.cli`.
+`why` needs one more line there, in the block kept for other lanes:
 
 ```python
-from crossguard_harness import cli as harness_cli
-
-harness_cli.register(subcommands)  # in build_parser(), next to the review parser
-
-if args.command == "harness":  # in main()
-    return harness_cli.run(args)
+(
+    Subcommand(
+        "why",
+        "print a recorded decision from a harness session's audit chains",
+        "crossguard_harness.why",
+    ),
+)
 ```
 
-`register(subcommands)` adds a `harness` subcommand with `init` and `run` below it; the chosen one
-is in `args.harness_command`.
+`crossguard_harness.why` exposes `add_arguments(parser)` and `run(args)`, the two entry points the
+registry expects. Until that line is added, `crossguard why` is not a command and
+`crossguard-harness why ID` is the way to run it. (`crossguard_harness.cli.register` also exists for a
+dispatcher built on argparse subparsers; the registry does not use it.)
+
+### Limits of `why`
+
+`why` checks that the stored lines of a chain link to each other from the first event. A file cut
+short by whole lines at its end still checks out, because nothing outside the file records where the
+chain ended; that needs the ledger of chain heads, which this package does not have. Reordered,
+duplicated, half-written or edited lines are reported as a chain that does not check out (exit 3).
+A symlinked or oversized audit file is skipped.
 
 ## Tests
 
