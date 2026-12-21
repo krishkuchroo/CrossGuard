@@ -43,6 +43,9 @@ only, with `contents: read` and `checks: write`, and its checkout uses
 
 - Same-repository pull request with the workflow's token: a Check Run named
   `CrossGuard (advisory)`, never the App's `CrossGuard`.
+- The only credential used is the workflow's automatic `github.token`. No configured secret is
+  read, and the example workflow grants it `contents: read` and `checks: write` and nothing else.
+- On a fork pull request GitHub makes that token read-only, so no check is posted.
 - Fork, no token, a non-https `GITHUB_API_URL`, a 403 or 404, or any transport error: the step
   summary only. Posting never changes the exit code, and the token is not written to output.
 - Every summary starts with the advisory notice. Pull request titles and bodies are not
