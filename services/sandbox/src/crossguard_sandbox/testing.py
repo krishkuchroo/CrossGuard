@@ -54,7 +54,8 @@ class RecordingRuntime:
         return len(self.builds) + len(self.runs)
 
 
-# A tar member: file bytes, ``None`` for a directory, or ``("link", target)`` for a symlink.
+# A tar member: file bytes, ``None`` for a directory, or ``(kind, target)`` where kind is
+# ``"symlink"``, ``"hardlink"`` or ``"fifo"`` (the target is ignored for a fifo).
 Member = bytes | None | tuple[str, str]
 
 
@@ -68,8 +69,13 @@ def make_tar(members: Iterable[tuple[str, Member]]) -> bytes:
                 info.mode = 0o755
                 tar.addfile(info)
             elif isinstance(member, tuple):
-                info.type = tarfile.SYMTYPE
-                info.linkname = member[1]
+                kind, target = member
+                info.type = {
+                    "symlink": tarfile.SYMTYPE,
+                    "hardlink": tarfile.LNKTYPE,
+                    "fifo": tarfile.FIFOTYPE,
+                }[kind]
+                info.linkname = target
                 tar.addfile(info)
             else:
                 info.size = len(member)

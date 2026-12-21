@@ -16,12 +16,22 @@ Anchored patterns are matched with ``fullmatch``; a value that does not match ra
 
 from __future__ import annotations
 
+import contextlib
+import logging
+import os
 import re
-from collections.abc import Mapping
+import secrets
+import subprocess
+import tempfile
+import threading
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Final, Protocol
+from pathlib import Path
+from typing import IO, Final, Protocol
 
 from .config import NETWORK_NAME, RESERVED_NETWORKS, RunLimits
+
+_LOG = logging.getLogger("crossguard_sandbox.runtime")
 
 IMAGE_ID: Final = re.compile(r"^sha256:[0-9a-f]{64}$")
 TAG: Final = re.compile(r"^crossguard-target:[0-9a-f]{32}$")
@@ -155,3 +165,187 @@ def child_env(environ: Mapping[str, str], *, build: bool, home: str) -> dict[str
     if build:
         env["DOCKER_BUILDKIT"] = "1"
     return env
+
+
+def _new_name() -> str:
+    return f"crossguard-run-{secrets.token_hex(16)}"
+
+
+def _feed(pipe: IO[bytes], data: bytes) -> None:
+    """Write the job to the child's standard input, then close it. A child that exits early
+    breaks the pipe; that is the run's problem, not this thread's."""
+    try:
+        try:
+            pipe.write(data)
+        finally:
+            pipe.close()
+    except (OSError, ValueError):
+        pass
+
+
+def _drain(pipe: IO[bytes], counter: list[int]) -> None:
+    """Read and discard the child's standard error, counting only its size."""
+    try:
+        while True:
+            chunk = pipe.read(65536)
+            if not chunk:
+                return
+            counter[0] += len(chunk)
+    except (OSError, ValueError):
+        return
+
+
+class _RunState:
+    def __init__(self) -> None:
+        self.timed_out = False
+
+
+class DockerCliRuntime:
+    """``ContainerRuntime`` over the Docker command line.
+
+    Every child is started from a list built by ``build_argv``, ``run_argv`` or ``kill_argv``
+    with ``shell=False`` and the environment from ``child_env``. Standard error of every child
+    is captured and discarded: it is never returned to a caller or logged; on failure only the
+    exit code and the number of bytes are logged. Holding the socket is a privileged
+    capability and a stated trade-off (see the module docstring).
+    """
+
+    def __init__(
+        self,
+        docker_path: str,
+        *,
+        limits: RunLimits,
+        environ: Mapping[str, str] = os.environ,
+        kill_grace_seconds: float = 10.0,
+        name_factory: Callable[[], str] = _new_name,
+        home: Path | None = None,
+    ) -> None:
+        self._docker = docker_path
+        self._limits = limits
+        self._environ = dict(environ)
+        self._grace = kill_grace_seconds
+        self._name_factory = name_factory
+        self._home = (
+            str(home) if home is not None else tempfile.mkdtemp(prefix="crossguard-docker-")
+        )
+
+    def build(self, context_tar: bytes, *, tag: str) -> str:
+        argv = build_argv(docker=self._docker, tag=tag)
+        try:
+            done = subprocess.run(
+                argv,
+                input=context_tar,
+                capture_output=True,
+                env=child_env(self._environ, build=True, home=self._home),
+                timeout=self._limits.timeout_seconds,
+                shell=False,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("docker build timed out") from None
+        except OSError:
+            raise RuntimeError("docker could not be started") from None
+        if done.returncode != 0:
+            _LOG.warning(
+                "docker build failed exit_code=%d stderr_bytes=%d",
+                done.returncode,
+                len(done.stderr),
+            )
+            raise RuntimeError(f"docker build exited with code {done.returncode}")
+        lines = [line for line in done.stdout.decode("utf-8", errors="replace").split("\n") if line]
+        image_id = lines[-1].strip() if lines else ""
+        if IMAGE_ID.fullmatch(image_id) is None:
+            raise RuntimeError("docker build did not return an image id")
+        return image_id
+
+    def _stop(self, proc: subprocess.Popen[bytes], name: str) -> None:
+        """Kill the container by its launcher-chosen name, then the CLI process if it lingers."""
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(
+                kill_argv(docker=self._docker, name=name),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=child_env(self._environ, build=False, home=self._home),
+                timeout=10,
+                shell=False,
+                check=False,
+            )
+        try:
+            proc.wait(timeout=self._grace)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    def _on_timeout(self, proc: subprocess.Popen[bytes], name: str, state: _RunState) -> None:
+        state.timed_out = True
+        self._stop(proc, name)
+
+    def run(self, image_id: str, *, stdin: bytes, network: str, limits: RunLimits) -> RunOutput:
+        name = self._name_factory()
+        argv = run_argv(
+            docker=self._docker, image_id=image_id, name=name, network=network, limits=limits
+        )
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=child_env(self._environ, build=False, home=self._home),
+                shell=False,
+            )
+        except OSError:
+            raise RuntimeError("docker could not be started") from None
+        if proc.stdin is None or proc.stdout is None or proc.stderr is None:
+            proc.kill()
+            raise RuntimeError("docker pipes were not created")
+        stderr_bytes = [0]
+        state = _RunState()
+        feeder = threading.Thread(target=_feed, args=(proc.stdin, stdin), daemon=True)
+        drainer = threading.Thread(target=_drain, args=(proc.stderr, stderr_bytes), daemon=True)
+        timer = threading.Timer(limits.timeout_seconds, self._on_timeout, args=(proc, name, state))
+        timer.daemon = True
+        feeder.start()
+        drainer.start()
+        timer.start()
+        captured = bytearray()
+        capped = False
+        try:
+            while True:
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                room = limits.max_output_bytes - len(captured)
+                if len(chunk) > room:
+                    captured.extend(chunk[:room])
+                    capped = True
+                    break
+                captured.extend(chunk)
+            if capped:
+                self._stop(proc, name)
+            try:
+                proc.wait(timeout=self._grace)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        finally:
+            timer.cancel()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            timer.join()
+            proc.stdout.close()
+            drainer.join(timeout=2.0)
+            feeder.join(timeout=2.0)
+        returncode = proc.returncode
+        if returncode < 0:
+            returncode = 128 - returncode
+        if (state.timed_out or capped) and returncode == 0:
+            returncode = 137
+        _LOG.info(
+            "docker run finished exit_code=%d stderr_bytes=%d timed_out=%s capped=%s",
+            returncode,
+            stderr_bytes[0],
+            state.timed_out,
+            capped,
+        )
+        return RunOutput(returncode, bytes(captured), state.timed_out)
