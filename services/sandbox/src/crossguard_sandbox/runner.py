@@ -18,12 +18,16 @@ What it does, in order (the order is the control; nothing here isolates a test f
    names a test path, ``.git``, a protected file, a root-level name that would shadow the test
    runner (``pytest``, ``_pytest``, ``pluggy``, ``py``, ``iniconfig``, ``packaging``), the proof
    file, a path that leaves the tree, or a symbolic link or submodule mode;
-3. when a proof is given, copies the unpatched tree to a scratch directory (a copy only; nothing
+3. with the default test command, collects the default branch's test ids (``--collect-only
+   -q``) in a separate copy of the unpatched tree with its own home and log; the ids are kept in
+   memory. A collection error or zero ids makes the final value false. Collection imports the
+   head's code, so afterwards every other process is killed (only when the runner is process 1
+   on Linux, as it is in the container), the collection copy is removed, and the work copy and
+   the runner's directories are built again from the read-only trees;
+4. when a proof is given, copies the unpatched tree to a scratch directory (a copy only; nothing
    runs);
-4. with the default test command, collects the default branch's test ids on the unpatched tree
-   (``--collect-only -q``); the ids are kept in memory. A collection error or zero ids makes the
-   final value false;
-5. applies the patch, compares the tree before and after by content and refuses the patch if the
+5. applies the patch, which is passed to git on stdin from memory at every step and is never
+   written to a file, compares the tree before and after by content and refuses the patch if the
    change touched a path the rules above forbid (this catches the source side of a rename, which
    ``git apply --numstat`` does not print), and restores the test paths and protected files again;
 6. when a proof is given, copies the patched tree to a second scratch directory (again only a
@@ -483,14 +487,15 @@ def _git_env(work: str) -> dict[str, str]:
 
 
 def _git(
-    args: list[str], *, cwd: str, work: str, timeout: int
+    args: list[str], *, cwd: str, work: str, timeout: int, data: bytes = b""
 ) -> subprocess.CompletedProcess[bytes] | None:
+    """Run git with ``data`` on stdin. The patch is always passed this way, from memory."""
     try:
         return subprocess.run(
             ["git", *args],
             cwd=cwd,
             env=_git_env(work),
-            stdin=subprocess.DEVNULL,
+            input=data,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=timeout,
@@ -556,21 +561,11 @@ def _tail(log_path: str) -> str:
 # --- the job -------------------------------------------------------------------------------
 
 
-def _write_patch(patch_path: str, patch_bytes: bytes) -> None:
-    """Write the job's patch to a fresh regular file, replacing whatever is at the path."""
-    if os.path.islink(patch_path) or os.path.isfile(patch_path):
-        os.unlink(patch_path)
-    elif os.path.isdir(patch_path):
-        shutil.rmtree(patch_path)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    descriptor = os.open(patch_path, flags, 0o600)
-    with os.fdopen(descriptor, "wb") as handle:
-        handle.write(patch_bytes)
-
-
-def _check_patch(job: Job, repo: str, work: str, patch_path: str, timeout: int) -> None:
+def _check_patch(job: Job, repo: str, work: str, patch: bytes, timeout: int) -> None:
     proof_path = job.proof.test_file if job.proof is not None else None
-    numstat = _git(["apply", "--numstat", "-z", patch_path], cwd=repo, work=work, timeout=timeout)
+    numstat = _git(
+        ["apply", "--numstat", "-z", "-"], cwd=repo, work=work, timeout=timeout, data=patch
+    )
     if numstat is None or numstat.returncode != 0:
         raise Refused("bad_patch", EXIT_PATCH_FAILED)
     paths = parse_numstat(numstat.stdout)
@@ -582,7 +577,7 @@ def _check_patch(job: Job, repo: str, work: str, patch_path: str, timeout: int) 
             raise Refused(reason)
         if not _chain_clean(repo, path):
             raise Refused("unsafe_path")
-    summary = _git(["apply", "--summary", patch_path], cwd=repo, work=work, timeout=timeout)
+    summary = _git(["apply", "--summary", "-"], cwd=repo, work=work, timeout=timeout, data=patch)
     if summary is None or summary.returncode != 0:
         raise Refused("bad_patch", EXIT_PATCH_FAILED)
     if _summary_names_forbidden_mode(summary.stdout.decode("utf-8", errors="replace")):
@@ -721,58 +716,77 @@ def run_job(
     results_dir = os.path.join(work, "results")
     before_copy = os.path.join(work, "scratch-before")
     after_copy = os.path.join(work, "scratch-after")
-    os.makedirs(os.path.join(work, "home"), exist_ok=True)
-    os.makedirs(logs, exist_ok=True)
-    os.makedirs(results_dir, exist_ok=True)
-    note("restore")
-    shutil.copytree(src, repo, symlinks=True, ignore=shutil.ignore_patterns(".git"))
-    _drop_escaping_links(repo)
-    _restore_from_default(repo, default, job.test_paths)
-    _drop_escaping_links(repo)
-
-    patch_path = os.path.join(work, "patch.diff")
+    collect_root = os.path.join(work, "collect")
     try:
         patch_bytes = job.patch.encode("utf-8")
     except UnicodeEncodeError:
         return _result(exit_code=EXIT_INVALID_JOB, log_tail="invalid_job")
-    _write_patch(patch_path, patch_bytes)
 
+    def fresh_workspace() -> None:
+        """Build the work copy and the runner's directories from scratch.
+
+        Everything comes from the read-only trees and the job in memory; whatever was at
+        these paths before is removed first.
+        """
+        for path in (repo, logs, results_dir, before_copy, after_copy):
+            _remove(path)
+        _remove(os.path.join(work, "home"))
+        os.makedirs(os.path.join(work, "home"))
+        os.makedirs(logs)
+        os.makedirs(results_dir)
+        shutil.copytree(src, repo, symlinks=True, ignore=shutil.ignore_patterns(".git"))
+        _drop_escaping_links(repo)
+        _restore_from_default(repo, default, job.test_paths)
+        _drop_escaping_links(repo)
+
+    note("restore")
+    fresh_workspace()
     env = _test_env(work, job.traceparent)
     ids: list[str] | None = None
     try:
         note("check_patch")
-        _check_patch(job, repo, work, patch_path, command_timeout)
-        if job.proof is not None:
-            if os.path.lexists(os.path.join(repo, job.proof.test_file)):
-                raise Refused("proof_exists")
-            note("copy_unpatched")
-            _copy_tree(repo, before_copy)
+        _check_patch(job, repo, work, patch_bytes, command_timeout)
+        if job.proof is not None and os.path.lexists(os.path.join(repo, job.proof.test_file)):
+            raise Refused("proof_exists")
         if job.default_command:
+            # Collecting imports the head's code. It runs in its own copy with its own home
+            # and log; the ids are kept in memory, the copy is removed, and the work copy
+            # and every runner directory are then built again from the read-only trees, so
+            # nothing collection wrote is used afterwards. The patch never touches disk.
             note("collect")
-            collect_log = os.path.join(logs, "collect.log")
+            _remove(collect_root)
+            collect_repo = os.path.join(collect_root, "repo")
+            collect_log = os.path.join(collect_root, "collect.log")
+            os.makedirs(os.path.join(collect_root, "home"))
+            _copy_tree(repo, collect_repo)
+            collect_env = dict(env)
+            collect_env["HOME"] = os.path.join(collect_root, "home")
             collected = _run_logged(
                 [*job.test_command, "--collect-only"],
-                cwd=repo,
-                env=env,
+                cwd=collect_repo,
+                env=collect_env,
                 timeout=command_timeout,
                 log_path=collect_log,
             )
             text = _read_capped(collect_log, MAX_COLLECT_BYTES)
             found = collected_ids(text) if text is not None else []
             ids = found if collected == 0 and found else None
-            # Collecting imported the head's code; put the tests and configuration back.
-            _restore_from_default(repo, default, job.test_paths)
-            _drop_escaping_links(repo)
-        # Collecting ran the head's code with the work directory writable, so the patch
-        # file on disk is no longer trusted: write it again from the job before applying.
-        _write_patch(patch_path, patch_bytes)
+            # A process the head's code left behind could keep writing into the work space.
+            kill_stragglers()
+            _remove(collect_root)
+            note("rebuild")
+            fresh_workspace()
+        if job.proof is not None:
+            note("copy_unpatched")
+            _copy_tree(repo, before_copy)
         before = _manifest(repo)
         note("apply")
         applied = _git(
-            ["apply", "--whitespace=nowarn", patch_path],
+            ["apply", "--whitespace=nowarn", "-"],
             cwd=repo,
             work=work,
             timeout=command_timeout,
+            data=patch_bytes,
         )
         if applied is None or applied.returncode != 0:
             raise Refused("apply_failed", EXIT_PATCH_FAILED)
@@ -856,6 +870,32 @@ def execute(
 
 
 # --- entry point ---------------------------------------------------------------------------
+
+
+def kill_stragglers(
+    *,
+    platform: str | None = None,
+    pid: int | None = None,
+    kill: Callable[[int, int], None] | None = None,
+) -> bool:
+    """As the container's init on Linux, SIGKILL every other process. True when it was sent.
+
+    Collection runs the head's code, which can start a process in a new session that outlives
+    the process-group kill and keeps writing into the work space. In the container the runner
+    is process 1, where ``kill(-1, SIGKILL)`` reaches every process in the container's pid
+    namespace except the caller. Anywhere else (not Linux, or not process 1) this does
+    nothing, so outside a container a surviving process is a stated, untested-here gap.
+    ``platform``, ``pid`` and ``kill`` are injectable so a test can check the call.
+    """
+    if not (platform if platform is not None else sys.platform).startswith("linux"):
+        return False
+    if (pid if pid is not None else os.getpid()) != 1:
+        return False
+    try:
+        (kill if kill is not None else os.kill)(-1, signal.SIGKILL)
+    except Exception:
+        return False
+    return True
 
 
 def disable_dumpable(

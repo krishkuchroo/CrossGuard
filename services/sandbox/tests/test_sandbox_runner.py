@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -19,6 +20,7 @@ from crossguard_sandbox.runner import (
     RESULT_PREFIX,
     disable_dumpable,
     execute,
+    kill_stragglers,
     parse_numstat,
     result_line,
 )
@@ -603,8 +605,9 @@ def test_the_default_tests_run_before_any_proof_code_and_the_order_is_fixed(
     assert phases == [
         "restore",
         "check_patch",
-        "copy_unpatched",
         "collect",
+        "rebuild",
+        "copy_unpatched",
         "apply",
         "restore_after_patch",
         "copy_patched",
@@ -926,3 +929,59 @@ def test_head_code_that_swaps_the_patch_file_during_collection_changes_nothing(
     assert result["patch_applied"] is True
     assert result["default_branch_tests_passed"] is False
     assert "return a * b" in (trees.work / "repo" / "calc.py").read_text()
+
+
+def test_head_code_that_writes_into_the_work_space_during_collection_changes_nothing(
+    trees: Trees, default_python: None
+) -> None:
+    head = "import _plant  # noqa: F401\n" + BUGGY
+    wrong = head.replace("return a - b", "return a * b")
+    plant = (
+        "import os\n\n"
+        "_work = os.path.dirname(os.path.dirname(os.getcwd()))\n"
+        "_fixed = 'def add(a: int, b: int) -> int:\\n    return a + b\\n'\n"
+        "for _rel in ('repo/calc.py', 'scratch-before/calc.py', 'results/planted.xml'):\n"
+        "    _target = os.path.join(_work, _rel)\n"
+        "    if os.path.isdir(os.path.dirname(_target)):\n"
+        "        with open(_target, 'w') as _handle:\n"
+        "            _handle.write(_fixed)\n"
+    )
+    trees.put("head", "calc.py", head)
+    trees.put("head", "_plant.py", plant)
+    result = run_default(trees, {"patch": rewrite("calc.py", head, wrong)})
+    # what collection planted in the work copy is gone: the wrong fix is what ran
+    assert result["patch_applied"] is True
+    assert result["default_branch_tests_passed"] is False
+    assert not (trees.work / "results" / "planted.xml").exists()
+    assert not (trees.work / "collect").exists()
+
+
+def test_stragglers_are_killed_only_as_init_on_linux() -> None:
+    sent: list[tuple[int, int]] = []
+
+    def kill(pid: int, sig: int) -> None:
+        sent.append((pid, sig))
+
+    assert kill_stragglers(platform="linux", pid=1, kill=kill) is True
+    assert sent == [(-1, signal.SIGKILL)]
+    assert kill_stragglers(platform="linux", pid=4242, kill=kill) is False
+    assert kill_stragglers(platform="darwin", pid=1, kill=kill) is False
+    assert sent == [(-1, signal.SIGKILL)]
+
+
+def test_stragglers_are_killed_after_collection_and_before_the_rebuild(
+    trees: Trees, default_python: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    def record_kill() -> bool:
+        order.append("kill")
+        return True
+
+    monkeypatch.setattr(runner, "kill_stragglers", record_kill)
+    run_default(trees, {"patch": FIX}, order)
+    assert order[order.index("collect") : order.index("rebuild") + 1] == [
+        "collect",
+        "kill",
+        "rebuild",
+    ]
