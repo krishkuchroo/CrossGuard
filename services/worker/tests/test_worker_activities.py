@@ -15,8 +15,8 @@ from temporalio.exceptions import ApplicationError
 from crossguard_api.context import attempt_dir
 from crossguard_api.state import AttemptStatus
 from crossguard_audit import LedgerAuditSink
-from crossguard_contracts import AuditEvent, AuditEventDraft
-from crossguard_pipeline import CHECK_RUN_NAME, stages
+from crossguard_contracts import AuditEvent, AuditEventDraft, Conclusion
+from crossguard_pipeline import CHECK_RUN_NAME, PullRequestRef, stages
 from crossguard_worker import codec
 from crossguard_worker.activities import ReviewActivities, deps_for_queue
 from crossguard_worker.context import (
@@ -34,6 +34,8 @@ from crossguard_worker.messages import (
 )
 from crossguard_worker.refs import ContentStore
 from crossguard_worker.testing import (
+    HEAD,
+    REPO,
     SeededReview,
     call_stage,
     run_by_hand,
@@ -148,24 +150,86 @@ def test_abort_without_a_ref_and_without_a_check_run_does_nothing(tmp_path: Path
     assert seeded.github.check_run_list == []
 
 
-def test_the_abort_sweep_leaves_a_newer_attempt_on_the_same_head_alone(tmp_path: Path) -> None:
-    seeded = seeded_review(tmp_path, marker=MARKER)
-    older_check_run = seeded.github.create_check_run(seeded.pr, CHECK_RUN_NAME)
+def begin_second_attempt(seeded: SeededReview) -> PullRequestRef:
     newer = dataclasses.replace(seeded.pr, attempt=2)
     seeded.state.begin_attempt(
         newer.run_id, newer.repo, newer.pr_number, newer.head_sha, newer.attempt, newer.entry
     )
+    return newer
+
+
+def test_the_abort_sweep_aborts_only_the_check_run_of_its_own_attempt(tmp_path: Path) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    older_check_run = seeded.github.create_check_run(seeded.pr, CHECK_RUN_NAME)
+    newer = begin_second_attempt(seeded)
     newer_check_run = seeded.github.create_check_run(newer, CHECK_RUN_NAME)
     closing = StageResult(seeded.run_id, "prepare", None, "superseded")
     seeded.activities["github"].abort(closing)
+    assert seeded.github.get(older_check_run).conclusion == "cancelled"
     assert seeded.github.get(newer_check_run).status == "in_progress"
-    assert seeded.github.get(older_check_run).status == "in_progress"
-    assert "abort_check_run" not in seeded.github.calls
-    # once the newer attempt has ended, the older one's sweep covers what is left
-    seeded.state.end_attempt(newer.run_id, AttemptStatus.COMPLETED)
-    seeded.github.abort_check_run(newer_check_run, "cancelled", "done")
-    seeded.activities["github"].abort(closing)
+    assert seeded.github.calls.count("abort_check_run") == 1
+
+
+def test_a_check_run_without_an_external_id_is_neither_swept_nor_adopted(tmp_path: Path) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    foreign = seeded.github.seed_check_run(REPO, HEAD, CHECK_RUN_NAME, "in_progress")
+    other = seeded.github.seed_check_run(
+        REPO,
+        HEAD,
+        CHECK_RUN_NAME,
+        "in_progress",
+        external_id="pr:example-org/other:1:" + "a" * 40 + ":1",
+    )
+    seeded.activities["github"].abort(StageResult(seeded.run_id, "prepare", None, "superseded"))
+    assert seeded.github.get(foreign).status == "in_progress"
+    assert seeded.github.get(other).status == "in_progress"
+    result = seeded.activities["github"].prepare(
+        StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
+    )
+    assert result.status == "completed"
+    assert len(seeded.github.check_run_list) == 3  # a new one: neither was adopted
+    assert seeded.github.get(foreign).status == "in_progress"
+    assert seeded.github.get(other).status == "in_progress"
+
+
+def test_a_superseded_attempts_abort_cannot_cancel_the_check_run_of_the_new_attempt(
+    tmp_path: Path,
+) -> None:
+    # the sequence that lost a conclusion: A prepared, B submitted on the same head, B prepare,
+    # A abort, B conclude
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    github = seeded.activities["github"]
+    refs_a = advance(seeded, "prepare")
+    seeded.state.end_attempt(seeded.run_id, AttemptStatus.SUPERSEDED)  # what submit does to A
+    newer = begin_second_attempt(seeded)
+    trigger_b = seeded.store.put("pr", codec.dump("pr", newer))
+    prepared_b = github.prepare(StageCall(newer.run_id, "prepare", {"trigger": trigger_b}))
+    assert prepared_b.status == "completed" and prepared_b.ref is not None
+    assert len(seeded.github.check_run_list) == 2  # B did not adopt A's
+    github.abort(StageResult(seeded.run_id, "scan", refs_a["context"], "superseded"))
+    github.abort(StageResult(seeded.run_id, "prepare", None, "superseded"))  # also without a ref
+    run_a, run_b = seeded.github.check_run_list
+    assert (run_a.status, run_a.conclusion) == ("completed", "cancelled")
+    assert run_b.status == "in_progress"
+    refs_b = {"trigger": trigger_b, "context": prepared_b.ref}
+    for stage in REVIEW_ORDER[1:]:
+        _, result = call_stage_for(seeded, newer, stage, refs_b)
+        assert result.status == "completed"
+        assert result.ref is not None
+        refs_b[STAGE_OUTPUT[stage]] = result.ref
+    run_a, run_b = seeded.github.check_run_list
+    assert run_a.conclusion == "cancelled"
+    assert run_b.status == "completed"
+    assert run_b.conclusion in {c.value for c in Conclusion}
+    assert run_b.conclusion != "cancelled"
     assert seeded.github.in_progress == []
+
+
+def call_stage_for(
+    seeded: SeededReview, pr: PullRequestRef, stage: str, refs: dict[str, str]
+) -> tuple[StageCall, StageResult]:
+    call = StageCall(pr.run_id, stage, {key: refs[key] for key in STAGE_REFS[stage]})
+    return call, seeded.activities[ACTIVITY_QUEUES[stage]].methods()[stage](call)
 
 
 def test_abort_refuses_a_status_it_does_not_handle(tmp_path: Path) -> None:
@@ -497,22 +561,6 @@ def test_a_prepare_that_fails_after_creating_the_check_run_and_is_retried_leaves
     assert result.status == "completed"
     assert len(seeded.github.check_run_list) == 1
     assert len(seeded.github.in_progress) == 1
-
-
-def test_prepare_does_not_reuse_a_check_run_while_another_attempt_shares_the_head(
-    tmp_path: Path,
-) -> None:
-    seeded = seeded_review(tmp_path, marker=MARKER)
-    newer = dataclasses.replace(seeded.pr, attempt=2)
-    seeded.state.begin_attempt(
-        newer.run_id, newer.repo, newer.pr_number, newer.head_sha, newer.attempt, newer.entry
-    )
-    other = seeded.github.create_check_run(newer, CHECK_RUN_NAME)  # the newer attempt's
-    seeded.activities["github"].prepare(
-        StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
-    )
-    assert len(seeded.github.check_run_list) == 2
-    assert seeded.github.get(other).status == "in_progress"
 
 
 @pytest.mark.parametrize(

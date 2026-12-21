@@ -352,7 +352,13 @@ class GitHubAppClient:
             template,
             f"/repos/{repo}/check-runs",
             self._token(repo),
-            body={"name": name, "head_sha": head_sha, "status": "in_progress"},
+            body={
+                "name": name,
+                "head_sha": head_sha,
+                "status": "in_progress",
+                # a Check Run carries no other attempt identity: later steps match on this
+                "external_id": pr.run_id,
+            },
         )
         with _shape("POST", template):
             check_run_id = _int(_obj(self._json("POST", template, reply))["id"])
@@ -383,7 +389,9 @@ class GitHubAppClient:
             raise GitHubError("invalid abort conclusion")
         self._finish_check_run(check_run_id, conclusion, summary)
 
-    def check_runs(self, repo: str, head_sha: str, name: str) -> tuple[CheckRunInfo, ...]:
+    def check_runs(
+        self, repo: str, head_sha: str, name: str, *, all_runs: bool = False
+    ) -> tuple[CheckRunInfo, ...]:
         repo = check_repo(repo)
         head_sha = check_sha(head_sha)
         template = "/repos/{repo}/commits/{sha}/check-runs"
@@ -393,7 +401,7 @@ class GitHubAppClient:
             template,
             f"/repos/{repo}/commits/{head_sha}/check-runs",
             self._token(repo),
-            {"check_name": name},
+            {"check_name": name, "filter": "all"} if all_runs else {"check_name": name},
         )
         found: list[CheckRunInfo] = []
         with _shape("GET", template):
@@ -403,10 +411,12 @@ class GitHubAppClient:
                     if _int(_obj(run["app"])["id"]) != self._app_id:
                         continue
                     conclusion = run.get("conclusion")
+                    external = run.get("external_id")
                     info = CheckRunInfo(
                         check_run_id=_int(run["id"]),
                         status=_str(run["status"]),
                         conclusion=None if conclusion is None else _str(conclusion),
+                        external_id=external if isinstance(external, str) and external else None,
                     )
                     found.append(info)
         for info in found:

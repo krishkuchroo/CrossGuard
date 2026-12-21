@@ -164,9 +164,11 @@ class AttemptGitHub:
         self._attempt.control.check()
         return self._inner.open_pull_requests(repo)
 
-    def check_runs(self, repo: str, head_sha: str, name: str) -> tuple[CheckRunInfo, ...]:
+    def check_runs(
+        self, repo: str, head_sha: str, name: str, *, all_runs: bool = False
+    ) -> tuple[CheckRunInfo, ...]:
         self._attempt.control.check()
-        return self._inner.check_runs(repo, head_sha, name)
+        return self._inner.check_runs(repo, head_sha, name, all_runs=all_runs)
 
     def default_branch(self, repo: str) -> str:
         self._attempt.control.check()

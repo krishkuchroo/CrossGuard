@@ -24,13 +24,13 @@ Stated residuals:
 
 * The emit-once check is read-then-emit and not atomic. A straggler racing a retry of the same
   stage could emit its audit event twice.
-* ``abort`` without a descriptor sweeps the Check Runs of the head SHA. It skips the sweep while
-  another attempt of the same pull request and head SHA is in flight, so it cannot cancel that
-  attempt's Check Run; the older attempt's orphan is then left to the API's reconciler.
-* ``prepare`` creates the Check Run before it stores the descriptor. A retry reuses an unfinished
-  Check Run of the same head SHA (unless another attempt on that head is in flight, when it makes
-  a new one); a Check Run list that does not yet show the one just created can still lead to a
-  second, which the cleanup in ``abort`` or the API's reconciler settles.
+* ``abort`` without a descriptor aborts the unfinished Check Runs whose ``external_id`` is this
+  run id; ``prepare`` reuses only such a run. A Check Run without an ``external_id`` is neither
+  adopted nor swept (one made by an older version of the service stays for the reconciler).
+* ``prepare`` creates the Check Run before it stores the descriptor. A retry reuses the unfinished
+  Check Run with this run id as ``external_id``; a listing that does not yet show the one just
+  created can still lead to a second, which ``abort`` without a descriptor or the API's
+  reconciler settles.
 * The trees live under ``checkouts_root`` of the worker that downloaded them. Workers that run
   later stages need the same directory (a shared volume); this module does not provide one.
 """
@@ -358,7 +358,9 @@ class ReviewActivities:
         return StageResult(call.run_id, stage, ref, _COMPLETED)
 
     def _check_run_completed(self, run: _Run, check_run_id: int) -> bool:
-        infos = self.deps.github_port().check_runs(run.repo, run.head_sha, CHECK_RUN_NAME)
+        infos = self.deps.github_port().check_runs(
+            run.repo, run.head_sha, CHECK_RUN_NAME, all_runs=True
+        )
         return any(i.check_run_id == check_run_id and i.status == "completed" for i in infos)
 
     # ------------------------------------------------------------ github queue
@@ -374,8 +376,12 @@ class ReviewActivities:
             if pr.run_id != call.run_id:
                 raise StageInputError("the stored pull request belongs to another run")
             ctx = build_context(pr, github, self.deps.service_config(), self.deps.checkouts_root)
-            handle = self._reusable_check_run(run, github) or stages.create_check_run(
-                ctx.pr, github
+            # a retry of this attempt reuses the Check Run its earlier try created
+            own = self._own_unfinished_check_runs(run)
+            handle = (
+                CheckRunHandle(own[0], CHECK_RUN_NAME)
+                if own
+                else stages.create_check_run(ctx.pr, github)
             )
             try:
                 manifest_text = github.file_at(
@@ -481,17 +487,10 @@ class ReviewActivities:
             run = self._parse(result.run_id, StageCall(result.run_id, "abort", {}))
             stage = result.stage if result.stage in REVIEW_ORDER else "prepare"
             if result.ref is None:
-                # prepare may have created a Check Run before the workflow saw it finish. A
-                # Check Run carries no attempt id, so the sweep is skipped while another attempt
-                # of this pull request on the same head SHA is in flight: it could be that
-                # attempt's Check Run. The reconciler settles the orphan then.
-                if not self._shares_head_with_another_attempt(run, result.run_id):
-                    infos = self.deps.github_port().check_runs(
-                        run.repo, run.head_sha, CHECK_RUN_NAME
-                    )
-                    for info in infos:
-                        if info.status != "completed":
-                            self._abort_check_run(run, info.check_run_id, result.status, stage)
+                # prepare may have created a Check Run before the workflow saw it finish: abort
+                # the unfinished ones this attempt made, matched by ``external_id``
+                for check_run_id in self._own_unfinished_check_runs(run):
+                    self._abort_check_run(run, check_run_id, result.status, stage)
             else:
                 descriptor = codec.load("context", self.deps.store.get(result.ref))
                 if not isinstance(descriptor, ContextDescriptor):
@@ -502,22 +501,23 @@ class ReviewActivities:
                     self._abort_check_run(run, descriptor.check_run_id, result.status, stage)
             return StageResult(result.run_id, "abort", None, result.status)
 
-    def _reusable_check_run(self, run: _Run, github: ServiceGitHub) -> CheckRunHandle | None:
-        """An unfinished Check Run for this head, so a retry of ``prepare`` makes no second one.
+    def _own_unfinished_check_runs(self, run: _Run) -> list[int]:
+        """Ids of the unfinished Check Runs this attempt created.
 
-        Not reused while another attempt of this pull request on the same head SHA is in flight:
-        a Check Run carries no attempt id, so it could be that attempt's.
+        A Check Run carries the run id of its attempt in ``external_id`` (set when it is
+        created). Only an exact match counts: a run with another or no ``external_id`` belongs to
+        another attempt, another pull request on the same head SHA, or something this code did
+        not make, and is never adopted or swept. The listing is the full one (``all_runs``),
+        because the default shows only the latest run of the name, which a newer attempt shadows.
         """
-        if self._shares_head_with_another_attempt(run, run.call.run_id):
-            return None
-        for info in github.check_runs(run.repo, run.head_sha, CHECK_RUN_NAME):
-            if info.status != "completed":
-                return CheckRunHandle(info.check_run_id, CHECK_RUN_NAME)
-        return None
-
-    def _shares_head_with_another_attempt(self, run: _Run, run_id: str) -> bool:
-        rows = self.deps.attempt_lookup().in_flight(run.repo, run.pr_number)
-        return any(row.head_sha == run.head_sha and row.run_id != run_id for row in rows)
+        infos = self.deps.github_port().check_runs(
+            run.repo, run.head_sha, CHECK_RUN_NAME, all_runs=True
+        )
+        return [
+            info.check_run_id
+            for info in infos
+            if info.status != "completed" and info.external_id == run.call.run_id
+        ]
 
     def _abort_check_run(self, run: _Run, check_run_id: int, status: str, stage: str) -> None:
         github = self.deps.github_port()
