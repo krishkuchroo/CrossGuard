@@ -1,6 +1,6 @@
 """``crossguard-eval``: fetch third-party suites at pinned commits and adapt them.
 
-Only ``fetch`` uses the network. Everything it downloads stays in the cache directory.
+Only ``fetch`` and ``pin`` use the network. What they download stays in the cache directory.
 
 Exit codes: 0 done, 1 refused (one line on standard error says why), 2 usage error.
 """
@@ -16,9 +16,9 @@ from typing import Final
 
 from .cache import CACHE_VARIABLE, CacheLayout, resolve_cache_root
 from .errors import EvalError
-from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite
+from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite, pin_suite
 from .git import GitClient
-from .pinfile import default_pins_dir, flat_counts, load_pin
+from .pinfile import SuitePin, default_pins_dir, flat_counts, load_pin
 from .suites import SUITES
 from .untrusted import shown
 
@@ -38,6 +38,7 @@ def _parser() -> argparse.ArgumentParser:
         ("fetch", "download a suite at its pin, check it and count its cases again (network)"),
         ("count", "count the cases of a fetched suite again and compare them with the pin"),
         ("adapt", "write the golden cases of a fetched suite to the cache"),
+        ("pin", "measure a commit of a suite and record it as the pin (network, maintainers)"),
     ):
         command = commands.add_parser(name, help=text, description=text)
         command.add_argument("suite", choices=sorted(SUITES), help="the suite")
@@ -47,15 +48,28 @@ def _parser() -> argparse.ArgumentParser:
             metavar="DIR",
             help=f"where downloads are kept (default: ${CACHE_VARIABLE}, else eval/.cache)",
         )
+        if name == "pin":
+            command.add_argument("--commit", required=True, metavar="SHA", help="40 hex characters")
     return parser
+
+
+def _recorded_counts(pin: SuitePin) -> str:
+    return "not measured" if pin.measured is None else pin.measured.counts.headline()
 
 
 def _print_suites(pins_dir: Path) -> None:
     for suite in sorted(SUITES):
         pin = load_pin(suite, pins_dir)
         licences = ", ".join(licence.spdx for licence in pin.licences)
-        counts = "not measured" if pin.measured is None else pin.measured.counts.headline()
-        print(f"{suite}  {pin.repo}@{pin.commit}  {licences}  {counts}")
+        print(f"{suite}  {pin.repo}@{pin.commit}  {licences}  {_recorded_counts(pin)}")
+
+
+def _pin(ctx: EvalContext, suite: str, commit: str) -> None:
+    old = load_pin(suite, ctx.pins_dir)
+    new = pin_suite(ctx, suite, commit)
+    if old.measured is not None:
+        print(f"{suite} was: {old.commit}  {_recorded_counts(old)}")
+    print(f"{suite} now: {new.commit}  {_recorded_counts(new)}")
 
 
 def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> None:
@@ -74,6 +88,8 @@ def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> Non
     elif args.command == "count":
         for key, value in sorted(flat_counts(count_suite(ctx, suite)).items()):
             print(shown(f"{key}: {value}"))
+    elif args.command == "pin":
+        _pin(ctx, suite, args.commit)
     else:
         print(adapt_suite(ctx, suite))
 

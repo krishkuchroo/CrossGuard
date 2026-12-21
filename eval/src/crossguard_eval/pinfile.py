@@ -23,6 +23,7 @@ from pydantic import (
     model_validator,
 )
 
+from .cache import write_atomic
 from .errors import DataError, PinError
 from .export import Count, ExportStats, Sha256
 from .untrusted import checked, parse_json
@@ -142,6 +143,14 @@ _PIN: Final = TypeAdapter(SuitePin)
 def default_pins_dir() -> Path:
     """The pins that ship with this package."""
     return Path(str(files("crossguard_eval") / "pins"))
+
+
+def write_pin(pin: SuitePin, pins_dir: Path | None = None) -> Path:
+    """Write the pin file of one suite, whole or not at all."""
+    directory = default_pins_dir() if pins_dir is None else pins_dir
+    path = directory / f"{pin.suite}.json"
+    write_atomic(path, pin.model_dump_json(indent=2).encode() + b"\n")
+    return path
 
 
 def load_pin(suite: str, pins_dir: Path | None = None) -> SuitePin:

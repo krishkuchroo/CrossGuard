@@ -17,9 +17,17 @@ from pydantic import TypeAdapter
 from .cache import CacheLayout, replace_dir, staging_dir, write_atomic
 from .errors import CacheError, DataError, Mismatch, PinNotMeasured, VerificationError
 from .export import ExportStats, digest_tree, export_tree
-from .git import GitClient
+from .git import GitClient, checked_commit
 from .golden import write_cases
-from .pinfile import FetchRecord, Measurement, SuiteCounts, SuitePin, flat_counts, load_pin
+from .pinfile import (
+    FetchRecord,
+    Measurement,
+    SuiteCounts,
+    SuitePin,
+    flat_counts,
+    load_pin,
+    write_pin,
+)
 from .suites import SUITES
 from .untrusted import parse_json, shown
 
@@ -91,6 +99,20 @@ def _licence_digests(pin: SuitePin, tree: Path) -> dict[str, str]:
     return digests
 
 
+def _measure(ctx: EvalContext, pin: SuitePin, commit: str, staged: Path) -> Measurement:
+    """Download a commit of the suite, export it to ``staged / "tree"`` and count its cases."""
+    repository = ctx.git.new_repository(staged / "repo.git", pin.repo)
+    repository.fetch_commit(commit)
+    tree = staged / "tree"
+    export = export_tree(repository, commit, pin.export_paths, tree)
+    return Measurement(
+        commit_date=repository.commit_date(commit),
+        export=export,
+        licence_sha256=_licence_digests(pin, tree),
+        counts=SUITES[pin.suite].count(tree),
+    )
+
+
 def fetch_suite(ctx: EvalContext, suite: str) -> FetchRecord:
     """Download the pinned commit, compare it with the pin and count its cases again."""
     pin, measured = _measured_pin(ctx, suite)
@@ -98,28 +120,45 @@ def fetch_suite(ctx: EvalContext, suite: str) -> FetchRecord:
     # First of all, so that a fetch that fails never leaves the record of an earlier one.
     record_path.unlink(missing_ok=True)
     with staging_dir(ctx.layout.source_dir(suite, pin.commit)) as staged:
-        repository = ctx.git.new_repository(staged / "repo.git", pin.repo)
-        repository.fetch_commit(pin.commit)
-        tree = staged / "tree"
-        export = export_tree(repository, pin.commit, pin.export_paths, tree)
-        _require_export(measured.export, export)
-        licences = _licence_digests(pin, tree)
-        _require_licences(measured.licence_sha256, licences)
-        counts = SUITES[suite].count(tree)
-        _require_counts(measured.counts, counts)
-        replace_dir(tree, ctx.layout.tree_dir(suite, pin.commit))
+        found = _measure(ctx, pin, pin.commit, staged)
+        _require_export(measured.export, found.export)
+        _require_licences(measured.licence_sha256, found.licence_sha256)
+        _require_counts(measured.counts, found.counts)
+        replace_dir(staged / "tree", ctx.layout.tree_dir(suite, pin.commit))
     record = FetchRecord(
         suite=suite,
         repo=pin.repo,
         commit=pin.commit,
-        export=export,
-        licence_sha256=licences,
-        counts=counts,
+        export=found.export,
+        licence_sha256=found.licence_sha256,
+        counts=found.counts,
         tool_version=version("crossguard-eval"),
         fetched_on=datetime.now(UTC).date(),
     )
     write_atomic(record_path, record.model_dump_json(indent=2).encode() + b"\n")
     return record
+
+
+def pin_suite(ctx: EvalContext, suite: str, commit: str) -> SuitePin:
+    """Measure a commit and record it as the pin of the suite. Writes no fetch record."""
+    checked_commit(commit)
+    old = load_pin(suite, ctx.pins_dir)
+    with staging_dir(ctx.layout.source_dir(suite, commit)) as staged:
+        found = _measure(ctx, old, commit, staged)
+    if old.measured is not None and old.commit == commit:
+        # The same commit has to give the same bytes. Its counts may change with the counter.
+        _require_export(old.measured.export, found.export)
+        _require_licences(old.measured.licence_sha256, found.licence_sha256)
+    pin = SuitePin(
+        suite=old.suite,
+        repo=old.repo,
+        commit=commit,
+        licences=old.licences,
+        export_paths=old.export_paths,
+        measured=found,
+    )
+    write_pin(pin, ctx.pins_dir)
+    return pin
 
 
 def open_export(ctx: EvalContext, suite: str) -> tuple[SuitePin, Path]:
