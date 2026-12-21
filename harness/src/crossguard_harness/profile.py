@@ -8,17 +8,59 @@ Generation is deterministic: every collection is sorted and de-duplicated.
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Literal, Protocol
 
-from crossguard_contracts import AgentProfile, Manifest
+from crossguard_contracts import AgentProfile, Manifest, match_path, validate_pattern
 
 from .base import HarnessError, HarnessModel
-from .paths import AbsGlob, AbsPath
+from .paths import AbsGlob, AbsPath, check_abs_glob, check_abs_path, is_within
 
 Platform = Literal["darwin", "linux"]
+
+CREDENTIAL_STORE_PATHS: tuple[str, ...] = (
+    ".ssh",
+    ".config/gh",
+    ".git-credentials",
+    ".config/git/credentials",
+    ".netrc",
+    ".gnupg",
+    "Library/Keychains",
+)
+GIT_CONFIG_FILES: tuple[str, ...] = (
+    ".gitconfig",
+    ".config/git/config",
+    ".config/git/ignore",
+    ".config/git/attributes",
+)
+BUILTIN_TOOLCHAIN_DIRS: tuple[str, ...] = (
+    ".local/bin",
+    ".local/share/uv",
+    ".cache/uv",
+    ".cargo",
+    ".rustup",
+    ".pyenv",
+    ".nvm",
+    ".npm",
+)
+MAX_LITERAL_ENTRIES = 2000
+UNTRANSLATABLE_GLOB_CHARS = frozenset("[]{}()\\")
+
+_LINUX_MISSING = "linux: a deny for a path that does not exist yet hides nothing"
+_LINUX_GLOB = "linux: globs in sandbox lists cover only paths that exist when the command starts"
+_DARWIN_PATTERN_CHARS = (
+    "darwin: the sandbox reads this character as a pattern, match_path reads it literally"
+)
+_DARWIN_SYMLINK = (
+    "darwin: the fixed part of this pattern passes through a symlink; "
+    "it is denied at the link's target, not at the link path"
+)
+_DARWIN_UNWRITABLE = "darwin: the pattern cannot be written as an absolute sandbox path"
+_NEW_FILES_WRITABLE = (
+    "new files in this directory are writable even where no writable_paths entry matches them"
+)
 
 
 class RuleId(StrEnum):
@@ -204,30 +246,335 @@ def select_profile(manifest: Manifest, name: str) -> AgentProfile:
     return profiles[name]
 
 
-def _root_rule(
-    rule_id: RuleId, kind: FsRuleKind, permission: PermissionForm, origin: str, path: str
+def _make_rule(
+    rule_id: RuleId,
+    kind: FsRuleKind,
+    permission: PermissionForm,
+    origin: str,
+    patterns: Iterable[str],
+    sandbox_entries: Iterable[str] | None = None,
 ) -> FsRule:
+    shown = tuple(sorted(set(patterns)))
+    entries = shown if sandbox_entries is None else tuple(sorted(set(sandbox_entries)))
     return FsRule(
         rule_id=rule_id,
         kind=kind,
         permission=permission,
         origin=origin,
-        patterns=(path,),
-        sandbox_entries=(path,),
+        patterns=shown,
+        sandbox_entries=entries,
     )
 
 
-def build_profile(inputs: ProfileInputs, fs: FsView = OS_FS) -> SandboxProfile:
+def _root_rule(
+    rule_id: RuleId, kind: FsRuleKind, permission: PermissionForm, origin: str, path: str
+) -> FsRule:
+    return _make_rule(rule_id, kind, permission, origin, (path,))
+
+
+@dataclass
+class _Collected:
+    """Literal paths and limitations gathered while the rules are built."""
+
+    literals: dict[RuleId, set[str]] = field(default_factory=dict[RuleId, set[str]])
+    limits: set[tuple[RuleId, str, str]] = field(default_factory=set[tuple[RuleId, str, str]])
+
+    def add(self, rule_id: RuleId, path: str) -> None:
+        try:
+            check_abs_path(path)
+        except ValueError as exc:
+            raise HarnessError(
+                f"workspace path {path!r} cannot be listed as a sandbox path: {exc}",
+                remedy="rename or remove the path, or narrow the manifest patterns that match it",
+            ) from exc
+        self.literals.setdefault(rule_id, set()).add(path)
+
+    def limit(self, rule_id: RuleId, pattern: str, reason: str) -> None:
+        self.limits.add((rule_id, pattern, reason))
+
+
+def _safe_match(pattern: str, relpath: str) -> bool:
+    """``match_path`` that names the path when it refuses it."""
+    try:
+        return match_path(pattern, relpath)
+    except ValueError as exc:
+        raise HarnessError(
+            f"workspace path {relpath!r} cannot be matched against manifest patterns: {exc}",
+            remedy="rename the path so that it is a plain repository-relative path",
+        ) from exc
+
+
+def _has_wildcard(text: str) -> bool:
+    return "*" in text or "?" in text
+
+
+def _candidate_rule(
+    rule_id: RuleId,
+    kind: FsRuleKind,
+    permission: PermissionForm,
+    origin: str,
+    candidates: Sequence[str],
+    *,
+    platform: Platform,
+    fs: FsView,
+    collected: _Collected,
+    missing_is_limit: bool,
+) -> FsRule:
+    """A rule over fixed candidate paths: all on darwin, only the existing ones on linux."""
+    for candidate in candidates:
+        if fs.exists(candidate):
+            collected.add(rule_id, candidate)
+        elif platform == "linux" and missing_is_limit:
+            collected.limit(rule_id, candidate, _LINUX_MISSING)
+    entries = candidates if platform == "darwin" else ()
+    return _make_rule(rule_id, kind, permission, origin, candidates, entries)
+
+
+def _expand_pattern(
+    rule_id: RuleId,
+    pattern: str,
+    *,
+    workspace: str,
+    entries: Sequence[WalkEntry],
+    fs: FsView,
+    collected: _Collected,
+) -> None:
+    """List the existing workspace paths ``pattern`` matches, through ``match_path``."""
+    directory = pattern[:-3] if pattern.endswith("/**") else None
+    covered: list[str] = []
+    for entry in entries:
+        relpath = entry.relpath
+        if any(relpath.startswith(root + "/") for root in covered):
+            continue
+        absolute = f"{workspace}/{relpath}"
+        if directory is not None and _safe_match(directory, relpath):
+            if entry.is_symlink:
+                collected.add(rule_id, fs.realpath(absolute))
+            elif entry.is_dir:
+                collected.add(rule_id, absolute)
+                covered.append(relpath)
+            continue
+        if _safe_match(pattern, relpath):
+            collected.add(rule_id, fs.realpath(absolute) if entry.is_symlink else absolute)
+
+
+def _manifest_rule(
+    rule_id: RuleId,
+    kind: FsRuleKind,
+    permission: PermissionForm,
+    origin: str,
+    patterns: Sequence[str],
+    *,
+    platform: Platform,
+    workspace: str,
+    entries: Sequence[WalkEntry],
+    fs: FsView,
+    collected: _Collected,
+) -> FsRule:
+    """A rule over manifest globs: glob entries on darwin, literals from ``match_path`` on both."""
+    shown: list[str] = []
+    sandbox: list[str] = []
+    for pattern in dict.fromkeys(patterns):
+        full = f"{workspace}/{pattern}"
+        reason: str | None = None
+        try:
+            check_abs_glob(full)
+        except ValueError as exc:
+            reason = _DARWIN_SYMLINK if "symlink-resolved" in str(exc) else _DARWIN_UNWRITABLE
+        else:
+            shown.append(full)
+        if platform == "darwin":
+            if reason is None and UNTRANSLATABLE_GLOB_CHARS.intersection(pattern):
+                reason = _DARWIN_PATTERN_CHARS
+            if reason is None:
+                sandbox.append(full)
+            else:
+                collected.limit(rule_id, pattern, reason)
+        else:
+            base = pattern[:-3] if pattern.endswith("/**") else None
+            covered = (
+                base is not None and not _has_wildcard(base) and fs.is_dir(f"{workspace}/{base}")
+            )
+            if not covered:
+                collected.limit(rule_id, pattern, _LINUX_GLOB)
+        _expand_pattern(
+            rule_id, pattern, workspace=workspace, entries=entries, fs=fs, collected=collected
+        )
+    return _make_rule(rule_id, kind, permission, origin, shown, sandbox)
+
+
+def _normalise_writable(entry: str) -> str:
+    text = entry
+    while text.startswith("./"):
+        text = text[2:]
+    return text.rstrip("/")
+
+
+def _could_match_under(entry: Sequence[str], directory: Sequence[str]) -> bool:
+    """Whether a writable entry could match a path strictly below ``directory``."""
+    for index, wanted in enumerate(directory):
+        if index >= len(entry):
+            return False
+        segment = entry[index]
+        if segment == "**" or _has_wildcard(segment):
+            return True
+        if segment != wanted:
+            return False
+    return len(entry) > len(directory)
+
+
+def _writable_complement(
+    profile_name: str,
+    chosen: AgentProfile,
+    *,
+    workspace: str,
+    entries: Sequence[WalkEntry],
+    fs: FsView,
+    collected: _Collected,
+) -> FsRule | None:
+    """Write-deny what no ``writable_paths`` entry covers (D-29); ``None`` when all is writable."""
+    normalised = [_normalise_writable(entry) for entry in chosen.writable_paths]
+    if any(entry in ("", ".", "**") for entry in normalised):
+        return None
+    for raw, entry in zip(chosen.writable_paths, normalised, strict=True):
+        try:
+            validate_pattern(entry)
+        except ValueError as exc:
+            raise HarnessError(
+                f"writable_paths entry {raw!r} is not a usable path glob: {exc}",
+                remedy="write a repository-relative glob such as src/** or docs/*.md",
+            ) from exc
+        if not _has_wildcard(entry) and fs.is_dir(f"{workspace}/{entry}"):
+            raise HarnessError(
+                f"writable_paths entry {raw!r} names a directory, which matches the directory "
+                "path only and none of its contents",
+                remedy=f"write {entry}/** to make its contents writable",
+            )
+    segments = [entry.split("/") for entry in normalised]
+    rule_id = RuleId.WRITE_DENY_OUTSIDE_WRITABLE
+    denied_whole: list[str] = []
+    holding: set[str] = set()
+    for entry in entries:
+        relpath = entry.relpath
+        if any(relpath.startswith(root + "/") for root in denied_whole):
+            continue
+        absolute = f"{workspace}/{relpath}"
+        if entry.is_dir and not entry.is_symlink:
+            below = relpath.split("/")
+            if not any(_could_match_under(item, below) for item in segments):
+                collected.add(rule_id, absolute)
+                denied_whole.append(relpath)
+            continue
+        if any(_safe_match(item, relpath) for item in normalised):
+            holding.add(relpath.rpartition("/")[0] or ".")
+            continue
+        if entry.is_symlink:
+            target = fs.realpath(absolute)
+            if is_within(target, workspace) and not is_within(target, f"{workspace}/.git"):
+                collected.add(rule_id, target)
+        else:
+            collected.add(rule_id, absolute)
+    for directory in {".", *holding}:
+        collected.limit(rule_id, directory, _NEW_FILES_WRITABLE)
+    listed = ", ".join(sorted(set(normalised))) or "none"
+    return _make_rule(
+        rule_id,
+        FsRuleKind.WRITE_DENY,
+        PermissionForm.EDIT,
+        f"agent.profiles.{profile_name}.writable_paths: {listed}",
+        (),
+    )
+
+
+def discover_toolchain_dirs(*, user_home: str, extra: Sequence[str], fs: FsView) -> tuple[str, ...]:
+    """The built-in toolchain locations that exist plus every ``--toolchain-dir``, resolved."""
+    found: set[str] = set()
+    for name in BUILTIN_TOOLCHAIN_DIRS:
+        candidate = fs.realpath(os.path.join(user_home, name))
+        if fs.is_dir(candidate):
+            found.add(candidate)
+    for entry in extra:
+        resolved = fs.realpath(entry)
+        if not fs.is_dir(resolved):
+            raise HarnessError(
+                f"toolchain directory {entry!r} is not an existing directory",
+                remedy="pass an existing directory to --toolchain-dir",
+            )
+        found.add(resolved)
+    return tuple(sorted(found))
+
+
+def validate_toolchain_dirs(dirs: Sequence[str], *, user_home: str, harness_home: str) -> None:
+    """Refuse a toolchain directory that would uncover the home, the harness or a credential."""
+    home = os.path.realpath(user_home)
+    protected: list[tuple[str, str]] = [
+        (os.path.realpath(harness_home), "the harness home"),
+        (os.path.realpath(os.path.join(home, ".claude")), "the Claude Code directory"),
+    ]
+    protected.extend(
+        (os.path.realpath(os.path.join(home, name)), "a credential store")
+        for name in CREDENTIAL_STORE_PATHS
+    )
+    for directory in dirs:
+        if os.path.realpath(directory) == home:
+            raise HarnessError(
+                f"toolchain directory {directory!r} is the user home directory; "
+                "allowing reads there would uncover everything the home deny covers",
+                remedy="pass a narrower directory such as ~/.cargo",
+            )
+        for path, what in protected:
+            if is_within(path, directory):
+                raise HarnessError(
+                    f"toolchain directory {directory!r} contains {what} ({path!r}); "
+                    "allowing reads there would uncover it",
+                    remedy="pass a narrower directory that does not contain it",
+                )
+            if is_within(directory, path):
+                raise HarnessError(
+                    f"toolchain directory {directory!r} is inside {what} ({path!r}); "
+                    "allowing reads there would uncover it",
+                    remedy="pass a directory outside it",
+                )
+
+
+def _count_literals(collected: _Collected, limit: int) -> None:
+    total = sum(len(paths) for paths in collected.literals.values())
+    if total <= limit:
+        return
+    biggest = max(
+        collected.literals, key=lambda rule_id: (len(collected.literals[rule_id]), rule_id)
+    )
+    raise HarnessError(
+        f"{total} literal paths would be emitted; the limit is {limit}; "
+        f"{biggest.value} contributes {len(collected.literals[biggest])}",
+        remedy="narrow the manifest patterns or writable_paths",
+    )
+
+
+def build_profile(
+    inputs: ProfileInputs, fs: FsView = OS_FS, *, max_literals: int = MAX_LITERAL_ENTRIES
+) -> SandboxProfile:
     """Build the profile from values only; the filesystem is read through ``fs``."""
-    del fs  # the expansion that reads the filesystem is added with the full rule set
+    validate_toolchain_dirs(
+        inputs.toolchain_dirs, user_home=inputs.user_home, harness_home=inputs.harness_home
+    )
     chosen = select_profile(inputs.manifest, inputs.profile_name)
-    rules = [
+    workspace = inputs.workspace_root
+    platform = inputs.platform
+    home = inputs.user_home
+    collected = _Collected()
+    walked = sorted(fs.walk(workspace), key=lambda entry: entry.relpath)
+
+    def under_home(*names: str) -> list[str]:
+        return [fs.realpath(os.path.join(home, name)) for name in names]
+
+    rules: list[FsRule] = [
         _root_rule(
             RuleId.READ_DENY_HOME,
             FsRuleKind.READ_DENY,
             PermissionForm.NONE,
             "user home directory",
-            inputs.user_home,
+            home,
         ),
         _root_rule(
             RuleId.READ_DENY_HARNESS_HOME,
@@ -236,12 +583,23 @@ def build_profile(inputs: ProfileInputs, fs: FsView = OS_FS) -> SandboxProfile:
             "harness home",
             inputs.harness_home,
         ),
+        _candidate_rule(
+            RuleId.READ_DENY_CREDENTIAL_STORES,
+            FsRuleKind.READ_DENY,
+            PermissionForm.READ_EDIT,
+            "credential stores under the user home",
+            under_home(*CREDENTIAL_STORE_PATHS),
+            platform=platform,
+            fs=fs,
+            collected=collected,
+            missing_is_limit=True,
+        ),
         _root_rule(
             RuleId.READ_ALLOW_WORKSPACE,
             FsRuleKind.READ_ALLOW,
             PermissionForm.NONE,
             "workspace root",
-            inputs.workspace_root,
+            workspace,
         ),
         _root_rule(
             RuleId.WRITE_DENY_HARNESS_HOME,
@@ -251,13 +609,166 @@ def build_profile(inputs: ProfileInputs, fs: FsView = OS_FS) -> SandboxProfile:
             inputs.harness_home,
         ),
     ]
+    rules.append(
+        _make_rule(
+            RuleId.READ_ALLOW_TOOLCHAINS,
+            FsRuleKind.READ_ALLOW,
+            PermissionForm.NONE,
+            "toolchain directories",
+            inputs.toolchain_dirs,
+        )
+    )
+    outside = tuple(
+        sorted(
+            {
+                path
+                for path in (inputs.git_dir, inputs.git_common_dir)
+                if not is_within(path, workspace)
+            }
+        )
+    )
+    rules.append(
+        _make_rule(
+            RuleId.READ_ALLOW_GIT_DIRS,
+            FsRuleKind.READ_ALLOW,
+            PermissionForm.NONE,
+            "git directories outside the workspace",
+            outside,
+        )
+    )
+    rules.append(
+        _make_rule(
+            RuleId.WRITE_ALLOW_GIT_DIRS,
+            FsRuleKind.WRITE_ALLOW,
+            PermissionForm.NONE,
+            "git directories outside the workspace",
+            outside,
+        )
+    )
+    rules.append(
+        _candidate_rule(
+            RuleId.READ_ALLOW_GIT_CONFIG,
+            FsRuleKind.READ_ALLOW,
+            PermissionForm.NONE,
+            "git configuration files under the user home",
+            under_home(*GIT_CONFIG_FILES),
+            platform=platform,
+            fs=fs,
+            collected=collected,
+            missing_is_limit=False,
+        )
+    )
+    git_roots = sorted({inputs.git_common_dir, inputs.git_dir})
+    rules.append(
+        _candidate_rule(
+            RuleId.WRITE_DENY_GIT_HOOKS,
+            FsRuleKind.WRITE_DENY,
+            PermissionForm.EDIT,
+            "git hooks directories",
+            [fs.realpath(os.path.join(root, "hooks")) for root in git_roots],
+            platform=platform,
+            fs=fs,
+            collected=collected,
+            missing_is_limit=True,
+        )
+    )
+    config_paths = [
+        os.path.join(inputs.git_common_dir, "config"),
+        os.path.join(inputs.git_common_dir, "config.worktree"),
+        os.path.join(inputs.git_dir, "config.worktree"),
+    ]
+    rules.append(
+        _candidate_rule(
+            RuleId.WRITE_DENY_GIT_CONFIG,
+            FsRuleKind.WRITE_DENY,
+            PermissionForm.EDIT,
+            "git configuration files",
+            [fs.realpath(path) for path in config_paths],
+            platform=platform,
+            fs=fs,
+            collected=collected,
+            missing_is_limit=True,
+        )
+    )
+    manifest = inputs.manifest
+    for rule_id, kind, permission, origin, patterns in (
+        (
+            RuleId.READ_DENY_SECRET_PATHS,
+            FsRuleKind.READ_DENY,
+            PermissionForm.READ_EDIT,
+            "manifest secret_paths",
+            list(manifest.secret_paths),
+        ),
+        (
+            RuleId.WRITE_DENY_SECRET_PATHS,
+            FsRuleKind.WRITE_DENY,
+            PermissionForm.EDIT,
+            "manifest secret_paths",
+            list(manifest.secret_paths),
+        ),
+        (
+            RuleId.WRITE_DENY_PROTECTED_FILES,
+            FsRuleKind.WRITE_DENY,
+            PermissionForm.NONE,
+            "manifest protected_files and the default protected files",
+            manifest.effective_protected_files(),
+        ),
+    ):
+        rules.append(
+            _manifest_rule(
+                rule_id,
+                kind,
+                permission,
+                origin,
+                patterns,
+                platform=platform,
+                workspace=workspace,
+                entries=walked,
+                fs=fs,
+                collected=collected,
+            )
+        )
+    complement = _writable_complement(
+        inputs.profile_name,
+        chosen,
+        workspace=workspace,
+        entries=walked,
+        fs=fs,
+        collected=collected,
+    )
+    if complement is not None:
+        rules.append(complement)
+    edit_denied = {
+        fs.realpath(os.path.join(workspace, ".git")),
+        inputs.git_dir,
+        inputs.git_common_dir,
+    }
+    rules.append(
+        _make_rule(
+            RuleId.EDIT_DENY_GIT,
+            FsRuleKind.TOOL_EDIT_DENY,
+            PermissionForm.EDIT,
+            "the git directories of the workspace",
+            sorted(edit_denied),
+        )
+    )
+    rules.append(
+        _make_rule(
+            RuleId.EDIT_DENY_CLAUDE_MEMORY,
+            FsRuleKind.TOOL_EDIT_DENY,
+            PermissionForm.EDIT,
+            "Claude Code memory directory",
+            under_home(".claude/projects"),
+        )
+    )
+    _count_literals(collected, max_literals)
     intent = ProfileIntent(
         manifest_digest=inputs.manifest_digest,
         profile_name=inputs.profile_name,
-        platform=inputs.platform,
-        workspace_root=inputs.workspace_root,
+        platform=platform,
+        workspace_root=workspace,
         harness_home=inputs.harness_home,
-        user_home=inputs.user_home,
+        user_home=home,
         toolchain_dirs=tuple(sorted(set(inputs.toolchain_dirs))),
         git_dir=inputs.git_dir,
         git_common_dir=inputs.git_common_dir,
@@ -266,7 +777,17 @@ def build_profile(inputs: ProfileInputs, fs: FsView = OS_FS) -> SandboxProfile:
         denied_domains=(),
         fs_rules=tuple(sorted(rules, key=lambda rule: rule.rule_id.value)),
     )
-    return SandboxProfile(
-        intent=intent,
-        expansion=ProfileExpansion(literals=(), unenforced_for_new_files=()),
+    expansion = ProfileExpansion(
+        literals=tuple(
+            FsExpansion(rule_id=rule_id, paths=tuple(sorted(paths)))
+            for rule_id, paths in sorted(collected.literals.items(), key=lambda item: item[0].value)
+            if paths
+        ),
+        unenforced_for_new_files=tuple(
+            Limitation(rule_id=rule_id, pattern=pattern, reason=reason)
+            for rule_id, pattern, reason in sorted(
+                collected.limits, key=lambda item: (item[0].value, item[1], item[2])
+            )
+        ),
     )
+    return SandboxProfile(intent=intent, expansion=expansion)
