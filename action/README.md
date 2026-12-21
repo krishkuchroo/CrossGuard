@@ -7,7 +7,8 @@ secret, and labels the result advisory.
 ## What runs
 
 - `astral-sh/setup-uv`, pinned by commit SHA, then
-  `uv run --frozen crossguard advisory` from this repository's lockfile.
+  `uv run --project <this repository> --package crossguard-cli --frozen --no-dev crossguard advisory`,
+  so dependencies come from this repository's lockfile.
 - The pipeline stages as they exist at the pinned commit. Several are stubs today, so the
   result says little yet; this action does not claim more than the stages do.
 - The model and the patch sandbox are replaced by ports that refuse every call and count it.
