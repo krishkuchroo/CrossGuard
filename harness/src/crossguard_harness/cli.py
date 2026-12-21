@@ -24,6 +24,7 @@ from pydantic import ValidationError
 
 from crossguard_contracts import PolicyMode
 
+from . import why
 from .base import HarnessError
 from .claude import ClaudeBinary, check_version_floor, locate_claude
 from .environment import new_root_session
@@ -151,7 +152,13 @@ def default_deps() -> HarnessDeps:
     )
 
 
-def add_arguments(parser: argparse.ArgumentParser) -> None:
+class _SubparserFactory(Protocol):
+    def add_parser(
+        self, name: str, *, allow_abbrev: bool, help: str
+    ) -> argparse.ArgumentParser: ...
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> _SubparserFactory:
     commands = parser.add_subparsers(dest="harness_command", required=True)
     init = commands.add_parser(
         "init",
@@ -190,19 +197,24 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         allow_abbrev=False,
         help="print the descriptor hash of one MCP tool object read as JSON on standard input",
     )
+    return commands
 
 
-class _SubparserFactory(Protocol):
-    def add_parser(
-        self, name: str, *, allow_abbrev: bool, help: str
-    ) -> argparse.ArgumentParser: ...
+def _add_why_parser(subparsers: _SubparserFactory) -> None:
+    parser = subparsers.add_parser(
+        "why", allow_abbrev=False, help="print a recorded decision from the session audit chains"
+    )
+    why.add_arguments(parser)
+    parser.set_defaults(harness_command="why")
 
 
 def register(subparsers: _SubparserFactory) -> argparse.ArgumentParser:
+    """Add ``harness`` and the top-level ``why``; the ``harness`` parser is returned."""
     parser = subparsers.add_parser(
         "harness", allow_abbrev=False, help="launcher and sandbox profile for coding-agent sessions"
     )
     add_arguments(parser)
+    _add_why_parser(subparsers)
     return parser
 
 
@@ -595,6 +607,8 @@ def _mcp_hash(deps: HarnessDeps) -> int:
 def run(args: argparse.Namespace, deps: HarnessDeps | None = None) -> int:
     active = deps if deps is not None else default_deps()
     command: str = args.harness_command
+    if command == "why":
+        return why.run(args, active)
     try:
         if command == "init":
             return _init(args, active)
@@ -625,6 +639,6 @@ def run(args: argparse.Namespace, deps: HarnessDeps | None = None) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="crossguard-harness", allow_abbrev=False)
-    add_arguments(parser)
+    _add_why_parser(add_arguments(parser))
     args = parser.parse_args(argv)
     return run(args)
