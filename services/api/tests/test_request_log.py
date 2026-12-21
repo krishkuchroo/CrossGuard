@@ -51,6 +51,14 @@ service.build_service = service.create_service_app = lambda *args: None
 uvicorn.run = send
 """
 
+# with the Temporal driver, building the service starts a worker that downloads trees
+_SERVE_STARTING = """
+import uvicorn, crossguard_api.service as service
+logging.basicConfig(level=logging.INFO)
+service.build_service = send
+service.create_service_app = uvicorn.run = lambda *args, **kwargs: None
+"""
+
 _LAUNCHER = """
 import uvicorn
 uvicorn.run = send
@@ -106,7 +114,13 @@ sandbox_token_file = "{tmp_path / "secret"}"
 
 @pytest.mark.parametrize(
     ("command", "patch", "code"),
-    [("serve", _SERVE, 0), ("sandbox-launcher", _LAUNCHER, 0), ("worker", _WORKER, 1)],
+    [
+        ("serve", _SERVE, 0),
+        ("serve", _SERVE_STARTING, 0),
+        ("sandbox-launcher", _LAUNCHER, 0),
+        ("worker", _WORKER, 1),
+    ],
+    ids=["serve", "serve-starting", "sandbox-launcher", "worker"],
 )
 def test_a_command_logs_no_request_address(
     tmp_path: Path, command: str, patch: str, code: int

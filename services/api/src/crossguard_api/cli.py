@@ -75,6 +75,9 @@ def run(args: argparse.Namespace) -> int:
             return 0
         from .service import build_service, create_service_app
 
+        # before the service is built: with the Temporal driver that starts a worker which
+        # sends requests
+        quiet_http_loggers()
         service = build_service(config, secrets)
     except ConfigError as exc:
         print(f"crossguard serve: {exc}", file=sys.stderr)
@@ -82,7 +85,6 @@ def run(args: argparse.Namespace) -> int:
     import uvicorn
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    quiet_http_loggers()
     uvicorn.run(
         create_service_app(service, secrets),
         host=config.listen_host,
