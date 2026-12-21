@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
-from .fs import RunDirs
+from .fs import PathKind, RunDirs, classify_path, read_regular
 from .model import (
     AdapterError,
     Side,
@@ -31,6 +31,7 @@ from .model import (
 )
 from .runner import ToolCall, ToolRunner, tool_env
 
+_IGNORE_TREE_PREFIX = b"tree/"
 SUCCESS_EXIT_CODES = frozenset({0, 2})
 """0: nothing found; 2: findings (``--exit-code 2``); 1 is any error."""
 
@@ -198,16 +199,47 @@ def _package_config() -> bytes:
     return (resources.files("crossguard_pipeline.scanning") / "data" / "gitleaks.toml").read_bytes()
 
 
+def _default_branch_file(default_branch_dir: Path | None, name: str) -> bytes | None:
+    if default_branch_dir is None:
+        return None
+    try:
+        if classify_path(default_branch_dir, name) is not PathKind.REGULAR:
+            return None
+        return read_regular(default_branch_dir, name)
+    except OSError:
+        return None
+
+
+def rewrite_gitleaksignore(data: bytes) -> bytes:
+    """Prefix every entry with ``tree/``: Gitleaks matches entries against the
+    paths it reports, and it scans from the workspace root above ``tree/``."""
+    out: list[bytes] = []
+    for line in data.splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith(b"#"):
+            out.append(line)
+            continue
+        out.append(_IGNORE_TREE_PREFIX + entry)
+    return b"\n".join(out) + b"\n"
+
+
 def prepare_gitleaks_trusted(dirs: RunDirs, default_branch_dir: Path | None) -> tuple[Path, Path]:
     """Write the Gitleaks config and ignore directory into ``dirs.trusted``.
 
-    Returns ``(config file, ignore directory)``. Nothing is read from the head.
+    The config is the default branch's ``.gitleaks.toml`` when it is a regular
+    file there, else the package's own (default rules). The ignore directory
+    holds the default branch's ``.gitleaksignore`` with its entries rewritten
+    for the workspace layout, or nothing. Nothing is read from the head.
+    Returns ``(config file, ignore directory)``.
     """
-    del default_branch_dir
     config = dirs.trusted / "gitleaks.toml"
-    config.write_bytes(_package_config())
+    trusted_config = _default_branch_file(default_branch_dir, ".gitleaks.toml")
+    config.write_bytes(_package_config() if trusted_config is None else trusted_config)
     ignore_dir = dirs.trusted / "gitleaks-ignore"
     if ignore_dir.exists():
         shutil.rmtree(ignore_dir)
     ignore_dir.mkdir()
+    ignore = _default_branch_file(default_branch_dir, ".gitleaksignore")
+    if ignore is not None:
+        (ignore_dir / ".gitleaksignore").write_bytes(rewrite_gitleaksignore(ignore))
     return config, ignore_dir

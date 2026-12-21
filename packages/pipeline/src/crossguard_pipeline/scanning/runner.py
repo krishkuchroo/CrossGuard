@@ -49,7 +49,7 @@ class RunResult:
 
 
 class ToolRunner(Protocol):
-    def __call__(self, call: ToolCall) -> RunResult: ...
+    def __call__(self, call: ToolCall, /) -> RunResult: ...
 
 
 def tool_env(home: Path, tmp: Path, extra: Mapping[str, str] | None = None) -> dict[str, str]:

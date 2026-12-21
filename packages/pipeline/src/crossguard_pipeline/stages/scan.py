@@ -33,13 +33,29 @@ from crossguard_contracts import (
 from ..scanning.differential import mark_novelty
 from ..scanning.execute import run_scanner
 from ..scanning.findings import PendingFinding, build_findings, policy_pending, severity_for
-from ..scanning.ledger import build_ledger
-from ..scanning.model import RawResult, RunStatus, ScanConfig, Scanner, ScannerRun, Side
+from ..scanning.ledger import build_ledger, gitleaks_allowlist_gaps
+from ..scanning.model import (
+    TOOL_PINS,
+    RawResult,
+    RunStatus,
+    ScanConfig,
+    Scanner,
+    ScannerRun,
+    Side,
+    ToolRun,
+)
 from ..scanning.targets import classify_changed, targets_for
 from ..types import ReviewContext, ScanResult
 
 ARTIFACT_PREFIX = "crossguard-artifacts-"
 NO_MERGE_BASE = "no-merge-base-checkout"
+VERSION_MISMATCH = "version-mismatch"
+
+
+def _pinned(scanner: Scanner, version: str | None) -> bool:
+    if version is None:
+        return False
+    return version.strip().removeprefix("v") == TOOL_PINS[scanner.value]
 
 
 def _max_file_bytes(ctx: ReviewContext) -> int:
@@ -74,8 +90,22 @@ def scan(ctx: ReviewContext, *, config: ScanConfig | None = None) -> ScanResult:
 def scan_one(
     ctx: ReviewContext, scanner: Scanner, *, config: ScanConfig | None = None
 ) -> ScannerRun:
-    """One scanner's head and merge-base runs. Never raises."""
-    config = config or ScanConfig()
+    """One scanner's head and merge-base runs. Never raises: a failure is a ToolRun."""
+    try:
+        return _scan_one(ctx, scanner, config or ScanConfig())
+    except Exception:
+        head = ToolRun(
+            scanner=scanner,
+            side=Side.HEAD,
+            status=RunStatus.TOOL_ERROR,
+            reason="internal-error",
+            version=None,
+            targets=(),
+        )
+        return ScannerRun(scanner=scanner, head=head, base=None)
+
+
+def _scan_one(ctx: ReviewContext, scanner: Scanner, config: ScanConfig) -> ScannerRun:
     if ctx.head_dir is None:
         return ScannerRun(scanner=scanner, head=None, base=None)
     artifact_dir = _artifact_dir(ctx)
@@ -148,8 +178,14 @@ def _scanner_pending(ctx: ReviewContext, raw: RawResult, novelty_value: Novelty)
 def assemble_scan(
     ctx: ReviewContext, runs: Sequence[ScannerRun], *, config: ScanConfig | None = None
 ) -> ScanResult:
-    """Findings, ledger and SARIF references from the per-scanner runs."""
-    del config
+    """Findings, ledger and SARIF references from the per-scanner runs.
+
+    A head run that failed is one tool_error or tool_timeout finding; a
+    merge-base run that failed is none (every head result is then new). With
+    ``enforce_pins``, a head run whose tool reported a version other than its
+    pin, or none, is one tool_error ``version-mismatch`` and its results stay.
+    """
+    config = config or ScanConfig()
     pending: list[PendingFinding] = []
     sarif_refs: set[str] = set()
     for run in runs:
@@ -167,6 +203,12 @@ def assemble_scan(
             )
             pending.append(policy_pending(kind, tool=run.scanner.value, rule_id=head.reason))
             continue
+        if config.enforce_pins and head.targets and not _pinned(run.scanner, head.version):
+            pending.append(
+                policy_pending(
+                    FindingKind.TOOL_ERROR, tool=run.scanner.value, rule_id=VERSION_MISMATCH
+                )
+            )
         base_results = None
         if base is not None and base.status is RunStatus.OK and run.base_unavailable == "":
             base_results = base.results
@@ -180,4 +222,5 @@ def assemble_scan(
         findings=build_findings(pending),
         coverage=build_ledger(entries, runs),
         sarif_refs=tuple(sorted(sarif_refs)),
+        files_not_analysed=gitleaks_allowlist_gaps(runs),
     )

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -40,6 +41,49 @@ TOOL_PINS: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 """The one place tool versions are pinned. A run reporting another version is a tool_error."""
+
+# Mirrors the path allowlist of the default config embedded in gitleaks 8.30.1
+# (the binary's ``[allowlist] paths``). Gitleaks reports nothing for a file
+# matching one of these, whatever it holds. Revisit whenever the gitleaks pin
+# changes; a wider pattern here is acceptable, a narrower one is not.
+_GITLEAKS_ALLOWLIST_SOURCES: Final = (
+    r"gitleaks\.toml",
+    r"\.(?:bmp|gif|jpe?g|png|svg|tiff?)$",
+    r"\.(?:eot|[ot]tf|woff2?)$",
+    r"\.(?:docx?|xlsx?|pdf|bin|socket|vsidx|v2|suo|wsuo|.dll|pdb|exe|gltf)$",
+    r"go\.(?:mod|sum|work(?:\.sum)?)$",
+    r"(?:^|/)vendor/modules\.txt$",
+    r"(?:^|/)vendor/(?:github\.com|golang\.org/x|google\.golang\.org|gopkg\.in|istio\.io"
+    r"|k8s\.io|sigs\.k8s\.io)(?:/.*)?$",
+    r"(?:^|/)gradlew(?:\.bat)?$",
+    r"(?:^|/)gradle\.lockfile$",
+    r"(?:^|/)mvnw(?:\.cmd)?$",
+    r"(?:^|/)\.mvn/wrapper/MavenWrapperDownloader\.java$",
+    r"(?:^|/)node_modules(?:/.*)?$",
+    r"(?:^|/)(?:deno\.lock|npm-shrinkwrap\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$",
+    r"(?:^|/)bower_components(?:/.*)?$",
+    r"(?:^|/)(?:angular|bootstrap|jquery(?:-?ui)?|plotly|swagger-?ui)[a-zA-Z0-9.-]*"
+    r"(?:\.min)?\.js(?:\.map)?$",
+    r"(?:^|/)javascript\.json$",
+    r"(?:^|/)(?:Pipfile|poetry)\.lock$",
+    r"(?:^|/)(?:v?env|virtualenv)/lib(?:64)?(?:/.*)?$",
+    r"(?:^|/)(?:lib(?:64)?/python[23](?:\.\d{1,2})+|python/[23](?:\.\d{1,2})+/lib(?:64)?)(?:/.*)?$",
+    r"(?:^|/)[a-z0-9_.]+-[0-9.]+\.dist-info(?:/.+)?$",
+    r"(?:^|/)vendor/(?:bundle|ruby)(?:/.*?)?$",
+    r"\.gem$",
+    r"verification-metadata\.xml",
+    r"Database.refactorlog",
+    r"(?:^|/)\.git(?:/.*)?$",
+)
+GITLEAKS_ALLOWLISTED_PATHS: Final[tuple[re.Pattern[str], ...]] = tuple(
+    re.compile(source, re.IGNORECASE) for source in _GITLEAKS_ALLOWLIST_SOURCES
+)
+"""Paths Gitleaks' default config never reports on (a stated gap, not coverage)."""
+
+
+def gitleaks_allowlisted(path: str) -> bool:
+    return any(pattern.search(path) for pattern in GITLEAKS_ALLOWLISTED_PATHS)
+
 
 DEFAULT_TIMEOUT_S: Final = 120.0
 """Per tool invocation (spec 5.2 "Default limits")."""
@@ -121,6 +165,7 @@ class ToolRun:
     ``reason`` is "" when ``status`` is OK, else one of ``binary-not-found``,
     ``timeout``, ``exit-code``, ``no-output``, ``unparsable-output``,
     ``no-rules-loaded``, ``result-outside-targets``, ``internal-error``.
+    ``version`` is what the tool reported for itself, None when it reported nothing usable.
     """
 
     scanner: Scanner
