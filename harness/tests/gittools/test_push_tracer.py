@@ -35,7 +35,6 @@ def test_an_allowed_push_reaches_the_remote_and_is_audited(make_rig: RigFactory)
     events = rig.audit_events()
     assert [e["component"] for e in events] == ["harness.proxy"]
     body = events[0]["body"]
-    assert isinstance(body, dict)
     assert (body["kind"], body["outcome"], body["sha"]) == ("push", "pushed", sha)
     assert events[0]["chain_id"] == f"harness-proxy:{ROOT_SESSION}"
     assert events[0]["links"] == [

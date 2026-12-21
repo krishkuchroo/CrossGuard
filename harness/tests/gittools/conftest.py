@@ -9,10 +9,11 @@ import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from crossguard_harness.git_ops import SCAN_CLEAN, GitRunner, ScanOutcome
+from crossguard_harness.git_ops import SCAN_CLEAN, GitRunner, ScanOutcome, SecretScanner
 from crossguard_harness.git_tools import GitTools, GitToolsSettings
 from crossguard_harness.proxy_policy import (
     PROXY_AUDIT_LOG_NAME,
@@ -89,7 +90,7 @@ def repos(real_tmp: Path, git: GitCommand) -> Repos:
 class Rig:
     tools: GitTools
     pdp: FakePDP
-    scanner: FakeScanner
+    scanner: SecretScanner
     repos: Repos
     runner: GitRunner
     audit: ProxyAudit
@@ -100,7 +101,7 @@ class Rig:
             return []
         return path.read_text(encoding="utf-8").splitlines()
 
-    def audit_events(self) -> list[dict[str, object]]:
+    def audit_events(self) -> list[dict[str, Any]]:
         return [json.loads(line) for line in self.audit_lines()]
 
 
@@ -112,7 +113,7 @@ def make_rig(repos: Repos, isolated_home: Path) -> RigFactory:
     def make(
         *,
         rules: Sequence[Rule] = (),
-        scanner: FakeScanner | None = None,
+        scanner: SecretScanner | None = None,
         protected_files: tuple[str, ...] = ("pyproject.toml",),
         human_approval_paths: tuple[str, ...] = ("app/auth/**",),
         secret_paths: tuple[str, ...] = (".env",),
@@ -148,3 +149,24 @@ def make_rig(repos: Repos, isolated_home: Path) -> RigFactory:
         return Rig(tools, pdp, used, repos, runner, audit)
 
     return make
+
+
+@pytest.fixture
+def opa_path() -> str:
+    found = shutil.which("opa")
+    if found is None:
+        pytest.skip("opa binary not on PATH; install OPA 1.x to run the policy tests")
+    return found
+
+
+@pytest.fixture
+def gitleaks_path() -> str:
+    found = shutil.which("gitleaks")
+    if found is None:
+        pytest.skip("gitleaks binary not on PATH; install gitleaks 8.x to run the scan tests")
+    return found
+
+
+@pytest.fixture
+def policy_dir() -> str:
+    return str(Path(__file__).resolve().parents[3] / "policy")

@@ -1,6 +1,18 @@
 package crossguard
 
-# Rules for the proxy's git_push and open_pull_request tools (the proxy asks the same PDP).
+# Rules for the proxy's git tools (the proxy asks the same PDP).
+
+denies contains hit if {
+	request.tool == "git_fetch"
+	remote := object.get(args, "remote", null)
+	not remote in input.profile.push_remotes
+	hit := {
+		"order": 45,
+		"rule_id": "deny.fetch_remote_not_in_profile",
+		"reason": sprintf("fetch denied: remote `%s` is not a push remote of the profile", [shown(remote)]),
+		"would_change_if": sprintf("remote `%s` not in profile; allowed: %s", [shown(remote), quoted_list(input.profile.push_remotes)]),
+	}
+}
 
 denies contains hit if {
 	request.tool == "git_push"
@@ -57,6 +69,19 @@ denies contains hit if {
 		"rule_id": "deny.pr_base_not_in_profile",
 		"reason": sprintf("pull request denied: base repository `%s` is not a pull request base of the profile", [shown(base)]),
 		"would_change_if": sprintf("base repository `%s` not in profile; allowed: %s", [shown(base), quoted_list(input.profile.pr_base_repositories)]),
+	}
+}
+
+# view_issue carries its repository in base_repository, the one repository field NormalisedArgs has.
+denies contains hit if {
+	request.tool == "view_issue"
+	base := object.get(args, "base_repository", null)
+	not base in input.profile.pr_base_repositories
+	hit := {
+		"order": 85,
+		"rule_id": "deny.issue_repository_not_in_profile",
+		"reason": sprintf("issue view denied: repository `%s` is not a pull request base of the profile", [shown(base)]),
+		"would_change_if": sprintf("repository `%s` not in profile; allowed: %s", [shown(base), quoted_list(input.profile.pr_base_repositories)]),
 	}
 }
 

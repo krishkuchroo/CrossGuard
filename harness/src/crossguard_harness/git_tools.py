@@ -26,6 +26,7 @@ from .git_ops import (
     SecretScanner,
     check_ref_name,
     check_remote,
+    fetch,
     outgoing,
     push,
     push_labels,
@@ -152,6 +153,10 @@ class PushArguments(_Arguments):
     branch: str
 
 
+class FetchArguments(_Arguments):
+    remote: str
+
+
 def _parse[T: _Arguments](model: type[T], arguments: Mapping[str, JsonValue]) -> T:
     """Validate against the strict model; the refusal names a field of the model, never a value."""
     try:
@@ -188,6 +193,7 @@ class GitTools:
         self._scanner = scanner
         self.pushed = PushedBranches()
         self._handlers: dict[str, Callable[[Mapping[str, JsonValue]], ToolOutcome]] = {
+            "git_fetch": self._git_fetch,
             "git_push": self._git_push,
         }
 
@@ -316,3 +322,32 @@ class GitTools:
             f"decision: {gate.event_id}",
             False,
         )
+
+    def _git_fetch(self, arguments: Mapping[str, JsonValue]) -> ToolOutcome:
+        args = _parse(FetchArguments, arguments)
+        remote = check_remote(self._runner, args.remote)
+        gate = self._policy.ask(
+            "git_fetch",
+            NormalisedArgs(remote=remote),
+            raw_arguments=dict(arguments),
+        )
+        facts: dict[str, JsonValue] = {"remote": remote}
+        if not gate.allowed:
+            self._audit.operational(
+                "fetch", {**facts, "outcome": "refused"}, pdp_event=gate.event_id
+            )
+            return ToolOutcome(gate.text, True)
+        try:
+            fetch(self._runner, remote)
+        except GitToolError as error:
+            self._audit.operational(
+                "fetch", {**facts, "outcome": "failed", "text": error.text}, pdp_event=gate.event_id
+            )
+            return ToolOutcome(
+                refusal_text(
+                    RULE_GIT_FAILED, error.text, "the remote answers the fetch", gate.event_id
+                ),
+                True,
+            )
+        self._audit.operational("fetch", {**facts, "outcome": "fetched"}, pdp_event=gate.event_id)
+        return ToolOutcome(f"fetched {remote}; decision: {gate.event_id}", False)
