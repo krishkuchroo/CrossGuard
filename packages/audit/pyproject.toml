@@ -1,0 +1,14 @@
+[project]
+name = "crossguard-audit"
+version = "0.1.0"
+description = "CrossGuard audit ledger: sink, redaction, hash chains, ledger chain, anchor and verification"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = ["crossguard-contracts", "pydantic>=2.11", "psycopg[binary]>=3.2"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/crossguard_audit"]
