@@ -9,6 +9,7 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "crossguard-action",
     "crossguard-api",
     "crossguard-audit",
     "crossguard-cli",
@@ -172,6 +173,25 @@ wheels = [
 ]
 
 [[package]]
+name = "crossguard-action"
+version = "0.1.0"
+source = { editable = "action" }
+dependencies = [
+    { name = "crossguard-audit" },
+    { name = "crossguard-contracts" },
+    { name = "crossguard-pipeline" },
+    { name = "httpx" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "crossguard-audit", editable = "packages/audit" },
+    { name = "crossguard-contracts", editable = "packages/contracts" },
+    { name = "crossguard-pipeline", editable = "packages/pipeline" },
+    { name = "httpx" },
+]
+
+[[package]]
 name = "crossguard-api"
 version = "0.1.0"
 source = { editable = "services/api" }
@@ -222,6 +242,7 @@ name = "crossguard-cli"
 version = "0.1.0"
 source = { editable = "cli" }
 dependencies = [
+    { name = "crossguard-action" },
     { name = "crossguard-api" },
     { name = "crossguard-audit" },
     { name = "crossguard-contracts" },
@@ -232,6 +253,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "crossguard-action", editable = "action" },
     { name = "crossguard-api", editable = "services/api" },
     { name = "crossguard-audit", editable = "packages/audit" },
     { name = "crossguard-contracts", editable = "packages/contracts" },
