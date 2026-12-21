@@ -83,7 +83,7 @@ def test_a_glob_that_may_escape_is_outside_the_workspace(
 
 
 @pytest.mark.parametrize(
-    "pattern", ["src/**/*.py", "*.{ts,tsx}", "**/*.{md,{txt,rst}}", "src/[a-z]*/*.py"]
+    "pattern", ["src/**/*.py", "*.{ts,tsx}", "**/*.{md,{txt,rst}}", "docs/my-file_?.md"]
 )
 def test_an_ordinary_glob_stays_inside(run: Callable[..., Normalised], pattern: str) -> None:
     assert ArgLabel.OUTSIDE_WORKSPACE not in run("Glob", {"pattern": pattern}).labels
@@ -105,6 +105,11 @@ def test_an_ordinary_glob_stays_inside(run: Callable[..., Normalised], pattern: 
         "*/.[.]/*",
         "*/@(.|x)@(.|x)/*",
         "{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
+        "src/[a-z]*/*.py",
+        "src/!(x)/*",
+        "src/a b/*",
+        "caf\u00e9/*",
+        "{a,/etc}/passwd",
     ],
 )
 def test_a_glob_with_expanding_forms_is_outside_the_workspace(

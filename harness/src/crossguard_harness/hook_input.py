@@ -144,25 +144,26 @@ def _glob_prefix(search_root: str, pattern: str) -> str:
 
 
 def _glob_may_escape(pattern: str) -> bool:
-    """Whether a pattern could leave its search root in a way the fixed prefix does not show.
+    """Whether a pattern is anything but one this module can bound.
 
-    Any ``..`` (a brace or extglob alternative can expand to one), a ``~`` or ``$`` a glob
-    engine might expand, or a brace alternative that starts at the filesystem root.
+    A pattern is bounded only when it is written entirely in a small alphabet (letters,
+    digits, ``_ - . / * ?`` and paired braces with commas), is relative, and no brace
+    expansion of it holds ``..``. Everything else is treated as leaving the search root:
+    the question is never which spellings of a parent directory exist, only whether the
+    pattern is one of the plain forms.
     """
-    if ".." in pattern or "~" in pattern or "$" in pattern or "{/" in pattern or ",/" in pattern:
-        return True
-    # Other ways to spell a parent directory: an escaped dot, an extglob group, a class
-    # holding a dot, or braces that do not pair up (the expansion below would stop early).
-    if "\\" in pattern or "(" in pattern or _DOT_CLASS.search(pattern) is not None:
+    if _PLAIN_GLOB.fullmatch(pattern) is None or pattern.startswith("/"):
         return True
     if not _braces_pair_up(pattern):
         return True
     expansions = _brace_expansions(pattern)
-    return expansions is None or any(".." in expansion for expansion in expansions)
+    return expansions is None or any(
+        ".." in expansion or expansion.startswith("/") for expansion in expansions
+    )
 
 
+_PLAIN_GLOB = re.compile(r"[A-Za-z0-9_\-./*?{},]+")
 MAX_BRACE_EXPANSIONS = 256
-_DOT_CLASS = re.compile(r"\[[^\]]*\.[^\]]*\]")
 
 
 def _braces_pair_up(pattern: str) -> bool:
