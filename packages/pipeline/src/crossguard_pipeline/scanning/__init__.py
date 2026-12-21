@@ -40,6 +40,7 @@ from .differential import (
     mark_novelty,
 )
 from .execute import (
+    EXIT_CODE_WITHOUT_RESULTS,
     GITLEAKS_CWE,
     GITLEAKS_RATING,
     OSV_NO_EVIDENCE,
@@ -203,6 +204,7 @@ __all__ = [
     "DEFAULT_TIMEOUT_S",
     "DEPENDENCY_LIKE_NOTE",
     "ERROR",
+    "EXIT_CODE_WITHOUT_RESULTS",
     "FALLBACK_PATH",
     "FIXED_END_TIME",
     "GENERATED_BY",

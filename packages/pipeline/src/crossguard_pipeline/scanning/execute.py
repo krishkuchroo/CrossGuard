@@ -48,6 +48,8 @@ GITLEAKS_CWE = "CWE-798"
 GITLEAKS_RATING = "warning"
 """Gitleaks SARIF has no ``level``; SARIF's default is ``warning``."""
 OVER_SIZE_CAP = "over-size-cap"
+EXIT_CODE_WITHOUT_RESULTS = "exit-code-without-results"
+"""A tool's exit code said results exist and its output held none."""
 """Evidence reason for a Python file over ``max_file_bytes``: never handed to the tool (D-32)."""
 PYTHON_SCANNERS = frozenset({Scanner.SEMGREP, Scanner.BANDIT})
 OSV_NO_EVIDENCE = "osv-scanner-no-evidence"
@@ -76,13 +78,21 @@ class _RunFailure(Exception):
         self.reason = reason
 
 
-def _check_result(result: RunResult, success: frozenset[int]) -> None:
+def _check_result(result: RunResult, success: frozenset[int]) -> RunResult:
+    """``result`` when its exit code is one of ``success``; raises ``_RunFailure`` otherwise."""
     if result.not_found:
         raise _RunFailure(RunStatus.TOOL_ERROR, "binary-not-found")
     if result.timed_out:
         raise _RunFailure(RunStatus.TOOL_TIMEOUT, "timeout")
     if result.exit_code is None or result.exit_code not in success:
         raise _RunFailure(RunStatus.TOOL_ERROR, "exit-code")
+    return result
+
+
+def _require_results(result: RunResult, results_exit_code: int, parsed_count: int) -> None:
+    """A run whose exit code says results exist must have parsed at least one."""
+    if result.exit_code == results_exit_code and parsed_count == 0:
+        raise _RunFailure(RunStatus.TOOL_ERROR, EXIT_CODE_WITHOUT_RESULTS)
 
 
 def _read_output(path: Path) -> bytes:
@@ -117,8 +127,7 @@ def _run_gitleaks(req: _Request) -> ToolRun:
             ignore_dir=ignore_dir,
             timeout_s=req.config.timeout_s,
         ):
-            outcome = req.config.runner(call)
-            _check_result(outcome, gitleaks.SUCCESS_EXIT_CODES)
+            outcome = _check_result(req.config.runner(call), gitleaks.SUCCESS_EXIT_CODES)
             raw = _read_output(call.outputs["sarif"])
             sarif_ref = store_artifact(req.artifact_dir, raw, ".sarif.json")
             sarif_refs.append(sarif_ref)
@@ -128,6 +137,7 @@ def _run_gitleaks(req: _Request) -> ToolRun:
                 raise _RunFailure(RunStatus.TOOL_ERROR, "unparsable-output") from None
             if parsed.rule_count == 0:
                 raise _RunFailure(RunStatus.TOOL_ERROR, "no-rules-loaded")
+            _require_results(outcome, gitleaks.RESULTS_EXIT_CODE, len(parsed.results))
             file_lines: dict[str, list[bytes]] = {}
             for item in parsed.results:
                 path = _head_path(item.uri, allowed)
@@ -357,7 +367,7 @@ def _run_bandit(req: _Request) -> ToolRun:
                 timeout_s=req.config.timeout_s,
                 chunk=index,
             )
-            _check_result(req.config.runner(call), bandit.SUCCESS_EXIT_CODES)
+            outcome = _check_result(req.config.runner(call), bandit.SUCCESS_EXIT_CODES)
             raw = _read_output(call.outputs["sarif"])
             sarif_ref = store_artifact(req.artifact_dir, raw, ".sarif.json")
             sarif_refs.append(sarif_ref)
@@ -367,6 +377,7 @@ def _run_bandit(req: _Request) -> ToolRun:
                 raise _RunFailure(RunStatus.TOOL_ERROR, "unparsable-output") from None
             if parsed.scan_error:
                 raise _RunFailure(RunStatus.TOOL_ERROR, "scan-error")
+            _require_results(outcome, bandit.RESULTS_EXIT_CODE, len(parsed.results))
             version = version or parsed.version
             evidence.extend(_repo_evidence(parsed.evidence))
             allowed = {t.path for t in chunk}
@@ -422,7 +433,7 @@ def _run_osv(req: _Request) -> ToolRun:
     version: str | None = None
     allowed = {t.path for t in req.targets}
     try:
-        _check_result(req.config.runner(sarif_call), osv.SUCCESS_EXIT_CODES)
+        sarif_outcome = _check_result(req.config.runner(sarif_call), osv.SUCCESS_EXIT_CODES)
         raw_sarif = _read_output(sarif_call.outputs["sarif"])
         sarif_ref = store_artifact(req.artifact_dir, raw_sarif, ".sarif.json")
         sarif_refs.append(sarif_ref)
@@ -436,6 +447,7 @@ def _run_osv(req: _Request) -> ToolRun:
         version = parsed.version
         if parsed.outside or any(e.path not in allowed for e in parsed.evidence):
             raise _RunFailure(RunStatus.TOOL_ERROR, "result-outside-targets")
+        _require_results(sarif_outcome, osv.RESULTS_EXIT_CODE, len(parsed.results))
         for item in parsed.results:
             ref = sarif_ref
             if item.sarif_index is not None:

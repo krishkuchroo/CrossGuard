@@ -35,6 +35,9 @@ _IGNORE_TREE_PREFIX = b"tree/"
 SUCCESS_EXIT_CODES = frozenset({0, 2})
 """0: nothing found; 2: findings (``--exit-code 2``); 1 is any error."""
 
+RESULTS_EXIT_CODE = 2
+"""The exit code that says results exist; with no parsed result it is a tool error."""
+
 _VERSION_RE = re.compile(r"^v?[0-9][0-9A-Za-z.+-]{0,31}$")
 _version_lock = threading.Lock()
 _version_cache: dict[int, tuple[ToolRunner, str | None]] = {}
