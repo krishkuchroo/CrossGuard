@@ -23,6 +23,7 @@ from .redaction import (
 from .sink import LedgerAuditSink, Redactor
 from .sqlite_store import SqliteChainStore
 from .store import LEDGER_CHAIN_ID, ChainHead, ChainStore, LedgerSeal, MemoryChainStore, Seal
+from .verify import ProblemKind, VerifyProblem, VerifyReport, first_bad_position, verify_store
 
 __all__ = [
     "ANCHORS_FILE",
@@ -41,14 +42,19 @@ __all__ = [
     "LedgerAuditSink",
     "LedgerSeal",
     "MemoryChainStore",
+    "ProblemKind",
     "Redactor",
     "ReservedChainError",
     "Seal",
     "SqliteChainStore",
+    "VerifyProblem",
+    "VerifyReport",
     "build_ledger_entry",
+    "first_bad_position",
     "is_sensitive_key",
     "ledger_head_from_stored",
     "redact_draft",
     "redact_text",
     "redact_value",
+    "verify_store",
 ]
