@@ -30,11 +30,18 @@ from crossguard_contracts import (
     SurfaceClass,
 )
 
+from ..analysis.imports import build_import_graph
 from ..scanning.differential import mark_novelty
 from ..scanning.execute import OVER_SIZE_CAP, run_scanner
 from ..scanning.findings import PendingFinding, build_findings, policy_pending, severity_for
-from ..scanning.fs import PathKind
-from ..scanning.ledger import base_failure, build_ledger, gitleaks_allowlist_gaps
+from ..scanning.fs import PathKind, validate_repo_path
+from ..scanning.ledger import (
+    base_failure,
+    build_ledger,
+    gitleaks_allowlist_gaps,
+    is_python_entry,
+    python_evidence,
+)
 from ..scanning.model import (
     TOOL_PINS,
     RawResult,
@@ -163,17 +170,58 @@ def _scan_one(ctx: ReviewContext, scanner: Scanner, config: ScanConfig) -> Scann
 
 
 def _on_production(ctx: ReviewContext, path: str) -> bool:
-    if ctx.manifest is None:
+    """On a production surface: no manifest, a path that cannot be classified,
+    or ``surface_for`` says production."""
+    if ctx.manifest is None or not validate_repo_path(path):
         return True
-    return ctx.manifest.surface_for(path) is SurfaceClass.PRODUCTION
+    try:
+        return ctx.manifest.surface_for(path) is SurfaceClass.PRODUCTION
+    except ValueError:
+        return True
 
 
-def _scanner_pending(ctx: ReviewContext, raw: RawResult, novelty_value: Novelty) -> PendingFinding:
+class _Production:
+    """``on_production`` for severity (D-26, D-27): on a production surface, or
+    reached by import from a production module of the head checkout.
+
+    The import closure is built once, and only when some finding sits on a
+    non-production surface. If it cannot be built, every path counts as
+    production (the higher severity).
+    """
+
+    def __init__(self, ctx: ReviewContext) -> None:
+        self._ctx = ctx
+        self._closure: frozenset[str] | None = None
+        self._failed = False
+
+    def _build(self) -> frozenset[str]:
+        head = self._ctx.head_dir
+        if head is None:
+            return frozenset()
+        graph = build_import_graph(head, max_bytes=_max_file_bytes(self._ctx))
+        return graph.production_closure(lambda p: _on_production(self._ctx, p))
+
+    def __call__(self, path: str) -> bool:
+        if _on_production(self._ctx, path):
+            return True
+        if self._closure is None and not self._failed:
+            try:
+                self._closure = self._build()
+            except Exception:
+                self._failed = True
+        if self._failed or self._closure is None:
+            return True
+        return path in self._closure
+
+
+def _scanner_pending(
+    raw: RawResult, novelty_value: Novelty, on_production: _Production
+) -> PendingFinding:
     severity, cwe = severity_for(
         raw.finding_class,
         raw.cwes,
         raw.tool_rating,
-        on_production=_on_production(ctx, raw.file),
+        on_production=on_production(raw.file),
     )
     return PendingFinding(
         fingerprint=raw.fingerprint,
@@ -245,6 +293,43 @@ def _entry_findings(ctx: ReviewContext, entries: Sequence[ChangedEntry]) -> list
     return pending
 
 
+def _python_coverage(
+    entries: Sequence[ChangedEntry], runs: Sequence[ScannerRun]
+) -> list[PendingFinding]:
+    """Blocking file_not_analysed findings for changed Python files (D-31, D-32).
+
+    A file over the size cap is one finding, ``tool="crossguard"``, rule
+    ``over-size-cap``, shared by Semgrep and Bandit. Any other missing
+    evidence is one finding per tool, ``tool`` the tool and ``rule_id`` the
+    evidence code. A tool whose head run failed adds none: its tool_error or
+    tool_timeout finding already blocks.
+    """
+    pending: list[PendingFinding] = []
+    for entry in entries:
+        if not is_python_entry(entry):
+            continue
+        path = entry.change.path
+        evidence = python_evidence(path, runs)
+        if any(e.reason == OVER_SIZE_CAP for e in evidence):
+            pending.append(
+                policy_pending(
+                    FindingKind.FILE_NOT_ANALYSED, tool=STAGE_TOOL, rule_id=OVER_SIZE_CAP, file=path
+                )
+            )
+        for item in evidence:
+            if item.analysed or item.run_failed or item.reason == OVER_SIZE_CAP:
+                continue
+            pending.append(
+                policy_pending(
+                    FindingKind.FILE_NOT_ANALYSED,
+                    tool=item.scanner.value,
+                    rule_id=item.reason,
+                    file=path,
+                )
+            )
+    return pending
+
+
 def _sast_gaps(ctx: ReviewContext, entries: Sequence[ChangedEntry]) -> list[str]:
     """Changed regular non-Python files on a production surface, in changed-file order."""
     return [
@@ -283,11 +368,15 @@ def assemble_scan(
     result of that scanner is then new. With ``enforce_pins``, a head run
     whose tool reported a version other than its pin, or none, is one
     tool_error ``version-mismatch`` and its results stay. Changed paths that
-    no scanner can cover are findings of their own (``_entry_findings``).
+    no scanner can cover are findings of their own (``_entry_findings``), and
+    so is every changed Python file without positive evidence from Semgrep
+    and from Bandit (``_python_coverage``).
     """
     config = config or ScanConfig()
     entries = classify_changed(ctx)
     pending: list[PendingFinding] = _entry_findings(ctx, entries)
+    pending.extend(_python_coverage(entries, runs))
+    on_production = _Production(ctx)
     sarif_refs: set[str] = set()
     for run in runs:
         head, base = run.head, run.base
@@ -315,7 +404,7 @@ def assemble_scan(
             base_results = base.results
         novelty = mark_novelty(head.results, base_results)
         pending.extend(
-            _scanner_pending(ctx, raw, mark)
+            _scanner_pending(raw, mark, on_production)
             for raw, mark in zip(head.results, novelty, strict=True)
         )
     sast_gaps = _sast_gaps(ctx, entries)

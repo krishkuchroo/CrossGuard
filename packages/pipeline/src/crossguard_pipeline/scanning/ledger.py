@@ -1,17 +1,25 @@
 """The coverage ledger: one entry per changed file (spec 5.2 step 2).
 
-``scanned_by`` lists a scanner only when its head run finished and the file
-was among the targets it was given. A file that Gitleaks' default path
-allowlist hides is listed under ``skipped_by`` instead, with a note: a stated
-gap, not coverage. Notes are written by this package and never quote tool
-output.
+For Gitleaks (and any scanner without per-file evidence) ``scanned_by`` lists
+it when its head run finished and the file was among the targets it was
+given. A file that Gitleaks' default path allowlist hides is listed under
+``skipped_by`` instead, with a note: a stated gap, not coverage.
+
+A changed Python file is covered by Semgrep or Bandit only with positive
+evidence from that tool's own output (D-31, ``python_evidence``); anything
+else lists the tool under ``skipped_by`` with the reason code. Notes are
+written by this package and never quote tool output; a tool's skip reason is
+appended only when it is a bare lower-case word.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 
 from ..types import CoverageEntry
+from .execute import OVER_SIZE_CAP, PYTHON_SCANNERS
 from .fs import PathKind
 from .model import RunStatus, Scanner, ScannerRun, gitleaks_allowlisted
 from .targets import ChangedEntry
@@ -50,13 +58,102 @@ def base_failure(run: ScannerRun) -> str:
     return ""
 
 
-def _scanner_notes(path: str, runs: Sequence[ScannerRun]) -> tuple[list[str], list[str], list[str]]:
+_DETAIL_RE = re.compile(r"^[a-z_]{1,64}$")
+PYTHON_SCANNER_ORDER: tuple[Scanner, ...] = tuple(s for s in Scanner if s in PYTHON_SCANNERS)
+
+
+def no_evidence_reason(scanner: Scanner) -> str:
+    return f"{scanner.value}-no-evidence"
+
+
+@dataclass(frozen=True)
+class PythonEvidence:
+    """What one Python scanner established about one changed Python file.
+
+    ``analysed`` only on positive evidence. ``run_failed`` means the head run
+    did not finish; its tool_error or tool_timeout finding already blocks and
+    ``reason`` is the run's reason. Otherwise ``reason`` is the evidence code
+    (``semgrep-skipped``, ``bandit-parse-error``, ``over-size-cap``,
+    ``<tool>-no-evidence`` ...).
+    """
+
+    scanner: Scanner
+    analysed: bool
+    reason: str = ""
+    detail: str = ""
+    run_failed: bool = False
+
+
+def is_python_entry(entry: ChangedEntry) -> bool:
+    """A changed Python file that Semgrep and Bandit must both cover."""
+    return (
+        entry.valid
+        and entry.change.status != "removed"
+        and entry.head_kind is PathKind.REGULAR
+        and entry.is_python
+        and not entry.is_notebook
+    )
+
+
+def python_evidence(path: str, runs: Sequence[ScannerRun]) -> tuple[PythonEvidence, ...]:
+    """One entry per Python scanner, in ``Scanner`` order (D-31, D-32).
+
+    Over the size cap wins over everything, since the stage withheld the
+    file whatever the tool did; then a failed head run; then the tool's own
+    evidence for ``path``. A scanner with no run, or no evidence for the
+    file, is ``<tool>-no-evidence``.
+    """
+    by_scanner = {run.scanner: run for run in runs}
+    out: list[PythonEvidence] = []
+    for scanner in PYTHON_SCANNER_ORDER:
+        run = by_scanner.get(scanner)
+        head = run.head if run is not None else None
+        if head is None:
+            out.append(PythonEvidence(scanner, False, no_evidence_reason(scanner)))
+            continue
+        items = [e for e in head.evidence if e.path == path]
+        failed = [e for e in items if not e.analysed]
+        if any(e.reason == OVER_SIZE_CAP for e in failed):
+            out.append(PythonEvidence(scanner, False, OVER_SIZE_CAP))
+        elif head.status is not RunStatus.OK:
+            out.append(PythonEvidence(scanner, False, head.reason, run_failed=True))
+        elif not items:
+            out.append(PythonEvidence(scanner, False, no_evidence_reason(scanner)))
+        elif failed:
+            out.append(PythonEvidence(scanner, False, failed[0].reason, failed[0].detail))
+        else:
+            out.append(PythonEvidence(scanner, True))
+    return tuple(out)
+
+
+def _python_notes(
+    path: str, runs: Sequence[ScannerRun], scanned: list[str], skipped: list[str], notes: list[str]
+) -> None:
+    for evidence in python_evidence(path, runs):
+        name = evidence.scanner.value
+        if evidence.analysed:
+            scanned.append(name)
+            continue
+        skipped.append(name)
+        if evidence.run_failed:
+            notes.append(f"{name} run failed ({evidence.reason})")
+            continue
+        note = f"{name} did not analyse this file: {evidence.reason}"
+        if evidence.detail and _DETAIL_RE.match(evidence.detail):
+            note += f" ({evidence.detail})"
+        notes.append(note)
+
+
+def _scanner_notes(
+    entry: ChangedEntry, runs: Sequence[ScannerRun]
+) -> tuple[list[str], list[str], list[str]]:
+    path = entry.change.path
     scanned: list[str] = []
     skipped: list[str] = []
     notes: list[str] = []
     for run in runs:
         head = run.head
-        if head is None:
+        if head is None or run.scanner in PYTHON_SCANNERS:
             continue
         name = run.scanner.value
         refused = {e.path: e.reason for e in head.evidence if not e.analysed}
@@ -72,6 +169,8 @@ def _scanner_notes(path: str, runs: Sequence[ScannerRun]) -> tuple[list[str], li
             else:
                 skipped.append(name)
                 notes.append(f"{name} run failed: {head.reason}")
+    if is_python_entry(entry):
+        _python_notes(path, runs, scanned, skipped, notes)
     for run in runs:
         reason = base_failure(run)
         if reason and run.head is not None and path in run.head.targets:
@@ -111,7 +210,7 @@ def build_ledger(
             note = f"{_KIND_WORDS[entry.head_kind]} at the head; not scanned"
             ledger.append(CoverageEntry(file=path, scanned_by=(), note=note))
             continue
-        scanned, skipped, notes = _scanner_notes(path, runs)
+        scanned, skipped, notes = _scanner_notes(entry, runs)
         if entry.is_notebook:
             notes.append(NOTEBOOK_NOTE)
         if path in sast_gaps:
