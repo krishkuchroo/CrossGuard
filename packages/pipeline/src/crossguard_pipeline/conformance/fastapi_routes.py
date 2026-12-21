@@ -81,14 +81,25 @@ that imports ``fastapi`` or ``starlette``); subclassing one is
 ``dynamic-attribute``, and ``importlib.import_module`` / ``__import__`` of a
 literal ``fastapi`` / ``starlette`` name is ``dynamic-framework-import``.
 
-Stated gaps (each gives constructs, not routes): routers re-exported through a
-package ``__init__`` are unresolved; conditional includes add no edge;
-Starlette routing is not modelled; routers built by a factory function and
-returned are not tracked through the call.
+Stated gaps that give constructs, not routes: conditional includes add no
+edge; Starlette routing is not modelled; a route decorator on a router
+re-exported through a package ``__init__``, or on a router returned by a
+function, is ``unresolved-router``.
 
-Stated gaps that give no construct (each has an expected-fail test): a router
-reached without naming it (``sys.modules[...]``, ``gc``, ``globals()``), and a
-framework module imported with a non-literal name.
+Known bypasses that give no construct (each has a strict expected-fail test,
+``tests/conformance/test_known_bypasses.py`` and ``test_router_uses.py``):
+
+* the call form (``X.get(p)(fn)``), ``X.add_*`` / ``X.mount`` and
+  ``X.router.routes`` on a router the adapter does not track: bound by a star
+  import, re-exported through a package ``__init__``, imported in two places
+  (``try`` / ``except``), returned by a function (``get_app().get(...)``),
+  made from an aliased base class, through ``FastAPI.__new__`` or
+  ``type(...)``, reached through a non-literal ``importlib.import_module``, or
+  a parameter of a helper that a test file calls with the router;
+* a router reached without naming it: ``sys.modules[...]``, ``gc``,
+  ``globals()``, ``importlib.import_module('m').app``, ``__import__``,
+  ``exec`` and ``eval`` of a string;
+* a framework module imported with a non-literal name.
 """
 
 from __future__ import annotations

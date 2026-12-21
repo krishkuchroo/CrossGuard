@@ -114,18 +114,37 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     Stated gaps (each fails toward a finding or a missed change, never a
     false pass of route auth): callees in other modules, and attribute calls,
     are outside an anchor's hash, so an edit to an imported helper's body does
-    not change the anchor; re-exported names (a package ``__init__`` that
-    re-exports a router or a dependency) are unresolvable; a conditional
-    ``include_router`` adds no edge, so its routes are unreachable constructs;
-    the contract has no way to mark a route public other than a rule whose
-    ``requires`` names a marker dependency.
+    not change the anchor; a dependency re-exported through a package
+    ``__init__`` is unresolvable; a conditional ``include_router`` adds no
+    edge, so its routes are unreachable constructs; a decorated handler and a
+    tree that could shadow ``fastapi``, ``starlette``, ``uvicorn`` or
+    ``typing`` are constructs; the contract has no way to mark a route public
+    other than a rule whose ``requires`` names a marker dependency.
 
-    Known bypasses of route auth (each has a strict expected-fail test): a
-    router reached without naming it (``sys.modules[...]``, ``gc``,
-    ``globals()``); a framework module imported with a non-literal name; and
-    another module mutating or rebinding a trust anchor or a global it reads
-    (``deps.ROLES.add(...)``, ``deps.require_admin = ...``), which is outside
-    the anchor's digest. Every other use of a known router outside the forms
+    Known bypasses (each has a strict expected-fail test; the stage reports
+    nothing for them):
+
+    * route auth, a router the adapter does not track, used in call form or
+      through ``add_*`` / ``mount`` / ``.router.routes``: bound by a star
+      import, re-exported through a package ``__init__`` (a decorator on it is
+      a construct, the call form is not), imported in two places, returned by
+      a function (``get_app().get(...)``, ``.add_api_route``, ``.mount``,
+      ``.router.routes.append``, ``.add_middleware``, or passed on to a
+      helper), made from an aliased base class, with ``FastAPI.__new__`` or
+      ``type(...)``, reached through a non-literal ``import_module``, or a
+      parameter of a helper a test file calls with the router;
+    * route auth, a router reached without naming it: ``sys.modules[...]``,
+      ``gc``, ``globals()``, ``importlib.import_module('m').app``,
+      ``__import__``, ``exec`` and ``eval`` of a string;
+    * route auth, a framework module imported with a non-literal name;
+    * trust anchors, another module mutating or rebinding an anchor or a
+      global it reads (``deps.ROLES.add(...)``, ``deps.require_admin = ...``),
+      which is outside the anchor's digest;
+    * triage, a test helper that production loads by path
+      (``runpy.run_path``, ``exec(open(...).read())``,
+      ``importlib.util.spec_from_file_location``) is suppressed by path.
+
+    Every other use of a known router outside the forms
     ``conformance.fastapi_routes`` reads is a violation.
     """
     manifest = ctx.manifest or Manifest()
