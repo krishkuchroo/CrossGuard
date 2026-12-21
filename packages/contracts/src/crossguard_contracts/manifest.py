@@ -83,10 +83,18 @@ class Routes(Contract):
 
     framework: Literal["fastapi"] = "fastapi"
     rules: list[RouteRule] = Field(default_factory=list[RouteRule])
+    public: list[NonEmptyStr] = Field(
+        default_factory=list[str],
+        description=(
+            "Route patterns declared to need no auth dependency. A route that also "
+            "matches a rule still needs that rule's dependency: the rule wins."
+        ),
+    )
 
     @model_validator(mode="after")
     def _ids_are_unique(self) -> Self:
         _reject_duplicates("routes.rules", [rule.id for rule in self.rules])
+        _reject_duplicates("routes.public", list(self.public))
         return self
 
 

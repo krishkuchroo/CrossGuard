@@ -245,6 +245,16 @@ def test_route_requirements_are_trust_anchors() -> None:
     assert manifest.effective_trust_anchors().auth_dependencies == ["app.auth.need"]
 
 
+def test_public_routes_default_to_none_and_reject_duplicates() -> None:
+    assert Manifest.model_validate({}).routes.public == []
+    manifest = Manifest.model_validate({"routes": {"public": ["/healthz", "/login"]}})
+    assert manifest.routes.public == ["/healthz", "/login"]
+    with pytest.raises(ValidationError):
+        Manifest.model_validate({"routes": {"public": ["/healthz", "/healthz"]}})
+    with pytest.raises(ValidationError):
+        Manifest.model_validate({"routes": {"public": [""]}})
+
+
 @pytest.mark.parametrize(
     ("pattern", "path", "expected"),
     [
