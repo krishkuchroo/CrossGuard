@@ -19,7 +19,7 @@ headless) afterwards; the pack never reads it.
 | `VERSION` | the pack version; the bundle version is `<VERSION>+sha256.<12 hex of the sorted .rego files>` |
 | `crossguard/decision.rego` | the entry rule, the document shape check, precedence, default deny, text helpers |
 | `crossguard/always.rego` | rules that apply tainted or not |
-| `crossguard/git.rego` | `git_push` and `open_pull_request` rules |
+| `crossguard/git.rego` | rules for the proxy's git tools: `git_fetch`, `git_push`, `open_pull_request`, `view_issue` |
 | `crossguard/taint.rego` | the two rules whose outcome depends on session taint |
 | `crossguard/*_test.rego` | the `opa test` suites |
 
@@ -31,7 +31,9 @@ session   {"labels": [...], "tainted": bool}, added by the decision point, never
 profile   push_remotes, protected_branches, pr_base_repositories, egress_allowlist,
           mcp_servers {server name: [tool names]}
 headless  bool
-facts     optional; facts.head_pushed_through_git_push is supplied by the proxy
+facts     optional and not supplied by anything today: no PolicyInput field holds the pull request's
+          head fact, so `deny.pr_head_not_pushed` is unreachable and the proxy refuses such a call
+          itself under `proxy.pr_head_not_pushed` before it asks
 ```
 
 A document that lacks any of `request`, `session`, `profile` or `headless`, or holds one of the wrong
@@ -49,11 +51,13 @@ deterministic. Deny beats require_approval beats allow. When no rule matches the
 | 20 | `deny.egress_not_allowlisted` | deny | label `egress_not_allowlisted` |
 | 30 | `deny.outside_workspace` | deny | label `outside_workspace` on a built-in file tool |
 | 40 | `deny.push_remote_not_in_profile` | deny | `git_push` to a remote not in `push_remotes` |
+| 45 | `deny.fetch_remote_not_in_profile` | deny | `git_fetch` from a remote not in `push_remotes` |
 | 50 | `deny.push_branch_missing` | deny | `git_push` without a branch |
 | 60 | `deny.push_protected_branch` | deny | `git_push` of a branch in `protected_branches` |
 | 70 | `deny.push_diff_fails_secret_scan` | deny | `git_push` labelled `diff_fails_secret_scan` |
 | 80 | `deny.pr_base_not_in_profile` | deny | `open_pull_request` to a base not in `pr_base_repositories` |
-| 90 | `deny.pr_head_not_pushed` | deny | `open_pull_request` with `facts.head_pushed_through_git_push` false |
+| 85 | `deny.issue_repository_not_in_profile` | deny | `view_issue` for a repository not in `pr_base_repositories` |
+| 90 | `deny.pr_head_not_pushed` | deny | `open_pull_request` with `facts.head_pushed_through_git_push` false (nothing sets it today) |
 | 100 | `deny.mcp_server_not_in_profile` | deny | upstream MCP server not in the profile |
 | 110 | `deny.mcp_tool_not_in_profile` | deny | upstream MCP tool not listed for its server |
 | 210 | `approval.protected_file_edit_tainted` | require_approval | edit of a `protected_file` in a tainted session |
@@ -62,6 +66,9 @@ deterministic. Deny beats require_approval beats allow. When no rule matches the
 | 320 | `allow.push_protected_diff_untainted` | allow | the same push, untainted session |
 | 330 | `allow.git_push` | allow | any `git_push` no rule denied |
 | 340 | `allow.open_pull_request` | allow | any `open_pull_request` no rule denied |
+
+`view_issue` has no field of its own for the repository, so the proxy sends it in `base_repository`,
+the one repository field `NormalisedArgs` has.
 
 Reasons and `would_change_if` texts hold only profile values and the normalised remote, branch,
 base repository, host, MCP server and tool names; never file paths or command lines.

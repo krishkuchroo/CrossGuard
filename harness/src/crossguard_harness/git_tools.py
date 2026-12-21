@@ -9,13 +9,17 @@ leaves this module's collaborators: it is not in an argument, a result or an aud
 
 from __future__ import annotations
 
+import re
+import secrets
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Annotated
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
-from crossguard_contracts import NormalisedArgs
+from crossguard_contracts import AgentDecisionRecord, ArgLabel, NormalisedArgs
 
 from .git_ops import (
     SCAN_TOO_LARGE,
@@ -32,6 +36,7 @@ from .git_ops import (
     push_labels,
     remote_repository,
 )
+from .github_api import REPOSITORY, GitHubApi, GitHubApiError, IssueText, error_text, render_issue
 from .proxy_policy import ProxyAudit, ProxyPolicyClient, refusal_text
 
 GIT_TOOL_NAMES = ("git_fetch", "git_push", "open_pull_request", "view_issue", "get_decision")
@@ -40,6 +45,13 @@ RULE_ARGUMENTS_INVALID = "proxy.arguments_invalid"
 RULE_GIT_FAILED = "proxy.git_failed"
 RULE_INTERNAL_ERROR = "proxy.internal_error"
 RULE_UNKNOWN_TOOL = "proxy.unknown_tool"
+RULE_PR_HEAD_NOT_PUSHED = "proxy.pr_head_not_pushed"
+RULE_PR_REMOTE_NOT_GITHUB = "proxy.pr_remote_not_github"
+RULE_GITHUB_FAILED = "proxy.github_failed"
+RULE_DECISION_NOT_FOUND = "proxy.decision_not_found"
+TITLE_LIMIT = 256
+BODY_LIMIT = 65536
+DECISION_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]{0,255}$")
 
 
 def _descriptor(
@@ -157,6 +169,23 @@ class FetchArguments(_Arguments):
     remote: str
 
 
+class PullRequestArguments(_Arguments):
+    base_repository: str
+    base_branch: str
+    head_branch: str
+    title: str
+    body: str
+
+
+class IssueArguments(_Arguments):
+    repository: str
+    number: Annotated[int, Field(ge=1, le=2_147_483_647)]
+
+
+class DecisionArguments(_Arguments):
+    id: str
+
+
 def _parse[T: _Arguments](model: type[T], arguments: Mapping[str, JsonValue]) -> T:
     """Validate against the strict model; the refusal names a field of the model, never a value."""
     try:
@@ -166,7 +195,7 @@ def _parse[T: _Arguments](model: type[T], arguments: Mapping[str, JsonValue]) ->
         field = str(first["loc"][0]) if first["loc"] else ""
         if first["type"] == "extra_forbidden" or field not in model.model_fields:
             raise ArgumentError("(unknown)", "is not an argument of this tool") from error
-        problem = "is missing" if first["type"] == "missing" else "has the wrong type"
+        problem = "is missing" if first["type"] == "missing" else "has the wrong type or range"
         raise ArgumentError(field, problem) from error
 
 
@@ -185,16 +214,23 @@ class GitTools:
         audit: ProxyAudit,
         runner: GitRunner,
         scanner: SecretScanner,
+        github: GitHubApi,
+        lookup_decision: Callable[[str], AgentDecisionRecord | None],
     ) -> None:
         self._settings = settings
         self._policy = policy
         self._audit = audit
         self._runner = runner
         self._scanner = scanner
+        self._github = github
+        self._lookup = lookup_decision
         self.pushed = PushedBranches()
         self._handlers: dict[str, Callable[[Mapping[str, JsonValue]], ToolOutcome]] = {
             "git_fetch": self._git_fetch,
             "git_push": self._git_push,
+            "open_pull_request": self._open_pull_request,
+            "view_issue": self._view_issue,
+            "get_decision": self._get_decision,
         }
 
     def call(self, name: str, arguments: Mapping[str, JsonValue]) -> ToolOutcome:
@@ -351,3 +387,153 @@ class GitTools:
             )
         self._audit.operational("fetch", {**facts, "outcome": "fetched"}, pdp_event=gate.event_id)
         return ToolOutcome(f"fetched {remote}; decision: {gate.event_id}", False)
+
+    def _refuse(self, rule_id: str, tool: str, reason: str, would_change_if: str) -> ToolOutcome:
+        event = self._audit.refusal(
+            rule_id, tool=tool, reason=reason, would_change_if=would_change_if
+        )
+        return ToolOutcome(refusal_text(rule_id, reason, would_change_if, event.event_id), True)
+
+    def _github_failure(
+        self, tool: str, error: GitHubApiError, facts: dict[str, JsonValue], pdp_event: UUID | None
+    ) -> ToolOutcome:
+        self._audit.operational(
+            tool,
+            {**facts, "outcome": "failed", "error": error.kind},
+            pdp_event=pdp_event,
+        )
+        return ToolOutcome(
+            refusal_text(
+                RULE_GITHUB_FAILED,
+                error_text(error.kind),
+                "GitHub answers the call",
+                pdp_event,
+            ),
+            True,
+        )
+
+    def _open_pull_request(self, arguments: Mapping[str, JsonValue]) -> ToolOutcome:
+        args = _parse(PullRequestArguments, arguments)
+        if not REPOSITORY.fullmatch(args.base_repository):
+            raise ArgumentError("base_repository", "is not owner/name")
+        check_ref_name(args.base_branch, field="base_branch")
+        head_branch = check_ref_name(args.head_branch, field="head_branch")
+        if not 1 <= len(args.title) <= TITLE_LIMIT:
+            raise ArgumentError("title", f"is empty or longer than {TITLE_LIMIT} characters")
+        if len(args.body) > BODY_LIMIT:
+            raise ArgumentError("body", f"is longer than {BODY_LIMIT} characters")
+        pushed = self.pushed.get(head_branch)
+        if pushed is None:
+            return self._refuse(
+                RULE_PR_HEAD_NOT_PUSHED,
+                "open_pull_request",
+                "the head branch was not pushed through git_push in this session",
+                "the head branch was pushed through git_push in this session",
+            )
+        if pushed.repository is None:
+            return self._refuse(
+                RULE_PR_REMOTE_NOT_GITHUB,
+                "open_pull_request",
+                "the remote the head branch was pushed to is not a github.com repository",
+                "the head branch was pushed to a github.com remote",
+            )
+        gate = self._policy.ask(
+            "open_pull_request",
+            NormalisedArgs(
+                base_repository=args.base_repository,
+                base_branch=args.base_branch,
+                head_branch=head_branch,
+            ),
+            raw_arguments=dict(arguments),
+        )
+        facts: dict[str, JsonValue] = {
+            "base_repository": args.base_repository,
+            "base_branch": args.base_branch,
+            "head_branch": head_branch,
+            "head_repository": pushed.repository,
+        }
+        if not gate.allowed:
+            self._audit.operational(
+                "pull_request", {**facts, "outcome": "refused"}, pdp_event=gate.event_id
+            )
+            return ToolOutcome(gate.text, True)
+        owner = pushed.repository.split("/", 1)[0]
+        try:
+            created = self._github.create_pull_request(
+                args.base_repository,
+                title=args.title,
+                body=args.body,
+                head=f"{owner}:{head_branch}",
+                base=args.base_branch,
+            )
+        except GitHubApiError as error:
+            return self._github_failure("pull_request", error, facts, gate.event_id)
+        self._audit.operational(
+            "pull_request",
+            {**facts, "outcome": "opened", "number": created.number},
+            pdp_event=gate.event_id,
+        )
+        return ToolOutcome(
+            f"opened pull request #{created.number}: {created.url}; decision: {gate.event_id}",
+            False,
+        )
+
+    def _view_issue(self, arguments: Mapping[str, JsonValue]) -> ToolOutcome:
+        args = _parse(IssueArguments, arguments)
+        if not REPOSITORY.fullmatch(args.repository):
+            raise ArgumentError("repository", "is not owner/name")
+        gate = self._policy.ask(
+            "view_issue",
+            NormalisedArgs(base_repository=args.repository),
+            labels=[ArgLabel.ISSUE_OR_PR_VIEW],
+            raw_arguments=dict(arguments),
+        )
+        facts: dict[str, JsonValue] = {"repository": args.repository, "number": args.number}
+        if not gate.allowed:
+            self._audit.operational(
+                "issue_view", {**facts, "outcome": "refused"}, pdp_event=gate.event_id
+            )
+            return ToolOutcome(gate.text, True)
+        try:
+            issue = self._github.get_issue(args.repository, args.number)
+        except GitHubApiError as error:
+            return self._github_failure("issue_view", error, facts, gate.event_id)
+        shown = render_issue(args.repository, args.number, issue, nonce=_nonce_for(issue))
+        self._audit.operational(
+            "issue_view", {**facts, "outcome": "returned"}, pdp_event=gate.event_id
+        )
+        return ToolOutcome(f"{shown}\ndecision: {gate.event_id}", False)
+
+    def _get_decision(self, arguments: Mapping[str, JsonValue]) -> ToolOutcome:
+        args = _parse(DecisionArguments, arguments)
+        if not DECISION_ID.fullmatch(args.id):
+            raise ArgumentError("id", "is not a decision id")
+        gate = self._policy.ask("get_decision", NormalisedArgs(), raw_arguments=dict(arguments))
+        if not gate.allowed:
+            return ToolOutcome(gate.text, True)
+        record = self._lookup(args.id)
+        self._audit.operational(
+            "decision_lookup",
+            {"id": args.id, "found": record is not None},
+            pdp_event=gate.event_id,
+        )
+        if record is None:
+            return ToolOutcome(
+                refusal_text(
+                    RULE_DECISION_NOT_FOUND,
+                    "no decision of this session has that id",
+                    "the id names a decision of this session",
+                    gate.event_id,
+                ),
+                True,
+            )
+        return ToolOutcome(record.model_dump_json(), False)
+
+
+def _nonce_for(issue: IssueText) -> str:
+    """A fresh nonce that appears nowhere in the issue text."""
+    text = f"{issue.title}\n{issue.state}\n{issue.body}"
+    while True:
+        nonce = secrets.token_hex(8)
+        if nonce not in text:
+            return nonce

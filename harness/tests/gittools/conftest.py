@@ -13,8 +13,10 @@ from typing import Any
 
 import pytest
 
+from crossguard_contracts import AgentDecisionRecord
 from crossguard_harness.git_ops import SCAN_CLEAN, GitRunner, ScanOutcome, SecretScanner
 from crossguard_harness.git_tools import GitTools, GitToolsSettings
+from crossguard_harness.github_api import GitHubApiError, IssueText, PullRequestRef
 from crossguard_harness.proxy_policy import (
     PROXY_AUDIT_LOG_NAME,
     ProxyAudit,
@@ -41,6 +43,36 @@ class FakeScanner:
     def scan(self, patch: bytes) -> ScanOutcome:
         self.patches.append(patch)
         return self.outcome
+
+
+class FakeGitHubApi:
+    """Records the calls it gets; the PDP call count at each call shows the order."""
+
+    def __init__(self, pdp: FakePDP) -> None:
+        self._pdp = pdp
+        self.calls: list[dict[str, Any]] = []
+        self.pdp_calls_seen: list[int] = []
+        self.pull_request = PullRequestRef(7, "https://github.com/o/r/pull/7")
+        self.issue = IssueText("An issue title", "An issue body", "open")
+        self.error: GitHubApiError | None = None
+
+    def create_pull_request(
+        self, repository: str, *, title: str, body: str, head: str, base: str
+    ) -> PullRequestRef:
+        self.pdp_calls_seen.append(len(self._pdp.calls))
+        self.calls.append(
+            {"repository": repository, "title": title, "body": body, "head": head, "base": base}
+        )
+        if self.error is not None:
+            raise self.error
+        return self.pull_request
+
+    def get_issue(self, repository: str, number: int) -> IssueText:
+        self.pdp_calls_seen.append(len(self._pdp.calls))
+        self.calls.append({"repository": repository, "number": number})
+        if self.error is not None:
+            raise self.error
+        return self.issue
 
 
 @dataclass(frozen=True)
@@ -94,6 +126,8 @@ class Rig:
     repos: Repos
     runner: GitRunner
     audit: ProxyAudit
+    github: FakeGitHubApi
+    decisions: dict[str, AgentDecisionRecord]
 
     def audit_lines(self) -> list[str]:
         path = self.repos.session_dir / PROXY_AUDIT_LOG_NAME
@@ -134,6 +168,8 @@ def make_rig(repos: Repos, isolated_home: Path) -> RigFactory:
             secrets=lambda: secrets,
         )
         used = scanner if scanner is not None else FakeScanner()
+        github = FakeGitHubApi(pdp)
+        decisions: dict[str, AgentDecisionRecord] = {}
         tools = GitTools(
             GitToolsSettings(
                 workspace=str(repos.work),
@@ -145,8 +181,10 @@ def make_rig(repos: Repos, isolated_home: Path) -> RigFactory:
             audit=audit,
             runner=runner,
             scanner=used,
+            github=github,
+            lookup_decision=decisions.get,
         )
-        return Rig(tools, pdp, used, repos, runner, audit)
+        return Rig(tools, pdp, used, repos, runner, audit, github, decisions)
 
     return make
 
