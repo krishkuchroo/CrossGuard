@@ -3,6 +3,7 @@
 The ledger is tamper-evident, not tamper-proof.
 """
 
+from .anchor import ANCHORS_FILE, AnchorRecord, GitAnchorRepo, ledger_head_from_stored
 from .errors import (
     AnchorError,
     AuditError,
@@ -24,16 +25,19 @@ from .sqlite_store import SqliteChainStore
 from .store import LEDGER_CHAIN_ID, ChainHead, ChainStore, LedgerSeal, MemoryChainStore, Seal
 
 __all__ = [
+    "ANCHORS_FILE",
     "LEDGER_CHAIN_ID",
     "LEDGER_COMPONENT",
     "REDACTED",
     "SENSITIVE_KEY_NAMES",
     "AnchorError",
+    "AnchorRecord",
     "AuditError",
     "ChainFinishedError",
     "ChainHead",
     "ChainStore",
     "EmptyChainError",
+    "GitAnchorRepo",
     "LedgerAuditSink",
     "LedgerSeal",
     "MemoryChainStore",
@@ -43,6 +47,7 @@ __all__ = [
     "SqliteChainStore",
     "build_ledger_entry",
     "is_sensitive_key",
+    "ledger_head_from_stored",
     "redact_draft",
     "redact_text",
     "redact_value",
