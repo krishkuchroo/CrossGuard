@@ -8,7 +8,9 @@ extracted inside the limits. No ``git`` binary and no child process is involved.
 The archive is not taken as the commit's content either. ``git archive`` obeys the
 ``.gitattributes`` inside the commit it archives, so the author of that commit can leave files
 out (``export-ignore``) or have their bytes rewritten (``export-subst``, ``ident``, ``eol``). It is
-therefore compared with the commit's own tree listing, which no file in the commit can change:
+therefore compared with the commit's own tree listing, which no file in the commit can change. What
+those attributes can have caused, a hidden entry or other bytes in a file, is fetched by its blob
+id, a limited number of them, and then read and written like a second archive. In the two together:
 
 * a file must be there with the listed blob id and the listed executable bit;
 * a symbolic link must be a link whose target text has the listed blob id. The ``data`` filter
@@ -18,8 +20,8 @@ therefore compared with the commit's own tree listing, which no file in the comm
   downloaded, not compared and not scanned;
 * a directory counts only through what is in it, as in git; an extra empty one is a difference.
 
-The comparison is made twice: with the archive before anything is written, and with the tree on disk
-after it was written. Nothing is scanned that does not match in both.
+The comparison is made twice: before anything is written, and with the tree on disk afterwards.
+Nothing is scanned that does not match in both.
 
 Nothing here blames the commit. A damaged download or a faulty disk can look like any difference, so
 every fault is a plain ``GitHubError``, which can be tried again. A review that never gets through
@@ -30,6 +32,7 @@ destination.
 from __future__ import annotations
 
 import hashlib
+import io
 import logging
 import os
 import shutil
@@ -37,6 +40,7 @@ import stat
 import tarfile
 import tempfile
 from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import IO, Final
@@ -58,6 +62,10 @@ MAX_NAME_CHARS: Final = 255
 MAX_PATH_CHARS: Final = 4096
 """No disk holds a longer name, and Linux no longer path or link target."""
 
+MAX_RESTORED: Final = 100
+MAX_RESTORED_BYTES: Final = 10 * 1024 * 1024
+"""What is fetched entry by entry for one tree. A review that never gets through names both."""
+
 FILE: Final = "100644"
 EXECUTABLE: Final = "100755"
 SYMLINK: Final = "120000"
@@ -70,6 +78,11 @@ class TreeEntry:
 
     mode: str
     blob_id: str | None
+
+
+Fetch = Callable[[str, int], bytes | None]
+"""The blob with this id, already checked against it, or ``None`` if it has more than this many
+bytes. Any other failure raises ``GitHubError``."""
 
 
 def _unsafe(reason: str) -> GitHubError:
@@ -127,7 +140,7 @@ def _check_link(path: str, target: str) -> None:
         raise _unsafe("link that extraction would change")
 
 
-def _blob_id(chunks: Iterable[bytes], size: int) -> str:
+def git_blob_id(chunks: Iterable[bytes], size: int) -> str:
     # git's own object id, and the only digest of a file that GitHub's listing gives
     digest = hashlib.sha1(b"blob %d\x00" % size, usedforsecurity=False)
     for chunk in chunks:
@@ -141,20 +154,25 @@ def _chunks(file: IO[bytes]) -> Iterator[bytes]:
 
 @dataclass
 class _Contents:
-    """What an archive holds, read from the archive alone. Paths start below its top folder."""
+    """What archives hold, read from them alone. Paths start below its top folder."""
 
     top: str = ""
     size: int = 0
-    members: list[tarfile.TarInfo] = field(default_factory=list[tarfile.TarInfo])
+    count: int = 0
     entries: dict[str, TreeEntry] = field(default_factory=dict[str, TreeEntry])
     links: dict[str, str] = field(default_factory=dict[str, str])
     folders: set[str] = field(default_factory=set[str])
 
-    def read(self, tar: tarfile.TarFile, max_members: int, max_bytes: int) -> None:
-        """Read ``tar`` from start to end; the limits are checked before a member is read."""
+    def read(self, tar: tarfile.TarFile, max_members: int, max_bytes: int) -> list[tarfile.TarInfo]:
+        """Read ``tar`` from start to end and add what it holds; the result is what to extract.
+
+        The limits are for all archives together, and are checked before a member is read.
+        """
+        members: list[tarfile.TarInfo] = []
         for member in tar:
-            if len(self.members) >= max_members:
+            if self.count >= max_members:
                 raise _unsafe("too many members")
+            self.count += 1
             _check_name(member.name)
             top, _, path = member.name.partition("/")
             if not (path or member.isdir()) or (self.top or top) != top:
@@ -166,7 +184,7 @@ class _Contents:
                 _check_link(path, member.linkname)
                 text = os.fsencode(member.linkname)
                 self.links[path] = member.linkname
-                self.entries[path] = TreeEntry(SYMLINK, _blob_id((text,), len(text)))
+                self.entries[path] = TreeEntry(SYMLINK, git_blob_id((text,), len(text)))
             elif member.isreg():
                 self.size += member.size
                 if self.size > max_bytes:
@@ -174,14 +192,15 @@ class _Contents:
                 file = tar.extractfile(member)
                 assert file is not None  # only for a member that is no file
                 mode = EXECUTABLE if member.mode & stat.S_IXUSR else FILE
-                self.entries[path] = TreeEntry(mode, _blob_id(_chunks(file), member.size))
+                self.entries[path] = TreeEntry(mode, git_blob_id(_chunks(file), member.size))
             else:
                 raise GitHubError("a member that git archive does not write")
             # None is documented for "do not set it": a commit can have a date the disk refuses
             member.mtime = None  # pyright: ignore[reportAttributeAccessIssue]
-            self.members.append(member)
+            members.append(member)
         if not self.top:
             raise GitHubError("the archive has not one top-level directory")
+        return members
 
     def tree(self) -> dict[str, TreeEntry]:
         """The files, the links and the empty folders, which can be submodules, by path."""
@@ -215,9 +234,9 @@ def _entry_on_disk(path: str, info: os.stat_result, link_text: str | None) -> Tr
         if link_text is not None and _same_target(path, link_text, target):
             target = link_text
         text = os.fsencode(target)
-        return TreeEntry(SYMLINK, _blob_id((text,), len(text)))
+        return TreeEntry(SYMLINK, git_blob_id((text,), len(text)))
     with open(path, "rb") as file:
-        blob_id = _blob_id(_chunks(file), info.st_size)
+        blob_id = git_blob_id(_chunks(file), info.st_size)
     return TreeEntry(EXECUTABLE if info.st_mode & stat.S_IXUSR else FILE, blob_id)
 
 
@@ -242,6 +261,62 @@ def _tree_on_disk(root: Path, link_texts: Mapping[str, str]) -> dict[str, TreeEn
     return found
 
 
+def _to_restore(
+    found: Mapping[str, TreeEntry], expected: Mapping[str, TreeEntry]
+) -> dict[str, TreeEntry]:
+    """What a ``.gitattributes`` can have left out of the archive or rewritten in it, by path.
+
+    It hides an entry of any kind (``export-ignore``) or changes the bytes of a file, never more.
+    Empty if there is any other difference: that tree is refused whatever is fetched for it.
+    """
+    # git keeps the folder of a hidden file: what looks like an extra empty one may be filled
+    if any(found[path].mode != SUBMODULE for path in found.keys() - expected.keys()):
+        return {}
+    wanted: dict[str, TreeEntry] = {}
+    for path, entry in expected.items():
+        there = found.get(path)
+        if there == entry:
+            continue
+        if there is not None and (there.mode != entry.mode or entry.mode == SYMLINK):
+            return {}
+        wanted[path] = entry
+    return wanted
+
+
+def _too_much() -> GitHubError:
+    return GitHubError("too many files to fetch one by one")
+
+
+def _archive_of(top: str, wanted: Mapping[str, TreeEntry], fetch: Fetch) -> io.BytesIO:
+    """A tar with the entries ``wanted`` under the directory ``top``, their content from ``fetch``.
+
+    Written as an archive so that its members pass the checks that GitHub's own members pass.
+    """
+    if len(wanted) > MAX_RESTORED:
+        raise _too_much()
+    left = MAX_RESTORED_BYTES
+    out = io.BytesIO()
+    with tarfile.open(fileobj=out, mode="w") as tar:
+        for path, entry in wanted.items():
+            member = tarfile.TarInfo(f"{top}/{path}")
+            data = b""
+            if entry.blob_id is None:
+                member.type, member.mode = tarfile.DIRTYPE, 0o755
+            else:
+                fetched = fetch(entry.blob_id, left)
+                if fetched is None:
+                    raise _too_much()
+                left -= len(fetched)
+                if entry.mode == SYMLINK:
+                    member.type, member.linkname = tarfile.SYMTYPE, os.fsdecode(fetched)
+                else:
+                    member.mode = 0o755 if entry.mode == EXECUTABLE else 0o644
+                    member.size, data = len(fetched), fetched
+            tar.addfile(member, io.BytesIO(data))
+    out.seek(0)
+    return out
+
+
 def _check_tree(found: Mapping[str, TreeEntry], expected: Mapping[str, TreeEntry]) -> None:
     missing = len(expected.keys() - found.keys())
     unexpected = len(found.keys() - expected.keys())
@@ -258,6 +333,7 @@ def extract_tarball(
     archive: Path,
     dest: Path,
     expected: Mapping[str, TreeEntry],
+    fetch: Fetch | None = None,
     *,
     max_members: int = MAX_MEMBERS,
     max_bytes: int = MAX_BYTES,
@@ -269,6 +345,9 @@ def extract_tarball(
     symbolic links and submodules by path. On any failure neither ``dest`` nor the staging
     directory next to it remains, unless removing them fails too, which is logged.
 
+    With ``fetch``, what ``_to_restore`` finds is fetched by blob id first, at most
+    ``MAX_RESTORED`` entries and ``MAX_RESTORED_BYTES``. Both comparisons are the same either way.
+
     Raises a plain ``GitHubError`` for whatever goes wrong with the tree: nothing here blames the
     commit. An ``OSError`` passes through if the staging directory cannot be made.
     """
@@ -278,10 +357,16 @@ def extract_tarball(
     staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}-staging-", dir=dest.parent))
     contents = _Contents()
     try:
-        with tarfile.open(archive, mode="r:gz") as tar:
-            contents.read(tar, max_members, max_bytes)
+        with tarfile.open(archive, mode="r:gz") as tar, ExitStack() as opened:
+            sources = [(tar, contents.read(tar, max_members, max_bytes))]
+            wanted = _to_restore(contents.tree(), expected) if fetch else {}
+            if fetch and wanted:
+                second = _archive_of(contents.top, wanted, fetch)
+                more = opened.enter_context(tarfile.open(fileobj=second))
+                sources.append((more, contents.read(more, max_members, max_bytes)))
             _check_tree(contents.tree(), expected)
-            tar.extractall(staging, members=contents.members, filter="data")
+            for source, members in sources:
+                source.extractall(staging, members=members, filter="data")
         root = staging / contents.top
         if _tree_on_disk(root, contents.links) != expected:
             raise GitHubError("the tree on disk is not the one in the archive")

@@ -61,6 +61,7 @@ from crossguard_api.config import ServiceConfig
 from crossguard_api.context import MANIFEST_PATH, build_context
 from crossguard_api.github_port import ReviewRefusedError, ServiceGitHub, refusal_summary
 from crossguard_api.state import AttemptRow, AttemptStatus, StateStore
+from crossguard_api.tarball import MAX_RESTORED, MAX_RESTORED_BYTES
 from crossguard_contracts import (
     AuditEvent,
     AuditEventDraft,
@@ -668,8 +669,9 @@ class ReviewActivities:
             html.escape(
                 "This pull request could not be reviewed: CrossGuard did not finish after several "
                 "attempts. The cause is not known and may not be in the pull request. One possible "
-                "cause is a .gitattributes file that changes what GitHub puts in the archive of a "
-                "commit. Re-run this check to try again."
+                "cause is a .gitattributes file that hides or rewrites more than "
+                f"{MAX_RESTORED} files, or more than {MAX_RESTORED_BYTES // 1024**2} MB, in the "
+                "archive GitHub makes of a commit. Re-run this check to try again."
             ),
         )
 
