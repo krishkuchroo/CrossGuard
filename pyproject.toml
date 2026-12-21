@@ -13,6 +13,7 @@ members = ["packages/*", "cli"]
 
 [tool.uv.sources]
 crossguard-contracts = { workspace = true }
+crossguard-audit = { workspace = true }
 crossguard-pipeline = { workspace = true }
 crossguard-testkit = { workspace = true }
 crossguard-cli = { workspace = true }
@@ -37,6 +38,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.ruff.lint.isort]
 known-first-party = [
+    "crossguard_audit",
     "crossguard_cli",
     "crossguard_contracts",
     "crossguard_pipeline",
