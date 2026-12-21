@@ -3,11 +3,11 @@
 Webhooks can be missed (the tunnel does not queue and the machine sleeps), and a process can
 die mid-run. On startup and every few minutes the reconciler lists the open pull requests of
 each allowlisted repository and, unless an attempt is in flight, reads every Check Run this App
-created on each head SHA. Each one that is not completed is stale and is aborted ``cancelled``,
-except one that names another pull request on the same head.
+created on each head SHA. Each one that is not completed is stale and is aborted ``cancelled``.
 The newest one decides about the head: a result leaves it alone; no Check Run, or a newest one
 that was stale or had been aborted, gets a fresh attempt. An older Check Run never restarts a
-head: a re-run on the same head leaves the superseded attempt's behind. "In flight" means held by
+head: a re-run on the same head leaves the superseded attempt's behind. A Check Run that names
+another pull request on the same head counts only once it has a result. "In flight" means held by
 this runner: stored attempts it does not hold belong to a dead process and are settled first.
 
 That pass sees only current heads of open pull requests. An attempt whose cleanup failed or never
@@ -29,9 +29,9 @@ from typing import Protocol
 
 from crossguard_pipeline import CHECK_RUN_NAME, PullRequestLocator
 
-from .config import ServiceConfig
+from .config import RepositoryEntry, ServiceConfig
 from .events import Trigger
-from .github_port import CheckRunInfo, ServiceGitHub
+from .github_port import CheckRunInfo, OpenPullRequest, ServiceGitHub
 from .state import StateStore
 
 _LOG = logging.getLogger("crossguard_api.reconciler")
@@ -59,7 +59,8 @@ class ReconcileReport:
     aborted: tuple[int, ...]
     """Ids of the stale Check Runs aborted."""
     errors: tuple[tuple[str, str], ...]
-    """(repository full name, exception type name) for each repository or sweep that failed."""
+    """(repository full name, exception type name) for each listing, pull request or stored
+    attempt that failed."""
 
 
 _ABORTED_CONCLUSIONS = frozenset({"cancelled", "timed_out"})
@@ -74,6 +75,15 @@ SWEEP_LIMIT = 20
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _is_result(run: CheckRunInfo) -> bool:
+    """Completed with a conclusion of its own.
+
+    An aborted run is not a result: a restart or a superseded attempt that was never replaced
+    would otherwise leave the head without a conclusion.
+    """
+    return run.status == "completed" and run.conclusion not in _ABORTED_CONCLUSIONS
 
 
 def _names_another_pull_request(run: CheckRunInfo, pr_number: int) -> bool:
@@ -97,54 +107,72 @@ def reconcile_once(
     started: list[str] = []
     aborted: list[int] = []
     errors: list[tuple[str, str]] = []
+
+    def failed(repository: RepositoryEntry, exc: Exception) -> None:
+        errors.append((repository.full_name, type(exc).__name__))
+        _LOG.error("reconcile failed repository=%d error=%s", repository.id, type(exc).__name__)
+
     for repository in config.allowlist.repositories:
         try:
-            for pull_request in github.open_pull_requests(repository.full_name):
-                runner.settle_orphans(repository.full_name, pull_request.number)
-                if runner.active(repository.full_name, pull_request.number):
-                    continue
-                # every run, not only the latest: a newer attempt's run hides an older one that
-                # was left unfinished
-                runs = github.check_runs(
-                    repository.full_name, pull_request.head_sha, CHECK_RUN_NAME, all_runs=True
-                )
-                stale = [
-                    run
-                    for run in runs
-                    if run.status != "completed"
-                    and not _names_another_pull_request(run, pull_request.number)
-                ]
-                for run in stale:
-                    github.abort_check_run(run.check_run_id, "cancelled", _STALE_SUMMARY)
-                    aborted.append(run.check_run_id)
-                # an aborted run is not a result: a restart or a superseded attempt that
-                # was never replaced would otherwise leave the head without a conclusion.
-                # GitHub's ids grow, so the highest one is the newest attempt's
-                newest = max(runs, key=lambda run: run.check_run_id, default=None)
-                if (
-                    newest is None
-                    or newest.status != "completed"
-                    or newest.conclusion in _ABORTED_CONCLUSIONS
-                ):
-                    started.append(
-                        runner.submit(
-                            PullRequestLocator.for_reconciler(
-                                repo=repository.full_name,
-                                repo_id=repository.id,
-                                pr_number=pull_request.number,
-                                installation_id=None,
-                                head_sha=pull_request.head_sha,
-                            )
-                        )
-                    )
+            pull_requests = github.open_pull_requests(repository.full_name)
+        except Exception as exc:
+            failed(repository, exc)
+            continue
+        # one pull request that keeps failing must stop neither the others nor the sweep
+        for pull_request in pull_requests:
+            try:
+                _reconcile_head(repository, pull_request, github, runner, started, aborted)
+            except Exception as exc:
+                failed(repository, exc)
+        try:
             _sweep(repository.full_name, github, state, runner, now(), aborted, errors)
         except Exception as exc:
-            errors.append((repository.full_name, type(exc).__name__))
-            _LOG.error("reconcile failed repository=%d error=%s", repository.id, type(exc).__name__)
+            failed(repository, exc)
     _LOG.info(
         "reconcile done started=%d aborted=%d errors=%d", len(started), len(aborted), len(errors)
     )
     return ReconcileReport(tuple(started), tuple(aborted), tuple(errors))
+
+
+def _reconcile_head(
+    repository: RepositoryEntry,
+    pull_request: OpenPullRequest,
+    github: ServiceGitHub,
+    runner: Submitter,
+    started: list[str],
+    aborted: list[int],
+) -> None:
+    """Abort what is stale on the head of one open pull request and start an attempt if needed."""
+    repo, number, head_sha = repository.full_name, pull_request.number, pull_request.head_sha
+    runner.settle_orphans(repo, number)
+    if runner.active(repo, number):
+        return
+    # every run, not only the latest: a newer attempt's run hides an older one that was left
+    # unfinished. Of another pull request on this head only a result counts: its unfinished run
+    # is not ours to abort, and if it decided here the two would restart each other without end
+    runs = [
+        run
+        for run in github.check_runs(repo, head_sha, CHECK_RUN_NAME, all_runs=True)
+        if _is_result(run) or not _names_another_pull_request(run, number)
+    ]
+    for run in runs:
+        if run.status != "completed":
+            github.abort_check_run(run.check_run_id, "cancelled", _STALE_SUMMARY)
+            aborted.append(run.check_run_id)
+    # GitHub's ids grow, so the highest one is the newest attempt's
+    newest = max(runs, key=lambda run: run.check_run_id, default=None)
+    if newest is None or not _is_result(newest):
+        started.append(
+            runner.submit(
+                PullRequestLocator.for_reconciler(
+                    repo=repo,
+                    repo_id=repository.id,
+                    pr_number=number,
+                    installation_id=None,
+                    head_sha=head_sha,
+                )
+            )
+        )
 
 
 def _sweep(

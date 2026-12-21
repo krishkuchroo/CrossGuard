@@ -10,11 +10,17 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from crossguard_api.config import AllowlistConfig, RepositoryEntry, ServiceConfig
+from crossguard_api.github_port import GitHubError
 from crossguard_api.reconciler import reconcile_once
 from crossguard_api.runner import AttemptRunner
 from crossguard_api.state import AttemptStatus, MemoryStateStore
 from crossguard_api.testing import FakeServiceGitHub
-from crossguard_pipeline import CHECK_RUN_NAME, EntryPoint, PullRequestRef
+from crossguard_pipeline import (
+    CHECK_RUN_NAME,
+    EntryPoint,
+    PullRequestLocator,
+    PullRequestRef,
+)
 
 REPO = "example-org/acme-ledger"
 OTHER_REPO = "example-org/other"
@@ -317,3 +323,66 @@ def test_the_unfinished_check_run_of_another_pull_request_on_the_head_is_not_abo
     assert len(report.started) == 1
     assert runner.wait(report.started[0], WAIT) is AttemptStatus.COMPLETED
     assert [run.check_run_id for run in github.in_progress] == [other]
+
+
+class OneBrokenPullRequest(FakeServiceGitHub):
+    """Reading pull request ``BROKEN`` always fails (as for a fork that was deleted)."""
+
+    BROKEN = 3
+
+    def pull_request(self, locator: PullRequestLocator, *, attempt: int = 1) -> PullRequestRef:
+        if locator.pr_number == self.BROKEN:
+            raise GitHubError("injected failure")
+        return super().pull_request(locator, attempt=attempt)
+
+
+def test_one_pull_request_failing_stops_neither_the_next_nor_the_sweep(
+    make_runner: RunnerFactory, config: ServiceConfig, state: MemoryStateStore, pr: PullRequestRef
+) -> None:
+    github = OneBrokenPullRequest()
+    github.add_pull_request(replace(pr, pr_number=OneBrokenPullRequest.BROKEN, head_sha="f" * 40))
+    github.add_pull_request(pr)
+    closed = replace(pr, pr_number=5)
+    left_open = _begin_older(state, github, closed)
+    runner = make_runner(github=github)
+    report = reconcile_once(config, github, state, runner, now=_later)
+    assert report.errors == ((REPO, "GitHubError"),)
+    assert [run_id.split(":")[2] for run_id in report.started] == [str(pr.pr_number)]
+    assert report.aborted == (left_open,)
+    assert runner.wait(report.started[0], WAIT) is AttemptStatus.COMPLETED
+    assert github.in_progress == []
+
+
+@pytest.mark.parametrize("conclusion", [None, "cancelled"])
+def test_another_pull_requests_newer_check_run_without_a_result_restarts_nothing(
+    make_runner: RunnerFactory,
+    config: ServiceConfig,
+    github: FakeServiceGitHub,
+    state: MemoryStateStore,
+    pr: PullRequestRef,
+    conclusion: str | None,
+) -> None:
+    # two pull requests on one head: this one has its result, the other one is being reviewed
+    own = replace(pr, attempt=1).run_id
+    github.seed_check_run(REPO, pr.head_sha, CHECK_RUN_NAME, "completed", "success", own)
+    github.seed_check_run(
+        REPO,
+        pr.head_sha,
+        CHECK_RUN_NAME,
+        "in_progress" if conclusion is None else "completed",
+        conclusion,
+        replace(pr, pr_number=99).run_id,
+    )
+    report = reconcile_once(config, github, state, make_runner())
+    assert report.started == ()
+    assert report.aborted == ()
+
+
+def test_the_sweep_finds_a_check_run_behind_a_newer_one_on_the_replaced_head(
+    make_runner: RunnerFactory, config: ServiceConfig, state: MemoryStateStore, pr: PullRequestRef
+) -> None:
+    github = FakeServiceGitHub()
+    left_open = _begin_older(state, github, pr)
+    github.seed_check_run(REPO, OLD_HEAD, CHECK_RUN_NAME, "completed", "success")
+    report = reconcile_once(config, github, state, make_runner(github=github), now=_later)
+    assert report.aborted == (left_open,)
