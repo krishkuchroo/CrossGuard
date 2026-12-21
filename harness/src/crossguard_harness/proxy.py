@@ -14,10 +14,17 @@ once, and held in memory by the objects that need it.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import json
+import os
 import re
+import signal
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from types import FrameType
+from typing import Protocol
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -27,12 +34,22 @@ from crossguard_contracts import ArgLabel, NormalisedArgs
 from .base import HarnessError
 from .decision_store import SessionDecisionStore
 from .git_ops import GitleaksScanner, GitRunner, SecretScanner
-from .git_tools import GIT_TOOL_DESCRIPTORS, GIT_TOOL_NAMES, GitTools, GitToolsSettings
+from .git_tools import (
+    GIT_TOOL_DESCRIPTORS,
+    GIT_TOOL_NAMES,
+    GitTools,
+    GitToolsSettings,
+    ToolOutcome,
+)
 from .github_api import GitHubApi, UrllibGitHubApi, load_github_token
 from .mcp_server import McpDispatcher, ToolResult
+from .paths import write_private_file
 from .pdp_client import PdpClient, SocketPdpClient
-from .proxy_config import ProxyConfig
+from .proxy_config import ProxyConfig, read_proxy_config
 from .proxy_policy import ProxyAudit, ProxyPolicyClient, open_proxy_audit, refusal_text
+from .proxy_relay import PROXY_SOCKET_NAME
+from .proxy_session import PROXY_STATUS_NAME
+from .proxy_socket import serve_proxy
 from .upstream import (
     PreparedCall,
     Refusal,
@@ -43,10 +60,13 @@ from .upstream import (
 from .upstream_launcher import DockerLauncher, credential_store_paths
 
 __all__ = [
+    "PROXY_STATUS_NAME",
     "ProxyRuntime",
     "ProxyToolRegistry",
     "build_proxy",
     "event_bridge",
+    "main",
+    "write_status",
 ]
 
 _PLAIN_NAME = re.compile(r"^[A-Za-z0-9_-]{1,140}$")
@@ -81,13 +101,29 @@ def _items(content: JsonValue) -> tuple[dict[str, JsonValue], ...]:
     return tuple(item for item in content if isinstance(item, dict))
 
 
+class GitToolCalls(Protocol):
+    """What the registry needs of the git tools: ``GitTools`` is the real one."""
+
+    def call(self, name: str, arguments: Mapping[str, JsonValue]) -> ToolOutcome: ...
+
+
+class UpstreamCalls(Protocol):
+    """What the registry needs of the upstream pool: ``UpstreamPool`` is the real one."""
+
+    def tools(self) -> list[dict[str, JsonValue]]: ...
+
+    def prepare(self, exposed_name: str, arguments: JsonValue) -> PreparedCall | Refusal: ...
+
+    def forward(self, call: PreparedCall) -> dict[str, JsonValue] | Refusal: ...
+
+
 class ProxyToolRegistry:
     """The tool list and the call path of the proxy."""
 
     def __init__(
         self,
-        git_tools: GitTools,
-        pool: UpstreamPool,
+        git_tools: GitToolCalls,
+        pool: UpstreamCalls,
         *,
         policy: ProxyPolicyClient,
         audit: ProxyAudit,
@@ -251,3 +287,87 @@ def build_proxy(
         pool.stop()
         raise
     return ProxyRuntime(dispatcher=dispatcher, registry=registry, pool=pool, audit=audit)
+
+
+def _status_lines(runtime: ProxyRuntime) -> dict[str, object]:
+    unavailable: list[dict[str, str]] = []
+    refused: list[dict[str, str]] = []
+    unlisted: dict[str, int] = {}
+    for event in runtime.pool.events:
+        if event.kind == "upstream_unavailable":
+            unavailable.append({"server": event.server, "reason": event.detail})
+        elif event.kind == "descriptor_mismatch" and event.tool is not None:
+            refused.append(
+                {"server": event.server, "tool": event.tool, "reason": "descriptor hash mismatch"}
+            )
+        elif event.kind == "tool_rejected" and event.tool is not None:
+            refused.append({"server": event.server, "tool": event.tool, "reason": event.detail})
+        elif event.kind == "tool_not_offered" and event.tool is not None:
+            refused.append(
+                {"server": event.server, "tool": event.tool, "reason": "not offered by the server"}
+            )
+        elif event.kind == "tool_not_in_profile":
+            unlisted[event.server] = unlisted.get(event.server, 0) + 1
+    return {
+        "git_tools": list(GIT_TOOL_NAMES),
+        "upstream_tools": [str(tool["name"]) for tool in runtime.pool.tools()],
+        "unavailable": unavailable,
+        "refused": refused,
+        "unlisted_tools": unlisted,
+    }
+
+
+def write_status(session_dir: str, runtime: ProxyRuntime) -> str:
+    """Write ``proxy-status.json`` (mode 0600): manifest names and fixed reasons only."""
+    path = os.path.join(session_dir, PROXY_STATUS_NAME)
+    text = json.dumps(_status_lines(runtime), sort_keys=True, indent=2) + "\n"
+    write_private_file(path, text.encode("utf-8"))
+    return path
+
+
+class _StopRequested(BaseException):
+    """Raised by the signal handler to leave ``serve_forever``."""
+
+
+def _raise_stop(signum: int, frame: FrameType | None) -> None:
+    raise _StopRequested
+
+
+def _run(session_dir: str) -> None:
+    if not os.path.isabs(session_dir):
+        raise HarnessError(
+            f"--session-dir {session_dir!r} is not an absolute path",
+            remedy="start the MCP proxy through the launcher",
+        )
+    config = read_proxy_config(session_dir)
+    signal.signal(signal.SIGTERM, _raise_stop)
+    signal.signal(signal.SIGINT, _raise_stop)
+    runtime = build_proxy(config, environ=os.environ)
+    try:
+        write_status(config.session_dir, runtime)
+        serve_proxy(os.path.join(config.session_dir, PROXY_SOCKET_NAME), runtime.dispatcher)
+    finally:
+        runtime.pool.stop()
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="crossguard_harness.proxy")
+    parser.add_argument("--session-dir", required=True)
+    args = parser.parse_args(argv)
+    try:
+        _run(str(args.session_dir))
+    except _StopRequested:
+        return 0
+    except HarnessError as error:
+        print(f"crossguard proxy: {error.message}", file=sys.stderr)
+        if error.remedy:
+            print(f"crossguard proxy: {error.remedy}", file=sys.stderr)
+        return 2
+    except OSError as error:
+        print(f"crossguard proxy: {error.strerror or type(error).__name__}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
