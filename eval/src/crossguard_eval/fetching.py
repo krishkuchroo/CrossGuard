@@ -19,9 +19,9 @@ from .errors import CacheError, DataError, Mismatch, PinNotMeasured, Verificatio
 from .export import ExportStats, digest_tree, export_tree
 from .git import GitClient
 from .golden import write_cases
-from .pinfile import FetchRecord, Measurement, SuiteCounts, SuitePin, load_pin
+from .pinfile import FetchRecord, Measurement, SuiteCounts, SuitePin, flat_counts, load_pin
 from .suites import SUITES
-from .untrusted import parse_json
+from .untrusted import parse_json, shown
 
 _RECORD: Final = TypeAdapter(FetchRecord)
 
@@ -38,13 +38,16 @@ class EvalContext:
 def _measured_pin(ctx: EvalContext, suite: str) -> tuple[SuitePin, Measurement]:
     pin = load_pin(suite, ctx.pins_dir)
     if pin.measured is None:
-        raise PinNotMeasured(f"the pin of {suite} has no measurement, so nothing can be checked")
+        raise PinNotMeasured(
+            f"the pin of {suite} has no measurement; "
+            f"to measure it: crossguard-eval pin {suite} --commit {pin.commit}"
+        )
     return pin, pin.measured
 
 
 def _require(kind: Mismatch, expected: object, actual: object) -> None:
     if expected != actual:
-        raise VerificationError(kind, str(expected), str(actual))
+        raise VerificationError(kind, shown(str(expected)), shown(str(actual)))
 
 
 def _require_export(pinned: ExportStats, actual: ExportStats) -> None:
@@ -64,8 +67,17 @@ def _require_licences(pinned: dict[str, str], actual: dict[str, str]) -> None:
 
 
 def _require_counts(pinned: SuiteCounts, actual: SuiteCounts) -> None:
-    if pinned != actual:
-        raise VerificationError(Mismatch.COUNTS, pinned.headline(), actual.headline())
+    if pinned == actual:
+        return
+    # Both structures would be too long for one line, so the message has the first difference.
+    expected, found = flat_counts(pinned), flat_counts(actual)
+    keys = expected | found
+    key = next((key for key in keys if expected.get(key) != found.get(key)), "")
+    raise VerificationError(
+        Mismatch.COUNTS,
+        shown(f"{key}={expected.get(key, 'absent')}"),
+        shown(f"{key}={found.get(key, 'absent')}"),
+    )
 
 
 def _licence_digests(pin: SuitePin, tree: Path) -> dict[str, str]:
@@ -132,6 +144,15 @@ def open_export(ctx: EvalContext, suite: str) -> tuple[SuitePin, Path]:
     _require(Mismatch.FILES, measured.export.file_count, file_count)
     _require(Mismatch.BYTES, measured.export.total_bytes, total_bytes)
     return pin, tree
+
+
+def count_suite(ctx: EvalContext, suite: str) -> SuiteCounts:
+    """Count the cases in the cache again and compare them with the pin. Uses no network."""
+    _, measured = _measured_pin(ctx, suite)
+    _, tree = open_export(ctx, suite)
+    counts = SUITES[suite].count(tree)
+    _require_counts(measured.counts, counts)
+    return counts
 
 
 def adapt_suite(ctx: EvalContext, suite: str) -> int:

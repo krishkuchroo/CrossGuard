@@ -7,12 +7,21 @@ against it cannot change it. It changes only through a commit to this repository
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from datetime import date
 from importlib.resources import files
 from pathlib import Path
 from typing import Annotated, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    TypeAdapter,
+    model_validator,
+)
 
 from .errors import DataError, PinError
 from .export import Count, ExportStats, Sha256
@@ -71,6 +80,19 @@ class OwaspCounts(_Model):
 
 
 SuiteCounts = OwaspCounts
+
+
+def flat_counts(counts: SuiteCounts) -> dict[str, str]:
+    """The counts as one ``dotted.key`` per value, in the order of the model."""
+
+    def flat(prefix: str, value: JsonValue) -> Iterator[tuple[str, str]]:
+        if isinstance(value, dict) and value:
+            for key, inner in value.items():
+                yield from flat(f"{prefix}.{key}" if prefix else key, inner)
+        else:
+            yield prefix, str(value)
+
+    return dict(flat("", counts.model_dump(mode="json")))
 
 
 class Measurement(_Model):

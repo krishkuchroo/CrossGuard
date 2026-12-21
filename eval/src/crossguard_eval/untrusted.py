@@ -17,8 +17,9 @@ _MAX_LOCATIONS: Final = 5
 def shown(value: str | bytes) -> str:
     """The value as short printable ASCII, for a message or a terminal."""
     text = value.decode("utf-8", "backslashreplace") if isinstance(value, bytes) else value
-    escaped = ascii(text[:MAX_SHOWN_CHARS])[1:-1]
-    return escaped + "..." if len(text) > MAX_SHOWN_CHARS else escaped
+    # Cut twice: the first keeps the work small, the second counts the escapes, which are longer.
+    escaped = ascii(text[: MAX_SHOWN_CHARS + 1])[1:-1]
+    return escaped[:MAX_SHOWN_CHARS] + "..." if len(escaped) > MAX_SHOWN_CHARS else escaped
 
 
 def checked(pattern: re.Pattern[str], value: str, what: str) -> str:
