@@ -1,0 +1,103 @@
+"""Session directories and the install record under the harness home.
+
+Layout: ``<home>/installs/<workspace_id>/<profile>.json`` and
+``<home>/sessions/<session_dir_id>/{settings.json, settings.probe.json, mcp.json, pdp.sock}``.
+Both directories are mode 0700 and every file 0600.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import dataclass
+from typing import Literal
+
+from .base import HarnessError, HarnessModel
+from .paths import ensure_private_dir, write_private_file
+from .probes import ProbeResult
+from .profile import Platform
+
+SETTINGS_NAME = "settings.json"
+PROBE_SETTINGS_NAME = "settings.probe.json"
+MCP_CONFIG_NAME = "mcp.json"
+SOCKET_NAME = "pdp.sock"
+
+
+@dataclass(frozen=True)
+class SessionDir:
+    path: str
+    settings_path: str
+    probe_settings_path: str
+    mcp_config_path: str
+    socket_path: str
+
+
+def workspace_id(root: str) -> str:
+    return hashlib.sha256(root.encode()).hexdigest()[:16]
+
+
+def session_dir_id(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()[:12]
+
+
+def create_session_dir(home: str, token: str) -> SessionDir:
+    """Create ``<home>/sessions/<id>`` with mode 0700 and name the files that go in it."""
+    path = os.path.join(home, "sessions", session_dir_id(token))
+    session = SessionDir(
+        path=path,
+        settings_path=os.path.join(path, SETTINGS_NAME),
+        probe_settings_path=os.path.join(path, PROBE_SETTINGS_NAME),
+        mcp_config_path=os.path.join(path, MCP_CONFIG_NAME),
+        socket_path=os.path.join(path, SOCKET_NAME),
+    )
+    ensure_private_dir(os.path.join(home, "sessions"))
+    ensure_private_dir(path)
+    return session
+
+
+class InstallRecord(HarnessModel):
+    record_version: Literal[1]
+    workspace_root: str
+    workspace_id: str
+    profile_name: str
+    manifest_ref: str
+    manifest_commit: str
+    manifest_digest: str
+    toolchain_dirs: tuple[str, ...]
+    platform: Platform
+    sandbox_digest: str
+    expansion_digest: str
+    claude_path: str
+    claude_version: str
+    created_at: str
+    probes: tuple[ProbeResult, ...]
+
+
+def install_record_path(home: str, workspace_root: str, profile_name: str) -> str:
+    return os.path.join(home, "installs", workspace_id(workspace_root), f"{profile_name}.json")
+
+
+def write_install_record(home: str, record: InstallRecord) -> str:
+    path = install_record_path(home, record.workspace_root, record.profile_name)
+    ensure_private_dir(os.path.join(home, "installs"))
+    ensure_private_dir(os.path.dirname(path))
+    payload = json.dumps(record.model_dump(mode="json"), sort_keys=True, indent=2) + "\n"
+    write_private_file(path, payload.encode("utf-8"))
+    return path
+
+
+def read_install_record(home: str, workspace_root: str, profile_name: str) -> InstallRecord | None:
+    path = install_record_path(home, workspace_root, profile_name)
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read()
+    except FileNotFoundError:
+        return None
+    try:
+        return InstallRecord.model_validate_json(raw)
+    except ValueError as exc:
+        raise HarnessError(
+            f"install record {path} cannot be read: {exc}",
+            remedy=f"run `crossguard harness init --profile {profile_name}` again",
+        ) from exc
