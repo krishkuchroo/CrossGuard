@@ -9,10 +9,18 @@ import json
 import os
 import stat
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from pathlib import Path
 
 from crossguard_harness.claude import ClaudeBinary
-from crossguard_harness.cli import EXIT_OK, EXIT_PROBES_FAILED, HarnessDeps, add_arguments, run
+from crossguard_harness.cli import (
+    EXIT_OK,
+    EXIT_PROBES_FAILED,
+    EXIT_REFUSED,
+    HarnessDeps,
+    add_arguments,
+    run,
+)
 from crossguard_harness.install import InstallRecord
 from crossguard_harness.probes import (
     Observation,
@@ -198,3 +206,30 @@ def test_init_writes_no_record_when_a_probe_fails(
     assert status == EXIT_PROBES_FAILED
     assert "probe read-deny.harness-home: fail" in err.getvalue()
     assert not os.path.exists(os.path.join(harness_home, "installs"))
+
+
+def test_init_refuses_a_temp_home_without_the_test_allowance(
+    harness_home: str,
+    git_workspace: str,
+    base_environ: dict[str, str],
+    isolated_home: Path,
+    make_stub_claude: StubFactory,
+) -> None:
+    out, err = io.StringIO(), io.StringIO()
+    deps = replace(
+        _deps(
+            AllPassRunner(),
+            home=harness_home,
+            environ=base_environ,
+            user_home=str(isolated_home),
+            claude=make_stub_claude(),
+            out=out,
+            err=err,
+        ),
+        allow_temp_home=False,
+    )
+    status = run(_parse("init", "--profile", "default", "--workspace", git_workspace), deps)
+    assert status == EXIT_REFUSED
+    assert "temporary directory" in err.getvalue()
+    assert "would change it: set CROSSGUARD_HOME" in err.getvalue()
+    assert os.listdir(harness_home) == []

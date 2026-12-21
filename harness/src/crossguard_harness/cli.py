@@ -26,7 +26,13 @@ from .environment import (
 )
 from .gitsource import load_manifest, resolve_git_dirs
 from .install import InstallRecord, create_session_dir, workspace_id, write_install_record
-from .paths import ensure_private_dir, resolve_dir, resolve_harness_home
+from .paths import (
+    check_workspace_root,
+    ensure_private_dir,
+    refuse_unsafe_home,
+    resolve_dir,
+    resolve_harness_home,
+)
 from .probes import (
     HostReachability,
     ProbeLaunch,
@@ -125,10 +131,20 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
     profile_name: str = args.profile
     platform = _platform(deps)
     user_home = os.path.realpath(deps.user_home)
-    workspace = resolve_dir(str(args.workspace), what="workspace")
-    home = ensure_private_dir(
-        resolve_harness_home(explicit=deps.harness_home, environ=deps.environ, user_home=user_home)
+    workspace = check_workspace_root(
+        resolve_dir(str(args.workspace), what="workspace"), user_home=user_home
     )
+    home = resolve_harness_home(
+        explicit=deps.harness_home, environ=deps.environ, user_home=user_home
+    )
+    refuse_unsafe_home(
+        home,
+        workspace=workspace,
+        user_home=user_home,
+        environ=deps.environ,
+        allow_temp_home=deps.allow_temp_home,
+    )
+    ensure_private_dir(home)
     loaded = load_manifest(workspace, ref=args.manifest_ref, environ=deps.environ)
     select_profile(loaded.manifest, profile_name)
     git_dirs = resolve_git_dirs(workspace, environ=deps.environ)

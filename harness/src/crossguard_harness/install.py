@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -22,6 +23,8 @@ SETTINGS_NAME = "settings.json"
 PROBE_SETTINGS_NAME = "settings.probe.json"
 MCP_CONFIG_NAME = "mcp.json"
 SOCKET_NAME = "pdp.sock"
+SOCKET_PATH_LIMIT = 100  # unix socket paths are limited to about 104 bytes on macOS
+PROFILE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,12 @@ def create_session_dir(home: str, token: str) -> SessionDir:
         mcp_config_path=os.path.join(path, MCP_CONFIG_NAME),
         socket_path=os.path.join(path, SOCKET_NAME),
     )
+    size = len(os.fsencode(session.socket_path))
+    if size > SOCKET_PATH_LIMIT:
+        raise HarnessError(
+            f"pdp.sock path would be {size} bytes; the limit is {SOCKET_PATH_LIMIT}",
+            remedy="set CROSSGUARD_HOME to a shorter absolute path",
+        )
     ensure_private_dir(os.path.join(home, "sessions"))
     ensure_private_dir(path)
     return session
@@ -75,6 +84,11 @@ class InstallRecord(HarnessModel):
 
 
 def install_record_path(home: str, workspace_root: str, profile_name: str) -> str:
+    if profile_name in (".", "..") or PROFILE_NAME_PATTERN.fullmatch(profile_name) is None:
+        raise HarnessError(
+            f"profile name {profile_name!r} cannot be used as a file name",
+            remedy="use 1 to 64 letters, digits, '_', '.' or '-', starting with a letter or digit",
+        )
     return os.path.join(home, "installs", workspace_id(workspace_root), f"{profile_name}.json")
 
 
