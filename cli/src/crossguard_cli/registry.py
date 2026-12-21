@@ -48,6 +48,11 @@ SUBCOMMANDS: tuple[Subcommand, ...] = (
         "set up and launch a coding-agent session under the harness",
         "crossguard_harness.cli",
     ),
+    Subcommand(
+        "advisory",
+        "run the deterministic stages for a pull_request event (GitHub Action)",
+        "crossguard_action.cli",
+    ),
     # Subcommand("why", "<one-line help>", "<dotted.module.path>"),
     # --- end of other lanes' subcommands ---
 )

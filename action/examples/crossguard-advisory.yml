@@ -1,0 +1,32 @@
+# CrossGuard advisory check: an example consumer workflow.
+#
+# The result is advisory. It is not a merge gate and it does not replace the required
+# CrossGuard check posted by the GitHub App, which is the check to require. This workflow file
+# and the manifest input come from the pull request under review, so the pull request can edit
+# or remove them; treat the output as a hint for the author, not as a decision.
+#
+# It triggers on pull_request only, so pull request code never runs with the base repository's
+# secrets, and it reads no secret: the workflow's automatic token writes the check, and only
+# for a pull request from the same repository. Forks get the job's step summary instead.
+# There is no scheduled scan: the full non-differential scan is not built.
+#
+# Replace the zeros after "@" with the full commit SHA of a reviewed CrossGuard commit. The
+# zeros do not resolve, so an unpinned copy cannot run.
+name: CrossGuard advisory
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  advisory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: krishkuchroo/CrossGuard/action@0000000000000000000000000000000000000000 # replace with the reviewed commit SHA

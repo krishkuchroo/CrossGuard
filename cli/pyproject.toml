@@ -5,6 +5,7 @@ description = "The crossguard command: a thin dispatcher over subcommands owned 
 requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
+    "crossguard-action",
     "crossguard-api",
     "crossguard-audit",
     "crossguard-contracts",
