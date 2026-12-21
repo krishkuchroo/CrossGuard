@@ -1,0 +1,308 @@
+"""The one way anything is downloaded: git over https, without the user's settings or credentials.
+
+This is the only module that starts a process. Repositories are bare and are never checked out;
+files are read as objects and written by our own code in ``export.py``.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from itertools import batched
+from pathlib import Path
+from typing import Final
+
+from .errors import CacheError, DataError, EvalError, Mismatch, VerificationError
+from .untrusted import checked, shown
+
+LOCAL_TIMEOUT_SECONDS: Final[float] = 120
+NETWORK_TIMEOUT_SECONDS: Final[float] = 900
+READ_GROUP: Final[int] = 500
+
+_NAME: Final = re.compile(r"[A-Za-z0-9_.-]+")
+_OBJECT_ID: Final = re.compile(r"[0-9a-f]{40}")
+_TREE_RECORD: Final = re.compile(rb"([0-7]{6}) ([a-z]+) ([0-9a-f]{40})\t(.+)", re.DOTALL)
+_SIZE_RECORD: Final = re.compile(rb"([0-9a-f]{40}) blob ([0-9]+)")
+# At most 11 digits, so that every accepted value is a date Python can hold.
+_TIMESTAMP: Final = re.compile(r"[0-9]{1,11}")
+
+# Everything a git process may see of the user's environment.
+_PASSED_VARIABLES: Final = (
+    "PATH",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
+    "GIT_SSL_CAPATH",
+)
+_FIXED_VARIABLES: Final = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_ATTR_NOSYSTEM": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_LFS_SKIP_SMUDGE": "1",
+    # A downloaded path is a name, never a pattern.
+    "GIT_LITERAL_PATHSPECS": "1",
+    # A missing object is an error, not one more download.
+    "GIT_NO_LAZY_FETCH": "1",
+    "LC_ALL": "C",
+}
+_CONFIG: Final = (
+    "credential.helper=",
+    "core.hooksPath=/dev/null",
+    "protocol.allow=never",
+    "fetch.fsckObjects=true",
+    "submodule.recurse=false",
+    "gc.auto=0",
+    "maintenance.auto=false",
+)
+
+
+class GitError(EvalError):
+    """A git process failed, ran out of time or could not be started."""
+
+    def __init__(
+        self, command: str, returncode: int | None, stderr: str, *, timed_out: bool = False
+    ) -> None:
+        if timed_out:
+            reason = "timed out"
+        elif returncode is None:
+            reason = "could not be started"
+        else:
+            reason = f"failed with status {returncode}"
+        lines = stderr.strip().split("\n")
+        detail = f": {shown(lines[-1])}" if lines[-1] else ""
+        super().__init__(f"git {command} {reason}{detail}")
+        self.command = command
+        self.returncode = returncode
+        self.stderr = stderr
+        self.timed_out = timed_out
+
+
+def split_repo(repo: str) -> tuple[str, str]:
+    """``owner/name`` as two plain names, each usable as one URL or path segment."""
+    parts = repo.split("/")
+    if len(parts) != 2:
+        raise DataError(f"repository is not owner/name: {shown(repo)}")
+    for part in parts:
+        checked(_NAME, part, "repository name")
+        if part in {".", ".."} or part.startswith("-"):
+            raise DataError(f"repository name is not allowed: {shown(repo)}")
+    return parts[0], parts[1]
+
+
+def checked_commit(commit: str) -> str:
+    """The commit id, when it is exactly 40 lower-case hex characters."""
+    return checked(_OBJECT_ID, commit, "commit id")
+
+
+@dataclass(frozen=True)
+class TreeEntry:
+    """One line of a git tree. The path is as downloaded and not validated."""
+
+    mode: str
+    kind: str
+    oid: str
+    path: bytes
+
+
+def _subcommand(args: Sequence[str]) -> str:
+    """The first argument that is not a ``-c`` pair."""
+    at = 0
+    while args[at] == "-c":
+        at += 2
+    return args[at]
+
+
+class GitClient:
+    """Builds and runs git command lines.
+
+    ``file_remotes`` exists for the tests: it replaces the host by a local directory and https by
+    the ``file`` protocol. The command line never sets it.
+    """
+
+    def __init__(self, home: Path, *, file_remotes: Path | None = None) -> None:
+        # Absolute, because the working directory of a git process is its repository.
+        self._home = home.absolute()
+        self._file_remotes = None if file_remotes is None else file_remotes.absolute()
+
+    def remote_url(self, repo: str) -> str:
+        owner, name = split_repo(repo)
+        if self._file_remotes is not None:
+            return (self._file_remotes / owner / name).as_uri()
+        return f"https://github.com/{owner}/{name}"
+
+    def environment(self) -> dict[str, str]:
+        """The whole environment of a git process, built from nothing."""
+        self._home.mkdir(parents=True, exist_ok=True)
+        # git and curl read ~/.netrc and ~/.config, so the home directory has to stay empty.
+        if any(self._home.iterdir()):
+            raise CacheError(f"the home directory for git is not empty: {self._home}")
+        passed = {name: os.environ[name] for name in _PASSED_VARIABLES if name in os.environ}
+        return {**passed, **_FIXED_VARIABLES, "HOME": str(self._home)}
+
+    def command(self, args: Sequence[str], *, git_dir: Path | None, network: bool) -> list[str]:
+        command = ["git"]
+        if git_dir is not None:
+            # Not -C: the cache is inside another repository, which git would then find.
+            command.append(f"--git-dir={git_dir.absolute()}")
+        config: list[str] = [*_CONFIG]
+        if network:
+            protocol = "https" if self._file_remotes is None else "file"
+            config.append(f"protocol.{protocol}.allow=always")
+        for pair in config:
+            command += ["-c", pair]
+        return [*command, *args]
+
+    def run(
+        self,
+        args: Sequence[str],
+        *,
+        git_dir: Path | None = None,
+        network: bool = False,
+        stdin: bytes = b"",
+    ) -> bytes:
+        """Standard output of a git command; anything but a normal end is a ``GitError``."""
+        name = _subcommand(args)
+        environment = self.environment()
+        try:
+            done = subprocess.run(
+                self.command(args, git_dir=git_dir, network=network),
+                cwd=self._home if git_dir is None else git_dir,
+                env=environment,
+                input=stdin,
+                capture_output=True,
+                timeout=NETWORK_TIMEOUT_SECONDS if network else LOCAL_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise GitError(name, None, "", timed_out=True) from None
+        except OSError as error:
+            # No git program, or no such repository directory.
+            raise GitError(name, None, str(error)) from error
+        if done.returncode != 0:
+            raise GitError(name, done.returncode, done.stderr.decode("utf-8", "backslashreplace"))
+        return done.stdout
+
+    def new_repository(self, git_dir: Path, repo: str) -> BareRepository:
+        """An empty bare repository with ``repo`` as its only remote."""
+        url = self.remote_url(repo)
+        git_dir.mkdir(parents=True)
+        self.run(["init", "-q", "--bare", "--template="], git_dir=git_dir)
+        self.run(["remote", "add", "origin", url], git_dir=git_dir)
+        return BareRepository(self, git_dir)
+
+
+class BareRepository:
+    """A local repository that holds only what was asked for."""
+
+    def __init__(self, client: GitClient, git_dir: Path) -> None:
+        self._client = client
+        self._git_dir = git_dir
+
+    def _run(self, *args: str, network: bool = False, stdin: bytes = b"") -> bytes:
+        return self._client.run(args, git_dir=self._git_dir, network=network, stdin=stdin)
+
+    def fetch_commit(self, commit: str, *, depth: int = 1) -> None:
+        """Fetch a commit and its trees, without file contents."""
+        checked_commit(commit)
+        self._run(
+            *("fetch", "-q", "--depth", str(depth), "--filter=blob:none"),
+            *("--no-tags", "--no-write-fetch-head", "origin", commit),
+            network=True,
+        )
+        try:
+            answer = self._run("rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}")
+        except GitError as error:
+            if error.returncode != 1:
+                raise
+            answer = b"an object that is not a commit"
+        found = answer.decode("ascii", "backslashreplace").strip()
+        # The id of an annotated tag can be fetched too, and stands for another commit.
+        if found != commit:
+            raise VerificationError(Mismatch.COMMIT, commit, shown(found))
+
+    def commit_date(self, commit: str) -> date:
+        out = self._run("log", "-1", "--format=%ct", checked_commit(commit))
+        seconds = checked(_TIMESTAMP, out.decode("ascii", "backslashreplace").strip(), "date")
+        return datetime.fromtimestamp(int(seconds), UTC).date()
+
+    def list_tree(self, commit: str, paths: Sequence[str] = ()) -> list[TreeEntry]:
+        """Every file entry below the paths, or of the whole tree."""
+        out = self._run("ls-tree", "-r", "-z", checked_commit(commit), "--", *paths)
+        entries: list[TreeEntry] = []
+        for record in out.split(b"\0")[:-1]:
+            match = _TREE_RECORD.fullmatch(record)
+            if match is None:
+                raise DataError(f"git listed a tree entry in an unknown form: {shown(record)}")
+            mode, kind, oid, path = match.groups()
+            entries.append(TreeEntry(mode.decode(), kind.decode(), oid.decode(), path))
+        return entries
+
+    def fetch_blobs(self, oids: Iterable[str]) -> None:
+        """Fetch all the given blobs in one request."""
+        wanted = _distinct(oids)
+        if not wanted:
+            return
+        self._run(
+            *("-c", "fetch.negotiationAlgorithm=noop"),
+            *("fetch", "-q", "origin", "--no-tags", "--no-write-fetch-head"),
+            *("--recurse-submodules=no", "--filter=blob:none", "--stdin"),
+            network=True,
+            stdin=_as_lines(wanted),
+        )
+
+    def blob_sizes(self, oids: Iterable[str]) -> dict[str, int]:
+        """The size of each blob, from its header."""
+        wanted = _distinct(oids)
+        if not wanted:
+            return {}
+        out = self._run("cat-file", "--batch-check", stdin=_as_lines(wanted))
+        lines = out.split(b"\n")[:-1]
+        if len(lines) != len(wanted):
+            raise DataError("git did not answer for every object")
+        return {oid: _size_from_header(line, oid) for oid, line in zip(wanted, lines, strict=True)}
+
+    def read_blobs(self, oids: Iterable[str]) -> Iterator[tuple[str, bytes]]:
+        """Each distinct blob once, as id and content."""
+        for group in batched(_distinct(oids), READ_GROUP):
+            out = self._run("cat-file", "--batch", stdin=_as_lines(group))
+            at = 0
+            for oid in group:
+                end = out.find(b"\n", at)
+                if end < 0:
+                    raise DataError("git did not answer for every object")
+                size = _size_from_header(out[at:end], oid)
+                start = end + 1
+                at = start + size + 1
+                if len(out) < at:
+                    raise DataError(f"git ended inside object {oid}")
+                yield oid, out[start : start + size]
+
+
+def _distinct(oids: Iterable[str]) -> list[str]:
+    return sorted({checked(_OBJECT_ID, oid, "object id") for oid in oids})
+
+
+def _as_lines(oids: Iterable[str]) -> bytes:
+    return "".join(f"{oid}\n" for oid in oids).encode("ascii")
+
+
+def _size_from_header(header: bytes, oid: str) -> int:
+    """The size in ``<oid> blob <size>``. For an absent object git answers ``<oid> missing``."""
+    match = _SIZE_RECORD.fullmatch(header)
+    if match is None or match[1].decode("ascii") != oid:
+        raise DataError(f"object {oid} cannot be read as a file: {shown(header)}")
+    return int(match[2])
