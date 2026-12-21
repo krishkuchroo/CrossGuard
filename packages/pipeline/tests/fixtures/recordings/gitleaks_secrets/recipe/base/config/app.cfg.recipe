@@ -1,0 +1,4 @@
+[service]
+name = demo
+token = @@SECRET:github_pat@@
+timeout = 30

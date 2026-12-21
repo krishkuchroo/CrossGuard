@@ -15,7 +15,7 @@ from .eligibility import check_eligibility
 from .gate import gate
 from .manifest_checks import manifest_checks
 from .patch import propose_patch, request_proof, verify_patch
-from .scan import scan
+from .scan import assemble_scan, scan, scan_one
 from .triage import triage
 from .verify import verify
 
@@ -36,6 +36,7 @@ STAGE_ORDER: tuple[str, ...] = (
 
 __all__ = [
     "STAGE_ORDER",
+    "assemble_scan",
     "check_eligibility",
     "conclude_check_run",
     "corroborate",
@@ -45,6 +46,7 @@ __all__ = [
     "propose_patch",
     "request_proof",
     "scan",
+    "scan_one",
     "triage",
     "verify",
     "verify_patch",

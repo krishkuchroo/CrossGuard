@@ -1,0 +1,9 @@
+[service]
+# owner: platform team
+# rotated quarterly
+name = demo
+token = @@SECRET:github_pat@@
+timeout = 30
+# café naïve résumé 🚀
+café 🚀 billing = "@@SECRET:stripe_live@@"
+backup_token = @@SECRET:github_pat@@
