@@ -14,6 +14,13 @@ from .anchors import (
     reference_root,
     trust_anchor_pending,
 )
+from .fastapi_routes import (
+    Route,
+    RouteConstruct,
+    RouteTable,
+    UnresolvableRoute,
+    extract_route_table,
+)
 from .manifest_diff import (
     DOCUMENT,
     HANDLED_FIELDS,
@@ -60,7 +67,11 @@ __all__ = [
     "ManifestChange",
     "ManifestDirection",
     "PythonTree",
+    "Route",
+    "RouteConstruct",
+    "RouteTable",
     "Symbol",
+    "UnresolvableRoute",
     "Unresolved",
     "anchor_state",
     "anchor_states",
@@ -70,6 +81,7 @@ __all__ = [
     "definition_digest",
     "definition_lines",
     "definition_node",
+    "extract_route_table",
     "manifest_check_pending",
     "manifest_status_pending",
     "protected_file_pending",
