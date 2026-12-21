@@ -1,0 +1,169 @@
+"""Regression tests for the second gap closure of phase 2 (B1 to B6).
+
+Each test is built from the snippet that reproduced the defect. The fixture is
+the ``zzapp`` tree: rule ``/admin/**`` requires ``zzapp.auth.deps.require_admin``;
+``zzapp/main.py`` creates ``app = FastAPI()`` and includes the router of
+``zzapp/routes/admin.py``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from crossguard_contracts import Finding, FindingKind, Manifest
+from crossguard_pipeline.conformance import (
+    PythonTree,
+    check_route_tree,
+    fastapi_routes,
+    route_check,
+)
+from crossguard_pipeline.stages import manifest_checks
+from crossguard_pipeline.types import ChangedFile, PullRequestRef, ReviewContext
+from crossguard_testkit.fixtures import load_webhook
+
+GUARD = 'raise SystemExit("target code ran")\n'
+DEPS = GUARD + 'def require_admin():\n    return "admin"\n\n\ndef require_user():\n    return "u"\n'
+MAIN = (
+    GUARD
+    + """from fastapi import FastAPI
+from zzapp.routes.admin import router
+
+app = FastAPI()
+app.include_router(router)
+"""
+)
+ADMIN = (
+    GUARD
+    + """from fastapi import APIRouter, Depends
+from zzapp.auth.deps import require_admin
+
+router = APIRouter(prefix="/admin")
+
+
+@router.get("/users")
+def list_users(user=Depends(require_admin)):
+    return []
+"""
+)
+BASE = {"zzapp/auth/deps.py": DEPS, "zzapp/main.py": MAIN, "zzapp/routes/admin.py": ADMIN}
+PREFIX = "route-auth.unresolvable."
+ADMIN_RULE = {"id": "admin", "pattern": "/admin/**", "requires": "zzapp.auth.deps.require_admin"}
+
+
+def _manifest(*rules: dict[str, str]) -> Manifest:
+    return Manifest.model_validate(
+        {
+            "surfaces": [{"pattern": "tests/**", "surface": "test"}],
+            "routes": {"rules": list(rules) or [ADMIN_RULE]},
+        }
+    )
+
+
+def _write(root: Path, files: dict[str, str]) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    for rel, text in files.items():
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+    return root
+
+
+def _violations(
+    tmp_path: Path, files: dict[str, str], manifest: Manifest | None = None
+) -> list[route_check.RouteViolation]:
+    tree = PythonTree.load(_write(tmp_path / "head", files), max_bytes=100_000)
+    reference = PythonTree.load(_write(tmp_path / "ref", BASE), max_bytes=100_000)
+    return check_route_tree(tree, manifest or _manifest(), reference=reference)
+
+
+def _rule_ids(tmp_path: Path, files: dict[str, str], manifest: Manifest | None = None) -> set[str]:
+    return {v.rule_id for v in _violations(tmp_path, files, manifest)}
+
+
+def _route_findings(
+    tmp_path: Path, head: dict[str, str], changed: str, manifest: Manifest | None = None
+) -> list[Finding]:
+    ctx = ReviewContext(
+        pr=PullRequestRef.from_pull_request_event(load_webhook()),
+        manifest=manifest or _manifest(),
+        head_dir=_write(tmp_path / "head", head),
+        merge_base_dir=_write(tmp_path / "base", BASE),
+        default_branch_dir=_write(tmp_path / "default", BASE),
+        changed_files=(ChangedFile(path=changed, status="added"),),
+    )
+    return [f for f in manifest_checks(ctx) if f.kind is FindingKind.ROUTE_AUTH_VIOLATION]
+
+
+# --- B1: a router reference under a node with no line number ------------------
+
+NO_LINENO = {
+    "with": "with app:\n    pass\n",
+    "default": "def f(a=app):\n    return a\n",
+    "annotation": "def f(a: app):\n    return a\n",
+    "async-with": "async def f():\n    async with lifespan(app):\n        pass\n",
+    "match-guard": "match 1:\n    case 1 if app:\n        pass\n",
+    "keyword-default": "def f(*, a=app):\n    return a\n",
+}
+
+
+@pytest.mark.parametrize("snippet", list(NO_LINENO.values()), ids=list(NO_LINENO))
+@pytest.mark.parametrize("where", ["zzapp/extra.py", "tests/extra.py"])
+def test_a_reference_under_a_node_without_lines_is_a_violation_not_a_crash(
+    tmp_path: Path, snippet: str, where: str
+) -> None:
+    extra = GUARD + "from zzapp.main import app\n\n\ndef lifespan(a):\n    return a\n\n\n" + snippet
+    findings = _route_findings(tmp_path, {**BASE, where: extra}, where)
+    if where.startswith("tests/") and "lifespan(app)" in snippet:
+        # Passing a router to a call is allowed in a test file no production
+        # module imports; the point here is that the stage does not raise.
+        assert findings == []
+        return
+    assert findings, "a reference the adapter does not read must be a violation"
+    for finding in findings:
+        assert finding.rule_id.startswith(PREFIX)
+        assert finding.file == where
+        assert finding.lines is not None and finding.lines.start >= 1
+
+
+def test_an_exception_inside_the_extractor_is_one_violation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(self: object) -> None:
+        raise ValueError("unexpected")
+
+    monkeypatch.setattr(fastapi_routes._Extractor, "scan", boom)  # pyright: ignore[reportPrivateUsage]
+    findings = _route_findings(tmp_path, dict(BASE), "zzapp/main.py")
+    assert [f.rule_id for f in findings] == [PREFIX + "analysis-error"]
+    assert findings[0].file is None
+
+
+def test_an_exception_inside_the_route_check_is_one_violation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*args: object, **kwargs: object) -> list[route_check.RouteViolation]:
+        raise TypeError("unexpected")
+
+    monkeypatch.setattr(route_check, "route_violations", boom)
+    findings = _route_findings(tmp_path, dict(BASE), "zzapp/main.py")
+    assert [f.rule_id for f in findings] == [PREFIX + "analysis-error"]
+
+
+def test_an_interrupt_inside_the_extractor_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupt(self: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(fastapi_routes._Extractor, "scan", interrupt)  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(KeyboardInterrupt):
+        _route_findings(tmp_path, dict(BASE), "zzapp/main.py")
+
+
+def test_the_construct_carries_the_statement_lines(tmp_path: Path) -> None:
+    extra = GUARD + "from zzapp.main import app\n\nwith app:\n    pass\n"
+    violations = _violations(tmp_path, {**BASE, "zzapp/extra.py": extra})
+    assert {v.rule_id for v in violations} == {PREFIX + "router-used-in-unknown-way"}
+    assert [v.lines for v in violations] == [(4, 5)]
+    assert _rule_ids(tmp_path / "plain", dict(BASE)) == set()

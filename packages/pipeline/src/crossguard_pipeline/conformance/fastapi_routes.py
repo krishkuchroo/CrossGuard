@@ -173,6 +173,10 @@ class UnresolvableRoute(StrEnum):
     ANALYSIS_LIMIT = "analysis-limit"
     """The tree is too deeply nested to analyse (``RecursionError`` or
     ``MemoryError``); the table then holds this construct and no route."""
+    ANALYSIS_ERROR = "analysis-error"
+    """The analysis of the tree raised an unexpected exception; the table then
+    holds this construct and no route (fail closed, never an exception out of
+    the stage)."""
 
 
 _ADD_CALLS: Final = {
@@ -383,9 +387,12 @@ def _dotted(expr: ast.AST) -> list[str] | None:
 
 
 def _lines(node: ast.AST) -> tuple[int, int]:
-    start = getattr(node, "lineno", 0)
+    """``node``'s first and last line; line 1 when it carries none (callers
+    that can reach such a node look for an ancestor first)."""
+    start = getattr(node, "lineno", None)
+    start = start if isinstance(start, int) and start >= 1 else 1
     end = getattr(node, "end_lineno", None)
-    return start, end if isinstance(end, int) else start
+    return start, end if isinstance(end, int) and end >= start else start
 
 
 def _keyword(call: ast.Call, name: str) -> ast.expr | None:
@@ -783,12 +790,23 @@ class _Extractor:
 
     def _statement_lines(self, node: ast.AST) -> tuple[int, int]:
         """The lines of the outermost expression around ``node`` below its
-        statement (a decorator, a call statement, an assigned value)."""
+        statement (a decorator, a call statement, an assigned value).
+
+        A node with no line number (``withitem``, ``arguments``,
+        ``match_case``, ``keyword`` before 3.9) gives the lines of its nearest
+        ancestor that has one, so a construct never carries line 0."""
         while True:
             parent = self._parents.get(id(node))
             if parent is None or isinstance(parent, ast.stmt):
-                return _lines(node)
+                break
             node = parent
+        current: ast.AST | None = node
+        while current is not None:
+            lineno = getattr(current, "lineno", None)
+            if isinstance(lineno, int) and lineno >= 1:
+                return _lines(current)
+            current = self._parents.get(id(current))
+        return 1, 1
 
     def _framework_call(self, scope: _Scope, call: ast.Call) -> None:
         """Router factories not bound to one tracked name, their hook keywords,
@@ -1120,7 +1138,9 @@ def extract_route_table(tree: PythonTree, *, is_test_path: Callable[[str], bool]
 
     Never raises for any file content: if the analysis exhausts the stack or
     memory, the table is one ``analysis-limit`` construct without a location
-    and no route (fail closed).
+    and no route; any other exception (``Exception``, so an interrupt still
+    propagates) gives one ``analysis-error`` construct and no route (fail
+    closed).
     """
     extractor = _Extractor(tree, is_test_path)
     try:
@@ -1130,6 +1150,9 @@ def extract_route_table(tree: PythonTree, *, is_test_path: Callable[[str], bool]
     except (RecursionError, MemoryError):
         limit = RouteConstruct(UnresolvableRoute.ANALYSIS_LIMIT, None, None, None)
         return RouteTable(routes=(), unresolvable=(limit,))
+    except Exception:  # backstop: the stage must not raise on any tree
+        error = RouteConstruct(UnresolvableRoute.ANALYSIS_ERROR, None, None, None)
+        return RouteTable(routes=(), unresolvable=(error,))
     return RouteTable(
         routes=tuple(sorted(extractor.routes, key=Route.sort_key)),
         unresolvable=tuple(

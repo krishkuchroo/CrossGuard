@@ -411,12 +411,36 @@ def route_auth_pending(
                 cwe=ROUTE_AUTH_CWE,
             )
         ]
+    try:
+        return _route_auth_pending(ctx, manifest, tables.head, tables.head_tree, tables)
+    except Exception:  # backstop: the stage must not raise on any tree
+        return [_pending(_ANALYSIS_ERROR_VIOLATION, Novelty.NEW)]
+
+
+_ANALYSIS_ERROR: Final = UNRESOLVABLE_PREFIX + UnresolvableRoute.ANALYSIS_ERROR.value
+_ANALYSIS_ERROR_VIOLATION: Final = RouteViolation(
+    rule_id=_ANALYSIS_ERROR,
+    file=None,
+    lines=None,
+    span=None,
+    handler=None,
+    manifest_rule=None,
+    canonical=f"{_ANALYSIS_ERROR}|",
+)
+"""The one violation reported when the route check itself raises on a tree."""
+
+
+def _route_auth_pending(
+    ctx: ReviewContext,
+    manifest: Manifest,
+    head: RouteTable,
+    head_tree: PythonTree,
+    tables: RouteTables,
+) -> list[PendingFinding]:
     head_violations = route_violations(
-        tables.head,
+        head,
         manifest=manifest,
-        requirements=route_requirements(
-            manifest, tree=tables.head_tree, reference=tables.reference_tree
-        ),
+        requirements=route_requirements(manifest, tree=head_tree, reference=tables.reference_tree),
     )
     base_pending: list[PendingFinding] | None = None
     if tables.base is not None and tables.base_tree is not None:
