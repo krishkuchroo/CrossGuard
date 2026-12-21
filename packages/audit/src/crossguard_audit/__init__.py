@@ -11,6 +11,14 @@ from .errors import (
     ReservedChainError,
 )
 from .ledger import LEDGER_COMPONENT, build_ledger_entry
+from .redaction import (
+    REDACTED,
+    SENSITIVE_KEY_NAMES,
+    is_sensitive_key,
+    redact_draft,
+    redact_text,
+    redact_value,
+)
 from .sink import LedgerAuditSink, Redactor
 from .sqlite_store import SqliteChainStore
 from .store import LEDGER_CHAIN_ID, ChainHead, ChainStore, LedgerSeal, MemoryChainStore, Seal
@@ -18,6 +26,8 @@ from .store import LEDGER_CHAIN_ID, ChainHead, ChainStore, LedgerSeal, MemoryCha
 __all__ = [
     "LEDGER_CHAIN_ID",
     "LEDGER_COMPONENT",
+    "REDACTED",
+    "SENSITIVE_KEY_NAMES",
     "AnchorError",
     "AuditError",
     "ChainFinishedError",
@@ -32,4 +42,8 @@ __all__ = [
     "Seal",
     "SqliteChainStore",
     "build_ledger_entry",
+    "is_sensitive_key",
+    "redact_draft",
+    "redact_text",
+    "redact_value",
 ]

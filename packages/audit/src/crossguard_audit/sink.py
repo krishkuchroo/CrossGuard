@@ -16,6 +16,7 @@ from crossguard_contracts import AuditEvent, AuditEventDraft, seal_event, verify
 
 from .errors import AuditError, ReservedChainError
 from .ledger import build_ledger_entry
+from .redaction import redact_draft
 from .store import LEDGER_CHAIN_ID, ChainStore
 
 Redactor = Callable[[AuditEventDraft], AuditEventDraft]
@@ -34,7 +35,7 @@ class LedgerAuditSink:
     pipeline lane to fill from it.
     """
 
-    def __init__(self, store: ChainStore, redact: Redactor) -> None:
+    def __init__(self, store: ChainStore, redact: Redactor = redact_draft) -> None:
         self._store = store
         self._redact = redact
         self._lock = threading.Lock()
