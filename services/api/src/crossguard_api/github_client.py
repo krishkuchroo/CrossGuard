@@ -71,6 +71,7 @@ _SHA_RE: Final = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _JSON: Final = "application/vnd.github+json"
 _RAW: Final = "application/vnd.github.raw+json"
 _DIRECTORY: Final = "040000"
+_GIT_MODE_RE: Final = re.compile(r"[0-7]{6}")
 
 
 def build_http_client(
@@ -649,6 +650,8 @@ class GitHubAppClient:
                 mode = _str(entry.get("mode"))
                 if mode == _DIRECTORY:
                     continue  # its content is listed by full path
+                if not _GIT_MODE_RE.fullmatch(mode):
+                    raise _ShapeError
                 if mode not in {FILE, EXECUTABLE, SYMLINK, SUBMODULE} or path in found:
                     raise TreeRefusedError(f"GET {template}: an entry that cannot be compared")
                 object_id = _sha(entry.get("sha"))
@@ -691,7 +694,10 @@ class GitHubAppClient:
                 self._stream_to(template, first.location, out)
             return extract_tarball(archive, dest, expected)
         finally:
-            archive.unlink(missing_ok=True)
+            try:
+                archive.unlink(missing_ok=True)
+            except OSError as exc:  # it must not replace a refusal or undo a good tree
+                _log.error("download not removed error=%s", type(exc).__name__)
 
     def _stream_to(self, template: str, url: str, out: BinaryIO) -> None:
         total = 0

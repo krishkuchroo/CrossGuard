@@ -20,19 +20,22 @@ the commit can change, and any difference refuses the whole archive:
   downloaded, not compared and not scanned;
 * a directory counts only through what is in it, as in git; an extra empty one is a difference.
 
-Nothing is dropped quietly: a member that extraction refuses (an absolute or escaping link, a hard
-link, a device, a backslash in a name, a very deep path) already refuses the archive before the
+Nothing is dropped quietly: a member that extraction refuses (an absolute link, one that leads out
+of the tree, a backslash in a name, a very deep path) already refuses the archive before the
 comparison.
 
 A refusal is final, so only what is known to come from the commit is one: what the checks here
-refuse, and the errors named in ``_is_the_commits``. Every other error is a plain ``GitHubError``,
-which a caller may try again: a damaged download, a full disk, a stop signal, and anything nobody
-thought of. In each case there is no tree at the destination, so nothing is scanned.
+refuse, and the errors named in ``_is_the_commits``. Before either counts, the archive must have
+the checksum it ends with and the disk must keep the executable bit, because a damaged download
+and such a disk look like a difference too. Everything else can be tried again: a full disk, a
+stop signal, a member that no commit can cause, and anything nobody thought of. In each case there
+is no tree at the destination, so nothing is scanned.
 """
 
 from __future__ import annotations
 
 import errno
+import gzip
 import hashlib
 import logging
 import os
@@ -57,6 +60,9 @@ MAX_DEPTH: Final = 100
 Removing a tree holds one open file per level. A process may often open only 256 (the macOS
 default), and it has other files open, so removing a deeper tree can fail.
 """
+
+MAX_LINK_CHARS: Final = 4096
+"""Linux cannot hold a longer link target, and checking very long ones can take minutes."""
 
 FILE: Final = "100644"
 EXECUTABLE: Final = "100755"
@@ -105,8 +111,38 @@ def _remove_tree(path: Path) -> None:
 def _is_the_commits(error: Exception) -> bool:
     """Whether ``error`` can only come from the names and links in the commit."""
     if isinstance(error, (tarfile.FilterError, RecursionError)):
-        return True  # the second: a chain of about 1,200 links, on Python 3.12
+        return True  # the second: a chain of about 1,000 links, on Python 3.12
     return isinstance(error, OSError) and error.errno in _NAMES_THE_DISK_REFUSES
+
+
+def _is_whole(archive: Path, max_bytes: int) -> bool:
+    """Whether the gzip file ``archive`` has the checksum it ends with.
+
+    ``tarfile`` stops reading before the checksum. A file with more than ``max_bytes`` counts as
+    whole: the author of a commit can make one that takes many minutes to read.
+    """
+    try:
+        with gzip.open(archive) as file:
+            while max_bytes > 0:
+                chunk = file.read(1024 * 1024)
+                if not chunk:
+                    break
+                max_bytes -= len(chunk)
+    except Exception:  # a stop signal or a disk error is not the commit's fault either
+        return False
+    return True
+
+
+def _keeps_the_executable_bit(directory: Path) -> bool:
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory) as probe:
+            for mode in (0o755, 0o644):
+                os.chmod(probe.name, mode)
+                if (os.stat(probe.name).st_mode ^ mode) & stat.S_IXUSR:
+                    return False
+    except Exception:
+        return False
+    return True
 
 
 def _check_end(tar: tarfile.TarFile) -> None:
@@ -126,6 +162,17 @@ def _check_name(name: str) -> None:
         raise _unsafe("too many directory levels")
     if name.startswith("/") or "\\" in name or ".." in parts or "\x00" in name:
         raise _unsafe("member path")
+
+
+def _check_link(name: str, target: str) -> None:
+    if len(target) > MAX_LINK_CHARS or target.count("/") > MAX_DEPTH or "\x00" in target:
+        raise _unsafe("link target")
+    # The data filter allows one level more: it is given the directory above the tree. It writes
+    # the target tidied like this, so ".." is only ever at its start, and no chain of links that
+    # pass here leads out of the tree.
+    inside = os.path.normpath(os.path.join(os.path.dirname(name.partition("/")[2]), target))
+    if inside.partition("/")[0] == "..":
+        raise _unsafe("link out of the tree")
 
 
 def _blob_id(chunks: Iterator[bytes], size: int) -> str:
@@ -210,23 +257,28 @@ def extract_tarball(
     path. On any failure neither ``dest`` nor the staging directory next to it remains, unless
     removing them fails too, which is logged.
 
-    Raises ``TreeRefusedError`` when the commit is known to be the cause (``_is_the_commits`` and
-    the checks here), and a plain ``GitHubError`` for everything else.
+    Raises ``TreeRefusedError`` when the commit is known to be the cause (see the module's text),
+    and a plain ``GitHubError`` for everything else that goes wrong while the tree is made.
     """
     if dest.exists() or dest.is_symlink():
         raise GitHubError("the destination already exists")
     dest.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}-staging-", dir=dest.parent))
     try:
-        with tarfile.open(archive, mode="r:gz") as tar:
+        # level 2: a chmod that fails is an error, not a file with another mode
+        with tarfile.open(archive, mode="r:gz", errorlevel=2) as tar:
             members: list[tarfile.TarInfo] = []
             total = 0
             for member in tar:
                 if len(members) >= max_members:
                     raise _unsafe("too many members")
                 _check_name(member.name)
-                if member.islnk():
-                    raise _unsafe("hard link")  # git archive writes none
+                if member.issym():
+                    _check_link(member.name, member.linkname)
+                elif not (member.isreg() or member.isdir()):
+                    raise GitHubError("a member that git archive does not write")
+                # None is documented for "do not set it": a commit can have a date the disk refuses
+                member.mtime = None  # pyright: ignore[reportAttributeAccessIssue]
                 tarfile.data_filter(member, str(staging))
                 if member.isreg():
                     total += member.size
@@ -237,18 +289,26 @@ def extract_tarball(
             tar.extractall(staging, members=members, filter="data")
         entries = list(staging.iterdir())
         if len(entries) != 1 or entries[0].is_symlink() or not entries[0].is_dir():
-            raise _unsafe("not one top-level directory")
+            raise GitHubError("the archive has not one top-level directory")
         _check_tree(entries[0], members, expected)
         entries[0].rename(dest)
         staging.rmdir()
-    except GitHubError:
-        _cleanup(staging, dest)
-        raise
     except Exception as exc:
-        # raised without the cause: its text can name files
+        refusal = None
+        if isinstance(exc, TreeRefusedError):
+            refusal = exc
+        elif _is_the_commits(exc):
+            refusal = _unsafe(type(exc).__name__)
+        if refusal and not (
+            _is_whole(archive, 2 * max_bytes) and _keeps_the_executable_bit(staging)
+        ):
+            refusal = None
         _cleanup(staging, dest)
-        if _is_the_commits(exc):
-            raise _unsafe(type(exc).__name__) from None
+        # raised without the cause: its text can name files
+        if refusal:
+            raise refusal from None
+        if isinstance(exc, GitHubError) and not isinstance(exc, TreeRefusedError):
+            raise
         raise GitHubError("the archive could not be extracted") from None
     return dest
 

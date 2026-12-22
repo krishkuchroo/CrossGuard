@@ -125,11 +125,13 @@ def test_a_single_top_level_directory_becomes_dest(tmp_path: Path) -> None:
         _file("org-repo-abc/..\\x"),
         _special("org-repo-abc/link", tarfile.SYMTYPE, "../../outside"),
         _special("org-repo-abc/link", tarfile.SYMTYPE, "/etc/passwd"),
-        _special("org-repo-abc/hard", tarfile.LNKTYPE, "../outside"),
-        _special("org-repo-abc/hard", tarfile.LNKTYPE, "org-repo-abc/ok"),
-        _special("org-repo-abc/dev", tarfile.CHRTYPE),
-        _special("org-repo-abc/blk", tarfile.BLKTYPE),
-        _special("org-repo-abc/pipe", tarfile.FIFOTYPE),
+        _special("org-repo-abc/link", tarfile.SYMTYPE, ".."),
+        _special("org-repo-abc/link", tarfile.SYMTYPE, "../merge_base/a.txt"),
+        _special("org-repo-abc/d/link", tarfile.SYMTYPE, "../../merge_base/a.txt"),
+        _special("org-repo-abc/link", tarfile.SYMTYPE, "d/../../merge_base/a.txt"),
+        _special("org-repo-abc/link", tarfile.SYMTYPE, "n" * 4097),
+        _special("org-repo-abc/link", tarfile.SYMTYPE, "./" * 101),
+        _special("org-repo-abc/link", tarfile.SYMTYPE, "n" * 101 + "\0n"),
     ],
     ids=[
         "inner-dotdot",
@@ -138,11 +140,13 @@ def test_a_single_top_level_directory_becomes_dest(tmp_path: Path) -> None:
         "backslash",
         "symlink-outside",
         "symlink-absolute",
-        "hardlink-outside",
-        "hardlink-inside",
-        "char-device",
-        "block-device",
-        "fifo",
+        "symlink-one-level-out",
+        "symlink-to-the-tree-beside",
+        "symlink-to-the-tree-beside-from-a-folder",
+        "symlink-out-through-a-folder",
+        "symlink-too-long",
+        "symlink-too-many-parts",
+        "symlink-with-a-nul",
     ],
 )
 def test_unsafe_members_are_refused_and_leave_nothing(tmp_path: Path, bad: Member) -> None:
@@ -153,6 +157,180 @@ def test_unsafe_members_are_refused_and_leave_nothing(tmp_path: Path, bad: Membe
     with pytest.raises(TreeRefusedError, match="unsafe"):
         extract_tarball(archive, out, {})
     assert not out.exists()
+    assert list(out.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        [*GOOD, _special("org-repo-abc/hard", tarfile.LNKTYPE, "../outside")],
+        [*GOOD, _special("org-repo-abc/hard", tarfile.LNKTYPE, "org-repo-abc/a.txt")],
+        [*GOOD, _special("org-repo-abc/dev", tarfile.CHRTYPE)],
+        [*GOOD, _special("org-repo-abc/blk", tarfile.BLKTYPE)],
+        [*GOOD, _special("org-repo-abc/pipe", tarfile.FIFOTYPE)],
+        [],
+        [_file("one/a"), _file("two/b")],
+        [_file("a.txt", b"hello")],
+    ],
+    ids=[
+        "hardlink-outside",
+        "hardlink-inside",
+        "char-device",
+        "block-device",
+        "fifo",
+        "nothing",
+        "two-top-folders",
+        "no-top-folder",
+    ],
+)
+def test_what_no_commit_can_put_in_an_archive_can_be_tried_again(
+    tmp_path: Path, members: list[Member]
+) -> None:
+    out = tmp_path / "out" / "head"
+    with pytest.raises(GitHubError) as caught:
+        extract_tarball(_write(tmp_path, _archive(members)), out, GOOD_TREE)
+    assert type(caught.value) is GitHubError
+    assert list(out.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("target", ["n" * 4097, "./" * 101, "n/" * 101], ids=len)
+def test_a_link_target_that_is_slow_to_check_is_refused_before_that(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    def unexpected(_member: tarfile.TarInfo, _path: str) -> tarfile.TarInfo:
+        raise AssertionError("the data filter was asked")
+
+    # the only member: the data filter is not needed for a folder before it
+    archive = _write(tmp_path, _archive([_special("r/link", tarfile.SYMTYPE, target)]))
+    monkeypatch.setattr(tarfile, "data_filter", unexpected)
+    with pytest.raises(TreeRefusedError, match="link target"):
+        extract_tarball(archive, tmp_path / "out" / "head", {})
+
+
+def test_a_link_to_the_top_of_the_tree_is_allowed(tmp_path: Path) -> None:
+    links = {"d/up": "..", "d/over": "../a.txt"}
+    members = [_dir("r"), _file("r/a.txt", b"1"), _dir("r/d")]
+    members += [_special(f"r/{name}", tarfile.SYMTYPE, to) for name, to in links.items()]
+    tree = {name: _entry(to.encode(), "120000") for name, to in links.items()}
+    tree["a.txt"] = _entry(b"1")
+    out = extract_tarball(_write(tmp_path, _archive(members)), tmp_path / "out" / "head", tree)
+    assert (out / "d" / "up").resolve() == out.resolve()
+    assert (out / "d" / "over").read_bytes() == b"1"
+
+
+def test_a_commit_date_that_the_disk_cannot_hold_does_not_matter(tmp_path: Path) -> None:
+    def dated(name: str, kind: bytes, data: bytes = b"") -> Member:
+        def add(tar: tarfile.TarFile) -> None:
+            info = tarfile.TarInfo(name)
+            info.type, info.size, info.mtime, info.mode = kind, len(data), 2**63 - 1, 0o755
+            tar.addfile(info, io.BytesIO(data))
+
+        return add
+
+    members = [dated("r", tarfile.DIRTYPE), dated("r/a.txt", tarfile.REGTYPE, b"hello")]
+    archive = _write(tmp_path, _archive(members))
+    out = extract_tarball(archive, tmp_path / "out" / "head", {"a.txt": _entry(b"hello", "100755")})
+    assert (out / "a.txt").read_bytes() == b"hello"
+
+
+@pytest.mark.parametrize("found", [b"hellp", b"hel\0o"])
+def test_a_download_with_a_wrong_checksum_is_not_the_commits_fault(
+    tmp_path: Path, found: bytes
+) -> None:
+    raw = gzip.decompress(_archive(GOOD))
+    # level 0 stores the bytes as they are, so exactly one file can be damaged
+    stored = gzip.compress(raw, compresslevel=0)
+    assert stored.count(b"hello") == 1
+    out = tmp_path / "out" / "head"
+    with pytest.raises(GitHubError, match="could not be extracted") as caught:
+        extract_tarball(_write(tmp_path, stored.replace(b"hello", found)), out, GOOD_TREE)
+    assert type(caught.value) is GitHubError
+    assert list(out.parent.iterdir()) == []
+    # the control: the same bytes with their own checksum are what GitHub meant to send
+    other = gzip.compress(raw.replace(b"hello", found), compresslevel=0)
+    with pytest.raises(TreeRefusedError, match="1 different"):
+        extract_tarball(_write(tmp_path, other), out, GOOD_TREE)
+
+
+def test_the_checksum_of_an_endless_archive_is_not_waited_for(tmp_path: Path) -> None:
+    archive = _archive([_dir("r"), _file("r/a", bytes(4 * 1024 * 1024))])
+    wrong = archive[:-8] + bytes(4) + archive[-4:]
+    out = tmp_path / "out" / "head"
+    with pytest.raises(TreeRefusedError, match="too many bytes"):
+        extract_tarball(_write(tmp_path, wrong), out, {}, max_bytes=1000)
+    # the control: the checksum is wrong, which reading to the end finds
+    with pytest.raises(GitHubError) as caught:
+        extract_tarball(_write(tmp_path, wrong), out, {}, max_bytes=3 * 1024 * 1024)
+    assert type(caught.value) is GitHubError
+
+
+def _chmod_fails(code: int) -> Callable[..., None]:
+    def chmod(path: str, _mode: int, **_kwargs: object) -> None:
+        raise OSError(code, "SENTINEL", path)
+
+    return chmod
+
+
+def _chmod_fails_once() -> Callable[..., None]:
+    chmod, failed = os.chmod, list[str]()
+
+    def once(path: str, mode: int, **_kwargs: object) -> None:
+        if not failed:
+            failed.append(path)
+            raise OSError(errno.EIO, "SENTINEL", path)
+        chmod(path, mode)
+
+    return once
+
+
+def _chmod_does_nothing(_path: str, _mode: int, **_kwargs: object) -> None:
+    return None
+
+
+def _chmod_always_0777(path: str, _mode: int, *, chmod: Callable[..., None] = os.chmod) -> None:
+    chmod(path, 0o777)
+
+
+@pytest.mark.parametrize(
+    "chmod",
+    [
+        *(_chmod_fails(code) for code in (errno.EIO, errno.EPERM, errno.ENOSPC, errno.EROFS)),
+        _chmod_fails_once(),
+        _chmod_does_nothing,
+        _chmod_always_0777,
+    ],
+    ids=["EIO", "EPERM", "ENOSPC", "EROFS", "EIO-once", "keeps-no-modes", "everything-0777"],
+)
+def test_a_disk_that_loses_the_executable_bit_is_not_the_commits_fault(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chmod: Callable[..., None]
+) -> None:
+    def script(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("org-repo-abc/run.sh")
+        info.size, info.mode = 1, 0o755
+        tar.addfile(info, io.BytesIO(b"1"))
+
+    archive = _write(tmp_path, _archive([*GOOD, script]))
+    tree = {**GOOD_TREE, "run.sh": _entry(b"1", "100755")}
+    out = tmp_path / "out" / "head"
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "chmod", chmod)
+        with pytest.raises(GitHubError, match="could not be extracted") as caught:
+            extract_tarball(archive, out, tree)
+    assert type(caught.value) is GitHubError
+    assert list(out.parent.iterdir()) == []
+    assert extract_tarball(archive, out, tree) == out
+
+
+def test_a_failure_after_the_tree_was_put_in_place_takes_it_away_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(self: Path) -> None:
+        raise OSError(errno.EIO, "SENTINEL", str(self))
+
+    monkeypatch.setattr(Path, "rmdir", fail)
+    out = tmp_path / "out" / "head"
+    with pytest.raises(GitHubError, match="could not be extracted"):
+        extract_tarball(_write(tmp_path, _archive(GOOD)), out, GOOD_TREE)
     assert list(out.parent.iterdir()) == []
 
 
@@ -635,6 +813,40 @@ def test_a_file_the_commit_hides_or_rewrites_in_its_archive_is_refused(
         assert private not in message
 
 
+@pytest.mark.parametrize("good", [True, False])
+def test_a_download_that_cannot_be_removed_changes_no_result(
+    pem: bytes,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    good: bool,
+) -> None:
+    unlink = Path.unlink
+
+    def fail(self: Path, missing_ok: bool = False) -> None:
+        if "-download-" in self.name:
+            raise PermissionError(errno.EPERM, "SENTINEL", str(self))
+        unlink(self, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", fail)
+    rig = _Download(pem, _archive(GOOD), _listing(GOOD_ITEMS if good else GOOD_ITEMS[:1]))
+    out = tmp_path / "work" / "head"
+    if good:
+        assert rig.client.download_tree(REPO, SHA, out) == out
+    else:
+        with pytest.raises(TreeRefusedError, match="does not match"):
+            rig.client.download_tree(REPO, SHA, out)
+    assert "download not removed error=PermissionError" in caplog.text
+    assert "SENTINEL" not in caplog.text and str(tmp_path) not in caplog.text
+
+
+def test_a_branch_without_a_commit_id_is_not_followed(pem: bytes, tmp_path: Path) -> None:
+    rig = _Download(pem, _archive(GOOD), _listing(GOOD_ITEMS), branches={"main": "not-an-id"})
+    with pytest.raises(GitHubError, match="malformed"):
+        rig.client.download_tree(REPO, "main", tmp_path / "work" / "head")
+    assert not any("git/trees" in path for path in rig.paths())
+
+
 def test_a_truncated_listing_is_refused_before_the_download(pem: bytes, tmp_path: Path) -> None:
     rig = _Download(pem, _archive(GOOD), {**_listing(GOOD_ITEMS), "truncated": True})
     assert "truncated" in _refused(rig, tmp_path, TreeRefusedError)
@@ -660,6 +872,8 @@ def test_a_download_over_the_byte_limit_is_refused(
         _listing([_item("a.txt", "100644", "not-an-id")]),
         _listing([{"path": "a.txt"}]),
         _listing([{"mode": "100644", "sha": "d" * 40}]),
+        _listing([_item("a.txt", "", "d" * 40)]),
+        _listing([_item("a.txt", "blob", "d" * 40)]),
     ],
     ids=[
         "not-an-object",
@@ -670,6 +884,8 @@ def test_a_download_over_the_byte_limit_is_refused(
         "bad-id",
         "no-mode",
         "no-path",
+        "empty-mode",
+        "mode-that-is-no-number",
     ],
 )
 def test_a_malformed_listing_is_refused(pem: bytes, tmp_path: Path, listing: object) -> None:
@@ -687,7 +903,9 @@ def test_a_commit_with_an_entry_that_cannot_be_compared_is_refused(
 ) -> None:
     rig = _Download(pem, _archive(GOOD), _listing([*GOOD_ITEMS, item]))
     message = _refused(rig, tmp_path, TreeRefusedError)
+    assert "cannot be compared" in message
     assert "a.txt" not in message and "b.txt" not in message
+    assert not any("tarball" in path for path in rig.paths())
 
 
 @pytest.mark.parametrize(
