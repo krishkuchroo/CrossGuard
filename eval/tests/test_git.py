@@ -24,6 +24,7 @@ from crossguard_eval.git import (
     GitClient,
     GitError,
     ListingTooLong,
+    ObjectMissing,
     SignalExit,
     checked_commit,
     exit_on_signals,
@@ -551,6 +552,23 @@ def test_a_blob_that_was_not_fetched_is_an_error(
         repository.blob_sizes([entry.oid])
     with pytest.raises(EvalError):
         list(repository.read_blobs([entry.oid]))
+
+
+def test_a_missing_object_is_told_from_one_that_is_no_file(
+    tmp_path: Path, git_client: GitClient, make_remote: MakeRemote
+) -> None:
+    [commit] = make_remote(REPO, [{"a.txt": b"a\n"}])
+    repository = git_client.new_repository(tmp_path / "repo.git", REPO)
+    repository.fetch_commit(commit)
+    [entry] = repository.list_tree(commit)
+    with pytest.raises(ObjectMissing, match=entry.oid):
+        repository.blob_sizes([entry.oid])
+    with pytest.raises(ObjectMissing, match=entry.oid):
+        list(repository.read_blobs([entry.oid]))
+    # The commit is there, and it is not a file.
+    with pytest.raises(DataError, match=commit) as caught:
+        repository.blob_sizes([commit])
+    assert not isinstance(caught.value, ObjectMissing)
 
 
 # --- the path that works -------------------------------------------------------------------------

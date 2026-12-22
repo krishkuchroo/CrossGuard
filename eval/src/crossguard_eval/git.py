@@ -108,6 +108,10 @@ class ListingTooLong(DataError):
     """git listed more than ``MAX_LISTING_BYTES``, and was stopped there."""
 
 
+class ObjectMissing(DataError):
+    """The object is not in the stored repository. It was never fetched."""
+
+
 def split_repo(repo: str) -> tuple[str, str]:
     """``owner/name`` as two plain names, each usable as one URL or path segment."""
     parts = repo.split("/")
@@ -535,6 +539,8 @@ def _as_lines(oids: Iterable[str]) -> bytes:
 
 def _size_from_header(header: bytes, oid: str) -> int:
     """The size in ``<oid> blob <size>``. For an absent object git answers ``<oid> missing``."""
+    if header == f"{oid} missing".encode("ascii"):
+        raise ObjectMissing(f"object {oid} is not in the stored repository")
     match = _SIZE_RECORD.fullmatch(header)
     if match is None or match[1].decode("ascii") != oid:
         raise DataError(f"object {oid} cannot be read as a file: {shown(header)}")

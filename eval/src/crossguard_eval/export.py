@@ -117,14 +117,24 @@ def digest_tree(root: Path) -> tuple[str, int, int]:
     return tree_digest(digests), len(digests), total
 
 
-def export_tree(
+@dataclass(frozen=True)
+class Listing:
+    """The regular files of a commit that an export writes, and how many entries it leaves out."""
+
+    # By blob id, because files with the same content share one.
+    paths_of: Mapping[str, tuple[str, ...]]
+    file_count: int
+    skipped_symlinks: int
+    skipped_submodules: int
+
+
+def list_export(
     repository: BareRepository,
     commit: str,
-    paths: Sequence[str],
-    dest: Path,
+    paths: Sequence[str] = (),
     limits: ExportLimits = DEFAULT_LIMITS,
-) -> ExportStats:
-    """Write the wanted paths of a commit, or all of it, below ``dest``."""
+) -> Listing:
+    """The wanted paths of a commit, or all of it, when every path and mode can be exported."""
     entries = repository.list_tree(commit, paths)
     listed = {safe_path(entry.path): entry for entry in entries}
     if len(listed) != len(entries):
@@ -149,11 +159,24 @@ def export_tree(
     file_count = sum(len(same) for same in paths_of.values())
     if file_count > limits.max_files:
         raise DataError(f"{file_count} files, over the limit of {limits.max_files}")
+    return Listing(
+        paths_of={oid: tuple(same) for oid, same in paths_of.items()},
+        file_count=file_count,
+        skipped_symlinks=symlinks,
+        skipped_submodules=submodules,
+    )
 
-    repository.fetch_blobs(paths_of)
-    sizes = repository.blob_sizes(paths_of)
+
+def check_sizes(
+    repository: BareRepository, listing: Listing, limits: ExportLimits = DEFAULT_LIMITS
+) -> int:
+    """The total size of the listed files, when all are stored and within the limits.
+
+    Uses no network: a file that is not stored is an ``ObjectMissing``.
+    """
+    sizes = repository.blob_sizes(listing.paths_of)
     total = 0
-    for oid, same in paths_of.items():
+    for oid, same in listing.paths_of.items():
         if sizes[oid] > limits.max_file_bytes:
             raise DataError(
                 f"{shown(same[0])} has {sizes[oid]} bytes, over the limit of "
@@ -162,18 +185,44 @@ def export_tree(
         total += sizes[oid] * len(same)
     if total > limits.max_total_bytes:
         raise DataError(f"{total} bytes, over the limit of {limits.max_total_bytes} in total")
+    return total
 
+
+def _write_listing(
+    repository: BareRepository, listing: Listing, total_bytes: int, dest: Path
+) -> ExportStats:
     digests: dict[str, str] = {}
     dest.mkdir(parents=True, exist_ok=True)
-    for oid, data in repository.read_blobs(paths_of):
+    for oid, data in repository.read_blobs(listing.paths_of):
         digest = hashlib.sha256(data).hexdigest()
-        for path in paths_of[oid]:
+        for path in listing.paths_of[oid]:
             write_file(dest, path, data)
             digests[path] = digest
     return ExportStats(
         tree_sha256=tree_digest(digests),
-        file_count=file_count,
-        total_bytes=total,
-        skipped_symlinks=symlinks,
-        skipped_submodules=submodules,
+        file_count=listing.file_count,
+        total_bytes=total_bytes,
+        skipped_symlinks=listing.skipped_symlinks,
+        skipped_submodules=listing.skipped_submodules,
     )
+
+
+def export_tree(
+    repository: BareRepository,
+    commit: str,
+    paths: Sequence[str],
+    dest: Path,
+    limits: ExportLimits = DEFAULT_LIMITS,
+) -> ExportStats:
+    """Fetch the wanted paths of a commit, or all of it, and write them below ``dest``."""
+    listing = list_export(repository, commit, paths, limits)
+    repository.fetch_blobs(listing.paths_of)
+    return _write_listing(repository, listing, check_sizes(repository, listing, limits), dest)
+
+
+def export_stored_tree(
+    repository: BareRepository, commit: str, dest: Path, limits: ExportLimits = DEFAULT_LIMITS
+) -> ExportStats:
+    """Write all files of a commit that were fetched before below ``dest``. Uses no network."""
+    listing = list_export(repository, commit, limits=limits)
+    return _write_listing(repository, listing, check_sizes(repository, listing, limits), dest)
