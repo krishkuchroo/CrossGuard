@@ -15,6 +15,7 @@ import re
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -51,6 +52,7 @@ from .tarball import (
     SYMLINK,
     TreeEntry,
     extract_tarball,
+    git_blob_id,
 )
 
 _log = logging.getLogger(__name__)
@@ -63,6 +65,8 @@ MAX_PAGES: Final = 20
 PER_PAGE: Final = 100
 JSON_MAX_BYTES: Final = 16 * 1024 * 1024
 FILE_MAX_BYTES: Final = 1024 * 1024
+BLOBS_KEPT: Final = 1000
+BLOB_BYTES_KEPT: Final = 20 * 1024 * 1024
 COMPARE_FILE_CAP: Final = 300
 
 _REPO_RE: Final = re.compile(r"^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$")
@@ -221,6 +225,7 @@ class GitHubAppClient:
         self._api_base = str(http.base_url).rstrip("/")
         self._lock = threading.Lock()
         self._installations: dict[str, int] = {}
+        self._blobs: OrderedDict[tuple[str, str], bytes] = OrderedDict()
         self._check_run_repo: dict[int, str] = {}
 
     def __repr__(self) -> str:
@@ -659,6 +664,34 @@ class GitHubAppClient:
                 found[path] = TreeEntry(mode, None if mode == SUBMODULE else object_id)
         return found
 
+    def _blob(self, repo: str, blob_id: str, max_bytes: int) -> bytes | None:
+        """The blob's content, checked against its id; ``None`` if it is over ``max_bytes``.
+
+        The last ones are kept: the trees of one review mostly need the same.
+        """
+        template = "/repos/{repo}/git/blobs/{sha}"
+        key = (repo, blob_id)
+        with self._lock:
+            data = self._blobs.pop(key, None)
+        if data is None:
+            path = f"/repos/{repo}/git/blobs/{blob_id}"
+            token = self._token(repo)  # not in the block below: it says nothing about the blob
+            try:
+                data = self._call(
+                    "GET", template, path, token, accept=_RAW, max_bytes=max_bytes
+                ).body
+            except ReviewRefusedError:
+                return None
+            if git_blob_id((data,), len(data)) != blob_id:
+                raise GitHubError(f"GET {template}: other bytes than the id names")
+        with self._lock:
+            self._blobs[key] = data
+            while len(self._blobs) > BLOBS_KEPT or sum(map(len, self._blobs.values())) > (
+                BLOB_BYTES_KEPT
+            ):
+                self._blobs.popitem(last=False)
+        return data if len(data) <= max_bytes else None
+
     def download_tree(self, repo: str, sha: str, dest: Path) -> Path:
         """Download the tree at ``sha`` (a commit sha or a branch name) into the new ``dest``.
 
@@ -693,7 +726,9 @@ class GitHubAppClient:
         try:
             with os.fdopen(handle, "wb") as out:
                 self._stream_to(template, first.location, out)
-            return extract_tarball(archive, dest, expected)
+            return extract_tarball(
+                archive, dest, expected, lambda blob_id, limit: self._blob(repo, blob_id, limit)
+            )
         finally:
             try:
                 archive.unlink(missing_ok=True)

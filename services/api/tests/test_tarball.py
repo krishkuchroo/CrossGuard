@@ -29,10 +29,17 @@ import crossguard_api.github_client as github_client
 import crossguard_api.tarball as tarball
 from crossguard_api.github_auth import AppAuth
 from crossguard_api.github_client import GitHubAppClient, build_http_client
-from crossguard_api.github_port import GitHubError, ReviewRefusedError
-from crossguard_api.tarball import TreeEntry, extract_tarball
+from crossguard_api.github_port import (
+    GitHubError,
+    ReviewRefusedError,
+)
+from crossguard_api.tarball import (
+    TreeEntry,
+    extract_tarball,
+)
 
 REPO = "example-org/acme-ledger"
+OTHER_REPO = "example-org/another"
 SHA = "a" * 40
 Member = Callable[[tarfile.TarFile], None]
 Item = dict[str, object]
@@ -747,6 +754,7 @@ class _Download:
         location: str = HOP,
         commit: str = SHA,
         branches: Mapping[str, str] | None = None,
+        blobs: Mapping[str, bytes] | None = None,
     ) -> None:
         self.requests: list[httpx.Request] = []
         self.token = "".join(["gh", "s_", secrets.token_hex(16)])
@@ -755,6 +763,7 @@ class _Download:
         self.listing = listing
         self.commit = commit
         self.branches = dict(branches or {})
+        self.blobs = dict(blobs or {})
         http = build_http_client(
             "https://api.github.com", transport=httpx.MockTransport(self.handle)
         )
@@ -763,9 +772,14 @@ class _Download:
     def paths(self) -> list[str]:
         return [r.url.path for r in self.requests]
 
+    def fetched(self) -> list[str]:
+        """The ids of the blobs asked for, in order."""
+        found = (path.partition("/git/blobs/") for path in self.paths())
+        return [blob_id for _, marker, blob_id in found if marker]
+
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        path = request.url.path
+        path = request.url.path.replace(f"/repos/{OTHER_REPO}/", f"/repos/{REPO}/")
         if request.url.host == "codeload.example.invalid":
             return httpx.Response(200, content=self.archive)
         if path == f"/repos/{REPO}/installation":
@@ -779,6 +793,11 @@ class _Download:
             return httpx.Response(200, json=self.listing)
         if path == f"/repos/{REPO}/tarball/{self.commit}":
             return httpx.Response(302, headers={"Location": self.location})
+        blob = path.removeprefix(f"/repos/{REPO}/git/blobs/")
+        if blob in self.blobs:
+            # any other media type answers JSON with the bytes in base64
+            assert request.headers["Accept"] == "application/vnd.github.raw+json"
+            return httpx.Response(200, content=self.blobs[blob])
         for branch, commit in self.branches.items():
             if path == f"/repos/{REPO}/git/ref/heads/{branch}":
                 found = {"ref": f"refs/heads/{branch}", "object": {"type": "commit", "sha": commit}}
@@ -854,6 +873,8 @@ class _Commit:
     sha: str
     archive: bytes
     items: list[Item]
+    blobs: dict[str, bytes]
+    """Content by id of every blob the commit lists."""
 
 
 def _commit(repo: Path, attributes: str = "") -> _Commit:
@@ -880,6 +901,8 @@ def _commit(repo: Path, attributes: str = "") -> _Commit:
     (repo / "run.sh").chmod(0o755)
     (repo / "empty").write_bytes(b"")
     (repo / "win.bat").write_bytes(b"echo\n")
+    (repo / "ident.txt").write_bytes(b"$Id$\n")
+    (repo / "wide.txt").write_bytes("w\n".encode("utf-16-le"))
     (repo / "alias").symlink_to("./app/unchanged.py")
     (repo / "dir-alias").symlink_to("app")
     if attributes:
@@ -894,8 +917,13 @@ def _commit(repo: Path, attributes: str = "") -> _Commit:
         meta, path = record.split("\t", 1)
         mode, _, object_id = meta.split(" ")
         items.append(_item(path, mode, object_id))
+    blobs = {
+        str(item["sha"]): git("cat-file", "blob", str(item["sha"]))
+        for item in items
+        if item["type"] == "blob"
+    }
     archive = git("archive", "--format=tar.gz", "--prefix=org-repo-abc/", sha)
-    return _Commit(sha, archive, items)
+    return _Commit(sha, archive, items, blobs)
 
 
 def _refused(rig: _Download, tmp_path: Path, error: type[GitHubError] = GitHubError) -> str:
@@ -917,26 +945,223 @@ def test_a_tree_that_matches_its_commit_is_accepted(pem: bytes, tmp_path: Path) 
     assert list((out / "vendored").iterdir()) == []
 
 
+TWO_HIDDEN = "app export-ignore\nversion.txt export-ignore\n"
+"""Attributes for ``_commit`` that hide two files with ``TWO_HIDDEN_BYTES`` together."""
+TWO_HIDDEN_BYTES = 38
+
+
+def _serve(pem: bytes, made: _Commit, **blobs: bytes) -> _Download:
+    """GitHub for ``made``; ``blobs`` replaces what is answered for an id."""
+    served = {**made.blobs, **{key.removeprefix("b"): data for key, data in blobs.items()}}
+    return _Download(pem, made.archive, _listing(made.items), commit=made.sha, blobs=served)
+
+
+def _holds_exactly(root: Path, made: _Commit) -> None:
+    """``root`` has every entry of the commit with its own bytes, and nothing else."""
+    listed = {str(item["path"]): item for item in made.items}
+    on_disk = {str(path.relative_to(root)) for path in root.rglob("*")}
+    assert on_disk == listed.keys()
+    for name, item in listed.items():
+        path = root / name
+        if item["mode"] == "120000":
+            assert path.resolve() == (path.parent / made.blobs[str(item["sha"])].decode()).resolve()
+        elif item["type"] == "blob":
+            assert path.read_bytes() == made.blobs[str(item["sha"])]
+            assert bool(path.stat().st_mode & 0o100) == (item["mode"] == "100755")
+        else:
+            assert path.is_dir()
+
+
 @pytest.mark.parametrize(
-    "attributes",
+    ("attributes", "fetches"),
     [
-        "app/unchanged.py export-ignore",
-        "app export-ignore",
-        "alias export-ignore",
-        "vendored export-ignore",
-        "version.txt export-subst",
-        "*.py text eol=crlf",
+        ("app/unchanged.py export-ignore", 1),  # git leaves the folder in the archive, empty
+        ("app export-ignore", 1),
+        ("run.sh export-ignore", 1),
+        ("alias export-ignore", 1),
+        ("vendored export-ignore", 0),
+        (".gitattributes export-ignore", 1),
+        ("version.txt export-subst", 1),
+        ("ident.txt ident", 1),
+        ("*.bat text eol=crlf", 1),
+        ("wide.txt text working-tree-encoding=UTF-16LE", 1),
+        ("* export-ignore", 9),
     ],
 )
-def test_a_file_the_commit_hides_or_rewrites_in_its_archive_is_refused(
-    pem: bytes, tmp_path: Path, attributes: str
+def test_a_file_the_commit_hides_or_rewrites_in_its_archive_is_fetched_by_its_id(
+    pem: bytes, tmp_path: Path, attributes: str, fetches: int
 ) -> None:
     made = _commit(tmp_path / "repo", attributes + "\n")
+    rig = _serve(pem, made)
+    out = rig.client.download_tree(REPO, made.sha, tmp_path / "work" / "head")
+    _holds_exactly(out, made)
+    assert len(rig.fetched()) == fetches
+    assert [path.name for path in (tmp_path / "work").iterdir()] == ["head"]
+
+
+def test_the_trees_of_one_review_fetch_a_blob_once(pem: bytes, tmp_path: Path) -> None:
+    made = _commit(tmp_path / "repo", "app export-ignore\n*.bat text eol=crlf\n")
+    rig = _serve(pem, made)
+    for name in ("head", "merge_base", "default"):
+        out = rig.client.download_tree(REPO, made.sha, tmp_path / "work" / name)
+        _holds_exactly(out, made)
+    assert len(rig.fetched()) == 2
+
+
+def test_a_kept_blob_is_not_used_for_another_repository(pem: bytes, tmp_path: Path) -> None:
+    made = _commit(tmp_path / "repo", "app export-ignore\n")
+    rig = _serve(pem, made)
+    for repo in (REPO, OTHER_REPO, REPO):
+        rig.client.download_tree(repo, made.sha, tmp_path / "work" / f"{len(rig.requests)}")
+    asked = [path for path in rig.paths() if "/git/blobs/" in path]
+    assert [path.split("/git/")[0] for path in asked] == [f"/repos/{REPO}", f"/repos/{OTHER_REPO}"]
+
+
+@pytest.mark.parametrize(("limit", "value"), [("BLOBS_KEPT", 1), ("BLOB_BYTES_KEPT", 30)])
+def test_only_the_last_blobs_are_kept(
+    pem: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str, value: int
+) -> None:
+    monkeypatch.setattr(github_client, limit, value)
+    made = _commit(tmp_path / "repo", TWO_HIDDEN)
+    rig = _serve(pem, made)
+    for name in ("head", "default"):
+        _holds_exactly(rig.client.download_tree(REPO, made.sha, tmp_path / "work" / name), made)
+    assert len(rig.fetched()) == 4
+
+
+def test_a_kept_blob_counts_against_the_limit_of_the_next_tree(
+    pem: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made = _commit(tmp_path / "repo", TWO_HIDDEN)
+    rig = _serve(pem, made)
+    rig.client.download_tree(REPO, made.sha, tmp_path / "work" / "default")
+    monkeypatch.setattr("crossguard_api.tarball.MAX_RESTORED_BYTES", TWO_HIDDEN_BYTES - 1)
+    with pytest.raises(GitHubError, match="too many files to fetch"):
+        rig.client.download_tree(REPO, made.sha, tmp_path / "work" / "head")
+
+
+def test_a_blob_with_other_bytes_is_neither_used_nor_kept(pem: bytes, tmp_path: Path) -> None:
+    made = _commit(tmp_path / "repo", "app export-ignore\n")
+    blob_id = next(str(i["sha"]) for i in made.items if i["path"] == "app/unchanged.py")
+    rig = _serve(pem, made, **{"b" + blob_id: b"import other  # SENTINEL\n"})
+    with pytest.raises(GitHubError) as caught:
+        rig.client.download_tree(REPO, made.sha, tmp_path / "work" / "head")
+    assert not isinstance(caught.value, ReviewRefusedError)  # GitHub's answer, not the commit
+    for private in ("unchanged", "SENTINEL", blob_id, rig.token):
+        assert private not in str(caught.value)
+    rig.blobs = dict(made.blobs)
+    _holds_exactly(rig.client.download_tree(REPO, made.sha, tmp_path / "work" / "head"), made)
+
+
+def test_a_blob_that_cannot_be_fetched_is_tried_again_later(pem: bytes, tmp_path: Path) -> None:
+    made = _commit(tmp_path / "repo", "app export-ignore\n")
     rig = _Download(pem, made.archive, _listing(made.items), commit=made.sha)
-    message = _refused(rig, tmp_path)
-    assert "does not match" in message
-    for private in ("unchanged", "app", "alias", "vendored", "version", "SENTINEL", made.sha):
-        assert private not in message
+    with pytest.raises(GitHubError) as caught:
+        rig.client.download_tree(REPO, made.sha, tmp_path / "work" / "head")
+    assert not isinstance(caught.value, ReviewRefusedError)
+    assert list((tmp_path / "work").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("limit", "value"), [("MAX_RESTORED", 1), ("MAX_RESTORED_BYTES", TWO_HIDDEN_BYTES - 1)]
+)
+def test_more_than_the_limit_to_fetch_leaves_no_tree(
+    pem: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str, value: int
+) -> None:
+    made = _commit(tmp_path / "repo", TWO_HIDDEN)
+    rig = _serve(pem, made)
+    with monkeypatch.context() as patch:
+        patch.setattr(f"crossguard_api.tarball.{limit}", value)
+        with pytest.raises(GitHubError, match="too many files to fetch") as caught:
+            rig.client.download_tree(REPO, made.sha, tmp_path / "work" / "head")
+    assert type(caught.value) is GitHubError
+    assert list((tmp_path / "work").iterdir()) == []
+    if limit == "MAX_RESTORED":
+        assert rig.fetched() == []
+    # positive control: exactly the limit is fetched
+    monkeypatch.setattr(f"crossguard_api.tarball.{limit}", value + 1)
+    _holds_exactly(rig.client.download_tree(REPO, made.sha, tmp_path / "work" / "head"), made)
+
+
+def test_nothing_is_fetched_for_a_tree_that_is_refused_anyway(pem: bytes, tmp_path: Path) -> None:
+    archive = _archive([_dir("top"), _file("top/extra.txt")])
+    rig = _Download(pem, archive, _listing([_blob("a.txt", b"a")]))
+    _refused(rig, tmp_path)
+    assert rig.fetched() == []
+
+
+def test_both_limits_are_for_archived_and_fetched_files_together(tmp_path: Path) -> None:
+    archive = _write(tmp_path, _archive([_dir("top"), _file("top/a.txt", b"hello")]))
+    tree = {"a.txt": _entry(b"hello"), "b.txt": _entry(b"world")}
+
+    def fetch(_blob_id: str, _limit: int) -> bytes:
+        return b"world"
+
+    out = tmp_path / "out" / "head"
+    with pytest.raises(GitHubError, match="too many bytes"):
+        extract_tarball(archive, out, tree, fetch, max_bytes=9)
+    with pytest.raises(GitHubError, match="too many members"):
+        extract_tarball(archive, out, tree, fetch, max_members=2)
+    assert extract_tarball(archive, out, tree, fetch, max_members=3, max_bytes=10) == out
+    assert (out / "b.txt").exists()
+
+
+def _bytes_by_id(*contents: bytes) -> dict[str, bytes]:
+    return {str(_entry(data).blob_id): data for data in contents}
+
+
+@pytest.mark.parametrize("fault", DISK_FAULTS.values(), ids=DISK_FAULTS)
+def test_a_disk_fault_while_fetched_entries_are_written_can_be_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: Fault
+) -> None:
+    # nothing but the top folder is archived: every entry of the tree is fetched
+    archive, out = _write(tmp_path, _archive([_dir("org-repo-abc")])), tmp_path / "out" / "head"
+    blobs = _bytes_by_id(b"hello", b"world", b"1", b"a.txt", b"sub", b"about", b"round")
+
+    def fetch(blob_id: str, _limit: int) -> bytes:
+        return blobs[blob_id]
+
+    with monkeypatch.context() as patch:
+        fault(patch)
+        with pytest.raises(GitHubError) as caught:
+            extract_tarball(archive, out, WRITTEN_TREE, fetch)
+    assert type(caught.value) is GitHubError
+    assert list(out.parent.iterdir()) == []
+    assert extract_tarball(archive, out, WRITTEN_TREE, fetch) == out
+
+
+def test_a_damaged_file_is_fetched_again_and_the_tree_is_whole(tmp_path: Path) -> None:
+    stored = gzip.compress(gzip.decompress(_archive(GOOD)), compresslevel=0)
+    source = _write(tmp_path, stored.replace(b"hello", b"hellp"))
+    blobs = _bytes_by_id(b"hello")
+    out = extract_tarball(source, tmp_path / "out" / "head", GOOD_TREE, lambda i, _limit: blobs[i])
+    assert (out / "a.txt").read_bytes() == b"hello"
+
+
+@pytest.mark.parametrize("target", [b"/etc/hosts", b"../../outside", b"", b"a\x00b"])
+def test_a_fetched_link_passes_the_same_checks_as_an_archived_one(
+    pem: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: bytes
+) -> None:
+    item = _blob("link", target, "120000")
+    archive = _archive([_dir("top"), _file("top/a.txt", b"a")])
+    listing = _listing([_blob("a.txt", b"a"), item])
+    rig = _Download(pem, archive, listing, blobs={str(item["sha"]): target})
+    _extraction_fails_with(monkeypatch, AssertionError("something was written"))
+    assert "could not be extracted" not in _refused(rig, tmp_path)
+    assert rig.fetched() == [item["sha"]]
+
+
+def test_a_fetched_file_is_not_written_through_a_link(pem: bytes, tmp_path: Path) -> None:
+    # the listing names a path below something that is a link in the archive
+    archive = _archive(
+        [_dir("top"), _file("top/real/a", b"a"), _special("top/d", tarfile.SYMTYPE, "real")]
+    )
+    listed = [_blob("real/a", b"a"), _blob("d", b"real", "120000"), _blob("d/a", b"other")]
+    blobs = {
+        str(item["sha"]): data for item, data in zip(listed, (b"a", b"real", b"other"), strict=True)
+    }
+    rig = _Download(pem, archive, _listing(listed), blobs=blobs)
+    _refused(rig, tmp_path)
 
 
 @pytest.mark.parametrize("good", [True, False])
@@ -1064,6 +1289,7 @@ def test_any_other_difference_is_refused(
     listing = _listing([_blob("a.txt", b"hello"), *items])
     rig = _Download(pem, _archive([*base, *extra]), listing)
     assert "does not match" in _refused(rig, tmp_path)
+    assert rig.fetched() == []
 
 
 @pytest.mark.parametrize("target", ["d/", "d/.", "./d", "d//x", ".", "./", "gone/"])
@@ -1101,18 +1327,3 @@ def test_a_symlink_target_that_extraction_would_repoint_is_refused(
     ]
     rig = _Download(pem, _archive(members), _listing(items))
     assert "extraction would change" in _refused(rig, tmp_path)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=GitHubError,
-    reason="known gap: a repository that uses eol=crlf, export-ignore, export-subst, ident or "
-    "working-tree-encoding for good reasons is refused on every pull request",
-)
-def test_a_repository_with_a_harmless_line_ending_rule_can_be_reviewed(
-    pem: bytes, tmp_path: Path
-) -> None:
-    made = _commit(tmp_path / "repo", "*.bat text eol=crlf\n")
-    rig = _Download(pem, made.archive, _listing(made.items), commit=made.sha)
-    out = rig.client.download_tree(REPO, made.sha, tmp_path / "work" / "head")
-    assert (out / "win.bat").read_bytes() == b"echo\n"

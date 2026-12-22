@@ -19,10 +19,11 @@ import shutil
 import tarfile
 import time
 import traceback
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from temporalio import exceptions as temporal_exceptions
@@ -289,10 +290,10 @@ def test_a_tree_that_did_not_pass_the_comparison_is_never_there_for_a_stage(
     compare = tarball._tree_on_disk  # pyright: ignore[reportPrivateUsage]
     in_place: list[bool] = []
 
-    def comparing(root: Path, links: Mapping[str, str]) -> dict[str, TreeEntry]:
+    def comparing(*args: Any) -> dict[str, TreeEntry]:
         in_place.extend(path.exists() for path in seeded.checkouts_root.glob("*/head"))
-        in_place.append(root.name == "head")
-        found = compare(root, links)
+        in_place.append(args[0].name == "head")
+        found = compare(*args)
         if cause == "stop signal":
             stop_here(env, SHUTDOWN)
         if cause == "fault":
