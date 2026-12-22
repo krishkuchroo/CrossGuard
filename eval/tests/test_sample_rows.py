@@ -27,7 +27,7 @@ from crossguard_eval.material import ExperimentCases
 from crossguard_eval.report import build_report, render_markdown
 from crossguard_eval.runner import run_cases
 from crossguard_eval.scoring.measures import run_rows
-from crossguard_eval.scoring.rows import Level, Measure, Missing, Row
+from crossguard_eval.scoring.rows import Level, Match, Measure, Missing, Row
 from crossguard_eval.store import (
     RunSelection,
     StoredRun,
@@ -65,6 +65,12 @@ ROWS = (
     (4, "beta", True, 328),
     (5, "beta", False, 328),
 )
+
+
+def by_family(run: StoredRun, repetitions: Mapping[int, StoredRun] | None = None) -> list[Row]:
+    """The rows of a run without those that ask for the exact CWE."""
+    rows = run_rows(run, repetitions)
+    return [row for row in rows if row.match is not Match.EXACT]
 
 
 @pytest.fixture
@@ -134,7 +140,7 @@ def numbers(rows: Sequence[Row], measures: set[Measure]) -> list[tuple[object, .
 def test_the_rows_of_a_sample(run_sample: RunSample) -> None:
     # The scanners do not flag 5 this time, but the model does.
     words = {1: "kept", 2: "dismissed", 3: "called-false", 4: "dismissed", 5: "net-new"}
-    rows = run_rows(run_sample(words))
+    rows = by_family(run_sample(words))
     assert numbers(rows, {REDUCTION, LOST, PRECISION, Measure.SAMPLE_NOT_FLAGGED_AGAIN}) == [
         (Measure.SAMPLE_NOT_FLAGGED_AGAIN, RAW, None, 1, 5),
         (PRECISION, RAW, None, 2, 4),
@@ -179,7 +185,7 @@ def test_the_report_says_that_these_are_no_rates_of_the_benchmark(run_sample: Ru
 
 def agreement(run: StoredRun) -> list[Row]:
     found = repetitions_of(run.directory.parents[1], run)
-    return [row for row in run_rows(run, found) if row.measure is Measure.AGREEMENT]
+    return [row for row in by_family(run, found) if row.measure is Measure.AGREEMENT]
 
 
 def test_agreement_over_three_runs(run_sample: RunSample) -> None:

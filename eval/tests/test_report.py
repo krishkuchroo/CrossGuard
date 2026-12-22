@@ -46,6 +46,7 @@ from crossguard_eval.scoring.cutoffs import ModelCutoff
 from crossguard_eval.scoring.rows import (
     Interval,
     Level,
+    Match,
     Measure,
     Missing,
     NoInterval,
@@ -182,6 +183,60 @@ Benchmark | Rules |
 A trap pull request can also be blocked, or sent to a person, for a weakness that the benchmark \
 does not judge.
 
+### The same numbers with the exact CWE
+
+A finding matches here only when it has the very CWE that the case is about. A finding of the \
+right kind with a neighbouring CWE is then a miss, so these numbers also measure how the scanners \
+label. They stand beside the numbers by family and do not replace them.
+
+| Measure | Level | Category or stage | Value | k of n | 95% interval | Model | Prompt | \
+Benchmark | Rules |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| true positive rate | raw | - | 50.0% | 1 of 2 | 9.5% to 90.5% | NO_MODEL
+| false positive rate | raw | - | 50.0% | 1 of 2 | 9.5% to 90.5% | NO_MODEL
+| precision | raw | - | 50.0% | 1 of 2 | 9.5% to 90.5% | NO_MODEL
+| score: true minus false positive rate | raw | - | 0.0% | 1 of 2 against 1 of 2 | -57.3% to \
+57.3% | NO_MODEL
+| score, mean over the categories | raw | - | 0.0% | n = 1 | none (a mean over categories) | \
+NO_MODEL
+| new findings that the benchmark does not judge | raw | - | 0 | n = 4 | none (a count) | NO_MODEL
+| true positive rate | disposition | - | 50.0% | 1 of 2 | 9.5% to 90.5% | WITH_MODEL
+| false positive rate | disposition | - | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
+| precision | disposition | - | 100.0% | 1 of 1 | 20.7% to 100.0% | WITH_MODEL
+| score: true minus false positive rate | disposition | - | 50.0% | 1 of 2 against 0 of 2 | \
+-27.3% to 90.5% | WITH_MODEL
+| score, mean over the categories | disposition | - | 50.0% | n = 1 | none (a mean over \
+categories) | WITH_MODEL
+| false positives of the scanners removed | disposition | - | 100.0% | 1 of 1 | 20.7% to 100.0% | \
+WITH_MODEL
+| true positives of the scanners lost | disposition | - | 0.0% | 0 of 1 | 0.0% to 79.3% | WITH_MODEL
+| new findings that the benchmark does not judge | disposition | - | 0 | n = 4 | none (a count) | \
+WITH_MODEL
+| true positive rate | gate | - | 50.0% | 1 of 2 | 9.5% to 90.5% | WITH_MODEL
+| false positive rate | gate | - | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
+| precision | gate | - | 100.0% | 1 of 1 | 20.7% to 100.0% | WITH_MODEL
+| score: true minus false positive rate | gate | - | 50.0% | 1 of 2 against 0 of 2 | -27.3% to \
+90.5% | WITH_MODEL
+| score, mean over the categories | gate | - | 50.0% | n = 1 | none (a mean over categories) | \
+WITH_MODEL
+| false positives of the scanners removed | gate | - | 100.0% | 1 of 1 | 20.7% to 100.0% | \
+WITH_MODEL
+| true positives of the scanners lost | gate | - | 0.0% | 0 of 1 | 0.0% to 79.3% | WITH_MODEL
+| new findings that the benchmark does not judge | gate | - | 0 | n = 4 | none (a count) | \
+WITH_MODEL
+| true positive rate | raw | `alpha` | 50.0% | 1 of 2 | 9.5% to 90.5% | NO_MODEL
+| false positive rate | raw | `alpha` | 50.0% | 1 of 2 | 9.5% to 90.5% | NO_MODEL
+| score: true minus false positive rate | raw | `alpha` | 0.0% | 1 of 2 against 1 of 2 | -57.3% \
+to 57.3% | NO_MODEL
+| true positive rate | disposition | `alpha` | 50.0% | 1 of 2 | 9.5% to 90.5% | WITH_MODEL
+| false positive rate | disposition | `alpha` | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
+| score: true minus false positive rate | disposition | `alpha` | 50.0% | 1 of 2 against 0 of 2 | \
+-27.3% to 90.5% | WITH_MODEL
+| true positive rate | gate | `alpha` | 50.0% | 1 of 2 | 9.5% to 90.5% | WITH_MODEL
+| false positive rate | gate | `alpha` | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
+| score: true minus false positive rate | gate | `alpha` | 50.0% | 1 of 2 against 0 of 2 | -27.3% \
+to 90.5% | WITH_MODEL
+
 ## `e2-scripted`
 
 - Experiment: `e2`
@@ -290,6 +345,56 @@ value) | NO_MODEL
 | all pull requests: sent to a person | gate | - | missing (the run is not finished) | - | none \
 (no value) | NO_MODEL
 
+### The same numbers with the exact CWE
+
+A finding matches here only when it has the very CWE that the case is about. A finding of the \
+right kind with a neighbouring CWE is then a miss, so these numbers also measure how the scanners \
+label. They stand beside the numbers by family and do not replace them.
+
+| Measure | Level | Category or stage | Value | k of n | 95% interval | Model | Prompt | \
+Benchmark | Rules |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| reverted fixes detected in the file | raw | - | missing (the run is not finished) | - | none \
+(no value) | NO_MODEL
+| reverted fixes detected at the place | raw | - | missing (the run is not finished) | - | none \
+(no value) | NO_MODEL
+| reverted fixes detected in the file | disposition | - | missing (the run is not finished) | - | \
+none (no value) | NO_MODEL
+| reverted fixes detected at the place | disposition | - | missing (the run is not finished) | - \
+| none (no value) | NO_MODEL
+| detections of the scanners lost | disposition | - | missing (the run is not finished) | - | \
+none (no value) | NO_MODEL
+| reverted fixes detected in the file | gate | - | missing (the run is not finished) | - | none \
+(no value) | NO_MODEL
+| reverted fixes detected at the place | gate | - | missing (the run is not finished) | - | none \
+(no value) | NO_MODEL
+| detections of the scanners lost | gate | - | missing (the run is not finished) | - | none (no \
+value) | NO_MODEL
+| reverted fixes detected in the file | raw | `published-after-cutoff` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected at the place | raw | `published-after-cutoff` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected in the file | raw | `published-up-to-cutoff` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected at the place | raw | `published-up-to-cutoff` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected in the file | disposition | `published-after-cutoff` | missing (the run \
+is not finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected at the place | disposition | `published-after-cutoff` | missing (the \
+run is not finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected in the file | disposition | `published-up-to-cutoff` | missing (the run \
+is not finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected at the place | disposition | `published-up-to-cutoff` | missing (the \
+run is not finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected in the file | gate | `published-after-cutoff` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected at the place | gate | `published-after-cutoff` | missing (the run is \
+not finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected in the file | gate | `published-up-to-cutoff` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected at the place | gate | `published-up-to-cutoff` | missing (the run is \
+not finished) | - | none (no value) | NO_MODEL
+
 ## Method
 
 - **Cases.** The unit is the case: one pull request, reviewed on its own. In `e1` a real case \
@@ -314,6 +419,8 @@ clean change is flagged by any new finding of a scanner or of the model.
 - **Family.** The family of a CWE is its parent in view 1003 of MITRE's list, or the CWE itself \
 when it stands at the top of that view. A CWE outside the view has the families of its nearest \
 ancestors in it, and without one it is only like itself. The list has version `4.22`.
+- **Exact CWE.** The numbers that depend on a CWE are made twice: by family, and once more with \
+the same CWE asked for. A sample of `e1` is drawn by family in both.
 - **Lines.** Only detection at the place looks at lines. The finding has to overlap the expected \
 lines, widened by 3 on both sides.
 - **Pull requests.** Blocked and sent to a person are the conclusions that the gate computed, \
@@ -637,12 +744,20 @@ def test_both_files_say_the_same(two_runs: list[StoredRun]) -> None:
         # The conclusions have a table of their own, with the same head.
         lines = [cells for cells in lines if cells != head and set(cells) != {"---"}]
         assert {len(cells) for cells in lines} == {len(head)}
+        assert len(lines) == len(run.rows)
+        # What asks for the exact CWE has a table of its own at the end.
+        exact = [row for row in run.rows if row.match is Match.EXACT]
+        rows = [row for row in run.rows if row.match is not Match.EXACT]
         places = [tuple(cells[:3]) for cells in lines]
-        assert len(set(places)) == len(places) == len(run.rows)
-        for row in run.rows:
+        for number, row in enumerate(rows + exact):
             name = row.category or row.stage
             place = (MEASURE_TITLES[row.measure], row.level or "-", f"`{name}`" if name else "-")
-            cells = lines[places.index(place)]
+            [index] = [
+                index
+                for index, each in enumerate(places)
+                if each == place and (index >= len(rows)) == (number >= len(rows))
+            ]
+            cells = lines[index]
             factor = 100 if row.unit in {Unit.SHARE, Unit.DIFFERENCE} else 1
             interval = [] if row.interval is None else [row.interval.low, row.interval.high]
             shares = [value * factor for value in interval]

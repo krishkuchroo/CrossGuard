@@ -68,6 +68,10 @@ class CweFamilies:
         """Whether two CWEs are the same one or have a family in common."""
         return one == other or not self.families(one).isdisjoint(self.families(other))
 
+    def exact(self) -> CweFamilies:
+        """The same list without a relation: a CWE is then alike only to itself."""
+        return CweFamilies(self.version, {}, {})
+
     def _family(self, member: int) -> int:
         parent = self.view[member]
         return member if parent is None else parent
