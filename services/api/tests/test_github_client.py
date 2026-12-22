@@ -666,6 +666,81 @@ def test_nothing_secret_reaches_str_or_repr(rig: Rig, pem: bytes) -> None:
     assert str(APP_ID) in repr(rig.auth)
 
 
+# ---------------------------------------------------------------- the download address
+
+PLAIN = "http://github.internal:8480"
+
+
+def _archive_answer(text: bytes) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        entry = tarfile.TarInfo("repo-abc/a.txt")
+        entry.size = len(text)
+        tar.addfile(entry, io.BytesIO(text))
+    return buffer.getvalue()
+
+
+def _download(pem: bytes, api: str, location: str, dest: Path) -> tuple[str, list[httpx.Request]]:
+    """Ask ``api`` for a tree whose archive it says is at ``location``."""
+    rig = Rig(pem)
+    http = build_http_client(api, transport=httpx.MockTransport(rig.server.handle))
+    auth = AppAuth(APP_ID, pem, http, clock=lambda: rig.now)
+    blob = {"path": "a.txt", "mode": "100644", "type": "blob", "sha": git_blob_id([b"hello"], 5)}
+    listing = {"sha": SHA_A, "tree": [blob], "truncated": False}
+    rig.server.on("GET", f"/repos/{REPO}/git/trees/{SHA_A}", _json(listing))
+    rig.server.on("GET", f"/repos/{REPO}/tarball/{SHA_A}", _json({}, 302, {"Location": location}))
+    answer = httpx.Response(200, content=_archive_answer(b"hello"))
+    rig.server.on("GET", "/archive", lambda _r: answer)
+    client = GitHubAppClient(auth, http, app_id=APP_ID)
+    try:
+        client.download_tree(REPO, SHA_A, dest)
+        said = ""
+    except GitHubError as exc:
+        said = str(exc)
+    return said, [r for r in rig.server.requests if r.url.path == "/archive"]
+
+
+@pytest.mark.parametrize(
+    ("api", "location"),
+    [
+        (PLAIN, f"{PLAIN}/archive"),
+        ("http://github.internal", "http://GitHub.internal:80/archive"),
+        (API, "https://codeload.example.invalid/archive"),
+    ],
+)
+def test_a_download_on_the_api_origin_or_over_https_is_taken_without_the_token(
+    pem: bytes, tmp_path: Path, api: str, location: str
+) -> None:
+    said, hops = _download(pem, api, location, tmp_path / "head")
+    assert said == ""
+    assert (tmp_path / "head" / "a.txt").read_bytes() == b"hello"
+    assert len(hops) == 1
+    assert "Authorization" not in hops[0].headers
+
+
+@pytest.mark.parametrize(
+    ("api", "location"),
+    [
+        (PLAIN, "http://github.internal:8481/archive"),
+        (PLAIN, "http://github.internal/archive"),
+        (PLAIN, "http://other.internal:8480/archive"),
+        (PLAIN, "http://user@github.internal:8480/archive"),
+        (PLAIN, "/archive"),
+        (API, "http://api.github.com/archive"),
+        (API, "http://api.github.com:443/archive"),
+        (API, "https://user:word@codeload.example.invalid/archive"),
+    ],
+)
+def test_any_other_download_address_is_refused_before_a_request(
+    pem: bytes, tmp_path: Path, api: str, location: str
+) -> None:
+    said, hops = _download(pem, api, location, tmp_path / "head")
+    assert "https" in said
+    assert location not in said
+    assert hops == []
+    assert not (tmp_path / "head").exists()
+
+
 # ---------------------------------------------------------------- the request observer
 
 

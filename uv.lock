@@ -16,6 +16,7 @@ members = [
     "crossguard-contracts",
     "crossguard-eval",
     "crossguard-harness",
+    "crossguard-loadtest",
     "crossguard-ops",
     "crossguard-pipeline",
     "crossguard-preflight",
@@ -449,6 +450,39 @@ requires-dist = [
     { name = "crossguard-contracts", editable = "packages/contracts" },
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "pydantic", specifier = ">=2.11" },
+]
+
+[[package]]
+name = "crossguard-loadtest"
+version = "0.1.0"
+source = { editable = "services/loadtest" }
+dependencies = [
+    { name = "crossguard-api" },
+    { name = "crossguard-contracts" },
+    { name = "crossguard-ops" },
+    { name = "crossguard-pipeline" },
+    { name = "crossguard-preflight" },
+    { name = "crossguard-worker" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "temporalio" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "crossguard-api", editable = "services/api" },
+    { name = "crossguard-contracts", editable = "packages/contracts" },
+    { name = "crossguard-ops", editable = "services/ops" },
+    { name = "crossguard-pipeline", editable = "packages/pipeline" },
+    { name = "crossguard-preflight", editable = "services/preflight" },
+    { name = "crossguard-worker", editable = "services/worker" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "pydantic", specifier = ">=2.11" },
+    { name = "temporalio", specifier = ">=1.38" },
+    { name = "uvicorn" },
 ]
 
 [[package]]

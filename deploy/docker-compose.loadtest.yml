@@ -1,0 +1,121 @@
+# The load test: the service with a fake GitHub and a stub model. Never built or started.
+# Used on top of the base file and the offline file; README.md, "Load test", has the commands.
+#
+# It is a test of the service's own parts under load, not a deployment. No CrossGuard container
+# has a way to the internet here, and the API publishes no port. Every secret comes from
+# CROSSGUARD_LOADTEST_SECRETS_DIR, which holds keys made for this test only, so the real GitHub
+# App key cannot be mounted by accident.
+
+# Its own project, so that it never shares a volume or a network with the real deployment.
+name: crossguard-loadtest
+
+x-hard: &hard
+  restart: unless-stopped
+  user: "${CROSSGUARD_UID:-1000}:${CROSSGUARD_GID:-1000}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=64m"]
+
+x-loadtest-image: &loadtest-image
+  image: crossguard-loadtest:local
+  build:
+    context: ..
+    dockerfile: deploy/images/Dockerfile
+    target: loadtest
+
+services:
+  smee: !reset null
+  egress-proxy: !reset null
+
+  api:
+    networks: !override [backend]
+    ports: !reset []
+    volumes:
+      # same target as in the base file, so it replaces that mount
+      - ./config/api.loadtest.toml:/etc/crossguard/api.toml:ro
+    depends_on:
+      fake-github: { condition: service_healthy }
+
+  worker-scan:
+    networks: !override [backend]
+
+  # The llm queue, answered by a stub after a fixed delay. It gets no model token.
+  worker-llm:
+    <<: [*hard, *loadtest-image]
+    # the base file has these three too, and compose would add the lists up
+    cap_drop: !override [ALL]
+    security_opt: !override ["no-new-privileges:true"]
+    tmpfs: !override ["/tmp:size=64m"]
+    command:
+      - loadtest
+      - stub-worker
+      - --config
+      - /etc/crossguard/worker.toml
+      - --delay
+      - "${CROSSGUARD_STUB_DELAY:-2}"
+      - --fake-url
+      - http://fake-github:8480
+    environment: !reset null
+    networks: !override [backend]
+    secrets: !override [postgres_dsn]
+    depends_on: !override
+      api: { condition: service_healthy }
+    mem_limit: 256m
+
+  # It accepts any token, so it must be reachable on `backend` only. Its state is in memory: after
+  # a crash it stays down, and the run says so.
+  fake-github:
+    <<: [*hard, *loadtest-image]
+    restart: "no"
+    command:
+      - loadtest
+      - fake-github
+      - --host
+      - 0.0.0.0
+      - --container-network
+      - --port
+      - "8480"
+      - --pulls
+      - "${CROSSGUARD_LOADTEST_PULLS:-100}"
+      - --seed
+      - "${CROSSGUARD_LOADTEST_SEED:-1}"
+    networks: [backend]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8480/_fake/identity', timeout=3)"
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    mem_limit: 256m
+
+  # Sends the webhooks and writes the report. Started by hand with `docker compose run`.
+  loadtest:
+    <<: [*hard, *loadtest-image]
+    restart: "no"
+    profiles: [run]
+    command: [loadtest, run, --help]
+    networks: [backend]
+    secrets: [github_webhook_secret]
+    volumes:
+      - ./config/api.loadtest.toml:/etc/crossguard/api.toml:ro
+      - ${CROSSGUARD_LOADTEST_OUT:?name a directory outside the repository for the results}:/results
+    mem_limit: 256m
+
+secrets:
+  github_app_private_key:
+    file: ${CROSSGUARD_LOADTEST_SECRETS_DIR:?name the directory with the keys made for the load test}/github-app.pem
+  github_webhook_secret:
+    file: ${CROSSGUARD_LOADTEST_SECRETS_DIR:?name the directory with the keys made for the load test}/github-webhook-secret
+  sandbox_launcher_token:
+    file: ${CROSSGUARD_LOADTEST_SECRETS_DIR:?name the directory with the keys made for the load test}/sandbox-launcher-token
+  postgres_password:
+    file: ${CROSSGUARD_LOADTEST_SECRETS_DIR:?name the directory with the keys made for the load test}/postgres-password
+  postgres_dsn:
+    file: ${CROSSGUARD_LOADTEST_SECRETS_DIR:?name the directory with the keys made for the load test}/postgres-dsn
+  claude_code_oauth_token: !reset null
+  smee_url: !reset null

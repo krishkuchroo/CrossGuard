@@ -65,6 +65,7 @@ SUBCOMMANDS: tuple[Subcommand, ...] = (
         "crossguard_harness.why",
     ),
     Subcommand("doctor", "say what is missing here and how to fix it", "crossguard_cli.doctor"),
+    Subcommand("loadtest", "load-test the service on a fake GitHub", "crossguard_loadtest.cli"),
     # --- end of other lanes' subcommands ---
 )
 

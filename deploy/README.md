@@ -99,6 +99,78 @@ Upgrade `api` and all workers together: they share stored formats.
 
 The collector's files are described in `deploy/otel`, the dashboards in `deploy/grafana`.
 
+## Load test
+
+`docker-compose.loadtest.yml` puts the service under load on this machine: a fake GitHub with
+invented repositories, a stub in place of the model, and a sender of signed webhooks. The API, the
+workflow server, the database and the scan workers are the real ones. It runs as its own project,
+`crossguard-loadtest`, with its own volumes and its own keys, and has never been run.
+
+What keeps it apart from real systems:
+
+- The fake GitHub accepts any token. It is on the internal network only and publishes no port.
+- No CrossGuard container has a way to the internet. `temporal` and `lgtm` keep the network their
+  local web interfaces need. `sandbox-launcher` still holds the Docker socket.
+- The sender starts only if the service's GitHub address is local, answers as the fake and was
+  already asked by the service. It reads the webhook secret after that.
+- Every secret comes from a directory of its own. Make throwaway keys; never copy a real one there.
+
+Keys, once, in one shell:
+
+```sh
+umask 077
+export CROSSGUARD_LOADTEST_SECRETS_DIR=~/crossguard-loadtest/keys
+export CROSSGUARD_LOADTEST_OUT=~/crossguard-loadtest/results      # outside any repository
+mkdir -p "$CROSSGUARD_LOADTEST_SECRETS_DIR" "$CROSSGUARD_LOADTEST_OUT"
+(
+  cd "$CROSSGUARD_LOADTEST_SECRETS_DIR" || exit
+  openssl genrsa -out github-app.pem 2048
+  openssl rand -hex 32 > github-webhook-secret
+  openssl rand -hex 32 > sandbox-launcher-token
+  openssl rand -hex 32 > postgres-password
+  printf 'postgresql://crossguard:%s@postgres:5432/crossguard\n' "$(cat postgres-password)" > postgres-dsn
+)
+```
+
+`deploy/.env` needs `CROSSGUARD_UID`, `CROSSGUARD_GID` (the owner of these directories) and
+`DOCKER_GID`, as above. Then, with 1, 2 or 4 scan workers:
+
+```sh
+loadtest() {
+  docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.offline.yml \
+    -f deploy/docker-compose.loadtest.yml "$@"
+}
+
+loadtest up --build -d --scale worker-scan=1
+
+loadtest run --rm loadtest loadtest run \
+  --config /etc/crossguard/api.toml --api-url http://api:8080 \
+  --count 200 --burst --deadline 3600 \
+  --workers scan=1,llm=1,sandbox=1 --stub-delay 2 \
+  --commit "$(git rev-parse HEAD)" --note "what else runs on this machine" \
+  --out /results/scan-1-burst
+```
+
+`--rate 0.5` in place of `--burst` sends one webhook every two seconds. Each run needs a directory
+of its own. It writes `measurement.json` and `report.md`; `crossguard loadtest report` makes the
+report again from the measurement. What the sender cannot see, it takes from you: `--workers`,
+`--stub-delay` and `--commit` are only written down, so they have to match what is running.
+
+A run uses pull requests that no earlier run has opened; the fake has 500. For new ones, start it
+with another seed and restart the API, which asks the fake at its start only:
+
+```sh
+export CROSSGUARD_LOADTEST_SEED=2
+loadtest up -d fake-github && loadtest restart api
+```
+
+At the end, `loadtest down -v` removes the containers and the volumes of the load test.
+
+How to read a report: n and the outcomes come first. A review that waits too long in a queue is
+ended by the workflow's own limit of 15 minutes and counts as ended without a result. p99 is given only for
+200 values or more. All parts share one machine and its memory, so a number says nothing about
+another machine. Do not put a report into the repository.
+
 ## Limits
 
 - `worker-scan` reaches the internet directly. osv-scanner asks `api.osv.dev`, and the pipeline
@@ -119,6 +191,8 @@ The collector's files are described in `deploy/otel`, the dashboards in `deploy/
 - Memory limits add up to 4672 MB, and to 5952 MB in the offline variant, with one scan worker.
   A sandbox run takes up to 1 GB on top, which does not fit a Docker of 6 GB in the offline
   variant.
+- The load test adds up to 5760 MB with one scan worker. Each further one needs 1792 MB, so two
+  or four do not fit a Docker of 6 GB.
 - The `checkouts` volume holds up to three trees of 500 MB for each try of a review. What a
   killed process leaves there stays about an hour. Plan several GB.
 
@@ -140,3 +214,11 @@ The collector's files are described in `deploy/otel`, the dashboards in `deploy/
 - The scanners inside 512 MB of `/tmp` and 1792 MB of memory.
 - The model and sandbox workers mount the checkouts read-only. A check at their start must not
   ask for a writable directory there.
+- The load test as a whole: with Temporal, with Docker and with real scanners. There is no number.
+- Whether the development server fills in the backlog statistics the sender asks for.
+- The delay of the model stub: the pipeline's model stages make no call yet, so the stub is not
+  asked.
+- The fake GitHub against recorded answers of the real one. It has no rate limits and is never slow.
+- semgrep and osv-scanner without a way to the internet.
+- Whether `/.dockerenv` exists in the load test's containers; the fake GitHub looks for it before
+  it listens on the container network.

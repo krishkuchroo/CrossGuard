@@ -106,3 +106,12 @@ FROM base AS sandbox-launcher
 COPY --from=docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 /usr/local/bin/docker /usr/local/bin/docker
 # In a system directory, because the launcher gives each call an empty DOCKER_CONFIG.
 COPY --from=docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 /usr/local/libexec/docker/cli-plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
+
+# --- loadtest: fake GitHub, stub model and sender, for docker-compose.loadtest.yml only ---
+
+FROM build AS loadtest-build
+# --inexact keeps the crossguard command that is already there
+RUN uv sync --frozen --no-dev --no-editable --inexact --package crossguard-loadtest
+
+FROM base AS loadtest
+COPY --from=loadtest-build /opt/crossguard /opt/crossguard
