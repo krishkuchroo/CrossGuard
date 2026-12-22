@@ -152,9 +152,9 @@ class ChangedPath:
 
 
 def _subcommand(args: Sequence[str]) -> str:
-    """The first argument that is not a ``-c`` pair."""
+    """The first argument that is not a part of a ``-c`` or ``-C`` pair."""
     at = 0
-    while args[at] == "-c":
+    while args[at] in {"-c", "-C"}:
         at += 2
     return args[at]
 
@@ -375,6 +375,28 @@ class GitClient:
         if out != f"{expected}\n".encode():
             raise DataError(f"the stored repository has another origin than {expected}")
         return BareRepository(self, git_dir)
+
+
+def clean_head(client: GitClient, directory: Path) -> str:
+    """The commit of the working tree that ``directory`` belongs to, when nothing in it differs.
+
+    Files that git ignores do not count. The messages name no file.
+    """
+    where = ["-C", str(directory.absolute())]
+    try:
+        commit = client.run([*where, "rev-parse", "--verify", "HEAD^{commit}"])
+        tracked = client.run([*where, "ls-files", "-z", "--", "."])
+        changed = client.run([*where, "status", "--porcelain", "-z", "--untracked-files=all"])
+    except GitError as error:
+        if error.returncode is None:
+            raise
+        raise EvalError("the measured code is not in a git working tree with a commit") from None
+    if not tracked:
+        # A copy of the code below a working tree, for example in its virtual environment.
+        raise EvalError("the measured code is not a part of the git working tree around it")
+    if changed:
+        raise EvalError("the working tree has changes or untracked files, so no commit names it")
+    return checked_commit(commit.decode("ascii", "backslashreplace").strip())
 
 
 class BareRepository:
