@@ -15,7 +15,7 @@ from .records import (
     run_record_draft,
     subject_id,
 )
-from .table import ROWS, GateInputs, Row, RowOutcome, RowRule, resolve_row
+from .table import ROWS, GateInputs, Row, RowOutcome, RowRule, required_checks, resolve_row
 
 __all__ = [
     "CONCLUSION_RULE_ID",
@@ -29,6 +29,7 @@ __all__ = [
     "error_outcome",
     "error_record",
     "finding_record",
+    "required_checks",
     "resolve_row",
     "run_record_draft",
     "subject_id",
