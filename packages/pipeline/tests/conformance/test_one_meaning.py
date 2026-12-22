@@ -335,6 +335,38 @@ def test_known_bypass_a_guard_under_two_bindings_is_bound_again(tmp_path: Path) 
     assert _new_rule_ids(tmp_path, base, {**base, "zzapp/main.py": again}) == {MISSING}
 
 
+UNDER_NONLOCAL = """def create():
+    app = FastAPI(dependencies=[Depends(require_admin)])
+
+    def swap():
+        nonlocal app
+        app = FastAPI()
+
+    swap()
+    app.include_router(router)
+    return app
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "known bypass: an app that an inner function binds again under nonlocal keeps the "
+        "options of the call the adapter read, so a route added under its include is not new"
+    ),
+)
+def test_known_bypass_a_route_added_under_an_app_bound_again_under_nonlocal(
+    tmp_path: Path,
+) -> None:
+    base = {
+        **BASE,
+        "zzapp/main.py": TWICE_HEADER + UNDER_NONLOCAL,
+        "zzapp/routes/admin.py": OPEN_ADMIN,
+    }
+    added = OPEN_ADMIN + '\n\n@router.get("/x")\ndef x():\n    return 1\n'
+    assert _new_rule_ids(tmp_path, base, {**base, "zzapp/routes/admin.py": added}) != set()
+
+
 def test_a_name_that_only_another_function_declares_global_still_counts(tmp_path: Path) -> None:
     imported, use, _ = USES["middleware-class"]
     other = _block("def other():", "global N", "N = print")
