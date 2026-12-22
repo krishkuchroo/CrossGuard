@@ -97,10 +97,9 @@ def run_review(
     builds a provider: ``ports.llm`` answers, and a fallback only when
     ``verify_options`` holds one.
 
-    The gate's ``name_not_sent`` is not passed here. The worker calls the same
-    gate without it, and the two drivers record and publish the same for the
-    same input; ``ReviewOutcome.verified.not_sent`` holds the true reason of a
-    run that sent nothing, or not everything, meanwhile.
+    The gate is called with its default ``name_not_sent``, as the worker calls
+    it, so the two drivers record and publish the same for the same input.
+    ``ReviewOutcome.verified.not_sent`` holds each thing that was not sent.
     """
     audit = RunAudit(ctx, ports.audit, component=COMPONENT)
     done: list[str] = []

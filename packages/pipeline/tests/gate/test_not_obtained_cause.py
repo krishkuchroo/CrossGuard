@@ -106,10 +106,12 @@ def _decide(
     )
 
 
-def test_without_the_keyword_the_sentence_is_the_rows_own() -> None:
+def test_the_cause_is_named_by_default_and_the_keyword_switches_it_off() -> None:
     verified = _verified(NotSentReason.FILE_OVER_LIMIT)
-    result = gate(_ctx(), TRIAGED, ELIGIBLE, verified, CorroborationResult(), ())
-    assert _missing(result).would_change_if == ADVISORY == "a later run obtained a verdict"
+    by_default = gate(_ctx(), TRIAGED, ELIGIBLE, verified, CorroborationResult(), ())
+    named = _missing(_decide(verified, name_not_sent=True)).would_change_if
+    assert _missing(by_default).would_change_if == named != ADVISORY
+    assert ADVISORY == "a later run obtained a verdict"
     assert _missing(_decide(verified, name_not_sent=False)).would_change_if == ADVISORY
 
 

@@ -386,13 +386,6 @@ def test_the_outcome_names_what_was_not_sent_and_the_run_is_not_obtained(
         assert [e.reason for e in run.outcome.verified.not_sent] == [NotSentReason.CHUNK_LIMIT] * 2
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="D-27 is built behind the gate's name_not_sent keyword and not switched on in "
-    "run_review: the worker calls the gate without it, and services/worker/tests/"
-    "test_worker_decisions.py::test_the_worker_and_the_one_shot_driver_decide_and_record_the_same "
-    "holds both drivers to equal records and summaries. Both drivers have to pass it together.",
-)
 @pytest.mark.parametrize("case", sorted(CAUSES))
 def test_run_review_says_the_true_reason_in_the_record_and_the_summary(
     tmp_path: Path, case: str

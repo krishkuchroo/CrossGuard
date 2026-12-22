@@ -434,7 +434,7 @@ def gate(
     patches: tuple[PatchVerification, ...],
     *,
     audit: RunAudit | None = None,
-    name_not_sent: bool = False,
+    name_not_sent: bool = True,
 ) -> GateResult:
     """Resolve every new finding by the table and conclude the run.
 
@@ -455,7 +455,7 @@ def gate(
     goes on that finding's record; one that does not count is one operational
     event, emitted before the first decision event.
 
-    With ``name_not_sent`` the record of the ``analysis_not_obtained`` finding
+    With ``name_not_sent``, the default, the record of the ``analysis_not_obtained`` finding
     says, after its row's sentence, why the verify stage sent nothing or not
     everything: there was nothing it could send, a file was over the size limit
     of one request, or the input needed more requests than a run sends. The
@@ -463,8 +463,8 @@ def gate(
     ones of ``gating.not_sent_cause``, chosen by the reasons in
     ``verified.not_sent``, which the verify stage wrote; no path and no id is
     repeated. The row, the resolution and the conclusion do not depend on the
-    keyword. Without it, the default, the sentence is the row's own, as it is
-    for an ineligible run and for every other reason of the run.
+    keyword. With it off the sentence is the row's own, as it is for an
+    ineligible run and for every other reason of the run.
 
     An exception while resolving one finding makes that finding blocking. An
     exception of the audit sink is not caught.
