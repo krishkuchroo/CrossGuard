@@ -30,6 +30,7 @@ from crossguard_contracts import (
 )
 
 from ..ports import LLMError, LLMErrorKind, LLMProvider, LLMRequest, LLMResponse
+from ..providers.recovery import complete_with_recovery
 from ..types import NotSent, NotSentReason, ReviewContext, TriageResult, VerifyResult
 from ..verifier.chunks import Chunk, plan_chunks
 from ..verifier.material import build_material
@@ -38,7 +39,6 @@ from ..verifier.options import (
     MAX_CHUNKS,
     MODEL_ID_UNREPORTED,
     VerifyOptions,
-    single_attempt,
 )
 from ..verifier.prompt import (
     DELIMITER_RE,
@@ -174,7 +174,7 @@ class _Run:
         and are not among the attempts. An ``LLMError`` goes through.
         """
         chosen = self.options.completer
-        complete = single_attempt if chosen is None else chosen
+        complete = complete_with_recovery if chosen is None else chosen
         attempts = 0
         while True:
             response = complete(
@@ -285,8 +285,16 @@ def verify(
 
     No trigger: not called for, no call. A trigger and an ineligible pull
     request: ineligible, no call. Otherwise the provider is asked through
-    ``options.completer`` (``single_attempt`` when there is none), for each
-    chunk of whole files, at most ``MAX_CHUNKS`` chunks. An answer that is
+    ``options.completer``, for each chunk of whole files, at most
+    ``MAX_CHUNKS`` chunks. With no completer in the options that is
+    ``providers.complete_with_recovery``: a usage limit, a rate limit and a
+    timeout are waited out on its schedule while the deadline allows, through
+    the clock and the sleep of the options, and ``unavailable`` goes to the
+    fallback of the options when there is one. The stage builds no provider:
+    with no fallback only ``llm`` is asked. All waiting of one call of the
+    stage ends at ``options.deadline``, which is ``DEFAULT_RUN_BUDGET_S`` after
+    the start when the driver names none, so the defaults give a run that
+    ends. An answer that is
     not a valid verdict is asked for again, at most twice; after that the
     chunk's findings are ``needs_human`` by code and the run is not obtained.
     An exception that is not ``LLMError`` is not caught.

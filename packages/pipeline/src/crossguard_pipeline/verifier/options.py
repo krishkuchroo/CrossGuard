@@ -1,9 +1,11 @@
 """What a driver may set for one call of the verify stage, and the completer seam.
 
-The stage calls a provider at one place only: through a ``Completer``. The
-default is ``single_attempt``, which asks the primary provider once. A driver
-that wants waiting on typed errors and a fallback hands in a completer that
-does both; the stage itself never waits and never chooses a second provider.
+The stage calls a provider at one place only: through a ``Completer``. With
+none in the options the stage uses ``providers.complete_with_recovery``, which
+waits on typed errors inside the deadline and asks the fallback of the options
+when there is one. ``single_attempt`` asks the primary provider once and is for
+a driver that wants no waiting and no fallback. The stage itself never chooses
+a second provider.
 """
 
 from __future__ import annotations
@@ -94,7 +96,8 @@ class VerifyOptions:
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
     fallback: LLMProvider | None = None
-    """A second provider, used only by a completer that knows about fallbacks."""
+    """A second provider, asked only when the primary is ``unavailable``. ``None``
+    means that no provider but the primary is ever asked."""
     seed: int | None = None
     backoff: tuple[float, ...] | None = None
     """Handed to the completer as it is. An empty tuple means the stage never
@@ -106,4 +109,4 @@ class VerifyOptions:
     provider is ``ollama``; a fallback never shrinks them."""
     delimiter_source: Callable[[], str] = _draw_delimiter
     completer: Completer | None = None
-    """``None`` means ``single_attempt``."""
+    """``None`` means ``providers.complete_with_recovery``."""

@@ -11,7 +11,9 @@ eligibility rule, the scan, the manifest checks, triage, verify, the gate with
 its decision records, and the summary. ``verify`` makes its model call through
 ``ports.llm``, the provider the caller passes, and only for an eligible pull
 request with a trigger fired; where that call gives no verdict the gate reads
-"no analysis obtained". The stages in ``stages.STUB_STAGES`` (``corroborate``,
+"no analysis obtained". ``run_review`` builds no provider and names no
+fallback: a second provider is asked only when the caller's ``verify_options``
+hold one. The stages in ``stages.STUB_STAGES`` (``corroborate``,
 ``request_proof``, ``propose_patch``, ``verify_patch``) return empty results of
 the right type, so no verdict is corroborated and no patch is run.
 
@@ -21,7 +23,7 @@ adds one decision event per new finding and one for the run.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from crossguard_contracts import Conclusion, RunAttempt, RunRecord
 
@@ -29,16 +31,26 @@ from . import stages
 from .ports import AuditSinkPort, LedgerHeadSource, Ports
 from .run_audit import RunAudit
 from .scanning.model import ScanConfig
-from .types import ReviewContext
+from .types import PatchVerification, ReviewContext, VerifyResult
+from .verifier.options import VerifyOptions
 
 COMPONENT = "pipeline.oneshot"
 
 
 @dataclass(frozen=True)
 class ReviewOutcome:
+    """The run record and what the run record has no field for.
+
+    ``verified`` is the result of the verify stage as it was: its counters
+    (answers asked for again, waits on a provider error, dropped verdicts and
+    dropped findings of the model's own) and ``not_sent``, which names what was
+    not shown to a model and why. None of these is on ``RunRecord``.
+    """
+
     record: RunRecord
     check_run_id: int
     stages_run: tuple[str, ...]
+    verified: VerifyResult = field(default_factory=VerifyResult)
 
     @property
     def conclusion(self) -> Conclusion:
@@ -54,13 +66,41 @@ def _ledger_head(sink: AuditSinkPort) -> str | None:
 
 
 def run_review(
-    ctx: ReviewContext, ports: Ports, *, scan_config: ScanConfig | None = None
+    ctx: ReviewContext,
+    ports: Ports,
+    *,
+    scan_config: ScanConfig | None = None,
+    verify_options: VerifyOptions | None = None,
+    patch_stages: bool = True,
 ) -> ReviewOutcome:
     """Run every stage of spec 5.4 once and return the run record.
 
     ``scan_config`` is handed to the scan stage as it is. A test passes one
     whose runner replays recorded tool output, so no scanner has to be
     installed; ``None`` is the scan stage's own default.
+
+    ``verify_options`` is handed to the verify stage as it is: the model id,
+    the seed, the deadline, the clock and the sleep, the waiting schedule and
+    an optional fallback provider. ``None`` is the stage's own defaults, which
+    wait on a limited provider for at most ``DEFAULT_RUN_BUDGET_S`` in all. An
+    evaluation driver passes its own, for example one with an empty schedule,
+    so that a run ends at the first limit.
+
+    ``patch_stages=False`` leaves out ``request_proof``, ``propose_patch`` and
+    ``verify_patch``: they are not called and not recorded, no model call is
+    made for a proof or a patch, and the gate gets no patch. An evaluation
+    driver that measures the verdict path alone passes it. Every finding is
+    resolved as in a run with the three stages, because a patch or a proof
+    changes no resolution.
+
+    The defaults of both are the behaviour of every other caller. Neither
+    builds a provider: ``ports.llm`` answers, and a fallback only when
+    ``verify_options`` holds one.
+
+    The gate's ``name_not_sent`` is not passed here. The worker calls the same
+    gate without it, and the two drivers record and publish the same for the
+    same input; ``ReviewOutcome.verified.not_sent`` holds the true reason of a
+    run that sent nothing, or not everything, meanwhile.
     """
     audit = RunAudit(ctx, ports.audit, component=COMPONENT)
     done: list[str] = []
@@ -79,17 +119,19 @@ def run_review(
     mark("manifest_checks")
     triaged = stages.triage(ctx, scanned.findings + policy_findings)
     mark("triage")
-    verified = stages.verify(ctx, triaged, eligibility, ports.llm)
+    verified = stages.verify(ctx, triaged, eligibility, ports.llm, options=verify_options)
     mark("verify")
     corroborated = stages.corroborate(ctx, triaged, verified, ports.llm)
     mark("corroborate")
-    findings = triaged.findings + corroborated.net_new_findings
-    proofs = stages.request_proof(ctx, findings, corroborated, eligibility, ports.llm)
-    mark("request_proof")
-    proposals = stages.propose_patch(ctx, findings, corroborated, eligibility, ports.llm)
-    mark("propose_patch")
-    patches = stages.verify_patch(ctx, findings, proposals, proofs, eligibility, ports.sandbox)
-    mark("verify_patch")
+    patches: tuple[PatchVerification, ...] = ()
+    if patch_stages:
+        findings = triaged.findings + corroborated.net_new_findings
+        proofs = stages.request_proof(ctx, findings, corroborated, eligibility, ports.llm)
+        mark("request_proof")
+        proposals = stages.propose_patch(ctx, findings, corroborated, eligibility, ports.llm)
+        mark("propose_patch")
+        patches = stages.verify_patch(ctx, findings, proposals, proofs, eligibility, ports.sandbox)
+        mark("verify_patch")
     result = stages.gate(ctx, triaged, eligibility, verified, corroborated, patches, audit=audit)
     done.append("gate")
 
@@ -117,4 +159,9 @@ def run_review(
     )
     stages.conclude_check_run(handle, record, ports.github, coverage=scanned.coverage)
     mark("conclude_check_run")
-    return ReviewOutcome(record=record, check_run_id=handle.check_run_id, stages_run=tuple(done))
+    return ReviewOutcome(
+        record=record,
+        check_run_id=handle.check_run_id,
+        stages_run=tuple(done),
+        verified=verified,
+    )

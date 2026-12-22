@@ -88,11 +88,13 @@ from ..gating import (
     ignored_command_body,
     ignored_commands_left_out_body,
     may_resolve,
+    not_sent_cause,
     resolve_commands,
     resolve_row,
     run_record_draft,
     waived_outcome,
     waiver_of,
+    with_cause,
 )
 from ..run_audit import RunAudit
 from ..scanning.findings import build_findings, digest_text, fingerprint, policy_pending
@@ -387,6 +389,21 @@ def _emit_ignored_commands(audit: RunAudit, ignored: Sequence[IgnoredCommand]) -
         audit.emit(Surface.OPERATIONAL, ignored_commands_left_out_body(left_out))
 
 
+_NOT_OBTAINED_ROWS = frozenset({Row.ANALYSIS_NOT_OBTAINED, Row.ANALYSIS_NOT_OBTAINED_APPROVAL_PATH})
+
+
+def _name_cause(decided: list[_Decided | None], cause: str) -> None:
+    """Put ``cause`` on the record of the finding for analysis that was not obtained.
+
+    Only a record still under one of that finding's two rows is touched: one an
+    approver's command resolved keeps the sentence of the approval. The row,
+    the resolution and every check stay as they are.
+    """
+    for index, entry in enumerate(decided):
+        if entry is not None and not entry.bare and entry.outcome.row in _NOT_OBTAINED_ROWS:
+            decided[index] = replace(entry, draft=with_cause(entry.draft, cause))
+
+
 def _resolved(finding: Finding, outcome: RowOutcome) -> Finding:
     rule = ROWS[outcome.row]
     return finding.model_copy(
@@ -403,6 +420,7 @@ def gate(
     patches: tuple[PatchVerification, ...],
     *,
     audit: RunAudit | None = None,
+    name_not_sent: bool = False,
 ) -> GateResult:
     """Resolve every new finding by the table and conclude the run.
 
@@ -422,6 +440,17 @@ def gate(
     A command in ``ctx.commands`` that counts turns its finding advisory and
     goes on that finding's record; one that does not count is one operational
     event, emitted before the first decision event.
+
+    With ``name_not_sent`` the record of the ``analysis_not_obtained`` finding
+    says, after its row's sentence, why the verify stage sent nothing or not
+    everything: there was nothing it could send, a file was over the size limit
+    of one request, or the input needed more requests than a run sends. The
+    contract's reason for all three is ``provider_failed``. The words are fixed
+    ones of ``gating.not_sent_cause``, chosen by the reasons in
+    ``verified.not_sent``, which the verify stage wrote; no path and no id is
+    repeated. The row, the resolution and the conclusion do not depend on the
+    keyword. Without it, the default, the sentence is the row's own, as it is
+    for an ineligible run and for every other reason of the run.
 
     An exception while resolving one finding makes that finding blocking. An
     exception of the audit sink is not caught.
@@ -458,6 +487,11 @@ def gate(
     parts = _RecordParts(assigned=assigned, envelopes=verified.envelopes)
     decided = [_decide(f, inputs, parts) if _is_new(f) else None for f in findings]
     ignored_commands = _apply_commands(ctx, findings, decided, parts)
+    named = name_not_sent and eligibility.eligible
+    if named and reason is AnalysisNotObtainedReason.PROVIDER_FAILED:
+        cause = not_sent_cause(verified.not_sent)
+        if cause is not None:
+            _name_cause(decided, cause)
 
     verdicts_left_out = _ignored_verdicts(corroborated, held, eligible=eligibility.eligible)
     _emit_ignored(audit, {**verdicts_left_out, **assigned.ignored})

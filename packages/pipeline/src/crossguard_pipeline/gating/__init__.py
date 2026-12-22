@@ -34,10 +34,12 @@ from .records import (
     ignored_body,
     ignored_command_body,
     ignored_commands_left_out_body,
+    not_sent_cause,
     run_record_draft,
     subject_id,
     waived_outcome,
     waiver_of,
+    with_cause,
 )
 from .table import ROWS, GateInputs, Row, RowOutcome, RowRule, required_checks, resolve_row
 
@@ -67,6 +69,7 @@ __all__ = [
     "ignored_command_body",
     "ignored_commands_left_out_body",
     "may_resolve",
+    "not_sent_cause",
     "patch_paths",
     "patch_release",
     "required_checks",
@@ -76,4 +79,5 @@ __all__ = [
     "subject_id",
     "waived_outcome",
     "waiver_of",
+    "with_cause",
 ]

@@ -9,6 +9,14 @@ is one of them: it makes a model call through the provider the caller passes,
 and ``VerifyOptions`` is what a driver may set for it. Corroboration and the
 patch stages are still stubs that return empty results.
 
+A driver gets its provider from ``select_provider``, which builds the one a
+mapping names (``ClaudeSubscriptionProvider``, ``OllamaProvider`` or
+``AnthropicApiProvider``), and puts it into ``Ports.llm``; no stage builds one.
+``requested_model_id`` gives the model id that mapping asks for, and
+``PROMPT_VERSION`` is the version of the verify stage's prompt, as it stands
+on every verdict envelope. ``complete_with_recovery`` is what waits and falls
+back for the verify stage.
+
 The scan plumbing later stages reuse (config, tool runner seam, scanner runs,
 fingerprints, severities, recordings) is importable from here; the stage
 functions ``scan``, ``scan_one`` and ``assemble_scan`` from ``.stages``.
@@ -54,6 +62,15 @@ from .ports import (
     PatchSandboxRequest,
     PatchSandboxResult,
     Ports,
+)
+from .providers import (
+    AnthropicApiProvider,
+    ClaudeSubscriptionProvider,
+    OllamaProvider,
+    ProviderConfigError,
+    complete_with_recovery,
+    requested_model_id,
+    select_provider,
 )
 from .run_audit import RunAudit
 from .scanning import (
@@ -102,16 +119,20 @@ from .types import (
     WebhookError,
 )
 from .verifier.options import VerifyOptions
+from .verifier.prompt import PROMPT_VERSION
 
 __all__ = [
     "CHECK_RUN_NAME",
     "GITLEAKS_ALLOWLISTED_PATHS",
+    "PROMPT_VERSION",
     "REAL_STAGES",
     "STAGE_ORDER",
     "TOOL_PINS",
+    "AnthropicApiProvider",
     "AuditSinkPort",
     "ChangedFile",
     "CheckRunHandle",
+    "ClaudeSubscriptionProvider",
     "CorroboratedNetNew",
     "CorroboratedVerdict",
     "CorroborationResult",
@@ -128,11 +149,13 @@ __all__ = [
     "LLMRequest",
     "LLMResponse",
     "LedgerHeadSource",
+    "OllamaProvider",
     "PatchSandboxPort",
     "PatchSandboxRequest",
     "PatchSandboxResult",
     "PatchVerification",
     "Ports",
+    "ProviderConfigError",
     "PullRequestLocator",
     "PullRequestRef",
     "PythonTree",
@@ -166,17 +189,20 @@ __all__ = [
     "case_context",
     "check_route_tree",
     "compare_manifests",
+    "complete_with_recovery",
     "definition_digest",
     "extract_route_table",
     "fingerprint",
     "materialize_case",
     "no_redaction",
     "record_case",
+    "requested_model_id",
     "resolve_qualified_name",
     "route_tables",
     "route_violations",
     "run_review",
     "run_scanner",
     "run_scanners",
+    "select_provider",
     "severity_for",
 ]

@@ -445,9 +445,12 @@ def test_the_flags_that_do_not_go_together_are_usage_errors(
 
 def test_run_review_without_the_new_keyword_behaves_as_before() -> None:
     parameters = inspect.signature(run_review).parameters
-    assert list(parameters) == ["ctx", "ports", "scan_config"]
+    assert list(parameters)[:3] == ["ctx", "ports", "scan_config"]
     assert parameters["scan_config"].kind is inspect.Parameter.KEYWORD_ONLY
     assert parameters["scan_config"].default is None
+    later = list(parameters.values())[3:]
+    assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in later)
+    assert all(p.default is not inspect.Parameter.empty for p in later)
 
     github = FakeGitHub()
     pr = PullRequestRef.from_pull_request_event(load_webhook())
