@@ -71,20 +71,28 @@ def seeded(tmp_path: Path) -> SeededReview:
 
 
 class BrokenStore:
-    """A content store that fails to keep ``kind`` the first ``times`` times."""
+    """A content store that fails to keep ``kind`` the first ``times`` times.
 
-    def __init__(self, inner: ContentStore, kind: str, times: int) -> None:
+    With ``down`` it is out of reach from the first such failure on, also for reading.
+    """
+
+    def __init__(self, inner: ContentStore, kind: str, times: int, *, down: bool = False) -> None:
         self._inner = inner
         self._kind = kind
         self._left = times
+        self._can_go_down = down
+        self._is_down = False
 
     def put(self, kind: str, body: str) -> str:
-        if kind == self._kind and self._left > 0:
+        if self._is_down or (kind == self._kind and self._left > 0):
             self._left -= 1
+            self._is_down = self._can_go_down
             raise OSError(MARKER)
         return self._inner.put(kind, body)
 
     def get(self, digest: str) -> str:
+        if self._is_down:
+            raise OSError(MARKER)
         return self._inner.get(digest)
 
 
@@ -103,13 +111,13 @@ def break_stage(monkeypatch: pytest.MonkeyPatch, stage: str, times: int) -> list
     return calls
 
 
-def break_storage(seeded: SeededReview, stage: str, times: int) -> None:
-    """The result of ``stage`` cannot be stored the first ``times`` times."""
-    held = seeded.activities[ACTIVITY_QUEUES[stage]]
-    store = BrokenStore(seeded.store, STAGE_OUTPUT[stage], times)
-    seeded.activities[ACTIVITY_QUEUES[stage]] = ReviewActivities(
-        dataclasses.replace(held.deps, store=store)
-    )
+def break_storage(seeded: SeededReview, stage: str, times: int, *, down: bool = False) -> None:
+    """The result of ``stage`` cannot be stored the first ``times`` times (``down``: ever again,
+    and no worker can read the store either)."""
+    store = BrokenStore(seeded.store, STAGE_OUTPUT[stage], times, down=down)
+    for queue in seeded.activities if down else (ACTIVITY_QUEUES[stage],):
+        held = seeded.activities[queue]
+        seeded.activities[queue] = ReviewActivities(dataclasses.replace(held.deps, store=store))
 
 
 def serve(seeded: SeededReview) -> tuple[Counter[str], StageResult]:
@@ -245,6 +253,47 @@ def test_a_lasting_fault_ends_in_one_failed_check_that_does_not_blame_the_commit
     assert ran == {name: 1 for name in (*before, "abort", "finish")} | {stage: LIMITS[stage]}
     assert_not_completed(seeded, stage)
     assert events(seeded).count(stage) == 0
+
+
+@pytest.mark.parametrize("stage", LIMITS)
+def test_a_store_that_stays_down_ends_in_one_failed_check(seeded: SeededReview, stage: str) -> None:
+    break_storage(seeded, stage, 1, down=True)
+
+    ran, result = serve(seeded)
+
+    assert (result.status, ran[stage], ran["abort"]) == ("failed", LIMITS[stage], 1)
+    assert_not_completed(seeded, stage)
+
+
+def test_a_stored_context_that_was_damaged_ends_in_one_failed_check(
+    seeded: SeededReview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = cast("Callable[..., object]", stages.scan)
+
+    def scan_then_damage(*args: object) -> object:
+        result = real(*args)
+        for digest, (kind, body) in list(seeded.blobs.items()):
+            if kind == "context":
+                seeded.blobs[digest] = (kind, body + " ")
+        return result
+
+    monkeypatch.setattr(stages, "scan", scan_then_damage)
+    ran, result = serve(seeded)
+    assert (result.status, ran["manifest_checks"], ran["abort"]) == ("failed", 1, 1)
+    assert_not_completed(seeded, "manifest_checks")
+
+
+def test_a_result_whose_record_cannot_be_stored_is_not_published(
+    seeded: SeededReview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(_record: object) -> None:
+        raise OSError(MARKER)
+
+    monkeypatch.setattr(seeded.state, "save_run_record", full)
+    ran, result = serve(seeded)
+    assert (result.status, ran["conclude"]) == ("failed", LIMITS["conclude"])
+    assert seeded.github.calls.count("conclude_check_run") == 1
+    assert_not_completed(seeded, "conclude")
 
 
 def test_a_fault_that_another_try_cannot_change_is_not_tried_again(

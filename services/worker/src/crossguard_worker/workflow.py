@@ -50,13 +50,19 @@ again without end. Nothing is lost: a result that comes after the body timer is 
 the API's reconciler, which aborts the Check Run left open, also on a head that was replaced
 since, and starts a fresh attempt only for the current head of an open pull request.
 
-Faults that may pass. Storage, the network, GitHub or a worker can fail for reasons that say
-nothing about the commit, so the stage that failed is tried again (``STAGE_TRIES``) and nothing
-else is: the refs of the stages before it are kept here, and no finished stage runs a second time.
-A stage that calls a model has two tries at most, because each can cost a model call; what is
-tried again inside a model call is the pipeline's decision. After the last try the review ends
-through ``abort`` as one failed check. The time limits above win: a stage has no further try once
-they have passed, and the attempt then ends as timed out.
+Faults that may pass. Storage, the network or GitHub can fail for reasons that say nothing about
+the commit, so the stage that failed is tried again (``STAGE_TRIES``) and nothing else is: the refs
+of the stages before it are kept here, and no stage whose answer arrived runs a second time. A
+stage that calls a model has two tries at most, because each can cost a model call; what is tried
+again inside a model call is the pipeline's decision. After the last try the review ends through
+``abort`` as one failed check; when ``prepare`` is what failed, it ends as cancelled and the head
+is started again, up to ``activities.MAX_ATTEMPTS``.
+
+The time limits above win. Once the body timer has fired the attempt ends as timed out. A stage
+that fails so late that the wait before its next try would pass ``schedule_to_close`` has no
+further try either, and the attempt ends as failed. A worker that is killed is noticed only at
+``start_to_close``, because nothing heartbeats: on the llm queue that is the body timer itself, so
+a model stage then has no second try.
 
 Determinism: no randomness, I/O or threads here, and no clock but ``workflow.now()``, which is
 the time recorded in the history and replays the same way. The only timer is the
