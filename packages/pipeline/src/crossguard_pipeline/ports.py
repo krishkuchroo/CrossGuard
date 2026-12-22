@@ -47,6 +47,7 @@ class LLMRequest:
     json_schema: dict[str, object]
     model_id: str
     seed: int | None = None
+    timeout_s: float | None = None  # None: the provider's own default
 
 
 @dataclass(frozen=True)
