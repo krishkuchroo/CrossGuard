@@ -5,7 +5,9 @@ description = "CrossGuard evaluation: fetch third-party suites at pinned commits
 requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
+    "crossguard-audit",
     "crossguard-contracts",
+    "crossguard-pipeline",
 ]
 
 [project.scripts]
