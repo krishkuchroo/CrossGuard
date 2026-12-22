@@ -200,6 +200,10 @@ parent in MITRE's view 1003, or the CWE itself at the top of that view. A CWE ou
 the families of its nearest ancestors in it. SQL, command, code, LDAP and XPath injection and
 cross-site scripting are one family by this rule.
 
+The numbers that depend on a CWE are in the report a second time, in a table of their own, with the
+same CWE asked for. A finding of the right kind with a neighbouring CWE is a miss there. Both rules
+were fixed before any result was seen.
+
 ### E1
 
 A case is a pull request that adds one file of BenchmarkPython. It is flagged when a finding matches
@@ -347,7 +351,8 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 - No file of a suite and nothing that is generated is committed. This repository holds commit ids,
   digests, counts, the identifiers of the chosen advisories, and the parent relations of the CWE
-  list in `src/crossguard_eval/data/cwe-parents.json`, with their source and MITRE's notice.
+  list in `src/crossguard_eval/data/cwe-parents.json`, with their source. MITRE's
+  copyright line and licence are in `cwe-parents.NOTICE.txt` beside it.
 - Nothing that is downloaded is run or imported. Python files are parsed at most.
 - The cache directory holds third-party files under their own licences, including the GPL for
   BenchmarkPython. Check those licences before you pass any of it on.

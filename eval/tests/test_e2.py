@@ -43,7 +43,7 @@ from crossguard_eval.scoring import measures
 from crossguard_eval.scoring.cutoffs import read_cutoffs
 from crossguard_eval.scoring.e2 import E2Case, e2_case
 from crossguard_eval.scoring.measures import check_labels, run_rows
-from crossguard_eval.scoring.rows import Level, Measure, Missing, NoInterval, Row, Unit
+from crossguard_eval.scoring.rows import Level, Match, Measure, Missing, NoInterval, Row, Unit
 from crossguard_eval.store import StoredCase, StoredRun, create_run, describe_run
 from crossguard_eval.system import (
     ChangedFile,
@@ -102,6 +102,11 @@ class NoTrees:
 
     def write(self, base_dir: Path, head_dir: Path) -> None:
         pass
+
+
+def by_family(run: StoredRun) -> list[Row]:
+    """The rows of a run without those that ask for the exact CWE."""
+    return [row for row in run_rows(run) if row.match is not Match.EXACT]
 
 
 def planned(number: int, places: Sequence[Place], published: date | None = None) -> PlannedCase:
@@ -168,7 +173,7 @@ def run_answers(tmp_path: Path, make_record: MakeRecord, make_scripted: MakeScri
 
 def measured(run: StoredRun) -> list[Row]:
     """The rows of a run without those that every experiment has, and without the split by date."""
-    return [row for row in run_rows(run) if row.measure in OF_E2 and row.category is None]
+    return [row for row in by_family(run) if row.measure in OF_E2 and row.category is None]
 
 
 def one(rows: Sequence[Row], measure: Measure, level: Level) -> Row:
@@ -266,6 +271,24 @@ def test_a_run_of_four_reverted_and_three_clean_changes(
         assert (row.interval is None) == counted
         assert row.interval is None or row.interval.method == "wilson"
         assert (row.category, row.missing) == (None, None)
+
+
+def test_the_exact_cwe_is_asked_for_in_a_second_set_of_rows(
+    run_answers: RunCases, seven: Answer
+) -> None:
+    exact = [row for row in run_rows(run_answers(SEVEN, seven)) if row.match is Match.EXACT]
+    over_all = [row for row in exact if row.category is None]
+    # The second case is detected by a neighbour of the family only.
+    assert [(row.measure, row.level, row.k, row.n) for row in over_all] == [
+        (IN_FILE, RAW, 2, 4),
+        (AT_PLACE, RAW, 2, 4),
+        (IN_FILE, DISPOSITION, 2, 4),
+        (AT_PLACE, DISPOSITION, 2, 4),
+        (LOST, DISPOSITION, 1, 2),
+        (IN_FILE, GATE, 2, 4),
+        (AT_PLACE, GATE, 2, 4),
+        (LOST, GATE, 1, 2),
+    ]
 
 
 def test_an_unfinished_run_has_the_same_rows_without_a_number(
@@ -468,7 +491,7 @@ def by_date(
         system = make_scripted(review, model=model)
         run = create_run(tmp_path, describe_run(cases, cases.cases, system.identity, DAY))
         run_cases(run, cases, system, lambda line: None)
-        return [row for row in run_rows(run) if row.category is not None]
+        return [row for row in by_family(run) if row.category is not None]
 
     return split
 

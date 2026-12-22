@@ -35,7 +35,7 @@ from crossguard_eval.material import ExperimentCases
 from crossguard_eval.pinfile import load_pin
 from crossguard_eval.report import MEASURE_TITLES, Report
 from crossguard_eval.scoring.pull_requests import CONCLUSIONS
-from crossguard_eval.scoring.rows import Level, Measure, Missing, Row, Unit
+from crossguard_eval.scoring.rows import Level, Match, Measure, Missing, Row, Unit
 from crossguard_eval.suites import SUITES
 from crossguard_eval.system import (
     ModelIdentity,
@@ -184,8 +184,10 @@ def test_a_fetched_suite_becomes_outcomes_and_a_report(
     text = (results / DAY / "report.md").read_text("utf-8")
     assert "check the evaluation code and say nothing about CrossGuard" in text
     lines = table_lines(text)
-    # The conclusions have a table of their own behind the other one.
-    in_order = sorted(stored.rows, key=lambda row: row.measure in CONCLUSIONS)
+    # The conclusions have a table of their own behind the first one, and so has the exact CWE.
+    in_order = sorted(
+        stored.rows, key=lambda row: (row.match is Match.EXACT, row.measure in CONCLUSIONS)
+    )
     for cells, row in zip(lines, in_order, strict=True):
         category = "-" if row.category is None else f"`{row.category}`"
         assert cells[:3] == [MEASURE_TITLES[row.measure], row.level or "-", category]
@@ -560,10 +562,13 @@ def test_there_can_be_more_findings_than_cases(
     [stored] = read_report(results).runs
     lines = table_lines((results / DAY / "report.md").read_text("utf-8"))
     for measure in (Measure.UNJUDGED_FINDINGS, Measure.FINDINGS_LET_THROUGH):
-        [row] = [row for row in stored.rows if (row.measure, row.level) == (measure, Level.GATE)]
-        assert (row.value, row.k, row.n) == (5, None, 2)
-        [cells] = [cells for cells in lines if cells[:2] == [MEASURE_TITLES[measure], "gate"]]
-        assert cells[3:6] == ["5", "n = 2", "none (a count)"]
+        rows = [row for row in stored.rows if (row.measure, row.level) == (measure, Level.GATE)]
+        shown = [cells for cells in lines if cells[:2] == [MEASURE_TITLES[measure], "gate"]]
+        # Whether a finding is judged depends on its CWE, so that number is there twice.
+        assert len(rows) == len(shown) == (2 if measure is Measure.UNJUDGED_FINDINGS else 1)
+        for row, cells in zip(rows, shown, strict=True):
+            assert (row.value, row.k, row.n) == (5, None, 2)
+            assert cells[3:6] == ["5", "n = 2", "none (a count)"]
 
 
 # --- continuing a run ----------------------------------------------------------------------------
@@ -962,8 +967,8 @@ def test_a_run_is_over_exactly_the_sample(
     [*_, last] = read_report(results).runs
     assert (last.name, last.repetition) == ("e1-verifier-4", 3)
     agreement = [row for row in last.rows if row.measure is Measure.AGREEMENT]
-    # The scripted system has neither a model nor a gate.
-    assert [row.missing for row in agreement] == [Missing.NO_MODEL_STEP, Missing.NO_GATE]
+    # The scripted system has neither a model nor a gate. By family, then with the exact CWE.
+    assert [row.missing for row in agreement] == [Missing.NO_MODEL_STEP, Missing.NO_GATE] * 2
 
 
 @pytest.mark.parametrize(

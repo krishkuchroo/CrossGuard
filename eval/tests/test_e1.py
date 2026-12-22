@@ -32,7 +32,16 @@ from crossguard_eval.registry import make_system
 from crossguard_eval.runner import run_cases
 from crossguard_eval.scoring.e1 import E1Case, e1_case
 from crossguard_eval.scoring.measures import check_labels, run_rows
-from crossguard_eval.scoring.rows import Level, Measure, Missing, NoInterval, Row, Unit
+from crossguard_eval.scoring.rows import (
+    OF_A_MATCH,
+    Level,
+    Match,
+    Measure,
+    Missing,
+    NoInterval,
+    Row,
+    Unit,
+)
 from crossguard_eval.store import StoredCase, StoredRun, create_run, describe_run
 from crossguard_eval.system import (
     ChangedFile,
@@ -76,6 +85,11 @@ TRUE, FALSE = Disposition.TRUE_POSITIVE, Disposition.FALSE_POSITIVE
 PAIR: Rows = ((1, "alpha", True, 89), (2, "alpha", False, 89))
 
 
+def by_family(run: StoredRun) -> list[Row]:
+    """The rows of a run without those that ask for the exact CWE."""
+    return [row for row in run_rows(run) if row.match is not Match.EXACT]
+
+
 @pytest.fixture
 def run_answers(
     tmp_path: Path, e1_cases: MakeE1Cases, make_record: MakeRecord, make_scripted: MakeScripted
@@ -104,7 +118,7 @@ def run_answers(
 
 def measured(run: StoredRun) -> list[Row]:
     """The rows of a run without those that every experiment has."""
-    return [row for row in run_rows(run) if row.measure in OF_E1]
+    return [row for row in by_family(run) if row.measure in OF_E1]
 
 
 def one(rows: Sequence[Row], measure: Measure, level: Level, category: str | None = None) -> Row:
@@ -511,3 +525,24 @@ def test_every_label_of_a_run_is_checked(
     broken = (pair[0], changed(pair[1], tags=[]))
     with pytest.raises(DataError, match=pair[1].case.case_id):
         check_labels(description.model_copy(update={"cases": broken}))
+
+
+def test_the_same_numbers_with_the_exact_cwe(
+    run_answers: RunCases, make_finding: MakeFinding
+) -> None:
+    def answer(number: int, path: str) -> tuple[Sequence[Finding], Sequence[VerdictEnvelope]]:
+        # On the real case a neighbour of the family, on the trap the very CWE.
+        return [make_finding("a", file=path, cwe="CWE-78" if number == 1 else "CWE-89", **KEPT)], []
+
+    rows = run_rows(run_answers(PAIR, answer))
+    by_family = [row for row in rows if row.match is Match.FAMILY]
+    exact = [row for row in rows if row.match is Match.EXACT]
+    places = [
+        [(row.measure, row.level, row.category) for row in each] for each in (by_family, exact)
+    ]
+    assert places[0] == places[1]
+    assert {row.measure for row in rows if row.match is None}.isdisjoint(OF_A_MATCH)
+    assert [counts(one(each, TPR, RAW)) for each in (by_family, exact)] == [(1, 1), (0, 1)]
+    assert [counts(one(each, FPR, RAW)) for each in (by_family, exact)] == [(1, 1), (1, 1)]
+    # What is no match is not judged.
+    assert [one(each, UNJUDGED, RAW).value for each in (by_family, exact)] == [0, 1]

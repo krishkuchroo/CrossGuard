@@ -28,7 +28,7 @@ from .scoring.families import load_families
 from .scoring.matching import LINE_TOLERANCE
 from .scoring.measures import cutoff_of, run_rows
 from .scoring.pull_requests import CONCLUSIONS
-from .scoring.rows import Measure, Missing, NoInterval, Row, Unit
+from .scoring.rows import Match, Measure, Missing, NoInterval, Row, Unit
 from .store import REPETITIONS, RunSelection, StoredRun, repetitions_of, runs_of
 from .system import Label, SystemIdentity
 
@@ -120,6 +120,11 @@ _TRAP_NOTE: Final = (
 _SAMPLE_NOTE: Final = (
     "The numbers of this run are over cases that the scanners had flagged. They are not rates of "
     "the benchmark, and they cannot be compared with the rates of a run over the whole suite."
+)
+_EXACT_NOTE: Final = (
+    "A finding matches here only when it has the very CWE that the case is about. A finding of the "
+    "right kind with a neighbouring CWE is then a miss, so these numbers also measure how the "
+    "scanners label. They stand beside the numbers by family and do not replace them."
 )
 
 # For every experiment, then for each of them.
@@ -384,11 +389,16 @@ def _run_part(run: RunReport) -> list[str]:
         lines += ["", remark]
     # Apart from what was found: a conclusion depends on the manifest as well.
     conclusions = [row for row in run.rows if row.measure in CONCLUSIONS]
-    lines += ["", *_table([row for row in run.rows if row.measure not in CONCLUSIONS])]
+    exact = [row for row in run.rows if row.match is Match.EXACT]
+    found = [
+        row for row in run.rows if row.measure not in CONCLUSIONS and row.match is not Match.EXACT
+    ]
+    lines += ["", *_table(found)]
     lines += ["", "### Conclusions on whole pull requests", "", _manifest_note(run), ""]
     lines += _table(conclusions)
     if run.experiment == "e1":
         lines += ["", _TRAP_NOTE]
+    lines += ["", "### The same numbers with the exact CWE", "", _EXACT_NOTE, "", *_table(exact)]
     return lines
 
 
@@ -419,6 +429,8 @@ def _method(cwe_version: str) -> list[str]:
         "itself when it stands at the top of that view. A CWE outside the view has the families of "
         "its nearest ancestors in it, and without one it is only like itself. The list has version "
         f"{_code(cwe_version)}.",
+        "**Exact CWE.** The numbers that depend on a CWE are made twice: by family, and once more "
+        "with the same CWE asked for. A sample of `e1` is drawn by family in both.",
         "**Lines.** Only detection at the place looks at lines. The finding has to overlap the "
         f"expected lines, widened by {LINE_TOLERANCE} on both sides.",
         "**Pull requests.** Blocked and sent to a person are the conclusions that the gate "

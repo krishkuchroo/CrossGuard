@@ -125,3 +125,21 @@ def test_a_circle_of_parents_ends() -> None:
     assert circle.families("CWE-1") == frozenset()
     way_out = CweFamilies(version="1", view={9: None}, parents={1: (2,), 2: (1, 9)})
     assert way_out.families("CWE-1") == {9}
+
+
+def test_exactly_the_same_cwe_is_the_second_rule() -> None:
+    families = load_families()
+    assert families.alike("CWE-78", "CWE-89")
+    exact = families.exact()
+    assert exact.version == families.version
+    assert not exact.alike("CWE-78", "CWE-89")
+    assert not exact.alike("CWE-78", "CWE-77")
+    assert exact.alike("CWE-78", "CWE-78")
+
+
+def test_the_notice_of_mitre_ships_beside_the_list() -> None:
+    notice = files("crossguard_eval") / "data" / "cwe-parents.NOTICE.txt"
+    text = " ".join(notice.read_text("utf-8").split())
+    assert "Copyright \u00a9 2006\u20132026, The MITRE Corporation." in text
+    assert "https://cwe.mitre.org/about/termsofuse.html" in text
+    assert "hereby grants you a non-exclusive, royalty-free license to use CWE" in text

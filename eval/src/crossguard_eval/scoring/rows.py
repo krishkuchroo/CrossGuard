@@ -83,6 +83,36 @@ class Measure(StrEnum):
     STAGE_SECONDS = "stage_seconds"
 
 
+class Match(StrEnum):
+    """What the CWE of a finding needs to have in common with that of the case."""
+
+    FAMILY = "family"
+    EXACT = "exact"
+
+
+# The numbers that would be others with another rule for the CWE.
+OF_A_MATCH: Final = frozenset(
+    {
+        Measure.TRUE_POSITIVE_RATE,
+        Measure.FALSE_POSITIVE_RATE,
+        Measure.PRECISION,
+        Measure.SCORE,
+        Measure.SCORE_CATEGORY_MEAN,
+        Measure.FALSE_POSITIVE_REDUCTION,
+        Measure.TRUE_POSITIVES_LOST,
+        Measure.SAMPLE_FALSE_POSITIVE_REDUCTION,
+        Measure.SAMPLE_TRUE_POSITIVES_LOST,
+        Measure.SAMPLE_PRECISION,
+        Measure.SAMPLE_NOT_FLAGGED_AGAIN,
+        Measure.AGREEMENT,
+        Measure.UNJUDGED_FINDINGS,
+        Measure.DETECTED_IN_FILE,
+        Measure.DETECTED_AT_PLACE,
+        Measure.DETECTIONS_LOST,
+    }
+)
+
+
 class Missing(StrEnum):
     """Why a number does not exist. It is then not 0, and its row is not left out."""
 
@@ -128,6 +158,8 @@ class Row(StoredModel):
     """One number, or the reason why there is none, and what it was measured with."""
 
     measure: Measure
+    # None for a number that no CWE is compared for.
+    match: Match | None
     level: Level | None
     category: Category | None
     stage: Label | None
@@ -149,6 +181,8 @@ class Row(StoredModel):
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
+        if (self.match is None) == (self.measure in OF_A_MATCH):
+            raise ValueError("a row says how CWEs are compared when its measure depends on it")
         if (self.value is None) == (self.missing is None):
             raise ValueError("a row has either a value or a reason why it is missing")
         if self.value is not None and self.n is None:
@@ -181,6 +215,7 @@ class RowMaker:
     identity: SystemIdentity
     benchmark_version: str
     finished: bool
+    match: Match = Match.FAMILY
 
     def progress(self, measure: Measure, k: int, n: int) -> Row:
         """How far the run is: the only number that an unfinished run has."""
@@ -365,6 +400,7 @@ class RowMaker:
         model = None if level is Level.RAW else self.identity.model
         return Row(
             measure=measure,
+            match=self.match if measure in OF_A_MATCH else None,
             level=level,
             category=category,
             stage=stage,
