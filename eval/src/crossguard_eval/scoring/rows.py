@@ -97,6 +97,7 @@ class Missing(StrEnum):
     NOT_STATED = "not_stated"
     NO_CLAIM = "no_claim"
     NO_REPEATED_RUN = "no_repeated_run"
+    NO_KNOWN_CUTOFF = "no_known_cutoff"
     CLAIMS_DO_NOT_ADD_UP = "claims_do_not_add_up"
 
 

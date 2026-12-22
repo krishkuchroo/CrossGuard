@@ -34,6 +34,7 @@ from crossguard_eval.locking import hold_lock
 from crossguard_eval.material import ExperimentCases
 from crossguard_eval.pinfile import load_pin
 from crossguard_eval.report import MEASURE_TITLES, Report
+from crossguard_eval.scoring.pull_requests import CONCLUSIONS
 from crossguard_eval.scoring.rows import Level, Measure, Missing, Row, Unit
 from crossguard_eval.suites import SUITES
 from crossguard_eval.system import (
@@ -85,6 +86,7 @@ def run(tmp_path: Path, results: Path, layout: CacheLayout, git_client: GitClien
             ["run", *arguments, *directories],
             git=git_client,
             pins_dir=tmp_path / "pins",
+            manifests_dir=tmp_path / "manifests",
             systems=makers or None,
         )
 
@@ -182,13 +184,14 @@ def test_a_fetched_suite_becomes_outcomes_and_a_report(
     text = (results / DAY / "report.md").read_text("utf-8")
     assert "check the evaluation code and say nothing about CrossGuard" in text
     lines = table_lines(text)
-    assert len(lines) == len(stored.rows)
-    for cells, row in zip(lines, stored.rows, strict=True):
+    # The conclusions have a table of their own behind the other one.
+    in_order = sorted(stored.rows, key=lambda row: row.measure in CONCLUSIONS)
+    for cells, row in zip(lines, in_order, strict=True):
         category = "-" if row.category is None else f"`{row.category}`"
         assert cells[:3] == [MEASURE_TITLES[row.measure], row.level or "-", category]
         assert cells[3].startswith("missing (") == (row.value is None)
         assert cells[6:] == ["`none`", "`none`", f"`{commit[:12]}`", "`none`"]
-    for cells, row in zip(lines, stored.rows, strict=True):
+    for cells, row in zip(lines, in_order, strict=True):
         if row.measure not in PROGRESS + TIMES:
             continue
         assert row.value is not None
@@ -277,12 +280,15 @@ def test_a_run_of_e2_uses_no_network_and_stands_in_the_report_after_e1(
         Measure.NET_NEW_FINDINGS,
         Measure.UNGROUNDED_CLAIMS,
     }
-    sizes = {row.measure: row.n for row in measured if row.level is Level.RAW}
+    raw = [row for row in measured if row.level is Level.RAW]
+    sizes = {row.measure: row.n for row in raw if row.category is None}
     assert sizes == {
         Measure.DETECTED_IN_FILE: 3,
         Measure.DETECTED_AT_PLACE: 3,
         Measure.CLEAN_FLAGGED: 2,
     }
+    # The control has no model, so there is no cutoff to split at.
+    assert {row.missing for row in raw if row.category} == {Missing.NO_KNOWN_CUTOFF}
 
     use_cases(monkeypatch, e1_cases(((1, "cmdi", True, 78),)))
     assert run("e1", "--system", "silent-control") == 0
@@ -290,6 +296,16 @@ def test_a_run_of_e2_uses_no_network_and_stands_in_the_report_after_e1(
     assert [each.name for each in read_report(results).runs] == names
     text = (results / DAY / "report.md").read_text("utf-8")
     assert re.findall(r"^## `(.*)`$", text, re.MULTILINE) == names
+
+
+def test_no_case_of_e2_is_reviewed_while_a_manifest_is_missing(
+    e2_context: EvalContext, run: Run, results: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (e2_context.manifests_dir / "acme--django-thing.yaml").unlink()
+    capsys.readouterr()
+    assert run("e2", "--system", "silent-control") == 1
+    assert "no manifest yet: acme--django-thing.yaml" in capsys.readouterr().err
+    assert not (results / DAY).exists()
 
 
 def test_a_cache_with_the_changed_files_only_is_good_for_all_but_a_run(

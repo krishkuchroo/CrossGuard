@@ -1,0 +1,60 @@
+# source: https://github.com/OWASP-Benchmark/BenchmarkPython/blob/f1291485808b66e20ddb6b01b10dc71b3df8c8ba/README.md
+# written: 2026-12-22
+# note: the same author wrote this manifest and the verifier
+#
+# The template as it is. Without a valid manifest every conclusion on a pull request is a failure.
+# The benchmark says nothing about what one should hold, so nothing here is about the benchmark.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production. When in doubt, leave a path out.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths: []
+
+# Authentication, cryptography, permissions.
+human_approval_paths: []
+
+# For FastAPI projects only, and only when the documentation describes an application with routes of
+# its own. Everywhere else both lists stay empty: with one of them filled in, every route of the
+# project would be reported.
+routes:
+  rules: []
+  public: []
+
+# At most three architecture rules that the documentation itself states, each with an id, a
+# description and enforce: advise, or block when the documentation says "must".
+rules: []
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

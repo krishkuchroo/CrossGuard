@@ -6,6 +6,8 @@ from collections import Counter
 from collections.abc import Mapping
 
 from ..store import REPETITIONS, OutcomeKind, RunDescription, StoredRun
+from ..system import SystemIdentity
+from .cutoffs import ModelCutoff, load_cutoffs
 from .e1 import e1_case, e1_rows
 from .e2 import e2_case, e2_rows
 from .families import load_families
@@ -24,6 +26,11 @@ def check_labels(description: RunDescription) -> None:
                 e1_case(stored)
             case "e2":
                 e2_case(stored)
+
+
+def cutoff_of(system: SystemIdentity) -> ModelCutoff | None:
+    """The training cutoff of the model of a system, when somebody stated it."""
+    return None if system.model is None else load_cutoffs().get(system.model.model_id)
 
 
 def run_rows(run: StoredRun, repetitions: Mapping[int, StoredRun] | None = None) -> list[Row]:
@@ -50,5 +57,5 @@ def run_rows(run: StoredRun, repetitions: Mapping[int, StoredRun] | None = None)
         case "e1":
             rows += e1_rows(run, maker, load_families())
         case "e2":
-            rows += e2_rows(run, maker, load_families())
+            rows += e2_rows(run, maker, load_families(), cutoff_of(description.system))
     return rows + pull_request_rows(run, maker) + other_rows(run, maker)

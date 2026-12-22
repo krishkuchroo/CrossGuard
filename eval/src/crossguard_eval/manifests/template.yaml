@@ -1,0 +1,61 @@
+# source: <address of each page that was used, one line per page>
+# written: <YYYY-MM-DD>
+# note: the same author wrote this manifest and the verifier
+#
+# The common start of the manifest of every project. Copy it to <owner>--<name>.yaml in lower case,
+# fill in the lines above, and change only what the public documentation of the project supports.
+# A comment has a line of its own: the lines that start with # are left out of what a system gets.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production. When in doubt, leave a path out.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths: []
+
+# Authentication, cryptography, permissions.
+human_approval_paths: []
+
+# For FastAPI projects only, and only when the documentation describes an application with routes of
+# its own. Everywhere else both lists stay empty: with one of them filled in, every route of the
+# project would be reported.
+routes:
+  rules: []
+  public: []
+
+# At most three architecture rules that the documentation itself states, each with an id, a
+# description and enforce: advise, or block when the documentation says "must".
+rules: []
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

@@ -34,6 +34,7 @@ from .git import GitClient, exit_on_signals
 from .locking import AlreadyRunning, hold_lock
 from .material import ExperimentCases
 from .pinfile import LicenceRef, SuitePin, default_pins_dir, flat_counts, load_pin
+from .project_manifest import default_manifests_dir
 from .records import RecordRefused
 from .registry import DEFAULT_SYSTEM, SYSTEMS, MakeSystem, make_system
 from .report import write_report
@@ -433,6 +434,7 @@ def _run(
     args: argparse.Namespace,
     git: GitClient | None,
     pins_dir: Path,
+    manifests_dir: Path,
     systems: Mapping[str, MakeSystem],
 ) -> int:
     if args.command == "suites":
@@ -449,6 +451,7 @@ def _run(
         layout=layout,
         git=GitClient(layout.git_home) if git is None else git,
         pins_dir=pins_dir,
+        manifests_dir=manifests_dir,
     )
     if args.command == "run":
         return _run_experiment(ctx, args, systems)
@@ -476,6 +479,7 @@ def main(
     *,
     git: GitClient | None = None,
     pins_dir: Path | None = None,
+    manifests_dir: Path | None = None,
     systems: Mapping[str, MakeSystem] | None = None,
 ) -> int:
     """Run one command. The keyword arguments are for the tests; no option sets them."""
@@ -487,7 +491,13 @@ def main(
         parser.error(problem)
     try:
         with exit_on_signals():
-            return _run(args, git, default_pins_dir() if pins_dir is None else pins_dir, known)
+            return _run(
+                args,
+                git,
+                default_pins_dir() if pins_dir is None else pins_dir,
+                default_manifests_dir() if manifests_dir is None else manifests_dir,
+                known,
+            )
     except (EvalError, OSError) as error:
         # The cache can be unreadable, or the disk full, at almost any step.
         return _refused(str(error))

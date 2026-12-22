@@ -209,6 +209,8 @@ def test_the_digest_is_over_one_line_of_json_per_case_without_default_values(
             "number": planned.number,
             "diff_sha256": hashlib.sha256(planned.diff).hexdigest(),
             "changed_files": [{"path": path, "status": "added"}],
+            # Of the one line that the manifest of the fixture has.
+            "manifest_sha256": hashlib.sha256(b'schema_version: "1"\n').hexdigest(),
         }
         lines += json.dumps(line, separators=(",", ":")) + "\n"
     assert description.cases_sha256 == hashlib.sha256(lines.encode()).hexdigest()
@@ -223,6 +225,8 @@ def test_the_digest_changes_with_every_part_of_a_case(description: RunDescriptio
         {"case": first.case.model_copy(update={"expected": expected})},
         {"number": first.number + 1},
         {"diff_sha256": "0" * 64},
+        {"manifest_sha256": "0" * 64},
+        {"manifest_sha256": None},
         {"changed_files": (ChangedFile(path="other.py", status=ChangeStatus.ADDED),)},
         {
             "changed_files": (

@@ -53,6 +53,7 @@ from crossguard_eval.fetching import EvalContext, fetch_suite, pin_suite
 from crossguard_eval.git import GitClient
 from crossguard_eval.material import AddedFile, ExperimentCases, PlannedCase
 from crossguard_eval.pinfile import load_pin, write_pin
+from crossguard_eval.project_manifest import default_manifests_dir
 from crossguard_eval.runner import run_cases
 from crossguard_eval.store import StoredRun, create_run, describe_run
 from crossguard_eval.system import (
@@ -196,11 +197,29 @@ def layout(tmp_path: Path) -> CacheLayout:
 
 
 @pytest.fixture
-def cve_context(tmp_path: Path, layout: CacheLayout, git_client: GitClient) -> EvalContext:
+def manifests_dir(tmp_path: Path) -> Path:
+    """The shipped manifests, and one for each project of the invented CVE set."""
+    directory = tmp_path / "manifests"
+    shutil.copytree(default_manifests_dir(), directory)
+    for project in ("flask", "django"):
+        text = (
+            "# source: https://example.org/docs\n"
+            "# written: 2026-01-02\n"
+            "# note: the same author wrote this manifest and the verifier\n"
+            f'schema_version: "1"\nsensitive_paths: ["{project}/**"]\n'
+        )
+        (directory / f"acme--{project}-thing.yaml").write_text(text)
+    return directory
+
+
+@pytest.fixture
+def cve_context(
+    tmp_path: Path, layout: CacheLayout, git_client: GitClient, manifests_dir: Path
+) -> EvalContext:
     """A context whose pins directory holds the shipped lock without its selection."""
     pins_dir = tmp_path / "pins"
     write_lock(load_lock().model_copy(update={"selection": None}), pins_dir)
-    return EvalContext(layout, git_client, pins_dir)
+    return EvalContext(layout, git_client, pins_dir, manifests_dir)
 
 
 @pytest.fixture
@@ -426,10 +445,11 @@ def e1_context(
     git_client: GitClient,
     make_remote: MakeRemote,
     suite_trees: SuiteTrees,
+    manifests_dir: Path,
 ) -> EvalContext:
     """A context in which the BenchmarkPython of ``suite_trees`` is pinned and fetched."""
     suite = "owasp-benchmark-python"
-    ctx = EvalContext(layout, git_client, tmp_path / "pins")
+    ctx = EvalContext(layout, git_client, tmp_path / "pins", manifests_dir)
     shipped = load_pin(suite)
     [commit] = make_remote(shipped.repo, [suite_trees[suite]])
     write_pin(shipped.model_copy(update={"commit": commit, "measured": None}), ctx.pins_dir)
@@ -460,7 +480,8 @@ def e1_cases(tmp_path_factory: pytest.TempPathFactory, suite_trees: SuiteTrees) 
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(content)
         pin = load_pin("owasp-benchmark-python")
-        return owasp_cases(tree, pin.model_copy(update={"commit": "a" * 40, "measured": None}))
+        pin = pin.model_copy(update={"commit": "a" * 40, "measured": None})
+        return owasp_cases(tree, pin, b'schema_version: "1"\n')
 
     return make
 

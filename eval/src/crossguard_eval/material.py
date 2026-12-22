@@ -49,6 +49,8 @@ class PlannedCase:
     diff: bytes
     changed_files: tuple[ChangedFile, ...]
     trees: TreeWriter
+    # The manifest on the default branch, the same for every case of a project.
+    manifest: bytes | None = None
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,5 @@ def pull_request(planned: PlannedCase, attempt: int) -> Generator[PullRequestMat
             head_dir=head_dir,
             diff=planned.diff,
             changed_files=planned.changed_files,
-            # No suite has one yet.
-            manifest=None,
+            manifest=planned.manifest,
         )

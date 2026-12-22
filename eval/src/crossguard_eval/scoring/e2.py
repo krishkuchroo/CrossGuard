@@ -13,15 +13,20 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
 from typing import Final
 
 from crossguard_contracts import ExpectedFinding, FindingKind, Novelty, Suite
 
 from ..errors import DataError
 from ..store import CompletedCase, StoredCase, StoredRun
+from .cutoffs import ModelCutoff
 from .families import CweFamilies
 from .matching import at_place, findings_at, let_through, same_weakness
 from .rows import Level, Measure, Missing, Row, RowMaker, Unit
+
+AFTER_CUTOFF: Final = "published-after-cutoff"
+UP_TO_CUTOFF: Final = "published-up-to-cutoff"
 
 _REVERTED: Final = {"cve:revert", "expected:any-of"}
 _FIX: Final = {"cve:fix"}
@@ -64,6 +69,7 @@ class _Scored:
     at_place: frozenset[Level]
     flagged: frozenset[Level]
     let_through: int
+    published: date | None
 
 
 def _score(case: CompletedCase, families: CweFamilies) -> _Scored:
@@ -86,6 +92,7 @@ def _score(case: CompletedCase, families: CweFamilies) -> _Scored:
         at_place=frozenset(place),
         flagged=frozenset(flagged),
         let_through=len(let_through(case.review.record)),
+        published=case.stored.case.source.published_date,
     )
 
 
@@ -102,8 +109,43 @@ def _lost(reverted: Sequence[_Scored], maker: RowMaker, level: Level) -> Row:
     )
 
 
-def e2_rows(run: StoredRun, maker: RowMaker, families: CweFamilies) -> list[Row]:
-    """The measures over the completed cases, level by level."""
+def _split(reverted: Sequence[_Scored], maker: RowMaker, cutoff: ModelCutoff | None) -> list[Row]:
+    """Detection apart for what was published after the training cutoff of the model.
+
+    What was published up to it, the day itself included, can have been in the training data.
+    """
+    after: list[_Scored] = []
+    up_to: list[_Scored] = []
+    if cutoff is not None:
+        last_day = cutoff.last_day()
+        for case in reverted:
+            if case.published is None:
+                raise DataError("a reverted fix does not say when its advisory was published")
+            (after if case.published > last_day else up_to).append(case)
+    rows: list[Row] = []
+    for level in Level:
+        for category, cases in ((AFTER_CUTOFF, after), (UP_TO_CUTOFF, up_to)):
+            in_file = sum(level in case.in_file for case in cases)
+            place = sum(level in case.at_place for case in cases)
+            for measure, k in (
+                (Measure.DETECTED_IN_FILE, in_file),
+                (Measure.DETECTED_AT_PLACE, place),
+            ):
+                if cutoff is None:
+                    unknown = Missing.NO_KNOWN_CUTOFF
+                    row = maker.missing(
+                        measure, unknown, Unit.SHARE, level=level, category=category
+                    )
+                else:
+                    row = maker.share(measure, k, len(cases), level=level, category=category)
+                rows.append(row)
+    return rows
+
+
+def e2_rows(
+    run: StoredRun, maker: RowMaker, families: CweFamilies, cutoff: ModelCutoff | None
+) -> list[Row]:
+    """The measures over the completed cases, level by level, and then detection by date."""
     cases = [_score(case, families) for case in run.completed()]
     reverted = [case for case in cases if case.vulnerable]
     clean = [case for case in cases if not case.vulnerable]
@@ -119,6 +161,7 @@ def e2_rows(run: StoredRun, maker: RowMaker, families: CweFamilies) -> list[Row]
         if level is not Level.RAW:
             rows.append(_lost(reverted, maker, level))
         rows.append(maker.share(Measure.CLEAN_FLAGGED, flagged, len(clean), level=level))
+    rows += _split(reverted, maker, cutoff)
     passed = sum(case.let_through for case in cases)
     rows.append(
         maker.amount(
