@@ -7,6 +7,7 @@ recorded with one closed reason.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -19,6 +20,14 @@ from crossguard_contracts import (
     ReviewCommand,
     ReviewCommandKind,
 )
+
+MAX_IGNORED_COMMAND_EVENTS = 50
+"""How many commands that did not count get an event of their own in one run.
+
+Anyone can comment on a public pull request, so the number of commands is not
+bounded by anything the repository controls. Past this many, one event says how
+many were left out.
+"""
 
 
 class IgnoredReason(StrEnum):
@@ -82,34 +91,61 @@ def resolve_commands(
     choose its author's id. With no manifest the set is empty and no command
     counts.
 
-    The reasons are decided in this order: the author is not an approver; no
-    finding has the id; the command would waive a secret; the finding's table
-    resolution is not the one the command's kind resolves (needs-person for
-    ``approve``, blocking for ``waive``). A secret is told by the finding's
-    class, not by its row, so no command ever counts for one.
+    For each command, in input order, the first of these that applies is its
+    reason:
 
-    Of the commands that pass for one finding the first counts and the others
-    are superseded.
+    1. ``not_an_approver``: the author's id is not in ``approvers``.
+    2. ``unknown_finding``: no finding has the id.
+    3. ``secret_not_waivable``: the command is a ``waive`` and a finding with
+       the id is of class secret. This is told by the class and not by the
+       row, so a secret whose row is ``gate.error`` is refused too.
+    4. ``wrong_resolution``: more than one finding has the id; or the finding
+       has no table resolution (it is pre-existing); or its resolution is not
+       the one the command's kind resolves, needs-person for ``approve`` and
+       blocking for ``waive``. An ``approve`` on a secret ends here as well, so
+       no command ever counts for a secret.
+
+    Of the commands that pass for one finding the one with the lowest
+    ``comment_id`` counts (the first given when two are equal) and the others
+    are ``superseded``. A command that did not pass never supersedes one that
+    did.
+
+    Matching is by finding id alone. The command carries no head commit, so
+    this function cannot tell which commit the comment was written about. What
+    an id stands for, and so when an approval stops counting, is the job of
+    ``scanning.binding``.
     """
-    held = {finding.finding_id for finding in findings}
+    holders = Counter(finding.finding_id for finding in findings)
     secret = {f.finding_id for f in findings if f.finding_class is FindingClass.SECRET}
-    accepted: dict[str, ReviewCommand] = {}
-    ignored: list[IgnoredCommand] = []
+    passed: dict[str, list[ReviewCommand]] = {}
+    reasons: list[IgnoredReason | None] = []
     for command in commands:
         finding_id = command.finding_id
         reason: IgnoredReason | None = None
         if command.approver_id not in approvers:
             reason = IgnoredReason.NOT_AN_APPROVER
-        elif finding_id not in held:
+        elif finding_id not in holders:
             reason = IgnoredReason.UNKNOWN_FINDING
         elif finding_id in secret and command.kind is ReviewCommandKind.WAIVE:
             reason = IgnoredReason.SECRET_NOT_WAIVABLE
-        elif finding_id in secret or not may_resolve(command.kind, resolutions.get(finding_id)):
+        elif (
+            finding_id in secret
+            or holders[finding_id] != 1
+            or not may_resolve(command.kind, resolutions.get(finding_id))
+        ):
             reason = IgnoredReason.WRONG_RESOLUTION
-        elif finding_id in accepted:
-            reason = IgnoredReason.SUPERSEDED
-        if reason is None:
-            accepted[finding_id] = command
         else:
-            ignored.append(IgnoredCommand(command, reason, finding_held=finding_id in held))
+            passed.setdefault(finding_id, []).append(command)
+        reasons.append(reason)
+    accepted = {
+        finding_id: min(group, key=lambda command: command.comment_id)
+        for finding_id, group in passed.items()
+    }
+    ignored: list[IgnoredCommand] = []
+    for command, reason in zip(commands, reasons, strict=True):
+        if reason is None:
+            if accepted[command.finding_id] is command:
+                continue
+            reason = IgnoredReason.SUPERSEDED
+        ignored.append(IgnoredCommand(command, reason, finding_held=command.finding_id in holders))
     return CommandResolution(accepted=MappingProxyType(accepted), ignored=tuple(ignored))

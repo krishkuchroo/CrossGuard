@@ -24,6 +24,16 @@ as that kind of command may resolve. Such a finding becomes advisory under
 ``gate.waived`` or ``gate.approved``, with the table's row kept as the first
 check and the command on its record. Every other command is one operational
 event with a closed reason and changes nothing.
+
+``gate.error`` and ``gate.unknown`` can be waived like every blocking finding
+that is not a secret. The approver sees the row id and the check that names
+what went wrong, and a refusal would leave no way to land the change (D-32).
+A secret cannot be waived under any row.
+
+Shadow mode changes what is published and nothing else: every finding is
+resolved, every command judged and every record written as in an enforcing
+run, ``would_conclude`` is the table's conclusion, and only
+``published_conclusion`` is neutral (D-16).
 """
 
 from __future__ import annotations
@@ -58,6 +68,7 @@ from crossguard_contracts import (
 
 from ..conformance.protected import changed_paths
 from ..gating import (
+    MAX_IGNORED_COMMAND_EVENTS,
     ROWS,
     GateInputs,
     HeldFindings,
@@ -75,6 +86,7 @@ from ..gating import (
     finding_record,
     ignored_body,
     ignored_command_body,
+    ignored_commands_left_out_body,
     may_resolve,
     resolve_commands,
     resolve_row,
@@ -362,6 +374,19 @@ def _apply_commands(
     return tuple(ignored)
 
 
+def _emit_ignored_commands(audit: RunAudit, ignored: Sequence[IgnoredCommand]) -> None:
+    """An event each for the first ``MAX_IGNORED_COMMAND_EVENTS``, then one counting the rest.
+
+    The limit bounds what comments can add to the run's chain. It bounds no
+    decision: every command was judged before this is called.
+    """
+    for item in ignored[:MAX_IGNORED_COMMAND_EVENTS]:
+        audit.emit(Surface.OPERATIONAL, ignored_command_body(item))
+    left_out = len(ignored) - MAX_IGNORED_COMMAND_EVENTS
+    if left_out > 0:
+        audit.emit(Surface.OPERATIONAL, ignored_commands_left_out_body(left_out))
+
+
 def _resolved(finding: Finding, outcome: RowOutcome) -> Finding:
     rule = ROWS[outcome.row]
     return finding.model_copy(
@@ -436,8 +461,7 @@ def gate(
 
     verdicts_left_out = _ignored_verdicts(corroborated, held, eligible=eligibility.eligible)
     _emit_ignored(audit, {**verdicts_left_out, **assigned.ignored})
-    for item in ignored_commands:
-        audit.emit(Surface.OPERATIONAL, ignored_command_body(item))
+    _emit_ignored_commands(audit, ignored_commands)
 
     decisions: list[DecisionRecord] = []
     resolved: list[Finding] = []

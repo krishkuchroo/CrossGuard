@@ -7,6 +7,7 @@ patch and which proof go on a record. ``stages.gate`` puts them together.
 """
 
 from .commands import (
+    MAX_IGNORED_COMMAND_EVENTS,
     CommandResolution,
     IgnoredCommand,
     IgnoredReason,
@@ -32,6 +33,7 @@ from .records import (
     finding_record,
     ignored_body,
     ignored_command_body,
+    ignored_commands_left_out_body,
     run_record_draft,
     subject_id,
     waived_outcome,
@@ -41,6 +43,7 @@ from .table import ROWS, GateInputs, Row, RowOutcome, RowRule, required_checks, 
 
 __all__ = [
     "CONCLUSION_RULE_ID",
+    "MAX_IGNORED_COMMAND_EVENTS",
     "ROWS",
     "AssignedPatch",
     "CommandResolution",
@@ -62,6 +65,7 @@ __all__ = [
     "finding_record",
     "ignored_body",
     "ignored_command_body",
+    "ignored_commands_left_out_body",
     "may_resolve",
     "patch_paths",
     "patch_release",

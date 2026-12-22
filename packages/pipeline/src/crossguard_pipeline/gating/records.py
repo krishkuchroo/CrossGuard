@@ -265,6 +265,11 @@ def ignored_command_body(item: IgnoredCommand) -> dict[str, JsonValue]:
     return body
 
 
+def ignored_commands_left_out_body(count: int) -> dict[str, JsonValue]:
+    """The one event for the commands past ``MAX_IGNORED_COMMAND_EVENTS``: how many."""
+    return {"stage": "gate", "ignored": "command", "reason": "over_event_limit", "count": count}
+
+
 def decision_body(record: DecisionRecord) -> dict[str, JsonValue]:
     """The part of a record that goes into its audit event.
 
