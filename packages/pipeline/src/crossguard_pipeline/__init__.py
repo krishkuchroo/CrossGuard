@@ -1,5 +1,12 @@
 """CrossGuard verifier pipeline: stages, ports and the one-shot driver.
 
+``run_review`` runs every stage once on a ``ReviewContext``. ``review`` is the
+``crossguard review`` subcommand over it: ``--event`` needs a webhook file,
+``--pr`` needs a caller whose GitHub port knows the pull request, and
+``--repo-dir`` reads the pull request's commits from a local clone through
+``local_clone``. ``REAL_STAGES`` names the stages that do their work; the model
+stages and the patch stages are still stubs that return empty results.
+
 The scan plumbing later stages reuse (config, tool runner seam, scanner runs,
 fingerprints, severities, recordings) is importable from here; the stage
 functions ``scan``, ``scan_one`` and ``assemble_scan`` from ``.stages``.

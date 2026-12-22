@@ -1,7 +1,21 @@
 """The one-shot driver: every stage, once, in order, in this process.
 
-Used by ``crossguard review``. The Temporal driver and the eval runner will call
-the same stage functions and emit the same audit events.
+``run_review`` takes a ``ReviewContext`` and the four ports, calls the stages
+of ``stages.STAGE_ORDER`` and returns the run record. ``crossguard review``
+(``review.py``) uses it, with a context built from a webhook file alone or from
+a local clone (``local_clone.py``); the service, the worker and the Action
+call the same stage functions with contexts of their own.
+
+The stages in ``stages.REAL_STAGES`` do their work: the Check Run, the
+eligibility rule, the scan, the manifest checks, triage, the gate with its
+decision records, and the summary. The stages in ``stages.STUB_STAGES``
+(``verify``, ``corroborate``, ``request_proof``, ``propose_patch``,
+``verify_patch``) return empty results of the right type, so a run calls no
+model and runs no patch, and the gate reads "no analysis obtained" where
+analysis was called for.
+
+Every stage is recorded as one audit event on the run's chain, and the gate
+adds one decision event per new finding and one for the run.
 """
 
 from __future__ import annotations
