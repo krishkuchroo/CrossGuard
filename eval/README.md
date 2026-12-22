@@ -26,8 +26,18 @@ Two commands are for maintainers. They change the pin files of this package:
   When the text of a licence file changed, it says so: the name of the licence is not measured.
 - `uv run crossguard-eval cve-select --advisory-db-commit <sha>` chooses the CVE cases again.
 
-Exit codes: 0 done, 1 refused (one line on standard error says why), 2 usage error. `fetch all`
-ends with 1 when any suite was refused, and `run` when any chosen case is not completed.
+Exit status:
+
+| Status | Meaning |
+| --- | --- |
+| 0 | done |
+| 1 | refused; one line on standard error says why |
+| 2 | usage error |
+| 129 | the terminal was closed (SIGHUP) |
+| 130 | interrupted from the keyboard (SIGINT) |
+| 143 | asked to end (SIGTERM) |
+
+`fetch all` ends with 1 when any suite was refused, and `run` when any chosen case is not completed.
 
 Downloads and generated cases go to `eval/.cache`. To use another directory, pass
 `--cache-dir DIR` or set `CROSSGUARD_EVAL_CACHE`. The whole set takes about 35 MB. A command that

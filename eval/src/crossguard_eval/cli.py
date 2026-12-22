@@ -3,9 +3,10 @@
 Only ``fetch``, ``pin`` and ``cve-select`` use the network. What they download stays in the cache
 directory. What ``run`` writes goes to the results directory.
 
-Exit codes: 0 done, 1 refused (one line on standard error says why), 2 usage error. ``fetch all``
-goes on after a refusal, has one such line per refused suite, and then also ends with 1. ``run``
-ends with 0 only when every selected case is completed.
+Exit statuses: 0 done, 1 refused (one line on standard error says why), 2 usage error, 129 the
+terminal was closed (SIGHUP), 130 interrupted from the keyboard (SIGINT, one line too), 143 asked to
+end (SIGTERM). ``fetch all`` goes on after a refusal, has one such line per refused suite, and then
+also ends with 1. ``run`` ends with 0 only when every selected case is completed.
 """
 
 from __future__ import annotations
@@ -38,6 +39,8 @@ from .untrusted import shown
 
 EXIT_OK: Final = 0
 EXIT_REFUSED: Final = 1
+# As a shell gives it: 128 and the number of the signal. SIGHUP and SIGTERM follow the same rule.
+EXIT_INTERRUPTED: Final = 130
 
 # In the order of their rank: what matters most is fetched and listed first.
 SUITE_ORDER: Final = ("owasp-benchmark-python", "cve", "redcode-exec", "baxbench", "agentdojo")
@@ -91,6 +94,8 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
         prog="crossguard-eval",
         description="Fetch third-party evaluation suites at pinned commits, adapt them, and run a "
         "system on their cases.",
+        epilog="exit status: 0 done, 1 refused, 2 usage error, 129 terminal closed (SIGHUP), "
+        "130 interrupted from the keyboard (SIGINT), 143 asked to end (SIGTERM)",
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     choices: dict[str, Sequence[str]] = {
@@ -195,10 +200,10 @@ def _fetch(ctx: EvalContext, suite: str) -> None:
     print(f"{suite}  {record.commit}  {record.counts.headline()}", flush=True)
 
 
-def _refused(message: str) -> int:
+def _refused(message: str, status: int = EXIT_REFUSED) -> int:
     # Escaped as a whole: one line, whatever a path or a message holds.
     print(f"crossguard-eval: {ascii(message)[1:-1]}", file=sys.stderr)
-    return EXIT_REFUSED
+    return status
 
 
 def _fetch_all(ctx: EvalContext) -> int:
@@ -288,3 +293,5 @@ def main(
     except (EvalError, OSError) as error:
         # The cache can be unreadable, or the disk full, at almost any step.
         return _refused(str(error))
+    except KeyboardInterrupt:
+        return _refused("interrupted", EXIT_INTERRUPTED)
