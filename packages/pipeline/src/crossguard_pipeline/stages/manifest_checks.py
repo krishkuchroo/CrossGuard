@@ -26,7 +26,7 @@ from ..conformance.protected import (
     protected_file_pending,
 )
 from ..conformance.pytree import PythonTree
-from ..conformance.route_check import route_auth_pending, route_tables
+from ..conformance.route_check import route_auth_pending, route_check_applies, route_tables
 from ..scanning.binding import bind_to_head
 from ..scanning.findings import PendingFinding, build_findings
 from ..scanning.fs import PathKind, classify_path, read_regular
@@ -123,7 +123,10 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     merge-base trees, marked new or pre-existing (D-17..D-21). Which routes need
     no dependency is ``routes.public`` of the judging manifest, so a pull request
     cannot make its own routes public; its change to that list is a finding of
-    the comparison.
+    the comparison. A project that has no route rule and no public route in the
+    judging manifest, and names ``fastapi`` or ``starlette`` in no ``.py`` file
+    of the head or the merge-base tree, gets no route finding
+    (``route_check_applies``): the adapter reads FastAPI only.
 
     All pending findings go through one ``build_findings`` call, so finding ids
     are assigned over the whole stage.
@@ -141,6 +144,10 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
 
     Known bypasses (each has a strict expected-fail test; the stage reports
     nothing, or nothing new, for them):
+
+    * route auth, a project without route rules that gets its FastAPI app only
+      through another package and names ``fastapi`` or ``starlette`` in no file
+      of its own;
 
     * route auth, a router the adapter does not track, used in call form or
       through ``.router.routes``, and in a file that imports neither
@@ -215,8 +222,9 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     # Route auth runs whenever there is a head checkout, so pre-existing
     # violations are reported as pre_existing; with no head checkout and
     # changed files it is one no-head-checkout finding.
-    tables = route_tables(
-        ctx, manifest, head_tree=head_tree, base_tree=base_tree, reference_tree=reference_tree
-    )
-    pending.extend(route_auth_pending(ctx, manifest, tables))
+    if route_check_applies(manifest, head=head_tree, base=base_tree):
+        tables = route_tables(
+            ctx, manifest, head_tree=head_tree, base_tree=base_tree, reference_tree=reference_tree
+        )
+        pending.extend(route_auth_pending(ctx, manifest, tables))
     return _built(ctx, pending)
