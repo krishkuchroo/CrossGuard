@@ -1,0 +1,15 @@
+# Nothing enters the build context but what the Dockerfile copies.
+*
+!pyproject.toml
+!uv.lock
+!packages
+!services
+!cli
+!harness
+!action
+!eval
+!deploy/images/scanners.txt
+**/.venv
+**/__pycache__
+**/.env*
+eval/.cache

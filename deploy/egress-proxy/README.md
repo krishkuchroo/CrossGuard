@@ -13,8 +13,8 @@ inspect TLS.
 - A TLS server name that differs from the `CONNECT` host. The proxy never sees inside the
   tunnel, so it cannot tell.
 - Anything the worker can reach without the proxy. The proxy is only useful when the worker's
-  network has no other route out; that wiring belongs to the phase 6 compose file, which also
-  fixes the placeholder addresses (`172.30.0.2`, `172.30.0.0/24`) in `tinyproxy.conf`.
+  networks have no other route out. `deploy/docker-compose.yml` puts the worker on internal
+  networks only, and fixes the addresses in `tinyproxy.conf` (`172.30.0.2`, `172.30.0.0/24`).
 
 ## Not verified
 
@@ -29,4 +29,4 @@ inspect TLS.
 `services/sandbox/tests/test_sandbox_egress_proxy.py` reads these files and refuses a loosened
 version: another `ConnectPort`, a wider `Allow`, an `Upstream`, default deny turned off, an
 unanchored or unescaped pattern, a root user. That test checks the text of the files, not a
-running proxy.
+running proxy. The same file compares the two addresses with the compose network.

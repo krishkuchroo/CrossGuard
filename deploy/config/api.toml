@@ -1,0 +1,32 @@
+# The API container's configuration. No secret is in it: secrets are named by path.
+# Every id below is invented. Copy this file out of the repository, put your own ids in the
+# copy, and name the copy in CROSSGUARD_API_CONFIG.
+
+app_id = 123456
+private_key_file = "/run/secrets/github_app_private_key"
+webhook_secret_file = "/run/secrets/github_webhook_secret"
+
+# One database for both stores.
+state_dsn_file = "/run/secrets/postgres_dsn"
+audit_dsn_file = "/run/secrets/postgres_dsn"
+
+# A directory the process makes itself inside the shared volume, so that it owns it and can set
+# its mode. The workers' checkouts_root is the same path.
+workdir = "/var/lib/crossguard/checkouts/work"
+
+driver = "temporal"
+temporal_address = "temporal:7233"
+
+# All addresses of the container. What limits it is the published port, on 127.0.0.1 only.
+listen_host = "0.0.0.0"
+listen_port = 8080
+
+otlp_endpoint = "http://otel-collector:4318"
+
+[allowlist]
+installation_ids = [9001]
+user_ids = [1001]
+
+[[allowlist.repositories]]
+id = 5001
+full_name = "example-org/acme-ledger"

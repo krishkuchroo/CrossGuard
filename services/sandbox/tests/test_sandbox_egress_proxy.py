@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 PROXY_DIR = Path(__file__).resolve().parents[3] / "deploy" / "egress-proxy"
 ALLOWED_HOST = r"^api\.anthropic\.com$"
@@ -62,7 +63,7 @@ def proxy_config_problems(conf: str, allowlist: str, dockerfile: str) -> list[st
     if values(conf, "ConnectPort") != ["443"]:
         problems.append("ConnectPort must be exactly 443")
     if values(conf, "Allow") != ["172.30.0.0/24"]:
-        problems.append("Allow must be exactly the placeholder subnet")
+        problems.append("Allow must be exactly the subnet of the model network")
     if values(conf, "Upstream"):
         problems.append("no Upstream")
     if values(conf, "DisableViaHeader") != ["Yes"]:
@@ -91,6 +92,14 @@ def files() -> tuple[str, str, str]:
 
 def test_the_real_files_pass_the_checker(files: tuple[str, str, str]) -> None:
     assert proxy_config_problems(*files) == []
+
+
+def test_the_addresses_are_those_of_the_compose_network(files: tuple[str, str, str]) -> None:
+    doc = yaml.safe_load((PROXY_DIR.parent / "docker-compose.yml").read_text())
+    address = doc["services"]["egress-proxy"]["networks"]["model"]["ipv4_address"]
+    subnets = [entry["subnet"] for entry in doc["networks"]["model"]["ipam"]["config"]]
+    assert values(files[0], "Listen") == [address]
+    assert values(files[0], "Allow") == subnets
 
 
 def test_the_real_pattern_matches_only_the_allowed_host(files: tuple[str, str, str]) -> None:
