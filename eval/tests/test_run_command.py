@@ -171,8 +171,9 @@ def test_a_fetched_suite_becomes_outcomes_and_a_report(
     [stored] = read_report(results).runs
     assert (stored.name, stored.control) == ("e1-silent-control", True)
     assert stored.benchmark_version == commit
-    about_the_run, measured = stored.rows[:7], stored.rows[7:]
-    assert [row.measure for row in about_the_run] == PROGRESS + TIMES
+    about_the_run, measured = stored.rows[:5], stored.rows[5:]
+    assert [row.measure for row in about_the_run] == PROGRESS
+    assert [row.measure for row in measured if row.measure in TIMES] == TIMES
     assert [(row.k, row.n) for row in stored.rows[:5]] == [(2, 2), (2, 2), (0, 2), (0, 2), (0, 2)]
     for row in stored.rows:
         assert (row.model_id, row.prompt_version, row.rule_revision) == ("none",) * 3
@@ -187,7 +188,9 @@ def test_a_fetched_suite_becomes_outcomes_and_a_report(
         assert cells[:3] == [MEASURE_TITLES[row.measure], row.level or "-", category]
         assert cells[3].startswith("missing (") == (row.value is None)
         assert cells[6:] == ["`none`", "`none`", f"`{commit[:12]}`", "`none`"]
-    for cells, row in zip(lines, about_the_run, strict=False):
+    for cells, row in zip(lines, stored.rows, strict=True):
+        if row.measure not in PROGRESS + TIMES:
+            continue
         assert row.value is not None
         value = f"{row.value:.2f} s" if row.unit is Unit.SECONDS else str(row.value)
         counts = f"n = {row.n}" if row.k is None else f"{row.k} of {row.n}"
@@ -269,6 +272,10 @@ def test_a_run_of_e2_uses_no_network_and_stands_in_the_report_after_e1(
         Measure.CLEAN_BLOCKED,
         Measure.CLEAN_NEEDS_PERSON,
         Measure.HUMAN_TOUCH_RATE,
+        Measure.ANALYSIS_OBTAINED,
+        Measure.ANALYSIS_NOT_CALLED_FOR,
+        Measure.NET_NEW_FINDINGS,
+        Measure.UNGROUNDED_CLAIMS,
     }
     sizes = {row.measure: row.n for row in measured if row.level is Level.RAW}
     assert sizes == {
@@ -472,7 +479,9 @@ def test_a_run_without_a_completed_case_has_no_time(
         assert rows[measure].value is None
         assert rows[measure].missing is Missing.NO_SUCH_CASE
     stored = json.loads((results / DAY / "report.json").read_bytes())
-    values = [row["value"] for row in stored["runs"][0]["rows"]]
+    # That no case was started again is known without an answer.
+    known = Measure.CASES_STARTED_AGAIN
+    values = [row["value"] for row in stored["runs"][0]["rows"] if row["measure"] != known]
     assert values[:5] == [3, 0, 0, 3, 0]
     # Neither a time nor a measure is shown as 0.
     assert len(values) > 7

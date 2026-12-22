@@ -44,8 +44,6 @@ class Measure(StrEnum):
     CASES_INCOMPLETE = "cases_incomplete"
     CASES_FAILED = "cases_failed"
     CASES_OPEN = "cases_open"
-    SECONDS_MEDIAN = "seconds_median"
-    SECONDS_LONGEST = "seconds_longest"
     TRUE_POSITIVE_RATE = "true_positive_rate"
     FALSE_POSITIVE_RATE = "false_positive_rate"
     PRECISION = "precision"
@@ -66,6 +64,18 @@ class Measure(StrEnum):
     CLEAN_BLOCKED = "clean_blocked"
     CLEAN_NEEDS_PERSON = "clean_needs_person"
     HUMAN_TOUCH_RATE = "human_touch_rate"
+    ANALYSIS_OBTAINED = "analysis_obtained"
+    ANALYSIS_NOT_CALLED_FOR = "analysis_not_called_for"
+    NET_NEW_FINDINGS = "net_new_findings"
+    UNGROUNDED_CLAIMS = "ungrounded_claims"
+    CASES_WITH_UNANALYSED_FILE = "cases_with_unanalysed_file"
+    CASES_STARTED_AGAIN = "cases_started_again"
+    SECONDS_MEDIAN = "seconds_median"
+    SECONDS_LONGEST = "seconds_longest"
+    INPUT_TOKENS = "input_tokens"
+    OUTPUT_TOKENS = "output_tokens"
+    API_EQUIVALENT_USD = "api_equivalent_usd"
+    STAGE_SECONDS = "stage_seconds"
 
 
 class Missing(StrEnum):

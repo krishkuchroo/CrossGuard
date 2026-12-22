@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 from collections import Counter
-from statistics import median
 
 from ..store import OutcomeKind, RunDescription, StoredRun
 from .e1 import e1_case, e1_rows
 from .e2 import e2_case, e2_rows
 from .families import load_families
+from .other import other_rows
 from .pull_requests import pull_request_rows
-from .rows import Measure, Row, RowMaker, Unit
+from .rows import Measure, Row, RowMaker
 
 
 def check_labels(description: RunDescription) -> None:
@@ -29,22 +29,16 @@ def run_rows(run: StoredRun) -> list[Row]:
     selected = len(description.cases)
     kinds = Counter(run.kind(stored.case.case_id) for stored in description.cases)
     maker = RowMaker(description.system, description.benchmark_version, finished=kinds[None] == 0)
-    seconds = [case.seconds for case in run.completed()]
     rows = [
         maker.progress(Measure.CASES_SELECTED, selected, description.suite_cases),
         maker.progress(Measure.CASES_COMPLETED, kinds[OutcomeKind.COMPLETED], selected),
         maker.progress(Measure.CASES_INCOMPLETE, kinds[OutcomeKind.INCOMPLETE], selected),
         maker.progress(Measure.CASES_FAILED, kinds[OutcomeKind.FAILED], selected),
         maker.progress(Measure.CASES_OPEN, kinds[None], selected),
-        # Without a completed case both rows are missing, whatever number is given here.
-        maker.amount(Measure.SECONDS_MEDIAN, median(seconds or [0.0]), len(seconds), Unit.SECONDS),
-        maker.amount(
-            Measure.SECONDS_LONGEST, max(seconds, default=0.0), len(seconds), Unit.SECONDS
-        ),
     ]
     match description.experiment:
         case "e1":
             rows += e1_rows(run, maker, load_families())
         case "e2":
             rows += e2_rows(run, maker, load_families())
-    return rows + pull_request_rows(run, maker)
+    return rows + pull_request_rows(run, maker) + other_rows(run, maker)
