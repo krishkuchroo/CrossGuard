@@ -43,6 +43,8 @@ Stated residuals:
 * A Check Run that GitHub refuses to create cannot show anything; the reconciler then starts the
   head again on every pass.
 * A directory that a killed worker left stays until a review ends an hour or more later.
+* A review whose process dies has no root span in its trace, and a stop signal that arrives while
+  a span is being closed can lose that span.
 * The trees live under ``checkouts_root`` of the worker that downloaded them. Workers that run
   later stages need the same directory (a shared volume); this module does not provide one.
 """
@@ -50,17 +52,16 @@ Stated residuals:
 from __future__ import annotations
 
 import asyncio
-import hashlib
+import functools
 import html
 import logging
 import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Literal, Protocol
-from uuid import uuid4
 
 import temporalio.exceptions
 from pydantic import JsonValue
@@ -81,6 +82,8 @@ from crossguard_contracts import (
     RunRecord,
     Surface,
 )
+from crossguard_ops.review import describe, review_ended
+from crossguard_ops.telemetry import ReviewIds, Telemetry, build_telemetry
 from crossguard_pipeline import (
     CHECK_RUN_NAME,
     CheckRunHandle,
@@ -153,6 +156,10 @@ class AttemptLookup(Protocol):
     def in_flight(self, repo: str, pr_number: int) -> tuple[AttemptRow, ...]: ...
 
 
+def _no_export() -> Telemetry:
+    return build_telemetry("crossguard-worker", None)
+
+
 @dataclass(frozen=True)
 class WorkerDeps:
     """What one worker holds. Only the ports its queue needs are set (see ``deps_for_queue``)."""
@@ -167,6 +174,7 @@ class WorkerDeps:
     llm: LLMProvider | None = None
     sandbox: PatchSandboxPort | None = None
     attempts: AttemptLookup | None = None
+    telemetry: Telemetry = field(default_factory=_no_export, repr=False)
 
     def github_port(self) -> ServiceGitHub:
         if self.github is None:
@@ -219,11 +227,13 @@ def deps_for_queue(
     llm: LLMProvider | None = None,
     sandbox: PatchSandboxPort | None = None,
     attempts: AttemptLookup | None = None,
+    telemetry: Telemetry | None = None,
 ) -> WorkerDeps:
     """Deps holding exactly the ports ``queue`` needs; any other port given is a ``ValueError``.
 
     Every queue may hold ``attempts``, the read-only lookup the in-flight check uses. The github
-    queue also holds the full state store, and uses it as the lookup when none is given.
+    queue also holds the full state store, and uses it as the lookup when none is given. Without
+    ``telemetry`` nothing is exported.
     """
     allowed = _QUEUE_PORTS.get(queue)
     if allowed is None:
@@ -249,6 +259,7 @@ def deps_for_queue(
         llm=llm,
         sandbox=sandbox,
         attempts=attempts if attempts is not None else state,
+        telemetry=_no_export() if telemetry is None else telemetry,
     )
 
 
@@ -310,6 +321,54 @@ def _boundary(stage: str) -> Generator[None]:
         raise ApplicationError(
             f"{stage} failed", type=name, non_retryable=name in NON_RETRYABLE_TYPES
         ) from None
+
+
+class _HasRunId(Protocol):
+    @property
+    def run_id(self) -> str: ...
+
+
+def _traced[M: _HasRunId](
+    method: Callable[[ReviewActivities, M], StageResult],
+) -> Callable[[ReviewActivities, M], StageResult]:
+    """Run one activity in the span of its stage.
+
+    The span is outside ``_boundary``, so it sees the final answer: a status word, or an
+    ``ApplicationError`` whose type is a class name. The exception goes on as it is.
+    """
+    stage = method.__name__
+    queue = ACTIVITY_QUEUES[stage]
+
+    @functools.wraps(method)
+    def traced(self: ReviewActivities, message: M) -> StageResult:
+        attempt = activity.info().attempt if activity.in_activity() else 1
+        ids = ReviewIds.from_run_id(message.run_id)
+        try:
+            with self.deps.telemetry.stage(
+                ids, stage, driver="temporal", queue=queue, attempt=attempt
+            ) as span:
+                try:
+                    result = method(self, message)
+                except (asyncio.CancelledError, temporalio.exceptions.CancelledError) as signal:
+                    span.failed("stopped", type(signal).__name__)
+                    raise
+                except ApplicationError as exc:
+                    name = exc.type or type(exc).__name__
+                    stopped = name in (TimeLimitPassed.__name__, WorkerStopped.__name__)
+                    span.failed("stopped" if stopped else "failed", name)
+                    raise
+                # the status of ``abort`` and ``finish`` is the attempt's, not their own
+                if stage not in ("abort", "finish") and result.status in (_SUPERSEDED, REFUSED):
+                    span.outcome(result.status)
+                return result
+        except temporalio.exceptions.CancelledError:
+            # the signal can also arrive while the span is opened or closed, outside ``_boundary``
+            why = _why_stopped()
+            if why is not None:
+                raise ApplicationError(f"{stage} stopped", type=why) from None
+            raise
+
+    return traced
 
 
 @dataclass(frozen=True)
@@ -402,12 +461,14 @@ class ReviewActivities:
             if AuditEvent.model_validate_json(text).body.get("stage") == name:
                 return
         _leave_if_stopped()
+        place = self.deps.telemetry.place(ReviewIds(run_id, repo, pr_number, head_sha))
         self.deps.audit.emit(
             AuditEventDraft(
                 ts=datetime.now(UTC),
                 surface=surface,
-                trace_id=hashlib.sha256(run_id.encode()).hexdigest()[:32],
-                span_id=uuid4().hex[:16],
+                trace_id=place.trace_id,
+                span_id=place.span_id,
+                parent_span_id=place.parent_span_id,
                 run_id=run_id,
                 repo=repo,
                 pr_number=pr_number,
@@ -432,7 +493,9 @@ class ReviewActivities:
         run = self._enter(stage, call)
         if run is None:
             return StageResult(call.run_id, stage, None, _SUPERSEDED)
-        ref = self._put(STAGE_OUTPUT[stage], compute(run))
+        value = compute(run)
+        self.deps.telemetry.annotate(describe(value))
+        ref = self._put(STAGE_OUTPUT[stage], value)
         self._stage_event(run, stage)
         return StageResult(call.run_id, stage, ref, _COMPLETED)
 
@@ -445,6 +508,7 @@ class ReviewActivities:
     # ------------------------------------------------------------ github queue
 
     @activity.defn(name="prepare")
+    @_traced
     def prepare(self, call: StageCall) -> StageResult:
         """Create the Check Run, download the trees and store the descriptor.
 
@@ -521,6 +585,7 @@ class ReviewActivities:
         return self._put("context", descriptor)
 
     @activity.defn(name="check_eligibility")
+    @_traced
     def check_eligibility(self, call: StageCall) -> StageResult:
         with _boundary("check_eligibility"):
             return self._run(
@@ -530,6 +595,7 @@ class ReviewActivities:
             )
 
     @activity.defn(name="conclude")
+    @_traced
     def conclude(self, call: StageCall) -> StageResult:
         with _boundary("conclude"):
             run = self._enter("conclude", call)
@@ -565,6 +631,9 @@ class ReviewActivities:
                 files_not_analysed=list(scanned.files_not_analysed),
                 ledger_head=None,
             )
+            self.deps.telemetry.annotate(
+                {"harness.gate.conclusion": record.published_conclusion.value}
+            )
             # stored first: a result whose reasons cannot be kept is not published
             self.deps.state_store().save_run_record(record)
             ref = self._put("record", record)
@@ -577,6 +646,7 @@ class ReviewActivities:
             return StageResult(call.run_id, "conclude", ref, _COMPLETED)
 
     @activity.defn(name="abort")
+    @_traced
     def abort(self, result: StageResult) -> StageResult:
         with _boundary("abort"):
             if result.status not in (*STATUSES, REFUSED) or result.status == _COMPLETED:
@@ -725,6 +795,7 @@ class ReviewActivities:
         )
 
     @activity.defn(name="finish")
+    @_traced
     def finish(self, result: StageResult) -> StageResult:
         with _boundary("finish"):
             try:
@@ -742,16 +813,21 @@ class ReviewActivities:
                 {"stage": "attempt", "status": final.value},
             )
             self.deps.audit.finish_chain(result.run_id)
-            state.end_attempt(result.run_id, final)
+            ended = state.end_attempt(result.run_id, final)
             # last, and never a reason to fail: a late try that still writes finds its attempt
             # ended and removes its own directory
             remove_checkouts(self.deps.checkouts_root, result.run_id)
             remove_abandoned(self.deps.checkouts_root)
+            if ended:  # once per attempt: this call ended it
+                review_ended(
+                    self.deps.telemetry, state, result.run_id, final.value, requests_final=True
+                )
             return StageResult(result.run_id, "finish", None, final.value)
 
     # ------------------------------------------------------------ scan queue
 
     @activity.defn(name="scan")
+    @_traced
     def scan(self, call: StageCall) -> StageResult:
         def compute(run: _Run) -> object:
             ctx = run.context()
@@ -763,6 +839,7 @@ class ReviewActivities:
             return self._run("scan", call, compute)
 
     @activity.defn(name="manifest_checks")
+    @_traced
     def manifest_checks(self, call: StageCall) -> StageResult:
         with _boundary("manifest_checks"):
             return self._run(
@@ -770,6 +847,7 @@ class ReviewActivities:
             )
 
     @activity.defn(name="triage")
+    @_traced
     def triage(self, call: StageCall) -> StageResult:
         def compute(run: _Run) -> object:
             scanned: Any = run.load("scan")
@@ -780,6 +858,7 @@ class ReviewActivities:
             return self._run("triage", call, compute)
 
     @activity.defn(name="gate")
+    @_traced
     def gate(self, call: StageCall) -> StageResult:
         with _boundary("gate"):
             run = self._enter("gate", call)
@@ -792,6 +871,7 @@ class ReviewActivities:
             corroborated: Any = run.load("corroborate")
             patches: Any = run.load("patches")
             result = stages.gate(ctx, triaged, eligibility, verified, corroborated, patches)
+            self.deps.telemetry.annotate(describe(result))
             ref = self._put("gate", result)
             self._emit_once(
                 call.run_id,
@@ -811,6 +891,7 @@ class ReviewActivities:
     # ------------------------------------------------------------ llm queue
 
     @activity.defn(name="verify")
+    @_traced
     def verify(self, call: StageCall) -> StageResult:
         def compute(run: _Run) -> object:
             triaged: Any = run.load("triage")
@@ -821,6 +902,7 @@ class ReviewActivities:
             return self._run("verify", call, compute)
 
     @activity.defn(name="corroborate")
+    @_traced
     def corroborate(self, call: StageCall) -> StageResult:
         def compute(run: _Run) -> object:
             triaged: Any = run.load("triage")
@@ -831,6 +913,7 @@ class ReviewActivities:
             return self._run("corroborate", call, compute)
 
     @activity.defn(name="request_proof")
+    @_traced
     def request_proof(self, call: StageCall) -> StageResult:
         def compute(run: _Run) -> object:
             triaged: Any = run.load("triage")
@@ -845,6 +928,7 @@ class ReviewActivities:
             return self._run("request_proof", call, compute)
 
     @activity.defn(name="propose_patch")
+    @_traced
     def propose_patch(self, call: StageCall) -> StageResult:
         def compute(run: _Run) -> object:
             triaged: Any = run.load("triage")
@@ -861,6 +945,7 @@ class ReviewActivities:
     # ------------------------------------------------------------ sandbox queue
 
     @activity.defn(name="verify_patch")
+    @_traced
     def verify_patch(self, call: StageCall) -> StageResult:
         def compute(run: _Run) -> object:
             triaged: Any = run.load("triage")
