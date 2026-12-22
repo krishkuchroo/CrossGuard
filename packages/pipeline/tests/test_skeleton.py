@@ -52,7 +52,14 @@ def test_other_payloads_are_refused(payload: object) -> None:
 
 
 def test_real_stages() -> None:
-    assert REAL_STAGES == ("create_check_run", "scan", "manifest_checks", "triage", "gate")
+    assert REAL_STAGES == (
+        "create_check_run",
+        "check_eligibility",
+        "scan",
+        "manifest_checks",
+        "triage",
+        "gate",
+    )
     assert set(REAL_STAGES) <= set(STAGE_ORDER)
 
 
@@ -80,7 +87,11 @@ def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:
 
     record = outcome.record
     assert [f.kind for f in record.findings] == [FindingKind.MANIFEST_MISSING]
-    assert record.eligibility.reasons == [IneligibleReason.NOT_EVALUATED]
+    assert record.eligibility.reasons == [
+        IneligibleReason.INSTALLATION_NOT_ALLOWLISTED,
+        IneligibleReason.REPOSITORY_NOT_ALLOWLISTED,
+        IneligibleReason.AUTHOR_NOT_ALLOWLISTED,
+    ]
     assert record.triggers_fired == []
     assert not record.analysis_obtained
     assert record.analysis_not_obtained_reason is AnalysisNotObtainedReason.NOT_CALLED_FOR
