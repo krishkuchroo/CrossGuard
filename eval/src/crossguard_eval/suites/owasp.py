@@ -6,6 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Final, Literal
 
@@ -27,11 +28,19 @@ from ..untrusted import checked, shown
 SUITE: Final[Literal["owasp-benchmark-python"]] = "owasp-benchmark-python"
 TABLE: Final = "expectedresults-0.1.csv"
 TEST_DIR: Final = "testcode"
+# What a pull request of the benchmark is based on. A list of what goes in, and not of what stays
+# out: the repository holds the answers too (the table, reports of scanners), and a file that a
+# later pin adds must not get in by itself.
+BASE_FILES: Final = ("app.py", "requirements.txt")
+BASE_FOLDERS: Final = ("helpers", "testfiles", "templates")
 
+# The page of a single test. It belongs to one case, and a pull request adds nothing but the test.
+_TEST_PAGE: Final = "BenchmarkTest*.html"
 _NAME: Final = re.compile(r"BenchmarkTest[0-9]{5}")
 _CATEGORY: Final = re.compile(r"[a-z]+")
 _TRUTH: Final = re.compile(r"true|false")
 _CWE: Final = re.compile(r"[1-9][0-9]{0,5}")
+_CASE_ID: Final = re.compile(r"owasp-bp-benchmarktest([0-9]{5})")
 
 
 @dataclass(frozen=True)
@@ -98,6 +107,32 @@ def count(tree: Path) -> OwaspCounts:
         },
         cwes=len({row.cwe for row in rows}),
     )
+
+
+def base_tree(tree: Path) -> dict[str, bytes]:
+    """The files that every pull request of the benchmark is based on, by their path."""
+    base: dict[str, bytes] = {}
+    for name in BASE_FILES:
+        try:
+            base[name] = (tree / name).read_bytes()
+        except (FileNotFoundError, IsADirectoryError):
+            raise DataError(f"{name} is missing") from None
+    for folder in BASE_FOLDERS:
+        files = {
+            path.relative_to(tree).as_posix(): path.read_bytes()
+            for path in sorted((tree / folder).rglob("*"))
+            if path.is_file() and not fnmatchcase(path.name, _TEST_PAGE)
+        }
+        if not files:
+            raise DataError(f"{folder}/ is missing or holds no file")
+        base |= files
+    return base
+
+
+def added_path(case_id: str) -> str:
+    """The file that the pull request of a case adds: the id that ``adapt`` made, taken back."""
+    checked(_CASE_ID, case_id, "case id")
+    return f"{TEST_DIR}/BenchmarkTest{case_id[-5:]}.py"
 
 
 def adapt(tree: Path, pin: SuitePin) -> Iterator[AdaptedCase]:

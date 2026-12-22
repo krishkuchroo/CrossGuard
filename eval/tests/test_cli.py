@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
+from crossguard_eval import cli
 from crossguard_eval.cache import CACHE_VARIABLE
 from crossguard_eval.cli import SUITE_ORDER, main
 from crossguard_eval.cve.lock import load_lock, write_lock
@@ -62,6 +64,12 @@ def write_pin_file(pins_dir: Path, measured: dict[str, Any] | None) -> None:
         ["suites", "--cache-dir", "somewhere"],
         ["cve-select"],
         ["cve-select", "cve"],
+        ["run"],
+        ["run", "e9"],
+        ["run", "owasp-benchmark-python"],
+        ["run", "e1", "--system", "nonsense"],
+        ["run", "e1", "--case"],
+        ["run", "e1", "--new", "--retry-failed"],
     ],
 )
 def test_wrong_usage_gives_status_2(
@@ -78,6 +86,25 @@ def test_the_cve_lock_is_not_written_by_pin(capsys: pytest.CaptureFixture[str]) 
         main(["pin", "cve", "--commit", COMMIT])
     assert caught.value.code == 2
     assert "crossguard-eval cve-select" in capsys.readouterr().err
+
+
+def test_an_interrupt_from_the_keyboard_gives_one_line_and_status_130(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupt(pins_dir: Path) -> NoReturn:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "_print_suites", interrupt)
+    assert main(["suites"]) == 130
+    assert capsys.readouterr() == ("", "crossguard-eval: interrupted\n")
+
+
+def test_the_help_names_every_exit_status(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    text = capsys.readouterr().out
+    _, _, statuses = text.partition("exit status:")
+    assert re.findall(r"\b\d+\b", statuses) == ["0", "1", "2", "129", "130", "143"]
 
 
 def suites_lines(pins_dir: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, str]:

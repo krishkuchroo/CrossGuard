@@ -1,10 +1,13 @@
-"""``crossguard-eval``: fetch third-party suites at pinned commits and adapt them.
+"""``crossguard-eval``: fetch third-party suites at pinned commits, adapt them and run a system.
 
 Only ``fetch``, ``pin`` and ``cve-select`` use the network. What they download stays in the cache
-directory.
+directory. What ``run`` and ``report`` write goes to the results directory.
 
-Exit codes: 0 done, 1 refused (one line on standard error says why), 2 usage error. ``fetch all``
-goes on after a refusal, has one such line per refused suite, and then also ends with 1.
+Exit statuses: 0 done, 1 refused (one line on standard error says why), 2 usage error, 129 the
+terminal was closed (SIGHUP), 130 interrupted from the keyboard (SIGINT, one line too), 143 asked to
+end (SIGTERM). ``fetch all`` goes on after a refusal, has one such line per refused suite, and then
+also ends with 1. ``run`` goes on with the newest run of the same kind, and ends with 0 only when
+every selected case is completed.
 """
 
 from __future__ import annotations
@@ -13,28 +16,51 @@ import argparse
 import os
 import sys
 from collections.abc import Mapping, Sequence
+from datetime import date
 from pathlib import Path
 from typing import Final
 
-from .cache import CACHE_VARIABLE, CacheLayout, resolve_cache_root
+from .cache import CACHE_VARIABLE, CacheLayout, resolve_cache_root, resolve_results_dir
 from .cve.cases import adapt_cve
 from .cve.fetching import SUITE as CVE_SUITE
 from .cve.fetching import count_cve, fetch_cve
 from .cve.lock import CveLock, load_lock, write_lock
 from .cve.select import build_lock
 from .errors import EvalError
+from .experiments import EXPERIMENTS, load_experiment, require_runnable
 from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite, pin_suite
 from .git import GitClient, exit_on_signals
+from .locking import AlreadyRunning, hold_lock
+from .material import ExperimentCases
 from .pinfile import LicenceRef, SuitePin, default_pins_dir, flat_counts, load_pin
+from .records import RecordRefused
+from .registry import DEFAULT_SYSTEM, SYSTEMS, MakeSystem, make_system
+from .report import write_report
+from .runner import run_cases, select_cases, text_of, utc_today
+from .scoring.measures import check_labels
+from .store import (
+    OutcomeKind,
+    RunDescription,
+    create_run,
+    day_of,
+    describe_run,
+    find_run,
+    newest_day,
+    run_dirs,
+)
 from .suites import SUITES
+from .system import System, SystemPaused
 from .untrusted import shown
 
 EXIT_OK: Final = 0
 EXIT_REFUSED: Final = 1
+# As a shell gives it: 128 and the number of the signal. SIGHUP and SIGTERM follow the same rule.
+EXIT_INTERRUPTED: Final = 130
 
 # In the order of their rank: what matters most is fetched and listed first.
 SUITE_ORDER: Final = ("owasp-benchmark-python", "cve", "redcode-exec", "baxbench", "agentdojo")
 ALL: Final = "all"
+_TRIED_AGAIN: Final = frozenset({OutcomeKind.FAILED, OutcomeKind.INCOMPLETE})
 
 
 def _suite_to_pin(name: str) -> str:
@@ -43,6 +69,13 @@ def _suite_to_pin(name: str) -> str:
             "the CVE lock comes from a selection: use crossguard-eval cve-select"
         )
     return name
+
+
+def _date(text: str) -> date:
+    day = day_of(text)
+    if day is None:
+        raise argparse.ArgumentTypeError("not a date in the form YYYY-MM-DD")
+    return day
 
 
 def _add_cache_option(command: argparse.ArgumentParser) -> None:
@@ -54,10 +87,53 @@ def _add_cache_option(command: argparse.ArgumentParser) -> None:
     )
 
 
-def _parser() -> argparse.ArgumentParser:
+def _add_results_option(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--results-dir",
+        type=Path,
+        metavar="DIR",
+        help="where runs and reports are kept (default: eval/results)",
+    )
+
+
+def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]) -> None:
+    command.add_argument("experiment", choices=EXPERIMENTS, help="the experiment")
+    command.add_argument(
+        "--system",
+        choices=tuple(systems),
+        default=DEFAULT_SYSTEM,
+        help=f"what is asked to review the cases (default: {DEFAULT_SYSTEM})",
+    )
+    command.add_argument(
+        "--case",
+        action="append",
+        default=[],
+        dest="case_ids",
+        metavar="ID",
+        help="run this case only; can be given more than once",
+    )
+    which = command.add_mutually_exclusive_group()
+    which.add_argument(
+        "--new",
+        action="store_true",
+        help="start another run instead of going on with the newest one of the same kind",
+    )
+    which.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="run the failed and incomplete cases of the newest run of the same kind again",
+    )
+    _add_results_option(command)
+    _add_cache_option(command)
+
+
+def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crossguard-eval",
-        description="Fetch third-party evaluation suites at pinned commits and adapt them.",
+        description="Fetch third-party evaluation suites at pinned commits, adapt them, and run a "
+        "system on their cases.",
+        epilog="exit status: 0 done, 1 refused, 2 usage error, 129 terminal closed (SIGHUP), "
+        "130 interrupted from the keyboard (SIGINT), 143 asked to end (SIGTERM)",
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     choices: dict[str, Sequence[str]] = {
@@ -84,6 +160,17 @@ def _parser() -> argparse.ArgumentParser:
         _add_cache_option(command)
         if name == "pin":
             command.add_argument("--commit", required=True, metavar="SHA", help="40 hex characters")
+    text = "review the open cases of an experiment one by one and write the report of the date"
+    _add_run(commands.add_parser("run", help=text, description=text), systems)
+    text = "write the report of a date again from its stored runs"
+    command = commands.add_parser("report", help=text, description=text)
+    command.add_argument(
+        "--date",
+        type=_date,
+        metavar="YYYY-MM-DD",
+        help="the date on which the runs were started, in UTC (default: the newest with a run)",
+    )
+    _add_results_option(command)
     text = "choose the CVE cases by rule and record them in the lock (network, maintainers)"
     command = commands.add_parser("cve-select", help=text, description=text)
     _add_cache_option(command)
@@ -160,10 +247,10 @@ def _fetch(ctx: EvalContext, suite: str) -> None:
     print(f"{suite}  {record.commit}  {record.counts.headline()}", flush=True)
 
 
-def _refused(message: str) -> int:
+def _refused(message: str, status: int = EXIT_REFUSED) -> int:
     # Escaped as a whole: one line, whatever a path or a message holds.
     print(f"crossguard-eval: {ascii(message)[1:-1]}", file=sys.stderr)
-    return EXIT_REFUSED
+    return status
 
 
 def _fetch_all(ctx: EvalContext) -> int:
@@ -176,9 +263,106 @@ def _fetch_all(ctx: EvalContext) -> int:
     return status
 
 
-def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> int:
+def _say(line: str) -> None:
+    # At once, so that a long run shows where it is.
+    print(line, flush=True)
+
+
+def _run_experiment(
+    ctx: EvalContext, args: argparse.Namespace, systems: Mapping[str, MakeSystem]
+) -> int:
+    # What cannot be run is refused first, so the answer does not depend on what was fetched.
+    name = require_runnable(args.experiment)
+    system = make_system(args.system, systems)
+    results_dir = resolve_results_dir(args.results_dir)
+    cases = load_experiment(ctx, name)
+    selected = select_cases(cases, args.case_ids)
+    description = describe_run(cases, selected, system.identity, utc_today())
+    check_labels(description)
+    try:
+        # From before the search until the report is written, so that no two processes find the
+        # same open cases.
+        with hold_lock(results_dir / f".lock-{name}-{description.system.name}"):
+            return _run_locked(results_dir, description, cases, system, args)
+    except AlreadyRunning:
+        return _refused(
+            f"another process is running {name} with {description.system.name} "
+            "in this results directory"
+        )
+
+
+def _run_locked(
+    results_dir: Path,
+    description: RunDescription,
+    cases: ExperimentCases,
+    system: System,
+    args: argparse.Namespace,
+) -> int:
+    """Continue the newest equal run or start one, and say which."""
+    found = None if args.new else find_run(results_dir, description)
+    if found is None and args.retry_failed:
+        raise EvalError(
+            "there is no earlier run to try again: none has this system, benchmark and cases"
+        )
+    run = create_run(results_dir, description) if found is None else found
+    ids = [stored.case.case_id for stored in run.description.cases]
+    again = {each for each in ids if args.retry_failed and run.kind(each) in _TRIED_AGAIN}
+    left = [each for each in ids if run.kind(each) is None or each in again]
+    where = f"{run.directory.parent.name}/{run.directory.name}"
+    if found is None:
+        _say(f"starts {where}: {len(ids)} cases to review")
+    elif left:
+        _say(f"continues {where}: {len(left)} of {len(ids)} cases to review")
+    else:
+        _say(f"{where} is finished; --new starts another run")
+
+    stopped: str | None = None
+    try:
+        run_cases(run, cases, system, _say, again=again)
+    except SystemPaused as error:
+        reason = text_of(error)
+        # Not that the case stays open: one that is tried again keeps its old outcome.
+        # --new does not search, so it would start with the first case again.
+        same = "the same command without --new" if args.new else "the same command"
+        stopped = (
+            f"the system paused{f' ({reason})' if reason else ''}: this review is not stored; "
+            f"{same} goes on with this run"
+        )
+    except RecordRefused as error:
+        stopped = f"{error}; this review is not stored"
+    # The report of the date on which the run was started, which can be an earlier one.
+    print(write_report(results_dir, run.description.started_on))
+    if stopped is not None:
+        return _refused(stopped)
+    missing = len(ids) - len(run.completed())
+    if missing:
+        return _refused(
+            f"{missing} of {len(ids)} cases not completed; --retry-failed runs them again"
+        )
+    return EXIT_OK
+
+
+def _report_again(results_dir: Path, wanted: date | None) -> None:
+    """Write a report from what is stored. It needs neither the cache nor git."""
+    day = newest_day(results_dir) if wanted is None else wanted
+    if day is None:
+        raise EvalError(f"there is no run in {results_dir}")
+    if not run_dirs(results_dir, day):
+        raise EvalError(f"no run in {results_dir} was started on {day.isoformat()}")
+    print(write_report(results_dir, day))
+
+
+def _run(
+    args: argparse.Namespace,
+    git: GitClient | None,
+    pins_dir: Path,
+    systems: Mapping[str, MakeSystem],
+) -> int:
     if args.command == "suites":
         _print_suites(pins_dir)
+        return EXIT_OK
+    if args.command == "report":
+        _report_again(resolve_results_dir(args.results_dir), args.date)
         return EXIT_OK
     layout = CacheLayout(resolve_cache_root(args.cache_dir, os.environ))
     ctx = EvalContext(
@@ -186,6 +370,8 @@ def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> int
         git=GitClient(layout.git_home) if git is None else git,
         pins_dir=pins_dir,
     )
+    if args.command == "run":
+        return _run_experiment(ctx, args, systems)
     if args.command == "cve-select":
         _select_cves(ctx, args.advisory_db_commit)
         return EXIT_OK
@@ -210,12 +396,16 @@ def main(
     *,
     git: GitClient | None = None,
     pins_dir: Path | None = None,
+    systems: Mapping[str, MakeSystem] | None = None,
 ) -> int:
-    """Run one command. ``git`` and ``pins_dir`` are for the tests; no option sets them."""
-    args = _parser().parse_args(argv)
+    """Run one command. The keyword arguments are for the tests; no option sets them."""
+    known = SYSTEMS if systems is None else systems
+    args = _parser(known).parse_args(argv)
     try:
         with exit_on_signals():
-            return _run(args, git, default_pins_dir() if pins_dir is None else pins_dir)
+            return _run(args, git, default_pins_dir() if pins_dir is None else pins_dir, known)
     except (EvalError, OSError) as error:
         # The cache can be unreadable, or the disk full, at almost any step.
         return _refused(str(error))
+    except KeyboardInterrupt:
+        return _refused("interrupted", EXIT_INTERRUPTED)

@@ -200,15 +200,13 @@ def test_a_fetch_stopped_before_the_record_leaves_no_record(
     source_dir = layout.source_dir(SUITE, pin["commit"])
     with monkeypatch.context() as patch:
         patch.setitem(SUITES, SUITE, SuiteTools(stop, SUITES[SUITE].adapt))
-        with pytest.raises(KeyboardInterrupt):
-            run("fetch", pin)
+        assert run("fetch", pin) == 130
     assert list(source_dir.iterdir()) == []
 
     # Later still: the tree is in place, and without a record it does not count as fetched.
     with monkeypatch.context() as patch:
         patch.setattr(fetching, "write_atomic", stop)
-        with pytest.raises(KeyboardInterrupt):
-            run("fetch", pin)
+        assert run("fetch", pin) == 130
     assert [path.name for path in source_dir.iterdir()] == ["tree"]
     assert run("count", pin) == 1
     assert run("adapt", pin) == 1

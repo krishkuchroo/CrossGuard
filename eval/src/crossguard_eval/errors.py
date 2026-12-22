@@ -29,6 +29,10 @@ class ContractGap(EvalError):
     """``GoldenCase`` cannot hold a case of this suite, so none is written."""
 
 
+class NotBuilt(EvalError):
+    """This part of the evaluation does not exist yet."""
+
+
 class Mismatch(StrEnum):
     """What differs between a download and its pin."""
 

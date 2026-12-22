@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -13,9 +15,11 @@ import pytest
 
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cli import main
+from crossguard_eval.cve import fetching
 from crossguard_eval.cve.fetching import recount
 from crossguard_eval.cve.lock import CveLock, load_lock, write_lock
-from crossguard_eval.errors import Mismatch, VerificationError
+from crossguard_eval.errors import DataError, Mismatch, VerificationError
+from crossguard_eval.export import ExportLimits, Listing, check_sizes, list_export
 from crossguard_eval.fetching import EvalContext
 from crossguard_eval.git import GitClient
 
@@ -27,7 +31,17 @@ type Run = Callable[[str], int]
 type Change = Callable[[dict[str, Any]], None]
 
 FIRST = "GHSA-2222-3333-4442"
+SECOND = "GHSA-2222-3333-4443"
 LAST = "GHSA-2222-3333-4444"
+
+# The largest tree of the set: 3 files, 19 bytes together and 11 in one file. A link is not written,
+# so its name is in nobody's way.
+DJANGO: Mapping[str, Content] = {
+    "app.py": b"a\n",
+    "README.md": b"Read.\n",
+    "docs/words.txt": b"some words\n",
+    "readme.md": ("120000", b"README.md"),
+}
 
 
 def sha256(data: bytes) -> str:
@@ -61,9 +75,14 @@ def lock(
         shutil.copytree(built / "pins", pins_dir, dirs_exist_ok=True)
         return load_lock(pins_dir)
     flask = make_remote(
-        "acme/flask-thing", [{"app.py": b"one\n"}, {"app.py": b"two\n"}, {"app.py": b"three\n"}]
+        "acme/flask-thing",
+        [
+            {"app.py": b"one\n", "README.md": b"Read.\n"},
+            {"app.py": b"two\n"},
+            {"app.py": b"three\n"},
+        ],
     )
-    django = make_remote("acme/django-thing", [{"app.py": b"a\n"}, {"app.py": b"b\n"}])
+    django = make_remote("acme/django-thing", [DJANGO, {"app.py": b"b\n"}])
     lock = make_lock(
         [
             {"repo": "Acme/Flask-Thing", "commit": flask[1]},
@@ -165,6 +184,159 @@ def test_count_works_when_the_remotes_are_gone(
     ]
 
 
+# --- whole trees ---------------------------------------------------------------------------------
+
+
+type Request = tuple[str, list[str]]
+
+
+@pytest.fixture
+def requests(monkeypatch: pytest.MonkeyPatch) -> list[Request]:
+    """Every git command that may use the network: its repository and the objects it asks for."""
+    seen: list[Request] = []
+    run = GitClient.run
+
+    def recorded(self: GitClient, args: Sequence[str], **options: Any) -> bytes:
+        if options.get("network"):
+            seen.append((options["git_dir"].name, options.get("stdin", b"").decode().split()))
+        return run(self, args, **options)
+
+    monkeypatch.setattr(GitClient, "run", recorded)
+    return seen
+
+
+def blob_id(content: bytes) -> str:
+    return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
+
+
+def test_whole_trees_are_stored_with_one_request_and_a_refused_fetch_leaves_them(
+    run: Run,
+    lock: CveLock,
+    cve_context: EvalContext,
+    requests: list[Request],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def set_limits(total_bytes: int) -> None:
+        limits = ExportLimits(max_file_bytes=11, max_total_bytes=total_bytes, max_files=3)
+        monkeypatch.setattr(fetching, "list_export", partial(list_export, limits=limits))
+        monkeypatch.setattr(fetching, "check_sizes", partial(check_sizes, limits=limits))
+
+    # Exactly the largest tree.
+    set_limits(19)
+    assert run("fetch") == 0
+    flask = [wanted for name, wanted in requests if name == "acme__flask-thing.git"]
+    django = [wanted for name, wanted in requests if name == "acme__django-thing.git"]
+    one, two, three = (blob_id(text) for text in (b"one\n", b"two\n", b"three\n"))
+    # Per entry the commit and its change, then the trees of all entries. The fix of the first is
+    # the parent of the second.
+    assert [sorted(wanted) for wanted in flask] == [
+        [],
+        sorted([one, two]),
+        [],
+        sorted([two, three]),
+        sorted([one, two, three, blob_id(b"Read.\n")]),
+    ]
+    assert len(django) == 3
+
+    requests.clear()
+    assert lock.selection is not None
+    found: list[tuple[int, int]] = []
+    for entry in lock.selection.cases:
+        stored = cve_context.layout.cve_repo(entry.repo)
+        repository = cve_context.git.open_repository(stored, entry.repo)
+        for commit in (entry.parent_sha, entry.fix_sha):
+            listing = list_export(repository, commit)
+            found.append((listing.file_count, check_sizes(repository, listing)))
+    assert found == [(2, 10), (2, 10), (2, 10), (2, 12), (3, 19), (3, 19)]
+    assert requests == []
+
+    def stored_files() -> dict[str, bytes]:
+        files = (path for path in (layout.root / "cve").rglob("*") if path.is_file())
+        return {str(path): path.read_bytes() for path in files}
+
+    layout = cve_context.layout
+    cases = layout.cases_dir("cve", lock.commit)
+    cases.mkdir(parents=True)
+    before = stored_files()
+    # One byte less than the largest tree.
+    set_limits(18)
+    capsys.readouterr()
+    assert run("fetch") == 1
+    assert capsys.readouterr().err.startswith(f"crossguard-eval: {LAST}: 19 bytes, over the limit")
+    assert stored_files() == before
+    assert not layout.record_path("cve", lock.commit).exists()
+    assert not cases.exists()
+
+
+@pytest.mark.parametrize(
+    ("files", "message"),
+    [
+        ({"some\\name.txt": b"1\n"}, "a character that is not allowed"),
+        ({"Name.txt": b"1\n", "name.txt": b"2\n"}, "Name.txt and name.txt are one name"),
+    ],
+    ids=["path", "letter case"],
+)
+def test_a_tree_that_a_run_could_not_write_refuses_the_fetch(
+    run: Run,
+    remotes: Path,
+    make_remote: MakeRemote,
+    change_lock: Callable[[Change], None],
+    requests: list[Request],
+    capsys: pytest.CaptureFixture[str],
+    files: Mapping[str, Content],
+    message: str,
+) -> None:
+    # The files are in both commits, so the change stays the same.
+    shutil.rmtree(remotes / "acme/django-thing")
+    old, new = make_remote("acme/django-thing", [{**DJANGO, **files}, {"app.py": b"b\n"}])
+
+    def only_the_last_with_other_commits(data: dict[str, Any]) -> None:
+        selection = data["selection"]
+        selection["cases"] = [{**selection["cases"][2], "parent_sha": old, "fix_sha": new}]
+        selection["counts"].update(accepted=1, considered=1, probed=1)
+
+    change_lock(only_the_last_with_other_commits)
+    capsys.readouterr()
+    assert run("fetch") == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith(f"crossguard-eval: {LAST}: ")
+    assert message in captured.err
+    # Before the files of the tree are asked for.
+    assert not any(blob_id(b"some words\n") in wanted for _, wanted in requests)
+
+
+def listing_of(*paths: str) -> Listing:
+    return Listing({"1" * 40: paths}, len(paths), skipped_symlinks=0, skipped_submodules=0)
+
+
+@pytest.mark.parametrize(
+    ("paths", "names"),
+    [
+        (("Name.txt", "name.txt"), "Name.txt and name.txt"),
+        (("Docs/a", "docs/b"), "Docs and docs"),
+        (("a/Docs/x/y", "a/docs/x/z"), "a/Docs and a/docs"),
+        (("Docs", "docs/a"), "Docs and docs"),
+        (("docs", "docs/a"), "docs and docs"),
+        # Letters whose lower case is not the same, and which are shown escaped.
+        (("set.py", "\u017fet.py"), r"set.py and \u017fet.py"),
+        (("\u00c9.py", "\u00e9.py"), r"\xc9.py and \xe9.py"),
+        # One letter, written as one character and as two.
+        (("e\u0301.py", "\u00e9.py"), r"e\u0301.py and \xe9.py"),
+    ],
+)
+def test_names_that_a_file_system_takes_for_one_are_refused(
+    paths: tuple[str, ...], names: str
+) -> None:
+    with pytest.raises(DataError, match=f"^{re.escape(names)} are one name"):
+        fetching.require_distinct_names(listing_of(*paths))
+
+
+def test_the_same_name_in_two_folders_is_accepted() -> None:
+    fetching.require_distinct_names(listing_of("a/name.txt", "b/Name.txt", "a/b/name.txt", "ab"))
+    fetching.require_distinct_names(listing_of())
+
+
 # --- a lock that disagrees with the download -----------------------------------------------------
 
 
@@ -184,6 +356,10 @@ def change_digest(data: dict[str, Any]) -> None:
     data["selection"]["cases"][0]["change_sha256"] = "0" * 64
 
 
+def second_change_digest(data: dict[str, Any]) -> None:
+    data["selection"]["cases"][1]["change_sha256"] = "0" * 64
+
+
 def licence_digest(data: dict[str, Any]) -> None:
     data["selection"]["licence_sha256"]["LICENSE.md"] = "0" * 64
 
@@ -195,6 +371,7 @@ def licence_digest(data: dict[str, Any]) -> None:
         (advisory_path, Mismatch.ADVISORY, FIRST, "got absent"),
         (parent, Mismatch.PARENT, FIRST, "expected 0000"),
         (change_digest, Mismatch.CHANGE, FIRST, "expected 0000"),
+        (second_change_digest, Mismatch.CHANGE, SECOND, "expected 0000"),
         (licence_digest, Mismatch.LICENCE, "LICENSE.md", "expected 0000"),
     ],
 )
@@ -203,6 +380,7 @@ def test_a_lock_that_disagrees_refuses_the_fetch(
     lock: CveLock,
     layout: CacheLayout,
     change_lock: Callable[[Change], None],
+    requests: list[Request],
     capsys: pytest.CaptureFixture[str],
     change: Change,
     kind: Mismatch,
@@ -220,6 +398,8 @@ def test_a_lock_that_disagrees_refuses_the_fetch(
     assert expected in captured.err
     assert not layout.record_path("cve", lock.commit).exists()
     assert list((layout.root / "cve").iterdir()) == []
+    # Nor is any tree asked for, also when an earlier entry of the same repository agreed.
+    assert not any(blob_id(b"Read.\n") in wanted for _, wanted in requests)
 
 
 def accepted_plus_one(data: dict[str, Any]) -> None:

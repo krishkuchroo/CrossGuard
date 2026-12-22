@@ -11,20 +11,30 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import date
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn, cast
 
 import pytest
 
 from crossguard_eval import git as git_module
 from crossguard_eval.errors import CacheError, DataError, EvalError, Mismatch, VerificationError
-from crossguard_eval.git import GitClient, GitError, ListingTooLong, checked_commit, split_repo
+from crossguard_eval.git import (
+    GitClient,
+    GitError,
+    ListingTooLong,
+    ObjectMissing,
+    SignalExit,
+    checked_commit,
+    exit_on_signals,
+    split_repo,
+)
 
 type Content = bytes | tuple[str, bytes] | None
 type FixtureGit = Callable[..., bytes]
 type MakeRemote = Callable[[str, Sequence[Mapping[str, Content]]], list[str]]
+type SignalAtStart = Callable[[signal.Signals], list[subprocess.Popen[bytes]]]
 
 REPO = "some-owner/some.repo"
 UNKNOWN = "1" * 40
@@ -165,7 +175,7 @@ def test_a_client_without_file_remotes_refuses_a_remote_that_is_not_https(
 
 
 def never_run(*args: object, **kwargs: object) -> None:
-    raise AssertionError("a process was started")
+    raise AssertionError("a process was started, or a signal was touched")
 
 
 @pytest.mark.parametrize("repo", ["a", "a/b/c", "../b", "a/..", "a/.", "-a/b", "a/-b", "a/b c", ""])
@@ -267,6 +277,14 @@ def is_running(process: int) -> bool:
     return True
 
 
+def is_gone(process: int) -> bool:
+    """Whether a process ends within the next seconds."""
+    deadline = time.monotonic() + 5
+    while is_running(process) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return not is_running(process)
+
+
 @pytest.mark.parametrize("ended_by", ["timeout", "interrupt"])
 def test_nothing_that_git_started_goes_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ended_by: str
@@ -288,11 +306,7 @@ def test_nothing_that_git_started_goes_on(
         monkeypatch.setattr(threading.Timer, "start", interrupt)
     with pytest.raises(GitError if ended_by == "timeout" else KeyboardInterrupt):
         GitClient(tmp_path / "home").run(["version"])
-    child = int(note.read_text())
-    deadline = time.monotonic() + 5
-    while is_running(child) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert not is_running(child)
+    assert is_gone(int(note.read_text()))
 
 
 @pytest.mark.parametrize("number", [signal.SIGHUP, signal.SIGTERM])
@@ -311,13 +325,184 @@ def test_git_ends_with_the_command(tmp_path: Path, number: signal.Signals) -> No
             time.sleep(0.01)
         process.send_signal(number)
         assert process.wait(timeout=10) == 128 + number
-    child = int(note.read_text())
-    deadline = time.monotonic() + 5
-    while is_running(child) and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert not is_running(child)
+    assert is_gone(int(note.read_text()))
     # It also cleaned up.
     assert [path for path in cache.rglob("*") if path.name.startswith(".staging-")] == []
+
+
+# --- signals while git starts --------------------------------------------------------------------
+
+ENDING = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
+
+
+def handlers() -> list[object]:
+    return [signal.getsignal(number) for number in ENDING]
+
+
+@pytest.fixture
+def usual_handlers() -> Iterator[None]:
+    """A shell starts a background job with SIGINT ignored, and nohup one with SIGHUP ignored."""
+    usual = (signal.default_int_handler, signal.SIG_DFL, signal.SIG_DFL)
+    before = [signal.signal(number, handler) for number, handler in zip(ENDING, usual, strict=True)]
+    yield
+    for number, handler in zip(ENDING, before, strict=True):
+        signal.signal(number, handler)
+
+
+def put_in_place_of_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str = "/bin/sleep 30"
+) -> None:
+    program = tmp_path / "bin" / "git"
+    program.parent.mkdir()
+    program.write_text(f"#!/bin/sh\nexec {command}\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", str(program.parent))
+
+
+@pytest.fixture
+def signal_at_start(monkeypatch: pytest.MonkeyPatch) -> Iterator[SignalAtStart]:
+    """The signal arrives when git runs and nobody holds its process yet. Gives the processes."""
+    started: list[subprocess.Popen[bytes]] = []
+    start = cast("Callable[..., subprocess.Popen[bytes]]", subprocess.Popen)
+
+    def prepare(number: signal.Signals) -> list[subprocess.Popen[bytes]]:
+        def start_and_signal(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+            started.append(start(*args, **kwargs))
+            signal.raise_signal(number)
+            return started[-1]
+
+        monkeypatch.setattr(subprocess, "Popen", start_and_signal)
+        return started
+
+    yield prepare
+    for process in started:
+        # Only of use when a test failed.
+        process.kill()
+        process.wait()
+
+
+def assert_ended_by(ending: BaseException, number: signal.Signals) -> None:
+    if number is signal.SIGINT:
+        assert isinstance(ending, KeyboardInterrupt)
+    else:
+        assert isinstance(ending, SignalExit)
+        assert ending.code == 128 + number
+
+
+def assert_killed(started: Sequence[subprocess.Popen[bytes]]) -> None:
+    [process] = started
+    assert process.wait(timeout=5) == -signal.SIGKILL
+    assert is_gone(process.pid)
+
+
+@pytest.mark.usefixtures("usual_handlers")
+@pytest.mark.parametrize("number", ENDING)
+def test_a_signal_while_git_starts_ends_git(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    signal_at_start: SignalAtStart,
+    number: signal.Signals,
+) -> None:
+    put_in_place_of_git(tmp_path, monkeypatch)
+    started = signal_at_start(number)
+    with exit_on_signals():
+        before = handlers()
+        with pytest.raises((KeyboardInterrupt, SignalExit)) as caught:
+            GitClient(tmp_path / "home").run(["version"])
+        assert handlers() == before
+    assert_killed(started)
+    assert_ended_by(caught.value, number)
+
+
+@pytest.mark.usefixtures("usual_handlers")
+@pytest.mark.parametrize("number", ENDING)
+def test_a_signal_during_a_start_that_fails_is_delivered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: signal.Signals
+) -> None:
+    def signal_and_fail(*args: object, **kwargs: object) -> NoReturn:
+        signal.raise_signal(number)
+        raise OSError("no such program")
+
+    monkeypatch.setattr(subprocess, "Popen", signal_and_fail)
+    with exit_on_signals():
+        before = handlers()
+        with pytest.raises((KeyboardInterrupt, SignalExit)) as caught:
+            GitClient(tmp_path / "home").run(["version"])
+        assert handlers() == before
+    assert_ended_by(caught.value, number)
+
+
+@pytest.mark.usefixtures("usual_handlers")
+@pytest.mark.parametrize("first", ENDING)
+def test_a_second_signal_while_the_handlers_are_put_back(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    signal_at_start: SignalAtStart,
+    first: signal.Signals,
+) -> None:
+    put_in_place_of_git(tmp_path, monkeypatch)
+    started = signal_at_start(first)
+    put_back: list[int] = []
+    replace = signal.signal
+
+    with exit_on_signals():
+        before = {number: signal.getsignal(number) for number in ENDING}
+
+        def replace_and_signal(number: signal.Signals, handler: Any) -> Any:
+            old = replace(number, handler)
+            if started and handler is before[number]:
+                put_back.append(number)
+                if len(put_back) == 1:
+                    signal.raise_signal(number)
+            return old
+
+        monkeypatch.setattr(signal, "signal", replace_and_signal)
+        with pytest.raises((KeyboardInterrupt, SignalExit)) as caught:
+            GitClient(tmp_path / "home").run(["version"])
+        monkeypatch.setattr(signal, "signal", replace)
+        assert {number: signal.getsignal(number) for number in ENDING} == before
+    assert set(put_back) == set(ENDING)
+    assert_killed(started)
+    # The first signal was not lost: it is the one that ends the call.
+    assert_ended_by(caught.value, first)
+
+
+def test_a_signal_that_was_ignored_stays_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signal_at_start: SignalAtStart
+) -> None:
+    # A process inherits what is ignored, so git shows whether it was at the moment of the start.
+    code = "import signal; print(signal.getsignal(signal.SIGHUP).name)"
+    put_in_place_of_git(tmp_path, monkeypatch, f"'{sys.executable}' -I -S -c '{code}'")
+    started = signal_at_start(signal.SIGHUP)
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        assert GitClient(tmp_path / "home").run(["version"]) == b"SIG_IGN\n"
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, before)
+    assert len(started) == 1
+
+
+def test_another_thread_leaves_the_signals_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    put_in_place_of_git(tmp_path, monkeypatch, "/bin/echo 'some version'")
+    monkeypatch.setattr(signal, "signal", never_run)
+    answers: list[bytes] = []
+    client = GitClient(tmp_path / "home")
+    thread = threading.Thread(target=lambda: answers.append(client.run(["version"])))
+    thread.start()
+    thread.join(timeout=10)
+    assert answers == [b"some version\n"]
+
+
+def test_git_starts_with_no_signal_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code = "import signal; print(signal.pthread_sigmask(signal.SIG_BLOCK, []))"
+    put_in_place_of_git(tmp_path, monkeypatch, f"'{sys.executable}' -I -S -c '{code}'")
+    assert GitClient(tmp_path / "home").run(["version"]) == b"set()\n"
+
+
+# --- other ends of a git process -----------------------------------------------------------------
 
 
 def test_only_the_end_of_long_messages_is_kept(
@@ -367,6 +552,23 @@ def test_a_blob_that_was_not_fetched_is_an_error(
         repository.blob_sizes([entry.oid])
     with pytest.raises(EvalError):
         list(repository.read_blobs([entry.oid]))
+
+
+def test_a_missing_object_is_told_from_one_that_is_no_file(
+    tmp_path: Path, git_client: GitClient, make_remote: MakeRemote
+) -> None:
+    [commit] = make_remote(REPO, [{"a.txt": b"a\n"}])
+    repository = git_client.new_repository(tmp_path / "repo.git", REPO)
+    repository.fetch_commit(commit)
+    [entry] = repository.list_tree(commit)
+    with pytest.raises(ObjectMissing, match=entry.oid):
+        repository.blob_sizes([entry.oid])
+    with pytest.raises(ObjectMissing, match=entry.oid):
+        list(repository.read_blobs([entry.oid]))
+    # The commit is there, and it is not a file.
+    with pytest.raises(DataError, match=commit) as caught:
+        repository.blob_sizes([commit])
+    assert not isinstance(caught.value, ObjectMissing)
 
 
 # --- the path that works -------------------------------------------------------------------------

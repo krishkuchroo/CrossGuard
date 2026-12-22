@@ -54,6 +54,12 @@ class CacheLayout:
         return self.cases_dir(suite, commit) / "cases.jsonl"
 
 
+def _source_tree() -> Path | None:
+    """The directory of this project, when the package runs from its source tree."""
+    project = Path(__file__).resolve().parents[2]
+    return project if (project / "pyproject.toml").is_file() else None
+
+
 def resolve_cache_root(option: Path | None, environ: Mapping[str, str]) -> Path:
     """The option, else the variable, else ``eval/.cache`` when run from the source tree."""
     if option is not None:
@@ -61,14 +67,33 @@ def resolve_cache_root(option: Path | None, environ: Mapping[str, str]) -> Path:
     variable = environ.get(CACHE_VARIABLE)
     if variable:
         return Path(variable).absolute()
-    project = Path(__file__).resolve().parents[2]
-    if (project / "pyproject.toml").is_file():
+    project = _source_tree()
+    if project is not None:
         return project / ".cache"
     raise CacheError(f"no cache directory: pass --cache-dir or set {CACHE_VARIABLE}")
 
 
+def resolve_results_dir(option: Path | None) -> Path:
+    """The option, else ``eval/results`` when run from the source tree."""
+    if option is not None:
+        return option.absolute()
+    project = _source_tree()
+    if project is not None:
+        return project / "results"
+    raise CacheError("no results directory: pass --results-dir")
+
+
+def flush_dir(path: Path) -> None:
+    """Write the names in a directory to disk: a rename is not kept until that is done."""
+    handle = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+
+
 def write_atomic(path: Path, data: bytes) -> None:
-    """Write a whole file, or leave what was there."""
+    """Write a whole file, or leave what was there. The file, then its directory, are flushed."""
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
     temporary = Path(name)
@@ -76,7 +101,10 @@ def write_atomic(path: Path, data: bytes) -> None:
         with os.fdopen(handle, "wb") as file:
             file.write(data)
             os.fchmod(file.fileno(), 0o644)
+            file.flush()
+            os.fsync(file.fileno())
         temporary.replace(path)
+        flush_dir(path.parent)
     except BaseException:
         temporary.unlink(missing_ok=True)
         raise

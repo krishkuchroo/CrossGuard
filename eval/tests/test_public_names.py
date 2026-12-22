@@ -29,8 +29,8 @@ type Run = Callable[[str, str], int]
 SUITE = "owasp-benchmark-python"
 OTHER_COMMIT = "0" * 40
 
-# Run in a new interpreter, because this one has imported the package already. The pin that is
-# read at the end shows that the hook would have noticed one before.
+# Run in a new interpreter, because this one has imported the package already. The pin and the data
+# file that are read at the end show that the hook would have noticed them before.
 WATCHED_IMPORT = """
 import json, os, sys
 
@@ -41,11 +41,15 @@ def watch(event, args):
         seen.append(event)
     if event == "open" and f"{os.sep}pins{os.sep}" in str(args[0]):
         seen.append("pin")
+    if event == "open" and f"crossguard_eval{os.sep}data{os.sep}" in str(args[0]):
+        seen.append("data")
 
 sys.addaudithook(watch)
 import crossguard_eval
+import crossguard_eval.scoring.families
 during_import = list(seen)
 crossguard_eval.load_pin("baxbench")
+crossguard_eval.scoring.families.load_families()
 print(json.dumps([during_import, seen]))
 """
 
@@ -71,11 +75,11 @@ def test_the_package_exports_these_names_only() -> None:
     ]
 
 
-def test_importing_starts_no_process_and_reads_no_pin() -> None:
+def test_importing_starts_no_process_and_reads_no_pin_or_data() -> None:
     done = subprocess.run(
         [sys.executable, "-c", WATCHED_IMPORT], capture_output=True, check=True, text=True
     )
-    assert json.loads(done.stdout) == [[], ["pin"]]
+    assert json.loads(done.stdout) == [[], ["pin", "data"]]
 
 
 def test_from_a_suite_name_to_its_record_and_its_cases(five_suites: EvalContext, run: Run) -> None:

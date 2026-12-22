@@ -13,13 +13,13 @@ import signal
 import subprocess
 import tempfile
 import threading
-from collections.abc import Generator, Iterable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from itertools import batched
 from pathlib import Path
-from typing import Final, NoReturn
+from typing import Any, Final, NoReturn
 
 from .errors import CacheError, DataError, EvalError, Mismatch, VerificationError
 from .untrusted import checked, shown
@@ -108,6 +108,10 @@ class ListingTooLong(DataError):
     """git listed more than ``MAX_LISTING_BYTES``, and was stopped there."""
 
 
+class ObjectMissing(DataError):
+    """The object is not in the stored repository. It was never fetched."""
+
+
 def split_repo(repo: str) -> tuple[str, str]:
     """``owner/name`` as two plain names, each usable as one URL or path segment."""
     parts = repo.split("/")
@@ -167,6 +171,14 @@ def _file_size_limit() -> Generator[None]:
         resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
 
 
+class SignalExit(SystemExit):
+    """The exit after a signal.
+
+    A class of its own, because a system under test can call ``sys.exit`` as well, and that says
+    nothing about whether this command should end.
+    """
+
+
 @contextmanager
 def exit_on_signals() -> Generator[None]:
     """Turn a closed terminal and a polite kill into an exit, which ends git and cleans up.
@@ -175,7 +187,7 @@ def exit_on_signals() -> Generator[None]:
     """
 
     def leave(number: int, frame: object) -> NoReturn:
-        raise SystemExit(128 + number)
+        raise SignalExit(128 + number)
 
     # What is ignored stays ignored, as under nohup.
     numbers = [
@@ -189,6 +201,48 @@ def exit_on_signals() -> Generator[None]:
     finally:
         for number, handler in before.items():
             signal.signal(number, handler)
+
+
+@contextmanager
+def _signals_held() -> Generator[Callable[[], None]]:
+    """Note the signals that end a command until the release, which is the value.
+
+    The release puts the handlers back and then delivers what was noted. It can be interrupted at
+    any point by a signal that arrives meanwhile, so it forgets nothing before it is done.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        # Python runs the handlers in the main thread only, and only there they can be replaced.
+        yield lambda: None
+        return
+    before: dict[signal.Signals, Callable[..., Any] | int] = {}
+    noted: list[int] = []
+
+    def note(number: int, frame: object) -> None:
+        if number not in noted:
+            noted.append(number)
+
+    def release() -> None:
+        for number in tuple(before):
+            signal.signal(number, before[number])
+            del before[number]
+        while noted:
+            signal.raise_signal(noted.pop(0))
+
+    try:
+        for number in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+            handler = signal.getsignal(number)
+            # What is ignored stays ignored. None is a handler that Python cannot put back.
+            if handler is not None and handler is not signal.SIG_IGN:
+                before[number] = handler
+                signal.signal(number, note)
+        yield release
+    finally:
+        try:
+            # Also when git did not start, and what is left when a signal cut the release off.
+            release()
+        finally:
+            for number, handler in before.items():
+                signal.signal(number, handler)
 
 
 def _end_group(process: subprocess.Popen[bytes]) -> None:
@@ -256,43 +310,46 @@ class GitClient:
         with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as messages:
             given.write(stdin)
             given.seek(0)
-            try:
-                with _file_size_limit():
-                    process = subprocess.Popen(
-                        command,
-                        cwd=self._home if git_dir is None else git_dir,
-                        env=environment,
-                        stdin=given,
-                        stdout=subprocess.PIPE,
-                        stderr=messages,
-                        # A group of its own, so that all of it can be ended.
-                        start_new_session=True,
-                    )
-            except OSError as error:
-                # No git program, or no such repository directory.
-                raise GitError(name, None, str(error)) from error
-
-            def expire() -> None:
-                timed_out.set()
-                _end_group(process)
-
-            timer = threading.Timer(
-                NETWORK_TIMEOUT_SECONDS if network else LOCAL_TIMEOUT_SECONDS, expire
-            )
-            with process:
-                assert process.stdout is not None
+            # Between the return of Popen and the block that ends git, nobody would end it.
+            with _signals_held() as release:
                 try:
-                    timer.start()
-                    out = process.stdout.read(-1 if max_output is None else max_output + 1)
-                    if max_output is not None and len(out) > max_output:
-                        raise ListingTooLong(f"git {name} listed more than {max_output} bytes")
-                    process.wait()
-                except BaseException:
-                    # Also an interrupt from the keyboard, which does not reach the new group.
+                    with _file_size_limit():
+                        process = subprocess.Popen(
+                            command,
+                            cwd=self._home if git_dir is None else git_dir,
+                            env=environment,
+                            stdin=given,
+                            stdout=subprocess.PIPE,
+                            stderr=messages,
+                            # A group of its own, so that all of it can be ended.
+                            start_new_session=True,
+                        )
+                except OSError as error:
+                    # No git program, or no such repository directory.
+                    raise GitError(name, None, str(error)) from error
+
+                def expire() -> None:
+                    timed_out.set()
                     _end_group(process)
-                    raise
-                finally:
-                    timer.cancel()
+
+                timer = threading.Timer(
+                    NETWORK_TIMEOUT_SECONDS if network else LOCAL_TIMEOUT_SECONDS, expire
+                )
+                with process:
+                    assert process.stdout is not None
+                    try:
+                        release()
+                        timer.start()
+                        out = process.stdout.read(-1 if max_output is None else max_output + 1)
+                        if max_output is not None and len(out) > max_output:
+                            raise ListingTooLong(f"git {name} listed more than {max_output} bytes")
+                        process.wait()
+                    except BaseException:
+                        # Also an interrupt from the keyboard, which does not reach the new group.
+                        _end_group(process)
+                        raise
+                    finally:
+                        timer.cancel()
             # The end says what went wrong. Before it there can be a line for every object.
             size = messages.seek(0, os.SEEK_END)
             messages.seek(max(0, size - MAX_MESSAGE_BYTES))
@@ -482,6 +539,8 @@ def _as_lines(oids: Iterable[str]) -> bytes:
 
 def _size_from_header(header: bytes, oid: str) -> int:
     """The size in ``<oid> blob <size>``. For an absent object git answers ``<oid> missing``."""
+    if header == f"{oid} missing".encode("ascii"):
+        raise ObjectMissing(f"object {oid} is not in the stored repository")
     match = _SIZE_RECORD.fullmatch(header)
     if match is None or match[1].decode("ascii") != oid:
         raise DataError(f"object {oid} cannot be read as a file: {shown(header)}")

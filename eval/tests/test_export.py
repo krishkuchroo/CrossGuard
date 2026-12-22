@@ -5,20 +5,25 @@ from __future__ import annotations
 import hashlib
 import stat
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from crossguard_eval.errors import DataError, EvalError
 from crossguard_eval.export import (
     ExportLimits,
+    check_sizes,
     digest_tree,
+    export_stored_tree,
     export_tree,
+    list_export,
     safe_path,
     tree_digest,
     write_file,
 )
-from crossguard_eval.git import BareRepository, GitClient, TreeEntry
+from crossguard_eval.git import BareRepository, GitClient, ObjectMissing, TreeEntry
 
 type Content = bytes | tuple[str, bytes] | None
 type MakeRemote = Callable[[str, Sequence[Mapping[str, Content]]], list[str]]
@@ -282,3 +287,106 @@ def test_a_linked_or_missing_directory_has_no_digest(tmp_path: Path) -> None:
     (tmp_path / "link").symlink_to(tmp_path / "out")
     with pytest.raises(DataError):
         digest_tree(tmp_path / "link")
+
+
+# --- a stored commit, without the network --------------------------------------------------------
+
+
+@pytest.fixture
+def git_commands(monkeypatch: pytest.MonkeyPatch) -> list[Sequence[str]]:
+    """The arguments of every git command that is run from here on."""
+    commands: list[Sequence[str]] = []
+    run = GitClient.run
+
+    def recorded(self: GitClient, args: Sequence[str], **options: Any) -> bytes:
+        commands.append(args)
+        return run(self, args, **options)
+
+    monkeypatch.setattr(GitClient, "run", recorded)
+    return commands
+
+
+def files_below(directory: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(directory).as_posix(): path.read_bytes()
+        for path in directory.rglob("*")
+        if not path.is_dir()
+    }
+
+
+def test_a_stored_commit_is_exported_like_a_fetched_one(
+    tmp_path: Path, fetched: Fetched, git_commands: list[Sequence[str]]
+) -> None:
+    repository, commit = fetched(
+        {
+            "a.txt": b"one\n",
+            "same.txt": b"one\n",
+            "b/run.sh": ("100755", b"#!/bin/sh\n"),
+            "link": ("120000", b"a.txt"),
+            "module": ("160000", b"1" * 40),
+        }
+    )
+    expected = export_tree(repository, commit, [], tmp_path / "fetched")
+    assert any("fetch" in command for command in git_commands)
+    git_commands.clear()
+
+    out = tmp_path / "stored"
+    out.mkdir()
+    assert export_stored_tree(repository, commit, out) == expected
+    files = {"a.txt": b"one\n", "same.txt": b"one\n", "b/run.sh": b"#!/bin/sh\n"}
+    assert files_below(out) == files == files_below(tmp_path / "fetched")
+    assert git_commands != []
+    assert not any("fetch" in command for command in git_commands)
+
+
+def test_a_missing_blob_stops_the_export_of_a_stored_commit(
+    tmp_path: Path, fetched: Fetched, git_commands: list[Sequence[str]]
+) -> None:
+    repository, commit = fetched({"a.txt": b"a\n", "b.txt": b"b\n"})
+    here, missing = (entry.oid for entry in repository.list_tree(commit))
+    repository.fetch_blobs([here])
+    git_commands.clear()
+    with pytest.raises(ObjectMissing, match=missing):
+        check_sizes(repository, list_export(repository, commit))
+    with pytest.raises(ObjectMissing, match=missing):
+        export_stored_tree(repository, commit, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+    assert not any("fetch" in command for command in git_commands)
+
+
+def test_a_listing_says_which_paths_share_a_blob(fetched: Fetched) -> None:
+    repository, commit = fetched(
+        {"a.txt": b"one\n", "b/same.txt": b"one\n", "c.txt": b"c\n", "link": ("120000", b"a")}
+    )
+    listing = list_export(repository, commit)
+    assert sorted(listing.paths_of.values()) == [("a.txt", "b/same.txt"), ("c.txt",)]
+    assert listing.file_count == 3
+    assert (listing.skipped_symlinks, listing.skipped_submodules) == (1, 0)
+    assert list_export(repository, commit, ["b/"]).file_count == 1
+
+    repository.fetch_blobs(listing.paths_of)
+    # A blob counts once for every path.
+    assert check_sizes(repository, listing) == 4 + 4 + 2
+
+
+def test_a_stored_commit_has_the_same_limits(tmp_path: Path, fetched: Fetched) -> None:
+    repository, commit = fetched(THREE_FILES)
+    repository.fetch_blobs(entry.oid for entry in repository.list_tree(commit))
+    exact = ExportLimits(max_file_bytes=5, max_total_bytes=11, max_files=3)
+    assert export_stored_tree(repository, commit, tmp_path / "out", exact).file_count == 3
+    for name in ("max_file_bytes", "max_total_bytes", "max_files"):
+        one_less = replace(exact, **{name: getattr(exact, name) - 1})
+        with pytest.raises(DataError, match="over the limit"):
+            export_stored_tree(repository, commit, tmp_path / "refused", one_less)
+    assert not (tmp_path / "refused").exists()
+
+
+def test_a_commit_without_a_regular_file_gives_an_empty_directory(
+    tmp_path: Path, fetched: Fetched
+) -> None:
+    repository, commit = fetched({"link": ("120000", b"a.txt")})
+    out = tmp_path / "out"
+    stats = export_stored_tree(repository, commit, out)
+    assert list(out.iterdir()) == []
+    assert (stats.file_count, stats.total_bytes, stats.skipped_symlinks) == (0, 0, 1)
+    assert stats.tree_sha256 == expected_digest({})
