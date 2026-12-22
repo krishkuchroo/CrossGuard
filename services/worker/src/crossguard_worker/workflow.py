@@ -36,10 +36,11 @@ run, so the request that stopped the body cannot stop the cleanup.
 
 Cancellation and the activities. Every stage activity runs with
 ``ActivityCancellationType.WAIT_CANCELLATION_COMPLETED``: cleanup is scheduled only after the
-stage that was running has finished or failed, so ``abort`` never races a stage that still writes
-under the attempt directory or has just created a Check Run. Residual: the Python SDK delivers a
-cancellation to a synchronous activity only through heartbeats, and these activities do not
-heartbeat, so a cancelled workflow waits for the running stage to end before cleanup starts.
+stage that was running has finished, failed or passed its time limit. In the last case its thread
+can still run beside ``abort`` and ``finish``; the server drops its answer, and ``finish`` removes
+its directory (``activities`` and ``checkouts`` say what such a try may do). The Python SDK
+delivers a cancellation to a synchronous activity only through heartbeats, and these activities do
+not heartbeat, so a cancelled workflow waits for the running stage to end before cleanup starts.
 
 Time limits. All tries of a stage together end at most ``STOP_GRACE`` after the body timer
 (``schedule_to_close``). Without that a stage that never ends would hold the workflow until the

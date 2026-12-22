@@ -667,8 +667,9 @@ class ReviewActivities:
             Conclusion.FAILURE,
             html.escape(
                 "This pull request could not be reviewed: CrossGuard did not finish after several "
-                "attempts. The cause is not known and may not be in the pull request. Re-run this "
-                "check to try again."
+                "attempts. The cause is not known and may not be in the pull request. One possible "
+                "cause is a .gitattributes file that changes what GitHub puts in the archive of a "
+                "commit. Re-run this check to try again."
             ),
         )
 
