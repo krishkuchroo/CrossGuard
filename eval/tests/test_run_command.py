@@ -26,7 +26,8 @@ from crossguard_contracts import (
 from crossguard_eval import cli
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cli import main
-from crossguard_eval.cve.lock import load_lock
+from crossguard_eval.cve.lock import CveEntry, load_lock
+from crossguard_eval.export import list_export
 from crossguard_eval.fetching import EvalContext
 from crossguard_eval.git import GitClient
 from crossguard_eval.locking import hold_lock
@@ -297,13 +298,26 @@ def test_a_cache_with_the_changed_files_only_is_good_for_all_but_a_run(
         assert main(arguments, git=e2_context.git, pins_dir=e2_context.pins_dir) == 0
         assert capsys.readouterr().out.splitlines()[-1] == last_line
 
-    # Refused before the first review, with the command that helps.
-    assert run("e2", "--system", "scripted", scripted=make_scripted(answer)) == 1
-    captured = capsys.readouterr()
-    assert captured.out == ""
-    assert captured.err.count("\n") == 1
-    assert "crossguard-eval fetch cve" in captured.err
-    assert not results.exists()
+    selection = load_lock(e2_context.pins_dir).selection
+    assert selection is not None
+    first, _, last = selection.cases
+
+    def assert_refused_for(entry: CveEntry) -> None:
+        """Before the first review, with the command that helps."""
+        assert run("e2", "--system", "scripted", scripted=make_scripted(answer)) == 1
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err.startswith(f"crossguard-eval: {entry.ghsa_id}: ")
+        assert captured.err.endswith("crossguard-eval fetch cve\n")
+        assert captured.err.count("\n") == 1
+        assert not results.exists()
+
+    assert_refused_for(first)
+    stored = e2_context.layout.cve_repo(first.repo)
+    repository = e2_context.git.open_repository(stored, first.repo)
+    repository.fetch_blobs(list_export(repository, first.fix_sha).paths_of)
+    # Both fixes of the first project are complete now, and the last one lacks its licence only.
+    assert_refused_for(last)
 
 
 @pytest.mark.usefixtures("three_cases")

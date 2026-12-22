@@ -31,6 +31,7 @@ type Run = Callable[[str], int]
 type Change = Callable[[dict[str, Any]], None]
 
 FIRST = "GHSA-2222-3333-4442"
+SECOND = "GHSA-2222-3333-4443"
 LAST = "GHSA-2222-3333-4444"
 
 # The largest tree of the set: 3 files, 19 bytes together and 11 in one file. A link is not written,
@@ -208,9 +209,21 @@ def blob_id(content: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
 
 
-def test_the_files_of_both_commits_are_stored_with_one_request(
-    run: Run, lock: CveLock, cve_context: EvalContext, requests: list[Request]
+def test_whole_trees_are_stored_with_one_request_and_a_refused_fetch_leaves_them(
+    run: Run,
+    lock: CveLock,
+    cve_context: EvalContext,
+    requests: list[Request],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    def set_limits(total_bytes: int) -> None:
+        limits = ExportLimits(max_file_bytes=11, max_total_bytes=total_bytes, max_files=3)
+        monkeypatch.setattr(fetching, "list_export", partial(list_export, limits=limits))
+        monkeypatch.setattr(fetching, "check_sizes", partial(check_sizes, limits=limits))
+
+    # Exactly the largest tree.
+    set_limits(19)
     assert run("fetch") == 0
     flask = [wanted for name, wanted in requests if name == "acme__flask-thing.git"]
     django = [wanted for name, wanted in requests if name == "acme__django-thing.git"]
@@ -237,6 +250,23 @@ def test_the_files_of_both_commits_are_stored_with_one_request(
             found.append((listing.file_count, check_sizes(repository, listing)))
     assert found == [(2, 10), (2, 10), (2, 10), (2, 12), (3, 19), (3, 19)]
     assert requests == []
+
+    def stored_files() -> dict[str, bytes]:
+        files = (path for path in (layout.root / "cve").rglob("*") if path.is_file())
+        return {str(path): path.read_bytes() for path in files}
+
+    layout = cve_context.layout
+    cases = layout.cases_dir("cve", lock.commit)
+    cases.mkdir(parents=True)
+    before = stored_files()
+    # One byte less than the largest tree.
+    set_limits(18)
+    capsys.readouterr()
+    assert run("fetch") == 1
+    assert capsys.readouterr().err.startswith(f"crossguard-eval: {LAST}: 19 bytes, over the limit")
+    assert stored_files() == before
+    assert not layout.record_path("cve", lock.commit).exists()
+    assert not cases.exists()
 
 
 @pytest.mark.parametrize(
@@ -305,36 +335,6 @@ def test_the_same_name_in_two_folders_is_accepted() -> None:
     fetching.require_distinct_names(listing_of())
 
 
-def test_a_tree_over_a_limit_refuses_the_fetch_and_leaves_the_old_set(
-    run: Run,
-    lock: CveLock,
-    layout: CacheLayout,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    def set_limits(total_bytes: int) -> None:
-        limits = ExportLimits(max_file_bytes=11, max_total_bytes=total_bytes, max_files=3)
-        monkeypatch.setattr(fetching, "list_export", partial(list_export, limits=limits))
-        monkeypatch.setattr(fetching, "check_sizes", partial(check_sizes, limits=limits))
-
-    def stored() -> dict[str, bytes]:
-        files = (path for path in (layout.root / "cve").rglob("*") if path.is_file())
-        return {str(path): path.read_bytes() for path in files}
-
-    # Exactly the largest tree, then one byte less.
-    set_limits(19)
-    assert run("fetch") == 0
-    assert run("adapt") == 0
-    before = stored()
-    set_limits(18)
-    capsys.readouterr()
-    assert run("fetch") == 1
-    assert capsys.readouterr().err.startswith(f"crossguard-eval: {LAST}: 19 bytes, over the limit")
-    assert stored() == before
-    assert not layout.record_path("cve", lock.commit).exists()
-    assert not layout.cases_dir("cve", lock.commit).exists()
-
-
 # --- a lock that disagrees with the download -----------------------------------------------------
 
 
@@ -354,6 +354,10 @@ def change_digest(data: dict[str, Any]) -> None:
     data["selection"]["cases"][0]["change_sha256"] = "0" * 64
 
 
+def second_change_digest(data: dict[str, Any]) -> None:
+    data["selection"]["cases"][1]["change_sha256"] = "0" * 64
+
+
 def licence_digest(data: dict[str, Any]) -> None:
     data["selection"]["licence_sha256"]["LICENSE.md"] = "0" * 64
 
@@ -365,6 +369,7 @@ def licence_digest(data: dict[str, Any]) -> None:
         (advisory_path, Mismatch.ADVISORY, FIRST, "got absent"),
         (parent, Mismatch.PARENT, FIRST, "expected 0000"),
         (change_digest, Mismatch.CHANGE, FIRST, "expected 0000"),
+        (second_change_digest, Mismatch.CHANGE, SECOND, "expected 0000"),
         (licence_digest, Mismatch.LICENCE, "LICENSE.md", "expected 0000"),
     ],
 )
@@ -391,7 +396,7 @@ def test_a_lock_that_disagrees_refuses_the_fetch(
     assert expected in captured.err
     assert not layout.record_path("cve", lock.commit).exists()
     assert list((layout.root / "cve").iterdir()) == []
-    # Nor is any tree asked for.
+    # Nor is any tree asked for, also when an earlier entry of the same repository agreed.
     assert not any(blob_id(b"Read.\n") in wanted for _, wanted in requests)
 
 

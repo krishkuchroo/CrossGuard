@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
@@ -12,18 +12,17 @@ from typing import Any
 import pytest
 
 from crossguard_contracts import GoldenCase
+from crossguard_eval.cve.cases import adapt_cve
 from crossguard_eval.cve.changes import FileChange
 from crossguard_eval.cve.lock import load_lock
 from crossguard_eval.cve.material import changed_files
-from crossguard_eval.errors import CacheError, DataError
+from crossguard_eval.errors import DataError
 from crossguard_eval.experiments import load_experiment
-from crossguard_eval.export import list_export
 from crossguard_eval.fetching import EvalContext
 from crossguard_eval.git import BareRepository, ChangedPath, GitClient
+from crossguard_eval.golden import read_cases
 from crossguard_eval.material import pull_request
 from crossguard_eval.system import ChangedFile, ChangeStatus, PullRequestMaterial
-
-type StoreChangesOnly = Callable[[EvalContext], None]
 
 ADDED, MODIFIED, REMOVED = ChangeStatus
 
@@ -136,26 +135,17 @@ def test_the_pull_requests_of_the_set(
         assert {line[1:] for line in lines if re.match(rb"\+(?!\+\+)", line)} == new - gone
     assert git_commands != []
     assert not any("fetch" in command for command in git_commands)
-    # The cases were made in memory.
+    # The cases were made in memory. They are those that the adapter writes.
     assert not (e2_context.layout.root / "cases").exists()
+    assert adapt_cve(e2_context) == 5
+    written = read_cases(e2_context.layout, "cve", loaded.benchmark_version)
+    assert [each.case for each in loaded.cases] == written
+    directory = e2_context.layout.cases_dir("cve", loaded.benchmark_version)
+    for each in loaded.cases:
+        assert each.diff == (directory / each.case.diff_path).read_bytes()
 
 
 # --- what is refused before the first review -----------------------------------------------------
-
-
-def test_one_missing_file_is_refused_with_the_command_that_fetches_it(
-    e2_context: EvalContext, store_changes_only: StoreChangesOnly
-) -> None:
-    store_changes_only(e2_context)
-    selection = load_lock(e2_context.pins_dir).selection
-    assert selection is not None
-    first, _, last = selection.cases
-    stored = e2_context.layout.cve_repo(first.repo)
-    repository = e2_context.git.open_repository(stored, first.repo)
-    repository.fetch_blobs(list_export(repository, first.fix_sha).paths_of)
-    # Now both fixes of the first project are complete, and the last one lacks its licence.
-    with pytest.raises(CacheError, match=f"^{last.ghsa_id}: .* crossguard-eval fetch cve$"):
-        load_experiment(e2_context, "e2")
 
 
 def test_a_change_of_something_other_than_a_file_is_refused(
