@@ -39,12 +39,18 @@ Cancellation and the activities. Every stage activity runs with
 stage that was running has finished or failed, so ``abort`` never races a stage that still writes
 under the attempt directory or has just created a Check Run. Residual: the Python SDK delivers a
 cancellation to a synchronous activity only through heartbeats, and these activities do not
-heartbeat, so a cancelled workflow waits for the running stage to end (at most its
-``start_to_close`` timeout) before cleanup starts. Time past ``EXECUTION_TIMEOUT`` is left to
+heartbeat, so a cancelled workflow waits for the running stage to end before cleanup starts.
+
+Time limits. All tries of a stage together end at most ``STOP_GRACE`` after the body timer
+(``schedule_to_close``). Without that a stage that never ends would hold the workflow until the
+server ends it at ``EXECUTION_TIMEOUT``, ``abort`` would not run, and the head would be started
+again without end. Nothing is lost: a result that comes after the body timer is not used.
+``conclude`` has no such limit, because its result is. Time past ``EXECUTION_TIMEOUT`` is left to
 the API's reconciler, which aborts the Check Run left open, also on a head that was replaced
 since, and starts a fresh attempt only for the current head of an open pull request.
 
-Determinism: no clock, randomness, I/O or threads here. The only timer is the
+Determinism: no randomness, I/O or threads here, and no clock but ``workflow.now()``, which is
+the time recorded in the history and replays the same way. The only timer is the
 ``asyncio.sleep`` in ``_expire``, which the SDK's loop provides.
 """
 
@@ -78,6 +84,9 @@ BODY_TIMEOUT = timedelta(seconds=900)
 
 EXECUTION_TIMEOUT = timedelta(seconds=1020)
 """The backstop the submitter sets on the workflow execution."""
+
+STOP_GRACE = timedelta(seconds=10)
+"""How long after the body timer the running stage may still end by itself."""
 
 START_TO_CLOSE: dict[str, timedelta] = {
     "github": timedelta(seconds=120),
@@ -193,6 +202,7 @@ class PRReviewWorkflow:
 
     async def _body(self, review: ReviewWorkflowInput) -> None:
         refs: dict[str, str] = {"trigger": review.trigger_ref}
+        latest = workflow.now() + BODY_TIMEOUT + STOP_GRACE
         for name in REVIEW_ORDER:
             self._stage = name
             call = StageCall(review.run_id, name, {key: refs[key] for key in STAGE_REFS[name]})
@@ -202,6 +212,9 @@ class PRReviewWorkflow:
                 call,
                 task_queue=QUEUE_NAMES[queue],
                 start_to_close_timeout=START_TO_CLOSE[queue],
+                schedule_to_close_timeout=(
+                    latest - workflow.now() if name != REVIEW_ORDER[-1] else None
+                ),
                 retry_policy=RETRY_POLICIES[queue],
                 cancellation_type=STAGE_CANCELLATION,
                 result_type=StageResult,

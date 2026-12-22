@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from temporalio.exceptions import CancelledError
+
 from crossguard_api.github_port import Refusal
 from crossguard_contracts import Manifest, ReviewCommand
 from crossguard_pipeline import (
@@ -85,6 +87,8 @@ def rebuild(
         text = store.get(descriptor.manifest_ref)
         try:
             manifest = Manifest.from_yaml(text)
+        except (CancelledError, MemoryError):
+            raise  # this worker's trouble; the text may be good
         except Exception:
             manifest = None
     return ReviewContext(

@@ -240,7 +240,9 @@ class GitHubAppClient:
             for chunk in r.iter_bytes():
                 total += len(chunk)
                 if total > max_bytes:
-                    raise _TooLarge
+                    if r.is_success:
+                        raise _TooLarge
+                    break  # an error counts by its status; nothing reads its body
                 chunks.append(chunk)
             link = r.links.get("next")
             return _Reply(

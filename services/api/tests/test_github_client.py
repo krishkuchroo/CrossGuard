@@ -562,6 +562,26 @@ def test_an_answer_that_is_too_large_or_too_long_is_refused(
     assert _refusal(lambda: rig.client.file_at(REPO, "main", "a.yaml")) is Refusal.ANSWER_TOO_LARGE
 
 
+def test_an_error_answer_that_is_too_large_counts_by_its_status(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("crossguard_api.github_client.FILE_MAX_BYTES", 3)
+
+    def answer(status: int) -> Responder:
+        return lambda _r: httpx.Response(status, content=b"a long page")
+
+    path = f"/repos/{REPO}/contents/a.yaml"
+    rig.server.on("GET", path, answer(502), lambda _r: httpx.Response(200, content=b"yes"))
+    assert rig.client.file_at(REPO, "main", "a.yaml") == "yes"
+    rig.server.on("GET", path, answer(404))
+    assert rig.client.file_at(REPO, "main", "a.yaml") is None
+    for status in (403, 500):
+        rig.server.on("GET", path, answer(status))
+        with pytest.raises(GitHubError, match=f"status {status}") as caught:
+            rig.client.file_at(REPO, "main", "a.yaml")
+        assert not isinstance(caught.value, ReviewRefusedError)
+
+
 def test_issue_comments_are_listed_in_api_order(rig: Rig) -> None:
     url = f"{API}/repos/{REPO}/issues/12/comments?page=2&per_page=100"
     rig.server.on(

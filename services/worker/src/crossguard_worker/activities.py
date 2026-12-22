@@ -244,6 +244,13 @@ def _stopped() -> bool:
     return activity.in_activity() and activity.is_cancelled()
 
 
+def _leave_if_stopped() -> None:
+    """Asked before anything is published or recorded: pipeline code can have caught the signal
+    and gone on with a result that only the stop explains."""
+    if _stopped():
+        raise temporalio.exceptions.CancelledError("stopped")
+
+
 def _why_stopped() -> str | None:
     """The error type of a stop that nobody asked for: this try ends, its work is still wanted."""
     details = activity.cancellation_details() if activity.in_activity() else None
@@ -274,13 +281,12 @@ def _boundary(stage: str) -> Generator[None]:
     """
     try:
         yield
-        if _stopped():
-            raise temporalio.exceptions.CancelledError("stopped")
-    except (asyncio.CancelledError, temporalio.exceptions.CancelledError):
+        _leave_if_stopped()
+    except (asyncio.CancelledError, temporalio.exceptions.CancelledError) as signal:
         why = _why_stopped()
         if why is not None:
             raise ApplicationError(f"{stage} stopped", type=why) from None
-        raise
+        raise signal from None  # without the text of an error that it interrupted
     except Exception as exc:
         if _stopped():
             why = _why_stopped()
@@ -382,6 +388,7 @@ class ReviewActivities:
         for text in self.deps.audit.stored(run_id):
             if AuditEvent.model_validate_json(text).body.get("stage") == name:
                 return
+        _leave_if_stopped()
         self.deps.audit.emit(
             AuditEventDraft(
                 ts=datetime.now(UTC),
@@ -548,6 +555,7 @@ class ReviewActivities:
             github = self.deps.github_port()
             if not self._check_run_completed(run, descriptor.check_run_id):
                 handle = CheckRunHandle(descriptor.check_run_id, CHECK_RUN_NAME)
+                _leave_if_stopped()
                 stages.conclude_check_run(handle, record, github)
             self.deps.state_store().save_run_record(record)
             ref = self._put("record", record)

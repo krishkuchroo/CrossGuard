@@ -7,13 +7,16 @@ from inside a GitHub call of the first. No server, and no real time limit, is in
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import html
 import io
 import logging
 import os
+import shutil
 import tarfile
 import time
+import traceback
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
@@ -25,22 +28,41 @@ from temporalio.activity import ActivityCancellationDetails
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
+import crossguard_testkit
 from crossguard_api.context import attempt_dir
 from crossguard_api.github_port import Refusal, ReviewRefusedError
 from crossguard_api.state import AttemptStatus
 from crossguard_api.tarball import extract_tarball
 from crossguard_api.testing import FakeClock
+from crossguard_contracts import AuditEvent, Manifest
 from crossguard_pipeline import stages
 from crossguard_worker import codec
 from crossguard_worker.activities import MAX_ATTEMPTS, ReviewActivities
 from crossguard_worker.checkouts import KEPT_SECONDS, new_checkout, remove_abandoned
 from crossguard_worker.context import ContextDescriptor
-from crossguard_worker.messages import REFUSED, StageCall, StageResult
+from crossguard_worker.messages import (
+    REFUSED,
+    REVIEW_ORDER,
+    STAGE_OUTPUT,
+    STAGE_REFS,
+    StageCall,
+    StageResult,
+)
 from crossguard_worker.refs import ContentStore
-from crossguard_worker.testing import SeededReview, run_by_hand, seeded_review
+from crossguard_worker.testing import SeededReview, call_stage, run_by_hand, seeded_review
 from crossguard_worker.workflow import EXECUTION_TIMEOUT, START_TO_CLOSE
 
 MARKER = "marker-5c07de"
+SHADOW_MANIFEST = (
+    (
+        Path(crossguard_testkit.__file__).parent
+        / "fixtures"
+        / "manifests"
+        / "security-arch.example.yaml"
+    )
+    .read_text(encoding="utf-8")
+    .replace("mode: enforce", "mode: shadow")
+)
 SHUTDOWN = ActivityCancellationDetails(worker_shutdown=True)
 TIMED_OUT = ActivityCancellationDetails(timed_out=True)
 ASKED_FOR = ActivityCancellationDetails(cancel_requested=True)
@@ -93,6 +115,7 @@ def fail() -> None:
 def error_of(call: Callable[[], object]) -> ApplicationError:
     with pytest.raises(ApplicationError) as caught:
         call()
+    assert MARKER not in "".join(traceback.format_exception(caught.value))  # its cause included
     return caught.value
 
 
@@ -261,11 +284,31 @@ def test_what_a_stopped_try_answers_is_dropped(
         error = error_of(lambda: env.run(prepare, seeded))
         assert (error.type, error.non_retryable) == (expected, False)
     else:
-        with pytest.raises(temporal_exceptions.CancelledError):
+        with pytest.raises(temporal_exceptions.CancelledError) as caught:
             env.run(prepare, seeded)
+        assert MARKER not in "".join(traceback.format_exception(caught.value))
     assert "conclude_check_run" not in seeded.github.calls
     finish(seeded)
     assert on_disk(seeded) == []
+
+
+@pytest.mark.parametrize("details", [SHUTDOWN, TIMED_OUT, ASKED_FOR])
+def test_a_stop_while_another_error_is_handled_does_not_carry_its_text(
+    seeded: SeededReview, details: ActivityCancellationDetails
+) -> None:
+    env = environment()
+
+    def interrupted() -> None:
+        try:
+            fail()
+        except OSError:
+            stop_here(env, details)
+
+    once(seeded, "download_tree", interrupted)
+    with pytest.raises((ApplicationError, temporal_exceptions.CancelledError)) as caught:
+        env.run(prepare, seeded)
+    assert isinstance(caught.value, ApplicationError) == (details is not ASKED_FOR)
+    assert MARKER not in "".join(traceback.format_exception(caught.value))
 
 
 def test_a_stop_that_a_later_stage_swallows_is_not_its_result(
@@ -286,6 +329,87 @@ def test_a_stop_that_a_later_stage_swallows_is_not_its_result(
     call = StageCall(seeded.run_id, "scan", {"context": context})
     error = error_of(lambda: env.run(seeded.activities["scan"].scan, call))
     assert (error.type, error.non_retryable) == ("WorkerStopped", False)
+
+
+def up_to(seeded: SeededReview, stage: str) -> StageCall:
+    """Run every stage before ``stage`` and return the call for ``stage``."""
+    refs = {"trigger": seeded.trigger_ref}
+    for name in REVIEW_ORDER[: REVIEW_ORDER.index(stage)]:
+        refs[STAGE_OUTPUT[name]] = call_stage(seeded, name, refs)[1].ref or ""
+    return StageCall(seeded.run_id, stage, {key: refs[key] for key in STAGE_REFS[stage]})
+
+
+def swallowing(env: ActivityEnvironment, original: Callable[..., object]) -> Callable[..., object]:
+    """``original``, but its first call swallows a stop signal, as ``except Exception`` does."""
+    waiting = [True]
+
+    def stopped(*args: object) -> object:
+        if waiting:
+            waiting.clear()
+            with contextlib.suppress(Exception):
+                stop_here(env, SHUTDOWN)
+        return original(*args)
+
+    return stopped
+
+
+@pytest.mark.parametrize("where", ["manifest", "stage"])
+def test_a_stopped_gate_records_nothing_and_the_next_try_records_what_is_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER, manifest_text=SHADOW_MANIFEST)
+    call, gate, env = up_to(seeded, "gate"), seeded.activities["scan"].gate, environment()
+    before = seeded.sink.stored(seeded.run_id)
+
+    def interrupted(_text: str) -> None:
+        stop_here(env, SHUTDOWN)
+
+    with monkeypatch.context() as patch:
+        if where == "manifest":
+            patch.setattr(Manifest, "from_yaml", interrupted)
+        else:
+            patch.setattr(stages, "gate", swallowing(env, stages.gate))
+        error = error_of(lambda: env.run(gate, call))
+    assert (error.type, error.non_retryable) == ("WorkerStopped", False)
+    assert seeded.sink.stored(seeded.run_id) == before
+    assert gate(call).status == "completed"
+    event = AuditEvent.model_validate_json(seeded.sink.stored(seeded.run_id)[-1])
+    assert (event.body["stage"], event.body["shadow"]) == ("gate", True)
+    assert event.body["published_conclusion"] == "neutral"
+
+
+def test_a_stopped_conclude_publishes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER, manifest_text=SHADOW_MANIFEST)
+    call, conclude = up_to(seeded, "conclude"), seeded.activities["github"].conclude
+    env = environment()
+    with monkeypatch.context() as patch:
+        patch.setattr(codec, "load", swallowing(env, codec.load))
+        error = error_of(lambda: env.run(conclude, call))
+    assert (error.type, error.non_retryable) == ("WorkerStopped", False)
+    assert len(seeded.github.in_progress) == 1
+    assert conclude(call).status == "completed"
+    (run,) = seeded.github.check_run_list
+    assert run.conclusion == "neutral"
+
+
+@pytest.mark.parametrize("error", [MemoryError(), None], ids=["no-memory", "bad-text"])
+def test_only_a_bad_text_counts_as_no_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception | None
+) -> None:
+    text = SHADOW_MANIFEST if error else "- not a manifest"
+    seeded = seeded_review(tmp_path, marker=MARKER, manifest_text=text)
+    call = up_to(seeded, "gate")
+
+    def broken(_text: str) -> None:
+        raise MemoryError
+
+    if error:
+        monkeypatch.setattr(Manifest, "from_yaml", broken)
+        assert not error_of(lambda: seeded.activities["scan"].gate(call)).non_retryable
+    else:
+        assert seeded.activities["scan"].gate(call).status == "completed"
 
 
 # ---------------------------------------------------------------- the time limit
@@ -426,6 +550,31 @@ def test_nothing_is_left_after_a_normal_run(seeded: SeededReview) -> None:
     assert len(on_disk(seeded)) == 1
     finish(seeded)
     assert on_disk(seeded) == []
+
+
+@pytest.mark.parametrize("missing", ["head", "merge_base", "default"])
+def test_no_stage_runs_without_every_tree(seeded: SeededReview, missing: str) -> None:
+    call = up_to(seeded, "scan")
+    (name,) = on_disk(seeded)
+    shutil.rmtree(seeded.checkouts_root / name / missing)
+    assert error_of(lambda: seeded.activities["scan"].scan(call)).type == "DescriptorError"
+
+
+def test_finish_removes_its_own_and_abandoned_directories_and_no_others(
+    seeded: SeededReview,
+) -> None:
+    prepare(seeded)
+    own = on_disk(seeded)
+    another = "pr:example-org/acme-ledger:13:" + "d" * 40 + ":1"
+    running = new_checkout(seeded.checkouts_root, another)
+    abandoned = new_checkout(seeded.checkouts_root, another)
+    for path in (running, abandoned):
+        (path / "head").mkdir(parents=True, exist_ok=True)
+    then = time.time() - KEPT_SECONDS - 60
+    os.utime(abandoned, (then, then))
+    assert len(on_disk(seeded)) == len(own) + 2
+    finish(seeded)
+    assert on_disk(seeded) == [running.name]
 
 
 def test_a_failed_clean_up_changes_no_result(

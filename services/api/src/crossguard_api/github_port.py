@@ -27,7 +27,7 @@ class Refusal(StrEnum):
 
     TOO_MANY_FILES = "it changes 300 files or more, and GitHub does not list more than 300"
     TOO_MANY_COMMITS = "GitHub did not list all of its commits"
-    ANSWER_TOO_LARGE = "GitHub's answer about it is larger than CrossGuard reads"
+    ANSWER_TOO_LARGE = "an answer from GitHub that the review needs is larger than CrossGuard reads"
 
 
 class ReviewRefusedError(GitHubError):

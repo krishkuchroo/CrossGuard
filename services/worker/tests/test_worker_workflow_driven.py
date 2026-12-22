@@ -30,6 +30,7 @@ import temporalio.converter as converter
 import temporalio.workflow as temporal_workflow
 from google.protobuf.timestamp_pb2 import Timestamp
 from temporalio.api.common.v1 import Payloads
+from temporalio.api.enums.v1 import RetryState, TimeoutType
 
 from crossguard_worker.messages import (
     ACTIVITY_QUEUES,
@@ -40,7 +41,12 @@ from crossguard_worker.messages import (
     StageCall,
     StageResult,
 )
-from crossguard_worker.workflow import START_TO_CLOSE, PRReviewWorkflow
+from crossguard_worker.workflow import (
+    BODY_TIMEOUT,
+    EXECUTION_TIMEOUT,
+    START_TO_CLOSE,
+    PRReviewWorkflow,
+)
 
 RUN_ID = "pr:example-org/acme-ledger:12:" + "a" * 40 + ":1"
 REVIEW = ReviewWorkflowInput(
@@ -60,6 +66,8 @@ class Scheduled:
     seq: int
     queue: str
     timeout: datetime.timedelta
+    whole: datetime.timedelta | None
+    """The limit for all tries together, if there is one."""
     cancellation_type: int
     argument: Any
 
@@ -83,6 +91,8 @@ class Driver:
 
     def __init__(self) -> None:
         self._payloads = converter.DefaultPayloadConverter()
+        self.elapsed = datetime.timedelta()
+        """How far the activations' clock is ahead of the real one."""
         private_instance = cast(
             "Any", importlib.import_module("temporalio.worker._workflow_instance")
         )
@@ -131,10 +141,9 @@ class Driver:
 
     # ------------------------------------------------------------ activations
 
-    @staticmethod
-    def _stamp() -> Timestamp:
+    def _stamp(self) -> Timestamp:
         stamp = Timestamp()
-        stamp.GetCurrentTime()
+        stamp.FromDatetime(datetime.datetime.now(datetime.UTC) + self.elapsed)
         return stamp
 
     def _activate(self, *jobs: Any) -> Commands:
@@ -166,6 +175,9 @@ class Driver:
                         body.seq,
                         body.task_queue,
                         body.start_to_close_timeout.ToTimedelta(),
+                        body.schedule_to_close_timeout.ToTimedelta()
+                        if body.HasField("schedule_to_close_timeout")
+                        else None,
                         int(body.cancellation_type),
                         argument,
                     )
@@ -205,6 +217,14 @@ class Driver:
         resolution = activity_result.ActivityResolution()
         resolution.failed.failure.message = "failed"
         resolution.failed.failure.application_failure_info.type = "Injected"
+        return self._resolve(item, resolution)
+
+    def time_out(self, item: Scheduled) -> Commands:
+        """What the server answers once the limit for all tries together has passed."""
+        resolution = activity_result.ActivityResolution()
+        failure = resolution.failed.failure
+        failure.activity_failure_info.retry_state = RetryState.RETRY_STATE_TIMEOUT
+        failure.cause.timeout_failure_info.timeout_type = TimeoutType.TIMEOUT_TYPE_SCHEDULE_TO_CLOSE
         return self._resolve(item, resolution)
 
     def cancelled(self, item: Scheduled) -> Commands:
@@ -273,6 +293,48 @@ def test_a_healthy_run_schedules_every_stage_in_order_on_its_queue_then_finish()
             assert item.cancellation_type == WAIT_CANCELLATION_COMPLETED
         assert seen[-1].argument.status == "completed"
         assert commands.completed == StageResult(RUN_ID, "finish", digest("conclude"), "completed")
+
+    scenario(body)
+
+
+# ---------------------------------------------------------------- the time limit
+
+
+def test_no_stage_can_keep_the_review_from_ending_itself() -> None:
+    def body(driver: Driver) -> None:
+        tolerance = datetime.timedelta(seconds=5)  # this test's own running time
+        commands = driver.start()
+        for _ in REVIEW_ORDER[:-1]:
+            item = only(commands)
+            assert item.whole is not None, item.name
+            ends = driver.elapsed + item.whole
+            # after the body timer, so that this counts as running out of time ...
+            assert ends > BODY_TIMEOUT + tolerance, item.name
+            # ... and with time left for abort and finish before the server ends the workflow
+            assert ends < EXECUTION_TIMEOUT - datetime.timedelta(seconds=100), item.name
+            driver.elapsed += datetime.timedelta(seconds=60)
+            commands = driver.complete(item)
+        # its result is used even when it comes after the body timer
+        assert (only(commands).name, only(commands).whole) == ("conclude", None)
+
+    scenario(body)
+
+
+def test_a_stage_that_never_ends_times_out_and_the_review_is_ended_by_abort() -> None:
+    def body(driver: Driver) -> None:
+        (timer,) = (commands := driver.start()).timers
+        while (scan := only(commands)).name != "scan":
+            commands = driver.complete(scan)
+        driver.elapsed = BODY_TIMEOUT
+        assert driver.fire(timer).names == []
+        assert scan.whole is not None
+        driver.elapsed = scan.whole
+        after = driver.time_out(scan)
+        assert after.names == ["abort"]
+        abort = only(after)
+        assert (abort.argument.stage, abort.argument.status) == ("scan", "timed_out")
+        assert abort.argument.ref == digest("prepare")
+        assert driver.complete(abort).names == ["finish"]
 
     scenario(body)
 
