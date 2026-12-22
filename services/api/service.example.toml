@@ -28,6 +28,9 @@ anchor_interval_seconds = 3600
 # temporal_address = "127.0.0.1:7233"
 # temporal_namespace = "default"
 
+# Telemetry collector (OTLP over HTTP); omit to export nothing.
+# otlp_endpoint = "http://127.0.0.1:4318"
+
 listen_host = "127.0.0.1"
 listen_port = 8080
 github_api_url = "https://api.github.com"

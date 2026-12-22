@@ -82,7 +82,8 @@ from crossguard_contracts import (
     RunRecord,
     Surface,
 )
-from crossguard_ops.review import describe, review_ended
+from crossguard_ops.llm import TracedProvider
+from crossguard_ops.review import TracedRunner, TracedSandbox, describe, review_ended
 from crossguard_ops.telemetry import ReviewIds, Telemetry, build_telemetry
 from crossguard_pipeline import (
     CHECK_RUN_NAME,
@@ -91,6 +92,8 @@ from crossguard_pipeline import (
     PatchSandboxPort,
     PullRequestRef,
     ReviewContext,
+    ScanConfig,
+    SubprocessRunner,
     stages,
 )
 
@@ -389,6 +392,16 @@ class _Run:
 
     def ref(self, key: str) -> str:
         return self.call.refs[key]
+
+    @property
+    def ids(self) -> ReviewIds:
+        return ReviewIds(self.call.run_id, self.repo, self.pr_number, self.head_sha)
+
+    def llm(self) -> LLMProvider:
+        return TracedProvider(self.acts.deps.llm_port(), self.acts.deps.telemetry, self.ids)
+
+    def sandbox(self) -> PatchSandboxPort:
+        return TracedSandbox(self.acts.deps.sandbox_port(), self.acts.deps.telemetry, self.ids)
 
     def descriptor(self) -> ContextDescriptor:
         found: ContextDescriptor = self.load("context")
@@ -833,7 +846,8 @@ class ReviewActivities:
             ctx = run.context()
             if ctx.artifact_dir is not None:
                 ctx.artifact_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            return stages.scan(ctx)
+            runner = TracedRunner(SubprocessRunner(), self.deps.telemetry, run.ids)
+            return stages.scan(ctx, config=ScanConfig(runner=runner))
 
         with _boundary("scan"):
             return self._run("scan", call, compute)
@@ -896,7 +910,7 @@ class ReviewActivities:
         def compute(run: _Run) -> object:
             triaged: Any = run.load("triage")
             eligibility: Any = run.load("eligibility")
-            return stages.verify(run.context(), triaged, eligibility, self.deps.llm_port())
+            return stages.verify(run.context(), triaged, eligibility, run.llm())
 
         with _boundary("verify"):
             return self._run("verify", call, compute)
@@ -907,7 +921,7 @@ class ReviewActivities:
         def compute(run: _Run) -> object:
             triaged: Any = run.load("triage")
             verified: Any = run.load("verify")
-            return stages.corroborate(run.context(), triaged, verified, self.deps.llm_port())
+            return stages.corroborate(run.context(), triaged, verified, run.llm())
 
         with _boundary("corroborate"):
             return self._run("corroborate", call, compute)
@@ -921,7 +935,7 @@ class ReviewActivities:
             eligibility: Any = run.load("eligibility")
             findings = triaged.findings + corroborated.net_new_findings
             return stages.request_proof(
-                run.context(), findings, corroborated, eligibility, self.deps.llm_port()
+                run.context(), findings, corroborated, eligibility, run.llm()
             )
 
         with _boundary("request_proof"):
@@ -936,7 +950,7 @@ class ReviewActivities:
             eligibility: Any = run.load("eligibility")
             findings = triaged.findings + corroborated.net_new_findings
             return stages.propose_patch(
-                run.context(), findings, corroborated, eligibility, self.deps.llm_port()
+                run.context(), findings, corroborated, eligibility, run.llm()
             )
 
         with _boundary("propose_patch"):
@@ -955,7 +969,7 @@ class ReviewActivities:
             proofs: Any = run.load("proofs")
             findings = triaged.findings + corroborated.net_new_findings
             return stages.verify_patch(
-                run.context(), findings, proposals, proofs, eligibility, self.deps.sandbox_port()
+                run.context(), findings, proposals, proofs, eligibility, run.sandbox()
             )
 
         with _boundary("verify_patch"):

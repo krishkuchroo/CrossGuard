@@ -121,6 +121,7 @@ def test_a_missing_file_names_the_environment_variable(
             "max_concurrent_activities = 0\n# ",
             "max_concurrent_activities",
         ),
+        ("queues =", 'otlp_endpoint = "ftp://collector"\nqueues =', "otlp_endpoint"),
         ("queues =", "unknown_field = 1\nqueues =", "unknown_field"),
         ("queues =", 'state_dsn_file = "/nonexistent/dsn"\nqueues =', "state_db"),
     ],
@@ -187,7 +188,7 @@ def test_an_unreachable_server_exits_1_naming_the_address_only(
 ) -> None:
     path, token = write_config(tmp_path)
 
-    async def refuse(address: str, namespace: str) -> object:
+    async def refuse(address: str, namespace: str, *_: object) -> object:
         raise OSError(f"refused {address} {namespace} private-detail {token}")
 
     monkeypatch.setattr(worker_cli, "connect_client", refuse)
@@ -205,7 +206,7 @@ def test_one_worker_per_queue_is_built_with_pool_and_limit_from_one_number(
     )
     sentinel = object()
 
-    async def connect(address: str, namespace: str) -> object:
+    async def connect(address: str, namespace: str, *_: object) -> object:
         return sentinel
 
     monkeypatch.setattr(worker_cli, "connect_client", connect)
@@ -229,7 +230,7 @@ def test_one_worker_per_queue_is_built_with_pool_and_limit_from_one_number(
 def test_an_interrupt_exits_0(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path, _ = write_config(tmp_path, queues='["scan"]')
 
-    async def connect(address: str, namespace: str) -> object:
+    async def connect(address: str, namespace: str, *_: object) -> object:
         return object()
 
     monkeypatch.setattr(worker_cli, "connect_client", connect)
@@ -242,7 +243,7 @@ def test_the_queues_option_overrides_the_file(
 ) -> None:
     path, _ = write_config(tmp_path, queues='["scan", "llm", "sandbox"]')
 
-    async def connect(address: str, namespace: str) -> object:
+    async def connect(address: str, namespace: str, *_: object) -> object:
         return object()
 
     monkeypatch.setattr(worker_cli, "connect_client", connect)

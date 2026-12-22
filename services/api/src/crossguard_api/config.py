@@ -66,6 +66,8 @@ class ServiceConfig(_Model):
     """``inprocess`` runs the review in this process; ``temporal`` submits it to Temporal."""
     temporal_address: str = "127.0.0.1:7233"
     temporal_namespace: str = "default"
+    otlp_endpoint: str | None = None
+    """The telemetry collector, OTLP over HTTP; without it nothing is exported."""
 
     def to_service_allowlist(self) -> ServiceAllowlist:
         return ServiceAllowlist(
@@ -101,7 +103,23 @@ def check_driver(config: ServiceConfig) -> None:
         )
 
 
+OTLP_ENDPOINT_RULE: Final = (
+    "otlp_endpoint must be an http or https URL without user info, query or fragment, "
+    "for example http://127.0.0.1:4318"
+)
+
+
+def check_otlp_endpoint(address: str | None) -> None:
+    if address is None:
+        return
+    from crossguard_ops.telemetry import endpoint_problem  # only then: it loads the SDK
+
+    if endpoint_problem(address) is not None:
+        raise ConfigError(OTLP_ENDPOINT_RULE)
+
+
 def _check_combinations(config: ServiceConfig) -> None:
+    check_otlp_endpoint(config.otlp_endpoint)
     if config.state_db is not None and config.state_dsn_file is not None:
         raise ConfigError("set only one of state_db and state_dsn_file")
     if config.audit_db is not None and config.audit_dsn_file is not None:

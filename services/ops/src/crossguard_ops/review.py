@@ -1,5 +1,6 @@
-"""What a review's telemetry says beyond single spans: the root span, the review metrics, and the
-stages of the in-process driver, which are read off its audit events."""
+"""What a review's telemetry says beyond single spans: the root span, the review metrics, the
+stages of the in-process driver, which are read off its audit events, and the wrappers of the
+scanner runner and the patch sandbox."""
 
 from __future__ import annotations
 
@@ -7,10 +8,22 @@ from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import PurePath
 from typing import Protocol
 
 from crossguard_contracts import AuditEventDraft, GateMode, RunRecord
-from crossguard_pipeline import STAGE_ORDER, GateResult, ScanResult, TriageResult
+from crossguard_pipeline import (
+    STAGE_ORDER,
+    GateResult,
+    PatchSandboxPort,
+    PatchSandboxRequest,
+    PatchSandboxResult,
+    RunResult,
+    ScanResult,
+    ToolCall,
+    ToolRunner,
+    TriageResult,
+)
 
 from . import names
 from .telemetry import ReviewIds, SpanHandle, Telemetry
@@ -124,6 +137,7 @@ def review_ended(
                 "crossguard.status": status,
                 "harness.gate.conclusion": attributes["harness.gate.conclusion"],
                 "repo": ids.repo,
+                "escalated": "yes" if facts.triggers else "no",
             },
         )
         for trigger, count in facts.triggers.items():
@@ -216,3 +230,66 @@ class StageMarks:
         handle, self._open = self._open, None
         if handle is not None:
             self._telemetry.close(handle)
+
+
+class TracedRunner:
+    """A ``ToolRunner`` with one span per tool process. The call and the result pass unchanged.
+
+    Built inside the stage, whose span becomes the parent: the pipeline calls this from the
+    threads of its own pool, and those do not know the current span.
+    """
+
+    def __init__(self, inner: ToolRunner, telemetry: Telemetry, ids: ReviewIds | None) -> None:
+        self._inner = inner
+        self._telemetry = telemetry
+        self._ids = ids
+        current = telemetry.current()
+        self._parent = current.ref.span_id if current is not None and current.recorded else None
+
+    def __call__(self, call: ToolCall, /) -> RunResult:
+        telemetry = self._telemetry
+        tool = telemetry.guarded(lambda: PurePath(call.argv[0]).name, names.OTHER)
+        with telemetry.child(
+            self._ids, f"{names.SCAN_PREFIX}{tool}", parent_span_id=self._parent
+        ) as span:
+            span.set("harness.scanner.name", tool)
+            result = self._inner(call)
+            telemetry.guarded(lambda: self._ended(span, result), None)
+            return result
+
+    @staticmethod
+    def _ended(span: SpanHandle, result: RunResult) -> None:
+        span.set("crossguard.scan.timed_out", result.timed_out)
+        if result.exit_code is not None:
+            span.set("crossguard.scan.exit_code", result.exit_code)
+        if result.timed_out:
+            span.failed("stopped", "TimeoutExpired")
+        elif result.not_found:
+            span.failed("failed", "FileNotFoundError")
+
+
+class TracedSandbox:
+    """A ``PatchSandboxPort`` with one span per run. Nothing that passes through it changes."""
+
+    def __init__(
+        self, inner: PatchSandboxPort, telemetry: Telemetry, ids: ReviewIds | None = None
+    ) -> None:
+        self._inner = inner
+        self._telemetry = telemetry
+        self._ids = ids
+
+    def run(self, request: PatchSandboxRequest) -> PatchSandboxResult:
+        telemetry = self._telemetry
+        with telemetry.child(self._ids, names.SANDBOX_SPAN):
+            result = self._inner.run(request)
+            telemetry.guarded(
+                lambda: telemetry.annotate(
+                    {
+                        "harness.sandbox.exit_code": result.exit_code,
+                        "harness.tests.passed": result.default_branch_tests_passed,
+                        "crossguard.sandbox.patch_applied": result.patch_applied,
+                    }
+                ),
+                None,
+            )
+            return result

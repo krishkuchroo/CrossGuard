@@ -333,7 +333,12 @@ async def _start_worker(
     store: ContentStore,
     telemetry: Telemetry,
 ) -> tuple[Worker, Client]:
-    client = await connect_client(config.temporal_address, config.temporal_namespace)
+    client = await connect_client(
+        config.temporal_address,
+        config.temporal_namespace,
+        config.otlp_endpoint,
+        telemetry.instance_id,
+    )
     deps = deps_for_queue(
         "github",
         store=store,

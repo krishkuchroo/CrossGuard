@@ -14,12 +14,14 @@ Telemetry never changes a review: each public method runs its work through one g
 the class name of a fault and goes on. The one exception it passes on is the Temporal SDK's stop
 signal, which can be raised at any point of an activity's thread and must reach the activity.
 
-No global OpenTelemetry provider is set or read.
+No global OpenTelemetry provider is set. Export runs in background threads of the SDK with a
+bounded queue. It has never reached a real collector.
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import threading
 import time
@@ -31,7 +33,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from types import TracebackType
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
+from urllib.parse import urlsplit
 
 from opentelemetry import trace as trace_api
 from opentelemetry.context import Context
@@ -53,15 +56,20 @@ from opentelemetry.trace import (
 from . import names
 
 if TYPE_CHECKING:
+    import requests
     from opentelemetry.metrics import Counter, Histogram
     from opentelemetry.sdk.metrics.export import MetricReader
+    from opentelemetry.sdk.trace import SpanProcessor
     from opentelemetry.sdk.trace.export import SpanExporter
+
+_LOG = logging.getLogger("crossguard_ops.telemetry")
 
 _RUN_ID: Final = re.compile(
     r"pr:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+):([0-9]{1,18}):([0-9a-f]{40}):([0-9]+)"
 )
 _MAX_PROBLEMS: Final = 100
 _MAX_TALLIES: Final = 2048
+_EXPORT_TIMEOUT_SECONDS: Final = 5.0
 _SCOPE: Final = "crossguard"
 _STOP_SIGNAL: Final = "CancelledError"
 """Compared by name: this package does not depend on temporalio."""
@@ -229,7 +237,8 @@ class _Opened:
         if handle is None:
             return
         if kind is not None and not handle.has_failed:
-            handle.failed("failed", kind.__name__)
+            stopped = kind.__name__ == _STOP_SIGNAL
+            handle.failed("stopped" if stopped else "failed", kind.__name__)
         self._telemetry.close(handle)
 
 
@@ -237,8 +246,14 @@ class Telemetry:
     """Spans and metrics of one process. Built by ``build_telemetry``."""
 
     def __init__(
-        self, tracer_provider: TracerProvider, meter_provider: MeterProvider, ids: _PresetIds
+        self,
+        tracer_provider: TracerProvider,
+        meter_provider: MeterProvider,
+        ids: _PresetIds,
+        instance_id: str,
     ) -> None:
+        self.instance_id = instance_id
+        """``service.instance.id``: random, one per process."""
         self._tracer_provider = tracer_provider
         self._meter_provider = meter_provider
         self._ids = ids
@@ -625,6 +640,94 @@ class Telemetry:
         self.guarded(work, None)
 
 
+# ---------------------------------------------------------------- export
+
+
+def endpoint_problem(url: str) -> str | None:
+    """Why ``url`` cannot be the address of a collector, or ``None``. Never quotes it."""
+    if any(char.isspace() or not char.isprintable() for char in url):
+        return "it contains a space or a control character"
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError:
+        return "it is not a URL"
+    if parts.scheme not in ("http", "https"):
+        return "it is not an http or https URL"
+    if "@" in parts.netloc:
+        return "it contains user info"
+    if "?" in url or "#" in url:
+        return "it has a query or a fragment"
+    if not parts.hostname or port == 0:
+        return "it names no host or no usable port"
+    return None
+
+
+_OTLP_HEADERS: Final = frozenset(
+    {
+        "accept",
+        "accept-encoding",
+        "connection",
+        "content-encoding",
+        "content-length",
+        "content-type",
+        "transfer-encoding",
+        "user-agent",
+    }
+)
+
+
+def _session() -> requests.Session:
+    """A session that takes nothing from the environment.
+
+    The exporter adds the headers of ``OTEL_EXPORTER_OTLP_HEADERS`` by itself, and a session reads
+    proxies and logins from the environment by default. The collector needs none of these: no
+    service holds a credential for it, so every other header is removed before sending.
+    """
+    import requests
+    from requests.adapters import HTTPAdapter
+
+    class _PlainAdapter(HTTPAdapter):
+        def send(self, request: requests.PreparedRequest, *args: Any, **kwargs: Any) -> Any:
+            for name in list(request.headers):
+                if name.lower() not in _OTLP_HEADERS:
+                    del request.headers[name]
+            return super().send(request, *args, **kwargs)
+
+    session = requests.Session()
+    session.trust_env = False
+    for scheme in ("http://", "https://"):
+        session.mount(scheme, _PlainAdapter())
+    return session
+
+
+def _export(address: str) -> tuple[SpanProcessor, MetricReader]:
+    if endpoint_problem(address) is not None:
+        raise ValueError("not the address of a collector")
+    from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    # its messages name the collector's address and nothing of a review
+    logging.getLogger("opentelemetry").setLevel(logging.WARNING)
+    base = address.rstrip("/")
+    processor = BatchSpanProcessor(
+        OTLPSpanExporter(
+            endpoint=f"{base}/v1/traces", timeout=_EXPORT_TIMEOUT_SECONDS, session=_session()
+        ),
+        max_queue_size=2048,
+    )
+    reader = PeriodicExportingMetricReader(
+        OTLPMetricExporter(
+            endpoint=f"{base}/v1/metrics", timeout=_EXPORT_TIMEOUT_SECONDS, session=_session()
+        ),
+        export_interval_millis=30_000,
+        export_timeout_millis=_EXPORT_TIMEOUT_SECONDS * 1000,
+    )
+    return processor, reader
+
+
 def build_telemetry(
     service_name: str,
     otlp_endpoint: str | None,
@@ -634,21 +737,29 @@ def build_telemetry(
 ) -> Telemetry:
     """The telemetry of a process. Without an address nothing is exported; spans still have ids.
 
-    ``span_exporter`` and ``metric_reader`` are for tests. Export to ``otlp_endpoint`` is not
-    built yet.
+    ``span_exporter`` and ``metric_reader`` are for tests. If the export to ``otlp_endpoint``
+    cannot be built, that is logged and the process goes on without it.
     """
-    del otlp_endpoint
-    resource = Resource({"service.name": service_name, "service.instance.id": uuid.uuid4().hex})
+    instance_id = uuid.uuid4().hex
+    resource = Resource({"service.name": service_name, "service.instance.id": instance_id})
     ids = _PresetIds()
     tracers = TracerProvider(
         sampler=ALWAYS_ON, resource=resource, shutdown_on_exit=False, id_generator=ids
     )
     if span_exporter is not None:
         tracers.add_span_processor(SimpleSpanProcessor(span_exporter))
+    readers = [] if metric_reader is None else [metric_reader]
+    if otlp_endpoint is not None:
+        try:
+            processor, reader = _export(otlp_endpoint)
+            tracers.add_span_processor(processor)
+            readers.append(reader)
+        except Exception as exc:
+            _LOG.warning("telemetry is not exported error=%s", type(exc).__name__)
     meters = MeterProvider(
-        metric_readers=() if metric_reader is None else (metric_reader,),
+        metric_readers=readers,
         resource=resource,
         exemplar_filter=AlwaysOffExemplarFilter(),
         shutdown_on_exit=False,
     )
-    return Telemetry(tracers, meters, ids)
+    return Telemetry(tracers, meters, ids, instance_id)

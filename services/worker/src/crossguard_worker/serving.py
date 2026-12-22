@@ -11,11 +11,19 @@ Both ``crossguard serve`` (the github queue) and ``crossguard worker`` build the
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, TypedDict
+from typing import Any, Final, TypedDict
+from urllib.parse import urlsplit
 
 from temporalio.client import Client
+from temporalio.runtime import OpenTelemetryConfig, Runtime, TelemetryConfig
+
+_LOG = logging.getLogger("crossguard_worker.serving")
+
+METRICS_PORT: Final = 4317
+"""The collector's gRPC port, which the Temporal SDK exports to; the services use HTTP."""
 
 
 class SizedExecutor(ThreadPoolExecutor):
@@ -45,6 +53,40 @@ def worker_options(activities: Sequence[Callable[..., Any]], size: int) -> Worke
     )
 
 
-async def connect_client(address: str, namespace: str) -> Client:
+def metrics_telemetry(otlp_endpoint: str, instance_id: str | None) -> TelemetryConfig:
+    """Temporal's own metrics to the collector's host, tagged with the process that sends them.
+
+    Without the tag, several workers of one queue would write the same time series.
+    """
+    parts = urlsplit(otlp_endpoint)
+    host = parts.hostname or ""
+    host = f"[{host}]" if ":" in host else host
+    return TelemetryConfig(
+        metrics=OpenTelemetryConfig(
+            url=f"{parts.scheme}://{host}:{METRICS_PORT}", durations_as_seconds=True
+        ),
+        global_tags={} if instance_id is None else {"service.instance.id": instance_id},
+    )
+
+
+def metrics_runtime(otlp_endpoint: str, instance_id: str | None) -> Runtime | None:
+    """An SDK runtime that exports those metrics; a fault is logged and answers ``None``.
+
+    The export has never run against a collector or a server.
+    """
+    try:
+        return Runtime(telemetry=metrics_telemetry(otlp_endpoint, instance_id))
+    except Exception as exc:
+        _LOG.warning("Temporal's metrics are not exported error=%s", type(exc).__name__)
+        return None
+
+
+async def connect_client(
+    address: str,
+    namespace: str,
+    otlp_endpoint: str | None = None,
+    instance_id: str | None = None,
+) -> Client:
     """Connect to the Temporal frontend at ``address``."""
-    return await Client.connect(address, namespace=namespace)
+    runtime = None if otlp_endpoint is None else metrics_runtime(otlp_endpoint, instance_id)
+    return await Client.connect(address, namespace=namespace, runtime=runtime)

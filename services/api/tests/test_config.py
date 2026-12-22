@@ -131,3 +131,15 @@ def test_missing_key_file_is_refused(tmp_path: Path) -> None:
     (tmp_path / "secret.txt").write_text("s", encoding="utf-8")
     with pytest.raises(ConfigError, match="private_key_file"):
         load_secrets(_config(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "address", ["ftp://collector-9f", "http://user-9f@host:4318", "http://host-9f?a=1", "http://"]
+)
+def test_an_unfit_otlp_endpoint_is_refused_without_quoting_it(tmp_path: Path, address: str) -> None:
+    with pytest.raises(ConfigError, match="otlp_endpoint must be") as caught:
+        load_config(_write(tmp_path, MINIMAL + f'otlp_endpoint = "{address}"\n'), {})
+    assert "9f" not in str(caught.value)
+    good = 'otlp_endpoint = "http://otel-collector:4318"\n'
+    config = load_config(_write(tmp_path, MINIMAL + good), {})
+    assert config.otlp_endpoint == "http://otel-collector:4318"

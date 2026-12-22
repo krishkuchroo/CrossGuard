@@ -15,8 +15,15 @@ from temporalio.exceptions import ApplicationError
 from crossguard_api.state import AttemptStatus
 from crossguard_contracts import RunRecord
 from crossguard_ops import names
-from crossguard_ops.telemetry import Telemetry, build_telemetry, root_span_id_of, trace_id_of
+from crossguard_ops.telemetry import (
+    ReviewIds,
+    Telemetry,
+    build_telemetry,
+    root_span_id_of,
+    trace_id_of,
+)
 from crossguard_ops.testing import Recorded, recording_telemetry
+from crossguard_worker.config import WorkerConfig, build_queue_deps
 from crossguard_worker.messages import REVIEW_ORDER, StageCall, StageResult
 from crossguard_worker.refs import MemoryContentStore
 from crossguard_worker.submitter import LoopThread, TemporalSubmitter
@@ -218,3 +225,30 @@ def test_the_requests_of_a_review_are_counted_in_its_steps(
         if name == names.GITHUB_REQUESTS
     }
     assert steps == {"prepare": requests, "outside": 1}
+
+
+def test_a_review_with_a_dead_collector_ends_as_one_without(tmp_path: Path) -> None:
+    telemetry = build_telemetry("test", "http://127.0.0.1:1")
+    exported = results(seeded_review(tmp_path / "a", marker=MARKER, telemetry=telemetry))
+    assert exported == results(seeded_review(tmp_path / "b", marker=MARKER))
+    telemetry.shutdown()
+
+
+def test_the_launcher_client_of_the_sandbox_queue_sends_the_open_span(tmp_path: Path) -> None:
+    token = tmp_path / "token"
+    token.write_text("t" * 48, encoding="utf-8")
+    seen = recording_telemetry()
+    config = WorkerConfig(
+        queues=("sandbox",),
+        checkouts_root=tmp_path,
+        state_db=tmp_path / "state.db",
+        audit_db=tmp_path / "audit.db",
+        sandbox_launcher_url="http://127.0.0.1:1",
+        sandbox_token_file=token,
+    )
+    deps = build_queue_deps(config, "sandbox", telemetry=seen.telemetry)
+    asked: Any = getattr(deps.sandbox_port(), "_traceparent")  # noqa: B009
+    assert asked() is None
+    ids = ReviewIds.from_run_id(f"pr:example-org/acme-ledger:12:{'a' * 40}:1")
+    with seen.telemetry.child(ids, names.SANDBOX_SPAN) as span:
+        assert asked() == f"00-{span.ref.trace_id}-{span.ref.span_id}-01"

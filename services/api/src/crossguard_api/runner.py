@@ -32,7 +32,8 @@ from pathlib import Path
 from typing import Final, Literal, Protocol
 
 from crossguard_contracts import AuditEvent, AuditEventDraft, Conclusion, Provider, Surface
-from crossguard_ops.review import StageMarks, review_ended
+from crossguard_ops.llm import TracedProvider
+from crossguard_ops.review import StageMarks, TracedSandbox, review_ended
 from crossguard_ops.telemetry import (
     ReviewIds,
     Telemetry,
@@ -247,6 +248,10 @@ class _AttemptSandbox:
         return self._inner.run(request)
 
 
+def _ids(pr: PullRequestRef) -> ReviewIds:
+    return ReviewIds(pr.run_id, pr.repo, pr.pr_number, pr.head_sha)
+
+
 def _unfinished(cause: str) -> str:
     return html.escape(f"CrossGuard could not finish this run ({cause}).")
 
@@ -363,10 +368,7 @@ class AttemptRunner:
 
     def _work(self, attempt: _Attempt) -> AttemptStatus:
         status = AttemptStatus.FAILED
-        pr = attempt.pr
-        marks = StageMarks(
-            self._telemetry, ReviewIds(pr.run_id, pr.repo, pr.pr_number, pr.head_sha)
-        )
+        marks = StageMarks(self._telemetry, _ids(attempt.pr))
         try:
             status = self._execute(attempt, marks)
         except Exception as exc:
@@ -396,14 +398,17 @@ class AttemptRunner:
             )
             return AttemptStatus.FAILED
         github = AttemptGitHub(self._github, attempt)
+        telemetry, ids = self._telemetry, _ids(pr)
         try:
             ctx = self._build(pr, github, self._config, self._config.workdir)
             outcome = run_review(
                 ctx,
                 Ports(
-                    llm=_AttemptLLM(self._ports.llm(), control),
+                    llm=_AttemptLLM(TracedProvider(self._ports.llm(), telemetry, ids), control),
                     github=github,
-                    sandbox=_AttemptSandbox(self._ports.sandbox(), control),
+                    sandbox=_AttemptSandbox(
+                        TracedSandbox(self._ports.sandbox(), telemetry, ids), control
+                    ),
                     audit=AttemptAudit(self._audit, control, marks),
                 ),
             )

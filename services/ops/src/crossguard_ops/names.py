@@ -235,6 +235,8 @@ ATTRIBUTES: Final[Mapping[str, Kind]] = {
 """Every key a span may carry."""
 
 METRIC_ATTRIBUTES: Final[Mapping[str, Kind]] = {
+    # whether the stored record of a completed review names at least one trigger
+    "escalated": _words("yes", "no"),
     "crossguard.trigger": _words(*TRIGGERS),
     "crossguard.resolution": _words(*RESOLUTIONS),
     "crossguard.resolution_reason": _words(*RESOLUTION_REASONS),
@@ -281,7 +283,9 @@ METRICS: Final[Mapping[str, Metric]] = {
         "histogram", "s", ("crossguard.status",), (5, 10, 30, 60, 120, 300, 600, 900, 1200)
     ),
     REVIEWS: Metric(
-        "counter", "{review}", ("crossguard.status", "harness.gate.conclusion", "repo")
+        "counter",
+        "{review}",
+        ("crossguard.status", "harness.gate.conclusion", "repo", "escalated"),
     ),
     REVIEW_ESCALATIONS: Metric("counter", "{trigger}", ("crossguard.trigger",)),
     REVIEW_RESOLUTIONS: Metric(
@@ -325,7 +329,7 @@ METRICS: Final[Mapping[str, Metric]] = {
     ),
     COST: Metric(
         "counter",
-        "USD",
+        "{USD}",
         ("gen_ai.provider.name", "gen_ai.request.model", "crossguard.llm.purpose"),
     ),
 }

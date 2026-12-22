@@ -27,11 +27,12 @@ from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from crossguard_api.config import ConfigError
+from crossguard_api.config import ConfigError, check_otlp_endpoint
 from crossguard_api.db import Database, PostgresDatabase, SqliteDatabase
 from crossguard_api.ports import PortsFactory
 from crossguard_api.state import SqlStateStore
 from crossguard_audit import ChainStore, LedgerAuditSink, PostgresChainStore, SqliteChainStore
+from crossguard_ops.telemetry import Telemetry, build_telemetry
 from crossguard_pipeline import PatchSandboxPort
 from crossguard_sandbox.client import LauncherSandbox
 
@@ -43,7 +44,7 @@ DEFAULT_CONFIG_PATH: Final = Path("~/.config/crossguard/worker.toml")
 WORKER_QUEUES: Final = ("scan", "llm", "sandbox")
 
 SandboxFactory = Callable[[str, str], PatchSandboxPort]
-"""``(launcher url, bearer token) -> port``; ``LauncherSandbox`` by default, a fake in tests."""
+"""``(launcher url, bearer token) -> port``; a fake in tests."""
 
 
 class WorkerConfig(BaseModel):
@@ -60,6 +61,8 @@ class WorkerConfig(BaseModel):
     sandbox_launcher_url: str | None = None
     sandbox_token_file: Path | None = None
     max_concurrent_activities: int = Field(default=2, ge=1)
+    otlp_endpoint: str | None = None
+    """The telemetry collector, OTLP over HTTP; without it nothing is exported."""
 
 
 def refuse_github_queue(queues: tuple[str, ...]) -> None:
@@ -76,6 +79,7 @@ def check_worker_config(config: WorkerConfig) -> None:
         raise ConfigError("set exactly one of state_db and state_dsn_file")
     if (config.audit_db is None) == (config.audit_dsn_file is None):
         raise ConfigError("set exactly one of audit_db and audit_dsn_file")
+    check_otlp_endpoint(config.otlp_endpoint)
     refuse_github_queue(config.queues)
     if not config.queues:
         raise ConfigError("queues is empty: name at least one of scan, llm, sandbox")
@@ -179,7 +183,8 @@ def build_queue_deps(
     queue: Literal["scan", "llm", "sandbox"] | str,
     *,
     ports: PortsFactory | None = None,
-    sandbox: SandboxFactory = LauncherSandbox,
+    sandbox: SandboxFactory | None = None,
+    telemetry: Telemetry | None = None,
 ) -> WorkerDeps:
     """The deps of a worker on ``queue``: only the ports that queue needs.
 
@@ -187,10 +192,13 @@ def build_queue_deps(
     by the shared state database, so a stage can tell that its attempt is no longer in flight.
     ``scan`` holds no model provider, no sandbox and no GitHub client; ``llm`` holds the model
     provider from ``ports`` and nothing else; ``sandbox`` holds the launcher client and nothing
-    else. ``github`` is not a worker queue.
+    else. ``github`` is not a worker queue. The launcher client sends the span that is open when
+    it runs, so the runner in the sandbox gets that span's ``traceparent``.
     """
     if queue not in WORKER_QUEUES:
         raise ConfigError("queues names an unknown queue: use scan, llm or sandbox")
+    if telemetry is None:
+        telemetry = build_telemetry("crossguard-worker", None)
     db = state_database(config)
     store = SqlContentStore(db)
     store.ensure_schema()
@@ -207,6 +215,7 @@ def build_queue_deps(
             checkouts_root=root,
             llm=factory.llm(),
             attempts=attempts,
+            telemetry=telemetry,
         )
     if queue == "sandbox":
         if config.sandbox_launcher_url is None or config.sandbox_token_file is None:
@@ -217,7 +226,21 @@ def build_queue_deps(
             store=store,
             audit=audit,
             checkouts_root=root,
-            sandbox=sandbox(config.sandbox_launcher_url, token),
+            sandbox=(
+                LauncherSandbox(
+                    config.sandbox_launcher_url, token, traceparent=telemetry.traceparent
+                )
+                if sandbox is None
+                else sandbox(config.sandbox_launcher_url, token)
+            ),
             attempts=attempts,
+            telemetry=telemetry,
         )
-    return deps_for_queue("scan", store=store, audit=audit, checkouts_root=root, attempts=attempts)
+    return deps_for_queue(
+        "scan",
+        store=store,
+        audit=audit,
+        checkouts_root=root,
+        attempts=attempts,
+        telemetry=telemetry,
+    )

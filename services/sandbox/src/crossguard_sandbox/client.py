@@ -21,7 +21,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, cast
@@ -119,7 +119,11 @@ def parse_result(stdout: str) -> RunnerResult | None:
 
 
 class LauncherSandbox:
-    """A ``PatchSandboxPort`` backed by the sandbox launcher."""
+    """A ``PatchSandboxPort`` backed by the sandbox launcher.
+
+    ``traceparent`` is sent with each job; a callable is asked at every run, and one that raises
+    counts as ``None``, because a fault there must not fail a good patch.
+    """
 
     def __init__(
         self,
@@ -129,7 +133,7 @@ class LauncherSandbox:
         http: httpx.Client | None = None,
         test_paths: Sequence[str] = ("tests",),
         test_command: Sequence[str] | None = None,
-        traceparent: str | None = None,
+        traceparent: str | Callable[[], str | None] | None = None,
         timeout_seconds: float = 900.0,
     ) -> None:
         self._base_url = base_url.rstrip("/")
@@ -150,6 +154,14 @@ class LauncherSandbox:
         except Exception as exc:
             _LOG.warning("sandbox run failed reason=%s", type(exc).__name__)
         return FAIL_CLOSED
+
+    def _current_traceparent(self) -> str | None:
+        if not callable(self._traceparent):
+            return self._traceparent
+        try:
+            return self._traceparent()
+        except Exception:
+            return None
 
     def _headers(self, content_type: str) -> dict[str, str]:
         return {"authorization": f"Bearer {self.__token}", "content-type": content_type}
@@ -182,7 +194,7 @@ class LauncherSandbox:
                 else None
             ),
             "test_paths": self._test_paths,
-            "traceparent": self._traceparent,
+            "traceparent": self._current_traceparent(),
         }
         if self._test_command is not None:
             job["test_command"] = self._test_command

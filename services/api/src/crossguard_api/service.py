@@ -123,7 +123,7 @@ def build_service(
     """
     check_driver(config)
     if telemetry is None:
-        telemetry = build_telemetry("crossguard-api", None)
+        telemetry = build_telemetry("crossguard-api", config.otlp_endpoint)
     db = _make_database(config)
     state = _make_state(db)
     chains = _make_chains(config)
