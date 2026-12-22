@@ -27,6 +27,7 @@ from crossguard_eval.git import (
     ObjectMissing,
     SignalExit,
     checked_commit,
+    clean_head,
     exit_on_signals,
     split_repo,
 )
@@ -728,3 +729,52 @@ def test_the_guard_stops_a_git_command_that_allows_https(tmp_path: Path) -> None
     command = GitClient(tmp_path / "home").command(["version"], git_dir=None, network=True)
     with pytest.raises(AssertionError, match="https"):
         subprocess.run(command, check=False)
+
+
+# --- the measured working tree --------------------------------------------------------------------
+
+
+@pytest.fixture
+def working_tree(tmp_path: Path) -> Path:
+    """A repository with one commit and a checkout, made without the settings of the user."""
+    tree = tmp_path / "tree"
+    (tree / "code").mkdir(parents=True)
+    (tree / "code" / "a.py").write_text("a = 1\n")
+    (tree / ".gitignore").write_text("ignored/\n")
+    client = GitClient(tmp_path / "git-home")
+    who = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"]
+    for args in (["init", "-q"], ["add", "-A"], [*who, "commit", "-q", "-m", "one"]):
+        client.run(["-C", str(tree), *args])
+    return tree
+
+
+def test_the_commit_of_a_clean_working_tree(tmp_path: Path, working_tree: Path) -> None:
+    client = GitClient(tmp_path / "git-home")
+    (working_tree / "ignored").mkdir()
+    (working_tree / "ignored" / "b.py").write_text("b = 1\n")
+    commit = clean_head(client, working_tree / "code")
+    assert checked_commit(commit) == commit
+    assert commit == clean_head(client, working_tree)
+
+
+@pytest.mark.parametrize("path", ["code/a.py", "secret-name.py"])
+def test_a_changed_or_untracked_file_is_refused_without_its_name(
+    path: str, tmp_path: Path, working_tree: Path
+) -> None:
+    (working_tree / path).write_text("a = 2\n")
+    with pytest.raises(EvalError, match="changes or untracked files") as caught:
+        clean_head(GitClient(tmp_path / "git-home"), working_tree / "code")
+    assert path not in str(caught.value)
+
+
+def test_code_outside_a_working_tree_is_refused(tmp_path: Path, working_tree: Path) -> None:
+    client = GitClient(tmp_path / "git-home")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    with pytest.raises(EvalError, match="not in a git working tree"):
+        clean_head(client, outside)
+    copy = working_tree / "ignored"
+    copy.mkdir()
+    (copy / "a.py").write_text("a = 1\n")
+    with pytest.raises(EvalError, match="not a part of"):
+        clean_head(client, copy)

@@ -17,6 +17,7 @@ from crossguard_contracts import (
 )
 
 from .errors import EvalError
+from .scanners import RAW_SCANNERS, RawScanners
 from .system import PullRequestMaterial, Review, System, SystemIdentity, SystemNotConnected
 from .untrusted import shown
 
@@ -68,6 +69,7 @@ class _SilentControl:
 
 SYSTEMS: Final[Mapping[str, MakeSystem]] = {
     DEFAULT_SYSTEM: _crossguard,
+    RAW_SCANNERS: RawScanners,
     SILENT_CONTROL: _SilentControl,
 }
 

@@ -282,6 +282,11 @@ lines, widened by 3 on both sides.
 - **Pull requests.** Blocked and sent to a person are the conclusions that the gate computed, \
 also when it published another one. When a completed case has no valid manifest, all these \
 numbers are missing, because that alone blocks.
+- **Sample.** A run over a sample of `e1` has cases that a run of the scanners alone had flagged, \
+drawn by a fixed rule from each category by its share. A case that the scanners do not flag this \
+time is counted and is not in the shares of what they flagged.
+- **Agreement.** Of the repeated cases that are completed in all three runs, the share that is \
+flagged in all three or in none. Of several runs with one number the first counts.
 - **Dropped claims.** They are a share of the claims that the model made and not of the cases. \
 That a person has to look is no claim.
 - **Intervals.** They are 95% intervals: Wilson's for a share, Newcombe's for the difference of \
@@ -394,7 +399,12 @@ def test_every_member_has_its_words() -> None:
 
 def test_a_clean_change_is_never_called_a_false_positive() -> None:
     assert MEASURE_TITLES[Measure.CLEAN_FLAGGED] == "clean changes flagged"
-    others = {Measure.FALSE_POSITIVE_RATE, Measure.FALSE_POSITIVE_REDUCTION, Measure.SCORE}
+    others = {
+        Measure.FALSE_POSITIVE_RATE,
+        Measure.FALSE_POSITIVE_REDUCTION,
+        Measure.SAMPLE_FALSE_POSITIVE_REDUCTION,
+        Measure.SCORE,
+    }
     of_e2 = [title for measure, title in MEASURE_TITLES.items() if measure not in others]
     assert [title for title in of_e2 if "false" in title or "wrong" in title] == []
 

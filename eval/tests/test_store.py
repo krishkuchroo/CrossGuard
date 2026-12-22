@@ -31,6 +31,7 @@ from crossguard_eval.store import (
     Outcome,
     OutcomeKind,
     RunDescription,
+    RunSelection,
     StoredCase,
     StoredFailure,
     StoredReview,
@@ -152,6 +153,8 @@ def test_run_json_holds_what_the_run_was_asked_to_do(
         "suite_cases",
         "cases",
         "cases_sha256",
+        "selection",
+        "repetition",
     ]
     assert (data["experiment"], data["suite"]) == ("e1", "owasp-benchmark-python")
     assert (data["started_on"], data["suite_cases"]) == ("2026-01-02", 3)
@@ -257,6 +260,28 @@ def with_id(stored: StoredCase, case_id: str) -> StoredCase:
 
 def with_number(stored: StoredCase, number: int) -> StoredCase:
     return stored.model_copy(update={"number": number})
+
+
+def test_a_run_json_of_an_earlier_version_can_be_read(run: StoredRun) -> None:
+    path = run.directory / "run.json"
+    content = json.loads(path.read_bytes())
+    for name in ("selection", "repetition"):
+        del content[name]
+    path.write_text(json.dumps(content))
+    assert open_run(run.directory).description == run.description
+
+
+def test_only_the_repeated_part_of_a_sample_has_repetitions(description: RunDescription) -> None:
+    def described(selection: RunSelection | None, repetition: int) -> RunDescription:
+        changes = {"selection": selection, "repetition": repetition}
+        return RunDescription.model_validate(dict(description) | changes)
+
+    repeat = RunSelection(kind="e1-sample", sha256="0" * 64, part="repeat")
+    assert described(repeat, 3).repetition == 3
+    whole = repeat.model_copy(update={"part": None})
+    for selection, repetition in ((None, 2), (whole, 2), (repeat, 4), (repeat, 0)):
+        with pytest.raises(ValidationError):
+            described(selection, repetition)
 
 
 def test_a_run_json_whose_cases_cannot_be_is_refused(run: StoredRun) -> None:
@@ -683,6 +708,8 @@ def test_every_other_part_that_counts_tells_two_runs_apart(description: RunDescr
         "benchmark_version": "b" * 40,
         "suite_cases": 4,
         "cases_sha256": "0" * 64,
+        "selection": RunSelection(kind="e1-sample", sha256="0" * 64, part=None),
+        "repetition": 2,
     }
     for name, value in counts.items():
         assert not same_run(description, description.model_copy(update={name: value}))

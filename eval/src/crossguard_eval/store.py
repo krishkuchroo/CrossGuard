@@ -42,6 +42,10 @@ _RUN_FILE: Final = "run.json"
 _OUTCOMES: Final = "outcomes"
 _ATTEMPTS: Final = "attempts"
 
+# How often the same cases are asked to see how much the answers vary, and which part of a sample.
+REPETITIONS: Final = 3
+REPEATED_PART: Final = "repeat"
+
 _AtLeastOne = Annotated[int, Field(ge=1)]
 # File names are made from it, so it is checked before a path is built.
 _CaseId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9.-]{0,127}$")]
@@ -60,6 +64,14 @@ class StoredCase(StoredModel):
     def _id_can_name_a_file(self) -> Self:
         _CASE_ID.validate_python(self.case.case_id)
         return self
+
+
+class RunSelection(StoredModel):
+    """Which file chose the cases of a run, by the digest that is written in it."""
+
+    kind: Literal["e1-sample"]
+    sha256: Sha256
+    part: Label | None = Field(description="Null for all cases of the file.")
 
 
 def cases_digest(cases: Sequence[StoredCase]) -> str:
@@ -85,6 +97,9 @@ class RunDescription(StoredModel):
     suite_cases: _AtLeastOne = Field(description="How many cases the whole suite has.")
     cases: tuple[StoredCase, ...] = Field(description="The selected ones, sorted by case id.")
     cases_sha256: Sha256
+    # With defaults, so that a run of an earlier version can still be read.
+    selection: RunSelection | None = None
+    repetition: Annotated[int, Field(ge=1, le=REPETITIONS)] = 1
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -100,6 +115,8 @@ class RunDescription(StoredModel):
             raise ValueError("a number is larger than the number of cases of the suite")
         if cases_digest(self.cases) != self.cases_sha256:
             raise ValueError("the digest is not that of the cases")
+        if self.repetition > 1 and (self.selection is None or self.selection.part != REPEATED_PART):
+            raise ValueError("only the part of a sample that is for it is run more than once")
         return self
 
 
@@ -220,6 +237,9 @@ def describe_run(
     selected: Sequence[PlannedCase],
     identity: SystemIdentity,
     started_on: date,
+    *,
+    selection: RunSelection | None = None,
+    repetition: int = 1,
 ) -> RunDescription:
     if not selected:
         raise DataError("no case is selected")
@@ -243,6 +263,8 @@ def describe_run(
         suite_cases=len(cases.cases),
         cases=stored,
         cases_sha256=cases_digest(stored),
+        selection=selection,
+        repetition=repetition,
     )
 
 
@@ -470,6 +492,8 @@ def same_run(one: RunDescription, other: RunDescription) -> bool:
             run.system,
             run.suite_cases,
             run.cases_sha256,
+            run.selection,
+            run.repetition,
         )
 
     return compared(one) == compared(other)
@@ -498,3 +522,34 @@ def find_run(results_dir: Path, wanted: RunDescription) -> StoredRun | None:
             if same_run(_description_of(directory), wanted):
                 return open_run(directory)
     return None
+
+
+def repetitions_of(results_dir: Path, run: StoredRun) -> dict[int, StoredRun]:
+    """The runs of the same system over the same sample, by the number of the repetition.
+
+    The first is the run over the whole sample. They can be of different dates. Of several with one
+    number the first that was started counts, so that ``--new`` cannot replace an answer.
+    """
+    wanted = run.description
+    if wanted.selection is None or not results_dir.is_dir():
+        return {}
+    stem = _stem(wanted)
+    days = sorted(day for path in results_dir.iterdir() if (day := day_of(path.name)) is not None)
+    found: dict[int, StoredRun] = {}
+    for day in days:
+        numbered = [
+            (number, path)
+            for path in run_dirs(results_dir, day)
+            if (number := _run_number(path.name, stem)) is not None
+        ]
+        for _, directory in sorted(numbered):
+            other = _description_of(directory)
+            part = None if other.repetition == 1 else REPEATED_PART
+            if (
+                other.repetition not in found
+                and other.system == wanted.system
+                and other.benchmark_version == wanted.benchmark_version
+                and other.selection == wanted.selection.model_copy(update={"part": part})
+            ):
+                found[other.repetition] = open_run(directory)
+    return found

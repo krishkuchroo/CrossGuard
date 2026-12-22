@@ -83,7 +83,7 @@ def test_the_default_system_can_be_made() -> None:
 
 
 def test_the_controls_are_registered_and_none_is_the_default() -> None:
-    assert SYSTEMS.keys() == {"crossguard", "silent-control"}
+    assert SYSTEMS.keys() == {"crossguard", "raw-scanners", "silent-control"}
     assert SYSTEMS.keys() > CONTROLS
     assert DEFAULT_SYSTEM in SYSTEMS
     assert DEFAULT_SYSTEM not in CONTROLS

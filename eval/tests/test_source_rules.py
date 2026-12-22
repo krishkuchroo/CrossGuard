@@ -47,13 +47,15 @@ ALLOWED_MODULES = {
     "warnings",
 }
 # What one file may import on top of that: ``git.py`` starts a process, limits it and ends it, and
-# ``locking.py`` keeps two processes apart. The two port files are written against the pipeline; the
-# rest of the package knows a system by its interface only.
+# ``locking.py`` keeps two processes apart. The files that connect the pipeline know it; the rest of
+# the package knows a system by its interface only.
 ONLY_IN = {
+    "context.py": {"crossguard_pipeline"},
     "git.py": {"resource", "signal", "subprocess", "threading"},
     "local_ports.py": {"crossguard_audit", "crossguard_pipeline"},
     "locking.py": {"fcntl"},
     "model_port.py": {"crossguard_pipeline"},
+    "scanners.py": {"crossguard_pipeline"},
 }
 SPECIAL_MODULES = {module for modules in ONLY_IN.values() for module in modules}
 # The functions of ``os`` that start a program or copy this process.
@@ -170,6 +172,7 @@ def test_only_parse_python_parses_source() -> None:
         "import crossguard_pipeline",
         "from crossguard_pipeline.ports import LLMError",
         "from crossguard_audit import LedgerAuditSink",
+        "from crossguard_pipeline import run_review",
     ],
 )
 def test_each_rule_finds_what_it_forbids(source: str) -> None:

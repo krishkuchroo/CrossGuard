@@ -884,3 +884,93 @@ def test_two_runs_can_go_side_by_side(
     for each in (first, second):
         [completed] = [row for row in each.rows if row.measure is Measure.CASES_COMPLETED]
         assert (completed.k, completed.n) == (3, 3)
+
+
+# --- a sample, its parts and repetitions ---------------------------------------------------------
+
+
+@pytest.fixture
+def sampled(
+    run: Run,
+    results: Path,
+    three_cases: None,
+    make_scripted: MakeScripted,
+    make_record: MakeRecord,
+    make_finding: MakeFinding,
+) -> Run:
+    """The command ``run e1`` over the sample of a raw run that flagged the cases 1 and 2."""
+
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        path = pull_request.changed_files[0].path
+        cwe = {"1": "CWE-78", "2": "CWE-328"}.get(path[-4])
+        findings = [] if cwe is None else [make_finding("a", file=path, cwe=cwe)]
+        return Review(make_record(pull_request, findings=findings))
+
+    raw = make_scripted(answer, name="raw-scanners", has_gate=False)
+    verifier = make_scripted(answer, name="verifier", has_gate=False)
+    assert run("e1", "--system", "raw-scanners", **{"raw-scanners": raw}) == 0
+    assert (
+        main(["sample", "e1", "--run", f"{DAY}/e1-raw-scanners", "--results-dir", str(results)])
+        == 0
+    )
+
+    def go(*options: str) -> int:
+        file = str(results / "selections" / "e1.json")
+        return run("e1", "--system", "verifier", "--selection", file, *options, verifier=verifier)
+
+    return go
+
+
+def test_a_run_is_over_exactly_the_sample(
+    sampled: Run, results: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    again = ["sample", "e1", "--run", f"{DAY}/e1-raw-scanners", "--results-dir", str(results)]
+    assert main(again) == 0
+    path, count, digest = capsys.readouterr().out.splitlines()[-1].split("  ")
+    assert (path, count) == (str(results / "selections" / "e1.json"), "2 cases")
+    assert re.fullmatch("[0-9a-f]{64}", digest)
+    assert sampled() == 0
+    outcomes = results / DAY / "e1-verifier" / "outcomes"
+    assert {each.stem for each in outcomes.iterdir()} == {ONE, TWO}
+    # The same command goes on with it, and another part or number is a run of its own.
+    for options, line in (
+        ([], "e1-verifier is finished"),
+        (["--part", "repeat"], "starts 2026-01-02/e1-verifier-2"),
+        (["--part", "repeat", "--repetition", "2"], "starts 2026-01-02/e1-verifier-3"),
+        (["--part", "repeat", "--repetition", "3"], "starts 2026-01-02/e1-verifier-4"),
+        (["--part", "repeat", "--repetition", "2"], "e1-verifier-3 is finished"),
+    ):
+        capsys.readouterr()
+        assert sampled(*options) == 0
+        assert line in capsys.readouterr().out.splitlines()[0]
+    [*_, last] = read_report(results).runs
+    assert (last.name, last.repetition) == ("e1-verifier-4", 3)
+    agreement = [row for row in last.rows if row.measure is Measure.AGREEMENT]
+    # The scripted system has neither a model nor a gate.
+    assert [row.missing for row in agreement] == [Missing.NO_MODEL_STEP, Missing.NO_GATE]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["e1", "--case", ONE, "--selection", "x.json"],
+        ["e2", "--selection", "x.json"],
+        ["e1", "--part", "repeat"],
+        ["e1", "--repetition", "2"],
+        ["e1", "--selection", "x.json", "--repetition", "2"],
+        ["e1", "--selection", "x.json", "--part", "cheaper", "--repetition", "2"],
+        ["e1", "--selection", "x.json", "--part", "repeat", "--repetition", "4"],
+    ],
+)
+def test_options_that_do_not_go_together_are_a_usage_error(run: Run, options: list[str]) -> None:
+    with pytest.raises(SystemExit) as caught:
+        run(*options)
+    assert caught.value.code == 2
+
+
+@pytest.mark.parametrize("name", ["e1-raw-scanners", "2026-01-02/../x", "2026-13-01/e1-x", "/etc"])
+def test_a_sample_names_its_run_by_date_and_name(
+    name: str, results: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["sample", "e1", "--run", name, "--results-dir", str(results)]) == 1
+    assert "DATE/NAME" in capsys.readouterr().err
