@@ -4,10 +4,12 @@
 ``check_eligibility`` (spec 5.2 step 1), ``scan`` (step 2: scanners, coverage
 ledger, differential), ``manifest_checks`` (step 3: manifest status, protected
 files, the manifest comparison, trust anchors, FastAPI route auth), ``triage``
-(step 4: path suppression and the escalation triggers) and ``gate`` (step 8:
-the resolution table and the decision records). Every other stage is still a
-stub behind its final interface: it returns an empty result of the right type,
-or, for ``conclude_check_run``, publishes counts only.
+(step 4: path suppression and the escalation triggers), ``gate`` (step 8: the
+resolution table, approvals and waivers, and the decision records) and
+``conclude_check_run`` (the summary that leads with "Why this result"). The
+stages still left as stubs behind their final interfaces are ``verify``,
+``corroborate``, ``request_proof``, ``propose_patch`` and ``verify_patch``:
+each returns an empty result of the right type.
 
 ``request_proof`` runs before ``propose_patch``: a proof test is asked for
 before, and without sight of, any patch (spec 5.1).
@@ -45,6 +47,7 @@ REAL_STAGES: tuple[str, ...] = (
     "manifest_checks",
     "triage",
     "gate",
+    "conclude_check_run",
 )
 """The stages in ``STAGE_ORDER`` that are implemented; the rest are stubs."""
 

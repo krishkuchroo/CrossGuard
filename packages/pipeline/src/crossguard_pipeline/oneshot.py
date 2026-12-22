@@ -92,6 +92,6 @@ def run_review(ctx: ReviewContext, ports: Ports) -> ReviewOutcome:
         files_not_analysed=list(scanned.files_not_analysed),
         ledger_head=_ledger_head(ports.audit),
     )
-    stages.conclude_check_run(handle, record, ports.github)
+    stages.conclude_check_run(handle, record, ports.github, coverage=scanned.coverage)
     mark("conclude_check_run")
     return ReviewOutcome(record=record, check_run_id=handle.check_run_id, stages_run=tuple(done))

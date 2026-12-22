@@ -27,7 +27,7 @@ from crossguard_pipeline import (
     WebhookError,
     run_review,
 )
-from crossguard_pipeline.stages import gate
+from crossguard_pipeline.stages import STUB_STAGES, gate
 from crossguard_pipeline.stages.gate import conclude
 from crossguard_pipeline.types import CorroborationResult, TriageResult, VerifyResult
 from crossguard_testkit import FakeGitHub, FakeLLM, RecordingAuditSink, examples, skeleton_ports
@@ -59,8 +59,16 @@ def test_real_stages() -> None:
         "manifest_checks",
         "triage",
         "gate",
+        "conclude_check_run",
     )
     assert set(REAL_STAGES) <= set(STAGE_ORDER)
+    assert STUB_STAGES == (
+        "verify",
+        "corroborate",
+        "request_proof",
+        "propose_patch",
+        "verify_patch",
+    )
 
 
 def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:
@@ -76,6 +84,9 @@ def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:
     assert check_run.head_sha == "1" * 40
     assert check_run.status == "completed"
     assert check_run.conclusion is Conclusion.FAILURE, "no manifest is a blocking finding"
+    assert check_run.summary is not None
+    assert check_run.summary.startswith("## Why this result\n- Conclusion: `failure`\n")
+    assert "- Decided by row `gate.manifest-missing`, findings: 1" in check_run.summary
     assert github.in_progress == []
     assert outcome.conclusion is Conclusion.FAILURE
     assert llm.requests == [], "no stage makes a model call yet"
