@@ -36,6 +36,7 @@ ALLOWED_MODULES = {
     "pydantic",
     "re",
     "shutil",
+    "statistics",
     "sys",
     "tempfile",
     "time",

@@ -1,10 +1,11 @@
-"""``crossguard-eval``: fetch third-party suites at pinned commits and adapt them.
+"""``crossguard-eval``: fetch third-party suites at pinned commits, adapt them and run a system.
 
 Only ``fetch``, ``pin`` and ``cve-select`` use the network. What they download stays in the cache
-directory.
+directory. What ``run`` writes goes to the results directory.
 
 Exit codes: 0 done, 1 refused (one line on standard error says why), 2 usage error. ``fetch all``
-goes on after a refusal, has one such line per refused suite, and then also ends with 1.
+goes on after a refusal, has one such line per refused suite, and then also ends with 1. ``run``
+ends with 0 only when every selected case is completed.
 """
 
 from __future__ import annotations
@@ -16,16 +17,21 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
-from .cache import CACHE_VARIABLE, CacheLayout, resolve_cache_root
+from .cache import CACHE_VARIABLE, CacheLayout, resolve_cache_root, resolve_results_dir
 from .cve.cases import adapt_cve
 from .cve.fetching import SUITE as CVE_SUITE
 from .cve.fetching import count_cve, fetch_cve
 from .cve.lock import CveLock, load_lock, write_lock
 from .cve.select import build_lock
 from .errors import EvalError
+from .experiments import EXPERIMENTS, load_experiment, require_runnable
 from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite, pin_suite
 from .git import GitClient, exit_on_signals
 from .pinfile import LicenceRef, SuitePin, default_pins_dir, flat_counts, load_pin
+from .registry import DEFAULT_SYSTEM, SYSTEMS, MakeSystem, make_system
+from .report import write_report
+from .runner import run_cases, select_cases, utc_today
+from .store import create_run, describe_run
 from .suites import SUITES
 from .untrusted import shown
 
@@ -54,10 +60,36 @@ def _add_cache_option(command: argparse.ArgumentParser) -> None:
     )
 
 
-def _parser() -> argparse.ArgumentParser:
+def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]) -> None:
+    command.add_argument("experiment", choices=EXPERIMENTS, help="the experiment")
+    command.add_argument(
+        "--system",
+        choices=tuple(systems),
+        default=DEFAULT_SYSTEM,
+        help=f"what is asked to review the cases (default: {DEFAULT_SYSTEM})",
+    )
+    command.add_argument(
+        "--case",
+        action="append",
+        default=[],
+        dest="case_ids",
+        metavar="ID",
+        help="run this case only; can be given more than once",
+    )
+    command.add_argument(
+        "--results-dir",
+        type=Path,
+        metavar="DIR",
+        help="where runs and reports are kept (default: eval/results)",
+    )
+    _add_cache_option(command)
+
+
+def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crossguard-eval",
-        description="Fetch third-party evaluation suites at pinned commits and adapt them.",
+        description="Fetch third-party evaluation suites at pinned commits, adapt them, and run a "
+        "system on their cases.",
     )
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
     choices: dict[str, Sequence[str]] = {
@@ -84,6 +116,8 @@ def _parser() -> argparse.ArgumentParser:
         _add_cache_option(command)
         if name == "pin":
             command.add_argument("--commit", required=True, metavar="SHA", help="40 hex characters")
+    text = "review the cases of an experiment one by one and write the report of the date"
+    _add_run(commands.add_parser("run", help=text, description=text), systems)
     text = "choose the CVE cases by rule and record them in the lock (network, maintainers)"
     command = commands.add_parser("cve-select", help=text, description=text)
     _add_cache_option(command)
@@ -176,7 +210,36 @@ def _fetch_all(ctx: EvalContext) -> int:
     return status
 
 
-def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> int:
+def _say(line: str) -> None:
+    # At once, so that a long run shows where it is.
+    print(line, flush=True)
+
+
+def _run_experiment(
+    ctx: EvalContext, args: argparse.Namespace, systems: Mapping[str, MakeSystem]
+) -> int:
+    # What cannot be run is refused first, so the answer does not depend on what was fetched.
+    name = require_runnable(args.experiment)
+    system = make_system(args.system, systems)
+    results_dir = resolve_results_dir(args.results_dir)
+    cases = load_experiment(ctx, name)
+    selected = select_cases(cases, args.case_ids)
+    description = describe_run(cases, selected, system.identity, utc_today())
+    run = create_run(results_dir, description)
+    run_cases(run, cases, system, _say)
+    print(write_report(results_dir, description.started_on))
+    left = len(selected) - len(run.completed())
+    if left:
+        return _refused(f"{left} of {len(selected)} cases not completed")
+    return EXIT_OK
+
+
+def _run(
+    args: argparse.Namespace,
+    git: GitClient | None,
+    pins_dir: Path,
+    systems: Mapping[str, MakeSystem],
+) -> int:
     if args.command == "suites":
         _print_suites(pins_dir)
         return EXIT_OK
@@ -186,6 +249,8 @@ def _run(args: argparse.Namespace, git: GitClient | None, pins_dir: Path) -> int
         git=GitClient(layout.git_home) if git is None else git,
         pins_dir=pins_dir,
     )
+    if args.command == "run":
+        return _run_experiment(ctx, args, systems)
     if args.command == "cve-select":
         _select_cves(ctx, args.advisory_db_commit)
         return EXIT_OK
@@ -210,12 +275,14 @@ def main(
     *,
     git: GitClient | None = None,
     pins_dir: Path | None = None,
+    systems: Mapping[str, MakeSystem] | None = None,
 ) -> int:
-    """Run one command. ``git`` and ``pins_dir`` are for the tests; no option sets them."""
-    args = _parser().parse_args(argv)
+    """Run one command. The keyword arguments are for the tests; no option sets them."""
+    known = SYSTEMS if systems is None else systems
+    args = _parser(known).parse_args(argv)
     try:
         with exit_on_signals():
-            return _run(args, git, default_pins_dir() if pins_dir is None else pins_dir)
+            return _run(args, git, default_pins_dir() if pins_dir is None else pins_dir, known)
     except (EvalError, OSError) as error:
         # The cache can be unreadable, or the disk full, at almost any step.
         return _refused(str(error))

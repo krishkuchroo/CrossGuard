@@ -26,7 +26,7 @@ from .errors import DataError
 from .export import Sha256
 from .material import ExperimentCases, ExperimentName, PlannedCase
 from .models import StoredModel
-from .pinfile import CommitId, NonEmpty
+from .pinfile import CommitId
 from .system import ChangedFile, Label, StageUsage, SystemIdentity
 from .untrusted import parse_json, shown
 
@@ -69,7 +69,7 @@ class RunDescription(StoredModel):
 
     format: Literal[1]
     experiment: ExperimentName
-    suite: NonEmpty
+    suite: Label
     benchmark_version: CommitId
     system: SystemIdentity
     tool_version: Label

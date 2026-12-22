@@ -2,9 +2,10 @@
 
 `crossguard-eval` fetches third-party test suites at pinned commits, checks each download
 against its pin, counts the cases again, and writes some of them in CrossGuard's golden case
-format.
+format. It can lay out the cases of one suite as pull requests, ask a system to review them one by
+one, and write a report.
 
-It runs no benchmark. There is no result or score here.
+The system that is to be measured is not connected yet, so there is no result or score here.
 
 ## Use
 
@@ -17,6 +18,7 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 | `uv run crossguard-eval fetch all` | the same for every suite; goes on when one is refused | yes |
 | `uv run crossguard-eval count <suite>` | counts a fetched suite again and compares it with its pin and its fetch record | no |
 | `uv run crossguard-eval adapt <suite>` | writes the golden cases of a fetched suite and prints how many | no |
+| `uv run crossguard-eval run <experiment> --system <name>` | reviews the cases of an experiment one by one and writes the report of the date | no |
 
 Two commands are for maintainers. They change the pin files of this package:
 
@@ -25,11 +27,47 @@ Two commands are for maintainers. They change the pin files of this package:
 - `uv run crossguard-eval cve-select --advisory-db-commit <sha>` chooses the CVE cases again.
 
 Exit codes: 0 done, 1 refused (one line on standard error says why), 2 usage error. `fetch all`
-ends with 1 when any suite was refused.
+ends with 1 when any suite was refused, and `run` when any chosen case is not completed.
 
 Downloads and generated cases go to `eval/.cache`. To use another directory, pass
 `--cache-dir DIR` or set `CROSSGUARD_EVAL_CACHE`. The whole set takes about 35 MB. A command that
 is killed can leave a directory named `.staging-…` there; nothing reads it, and it can be deleted.
+
+## Runs
+
+`uv run crossguard-eval run e1 --system silent-control` reviews the cases of a fetched
+`owasp-benchmark-python`. It needs a `fetch` and no `adapt`. `--case ID` runs one case only and can
+be given more than once.
+
+- **Experiments.** `e1` can be run. `e2`, `e4`, `e7` and `e8` are not built. `e3`, `e5` and `e6` are
+  refused, because the golden case format cannot hold the cases of their suites.
+- **Systems.** The default is `crossguard`. It is not connected: its model step and its merge gate
+  are not built, so `run` refuses it. `silent-control` finds nothing in any pull request. Its
+  numbers check the evaluation code and say nothing about CrossGuard.
+- **What a system gets.** The name of the repository, a number, an attempt, two commit ids, the
+  trees before and after the change in two temporary directories, the diff and the list of changed
+  files. It is not told the case id, the label or what is expected.
+- **What a system can still reach.** It runs as the same user on the same machine, and the cache and
+  the results hold the labels. Whoever connects a system has to keep it away from both.
+- **Every `run` starts a new run.** A run that was cut off keeps its finished cases, but it is not
+  continued.
+
+Results go to `eval/results`, or to the directory given with `--results-dir`:
+
+| Path below `<date>/` | What it holds |
+| --- | --- |
+| `<experiment>-<system>/run.json` | what was asked: the system, and the cases with their labels; written before the first review |
+| `<experiment>-<system>/outcomes/<case>.json` | the record of a review, or the exception that ended it |
+| `<experiment>-<system>/attempts/<case>.<n>` | an empty file for each review that was started |
+| `report.json`, `report.md` | the rows of all runs of the date, and the same rows for people |
+
+A second run of an experiment and system on one date gets `-2`, the next `-3`. The date is in UTC.
+
+A report shows how many cases were completed and how long they took. It has no measure of quality
+yet. A number that does not exist is shown as missing, with the reason, and never as 0.
+
+What a run stores can quote third-party files. `eval/results` is ignored by git; do not commit
+anything from it, or from another directory you chose.
 
 ## Suites and pins
 
@@ -119,7 +157,9 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 ## Not built
 
-- Runners, scoring and reports.
+- A connection to CrossGuard itself. A strict expected-fail test in `tests/test_registry.py` records
+  it.
+- Scoring. Continuing a run that was cut off. Runs of `cve`.
 - Adapters for `redcode-exec`, `baxbench` and `agentdojo`. The golden case format describes a pull
   request, and their cases are not pull requests. `adapt` refuses them and names the missing
   fields. Three strict expected-fail tests in `tests/test_contract_gaps.py` record the gap.

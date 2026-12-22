@@ -1,0 +1,250 @@
+"""From a fetched suite to stored outcomes and a report, through the command line function."""
+
+from __future__ import annotations
+
+import json
+import re
+import statistics
+import subprocess
+import time
+from collections.abc import Callable, Sequence
+from datetime import date
+from pathlib import Path
+from typing import NoReturn
+
+import pytest
+
+from crossguard_contracts import RunRecord
+from crossguard_eval import cli
+from crossguard_eval.cache import CacheLayout
+from crossguard_eval.cli import main
+from crossguard_eval.fetching import EvalContext
+from crossguard_eval.git import GitClient
+from crossguard_eval.material import ExperimentCases
+from crossguard_eval.pinfile import load_pin
+from crossguard_eval.report import Report
+from crossguard_eval.scoring.rows import Measure, Missing, Row, Unit
+from crossguard_eval.suites import SUITES
+from crossguard_eval.system import PullRequestMaterial, Review, System
+
+type MakeE1Cases = Callable[[Sequence[tuple[int, str, bool, int]]], ExperimentCases]
+type MakeRecord = Callable[..., RunRecord]
+type MakeScripted = Callable[..., System]
+type Run = Callable[..., int]
+
+DAY = "2026-01-02"
+ONE, TWO, THREE = (f"owasp-bp-benchmarktest0000{number}" for number in (1, 2, 3))
+PROGRESS = [
+    Measure.CASES_SELECTED,
+    Measure.CASES_COMPLETED,
+    Measure.CASES_INCOMPLETE,
+    Measure.CASES_FAILED,
+    Measure.CASES_OPEN,
+]
+TIMES = [Measure.SECONDS_MEDIAN, Measure.SECONDS_LONGEST]
+
+
+@pytest.fixture(autouse=True)
+def fixed_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A run that starts at midnight would otherwise be in another directory than the test looks in.
+    monkeypatch.setattr(cli, "utc_today", lambda: date.fromisoformat(DAY))
+
+
+@pytest.fixture
+def results(tmp_path: Path) -> Path:
+    return tmp_path / "results"
+
+
+@pytest.fixture
+def run(tmp_path: Path, results: Path, layout: CacheLayout, git_client: GitClient) -> Run:
+    """The command ``run`` with directories of the test."""
+
+    def run(*arguments: str, **systems: System) -> int:
+        directories = ["--cache-dir", str(layout.root), "--results-dir", str(results)]
+        makers = {name: lambda system=system: system for name, system in systems.items()}
+        return main(
+            ["run", *arguments, *directories],
+            git=git_client,
+            pins_dir=tmp_path / "pins",
+            systems=makers or None,
+        )
+
+    return run
+
+
+@pytest.fixture
+def three_cases(e1_cases: MakeE1Cases, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The suite has three cases and needs no fetch."""
+    cases = e1_cases(((1, "cmdi", True, 78), (2, "hash", False, 328), (3, "hash", True, 328)))
+
+    def load(ctx: EvalContext, name: str) -> ExperimentCases:
+        return cases
+
+    monkeypatch.setattr(cli, "load_experiment", load)
+
+
+def read_report(results: Path) -> Report:
+    return Report.model_validate_json((results / DAY / "report.json").read_bytes())
+
+
+def rows_of(results: Path) -> dict[Measure, Row]:
+    [run] = read_report(results).runs
+    return {row.measure: row for row in run.rows}
+
+
+def table_lines(text: str) -> list[list[str]]:
+    """The cells of every line of every table, without the heads."""
+    lines = [line for line in text.splitlines() if line.startswith("| ")]
+    cells = [[cell.strip() for cell in line.strip("|").split("|")] for line in lines]
+    return [each for each in cells if each[0] not in {"Measure", "---"}]
+
+
+def test_a_fetched_suite_becomes_outcomes_and_a_report(
+    e1_context: EvalContext,
+    run: Run,
+    results: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> NoReturn:
+        raise AssertionError("a run started a process")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    capsys.readouterr()
+    assert run("e1", "--system", "silent-control") == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    first, second, last = captured.out.splitlines()
+    assert re.fullmatch(rf"\[1/2\] {ONE}  completed  \d+\.\d s", first)
+    assert re.fullmatch(rf"\[2/2\] {TWO}  completed  \d+\.\d s", second)
+    assert last == str(results / DAY / "report.md")
+
+    files = {str(p.relative_to(results)) for p in results.rglob("*") if p.is_file()}
+    assert files == {
+        f"{DAY}/report.json",
+        f"{DAY}/report.md",
+        f"{DAY}/e1-silent-control/run.json",
+        f"{DAY}/e1-silent-control/outcomes/{ONE}.json",
+        f"{DAY}/e1-silent-control/outcomes/{TWO}.json",
+        f"{DAY}/e1-silent-control/attempts/{ONE}.1",
+        f"{DAY}/e1-silent-control/attempts/{TWO}.1",
+    }
+
+    commit = load_pin("owasp-benchmark-python", e1_context.pins_dir).commit
+    [stored] = read_report(results).runs
+    assert (stored.name, stored.control) == ("e1-silent-control", True)
+    assert stored.benchmark_version == commit
+    assert [row.measure for row in stored.rows] == PROGRESS + TIMES
+    assert [(row.k, row.n) for row in stored.rows[:5]] == [(2, 2), (2, 2), (0, 2), (0, 2), (0, 2)]
+    for row in stored.rows:
+        assert (row.model_id, row.prompt_version, row.rule_revision) == ("none",) * 3
+        assert row.benchmark_version == commit
+
+    text = (results / DAY / "report.md").read_text("utf-8")
+    assert "check the evaluation code and say nothing about CrossGuard" in text
+    lines = table_lines(text)
+    assert len(lines) == len(stored.rows)
+    for cells, row in zip(lines, stored.rows, strict=True):
+        assert row.value is not None
+        value = f"{row.value:.2f} s" if row.unit is Unit.SECONDS else str(row.value)
+        counts = f"n = {row.n}" if row.k is None else f"{row.k} of {row.n}"
+        assert cells[3:5] == [value, counts]
+        assert cells[6:] == ["`none`", "`none`", f"`{commit[:12]}`", "`none`"]
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_the_same_command_starts_another_run(run: Run, results: Path) -> None:
+    names = ["e1-silent-control", "e1-silent-control-2"]
+    assert run("e1", "--system", "silent-control") == 0
+    outcomes = results / DAY / names[0] / "outcomes"
+    before = {path.name: path.read_bytes() for path in outcomes.iterdir()}
+    assert run("e1", "--system", "silent-control") == 0
+    assert {path.name: path.read_bytes() for path in outcomes.iterdir()} == before
+    assert [each.name for each in read_report(results).runs] == names
+    text = (results / DAY / "report.md").read_text("utf-8")
+    assert re.findall(r"^## `(.*)`$", text, re.MULTILINE) == names
+
+
+@pytest.mark.parametrize(
+    ("experiment", "named"),
+    [
+        ("e1", "model step and its merge gate are not built"),
+        ("e2", "e2 is not built"),
+        ("e3", str(SUITES["baxbench"].gap)),
+        ("e4", "e4 is not built"),
+    ],
+)
+def test_what_cannot_be_run_is_refused_in_one_line(
+    experiment: str, named: str, run: Run, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run(experiment) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("crossguard-eval: ")
+    assert captured.err.count("\n") == 1
+    assert named in captured.err
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_chosen_cases_are_a_selection_in_the_report(run: Run, results: Path) -> None:
+    chosen = ["--case", THREE, "--case", ONE]
+    assert run("e1", "--system", "silent-control", *chosen) == 0
+    outcomes = results / DAY / "e1-silent-control" / "outcomes"
+    assert sorted(path.stem for path in outcomes.iterdir()) == [ONE, THREE]
+    selected = rows_of(results)[Measure.CASES_SELECTED]
+    assert (selected.k, selected.n) == (2, 3)
+    text = (results / DAY / "report.md").read_text("utf-8")
+    assert "a selection of 2 of the 3 cases of the suite" in text
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_a_case_that_the_suite_does_not_have_is_refused(
+    run: Run, results: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run("e1", "--system", "silent-control", "--case", ONE, "--case", "nonsense") == 1
+    assert capsys.readouterr().err == "crossguard-eval: e1 has no case nonsense\n"
+    assert not results.exists()
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_a_failed_case_gives_status_1_and_its_time_does_not_count(
+    run: Run,
+    results: Path,
+    make_record: MakeRecord,
+    make_scripted: MakeScripted,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        if pull_request.changed_files[0].path.endswith("2.py"):
+            raise RuntimeError("cut off")
+        return Review(make_record(pull_request))
+
+    clock = iter([0.0, 1.0, 0.0, 100.0, 0.0, 4.0])
+    monkeypatch.setattr(time, "monotonic", lambda: next(clock))
+    assert run("e1", "--system", "scripted", scripted=make_scripted(answer)) == 1
+    captured = capsys.readouterr()
+    assert captured.err == "crossguard-eval: 1 of 3 cases not completed\n"
+    assert captured.out.endswith("report.md\n")
+    rows = rows_of(results)
+    assert rows[Measure.CASES_FAILED].value == 1
+    assert rows[Measure.SECONDS_MEDIAN].value == statistics.median([1.0, 4.0])
+    assert rows[Measure.SECONDS_LONGEST].value == 4.0
+    assert rows[Measure.SECONDS_LONGEST].n == 2
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_a_run_without_a_completed_case_has_no_time(
+    run: Run, results: Path, make_scripted: MakeScripted
+) -> None:
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        raise RuntimeError("cut off")
+
+    assert run("e1", "--system", "scripted", scripted=make_scripted(answer)) == 1
+    rows = rows_of(results)
+    for measure in TIMES:
+        assert rows[measure].value is None
+        assert rows[measure].missing is Missing.NO_SUCH_CASE
+    stored = json.loads((results / DAY / "report.json").read_bytes())
+    assert [row["value"] for row in stored["runs"][0]["rows"]] == [3, 0, 0, 3, 0, None, None]

@@ -62,6 +62,11 @@ def write_pin_file(pins_dir: Path, measured: dict[str, Any] | None) -> None:
         ["suites", "--cache-dir", "somewhere"],
         ["cve-select"],
         ["cve-select", "cve"],
+        ["run"],
+        ["run", "e9"],
+        ["run", "owasp-benchmark-python"],
+        ["run", "e1", "--system", "nonsense"],
+        ["run", "e1", "--case"],
     ],
 )
 def test_wrong_usage_gives_status_2(
