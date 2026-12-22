@@ -42,6 +42,7 @@ ALLOWED_MODULES = {
     "tempfile",
     "time",
     "typing",
+    "unicodedata",
     "warnings",
 }
 # What one file may import on top of that: ``git.py`` starts a process, limits it and ends it, and
