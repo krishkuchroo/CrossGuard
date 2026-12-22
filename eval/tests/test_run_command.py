@@ -399,7 +399,7 @@ def test_a_pause_gives_status_1_and_leaves_the_case_open(
 
     assert run("e1", "--system", "scripted", scripted=make_scripted(answer)) == 1
     captured = capsys.readouterr()
-    goes_on = "its case stays open; the same command goes on with this run"
+    goes_on = "this review is not stored; the same command goes on with this run"
     assert re.fullmatch(f"crossguard-eval: {line}: {goes_on}\n", captured.err)
     assert captured.err[:-1].isprintable()
     assert len(captured.err) < 600
@@ -729,7 +729,7 @@ def test_a_new_run_that_paused_is_finished_by_the_command_without_new(
     capsys.readouterr()
     assert scripted("--new") == 1
     assert capsys.readouterr().err == (
-        "crossguard-eval: the system paused (usage limit): its case stays open; "
+        "crossguard-eval: the system paused (usage limit): this review is not stored; "
         "the same command without --new goes on with this run\n"
     )
     assert reviewer.asked == [("1", 1), ("2", 1)]
@@ -762,7 +762,12 @@ def test_failed_incomplete_and_open_cases_are_tried_again(
     assert scripted("--retry-failed") == 1
     captured = capsys.readouterr()
     assert captured.out.startswith(f"continues {DAY}/e1-scripted: 2 of 3 cases to review\n")
-    assert captured.err.endswith("; the same command goes on with this run\n")
+    # Its case is not open: it still counts as failed.
+    assert captured.err == (
+        "crossguard-eval: the system paused: this review is not stored; "
+        "the same command goes on with this run\n"
+    )
+    assert rows_of(results)[Measure.CASES_FAILED].value == 1
     assert reviewer.asked == [("1", 2)]
     assert outcome.read_bytes() == failed
 

@@ -39,6 +39,7 @@ from crossguard_eval.store import (
     create_run,
     describe_run,
     find_run,
+    newest_day,
     open_run,
     outcome_kind,
     runs_of,
@@ -614,6 +615,26 @@ def test_the_runs_of_a_date_are_in_order(tmp_path: Path, description: RunDescrip
     ]
     assert runs_of(tmp_path, date(2026, 1, 3)) == []
     assert runs_of(tmp_path / "nowhere", DAY) == []
+
+
+def test_the_newest_date_with_a_run_is_found(tmp_path: Path, description: RunDescription) -> None:
+    results = tmp_path / "results"
+    assert newest_day(results) is None
+    results.mkdir()
+    assert newest_day(results) is None
+    for name in ("notes", "2026-13-01", "20260111", "2026-W10-1", ".2026-01-12"):
+        (results / name / "e1-scripted").mkdir(parents=True)
+    # Dates without a run: nothing in it, only a report, only what a cut-off start left behind.
+    for name in ("2026-01-13", "2026-01-14", "2026-01-15"):
+        (results / name).mkdir()
+    (results / "2026-01-14" / "report.md").write_text("")
+    (results / "2026-01-15" / ".staging-x").mkdir()
+    (results / "2026-01-16").write_text("a file")
+    (results / ".lock-report").write_text("")
+    assert newest_day(results) is None
+    for day in (date(2026, 1, 10), date(2026, 1, 9)):
+        create_run(results, description.model_copy(update={"started_on": day}))
+    assert newest_day(results) == date(2026, 1, 10)
 
 
 def test_a_directory_that_is_no_run_is_refused_by_name(run: StoredRun) -> None:

@@ -416,17 +416,36 @@ def open_run(directory: Path) -> StoredRun:
     return StoredRun(directory, description, outcomes, attempts)
 
 
-def runs_of(results_dir: Path, day: date) -> list[StoredRun]:
-    """The runs that were started on a date, by experiment, system name and number."""
+def day_of(name: str) -> date | None:
+    """The date that a string in the form YYYY-MM-DD names, or None."""
+    try:
+        day = date.fromisoformat(name)
+    except ValueError:
+        return None
+    # Also other forms are read as a date, and the directory of a date never has one of them.
+    return day if day.isoformat() == name else None
+
+
+def run_dirs(results_dir: Path, day: date) -> list[Path]:
+    """The directories of the runs that were started on a date, unread and in no order."""
     directory = results_dir / day.isoformat()
     if not directory.is_dir():
         return []
     # The reports of the date are files.
-    runs = [
-        open_run(path)
-        for path in directory.iterdir()
-        if path.is_dir() and not path.name.startswith(".")
-    ]
+    return [path for path in directory.iterdir() if path.is_dir() and not path.name.startswith(".")]
+
+
+def newest_day(results_dir: Path) -> date | None:
+    """The newest date on which a run was started, or None."""
+    if not results_dir.is_dir():
+        return None
+    days = [day for path in results_dir.iterdir() if (day := day_of(path.name)) is not None]
+    return max((day for day in days if run_dirs(results_dir, day)), default=None)
+
+
+def runs_of(results_dir: Path, day: date) -> list[StoredRun]:
+    """The runs that were started on a date, by experiment, system name and number."""
+    runs = [open_run(path) for path in run_dirs(results_dir, day)]
 
     def place(run: StoredRun) -> tuple[str, str, int]:
         description = run.description
@@ -456,14 +475,6 @@ def same_run(one: RunDescription, other: RunDescription) -> bool:
     return compared(one) == compared(other)
 
 
-def _is_date(name: str) -> bool:
-    try:
-        # Also other forms are read as a date, and a run directory never has one of them.
-        return date.fromisoformat(name).isoformat() == name
-    except ValueError:
-        return False
-
-
 def find_run(results_dir: Path, wanted: RunDescription) -> StoredRun | None:
     """The newest run of any date that is the same as the wanted one, or None.
 
@@ -473,7 +484,9 @@ def find_run(results_dir: Path, wanted: RunDescription) -> StoredRun | None:
     if not results_dir.is_dir():
         return None
     stem = _stem(wanted)
-    days = [path for path in results_dir.iterdir() if _is_date(path.name) and path.is_dir()]
+    days = [
+        path for path in results_dir.iterdir() if day_of(path.name) is not None and path.is_dir()
+    ]
     for day in sorted(days, key=lambda path: path.name, reverse=True):
         numbered = [
             (number, path)

@@ -1,7 +1,7 @@
 """``crossguard-eval``: fetch third-party suites at pinned commits, adapt them and run a system.
 
 Only ``fetch``, ``pin`` and ``cve-select`` use the network. What they download stays in the cache
-directory. What ``run`` writes goes to the results directory.
+directory. What ``run`` and ``report`` write goes to the results directory.
 
 Exit statuses: 0 done, 1 refused (one line on standard error says why), 2 usage error, 129 the
 terminal was closed (SIGHUP), 130 interrupted from the keyboard (SIGINT, one line too), 143 asked to
@@ -16,6 +16,7 @@ import argparse
 import os
 import sys
 from collections.abc import Mapping, Sequence
+from datetime import date
 from pathlib import Path
 from typing import Final
 
@@ -37,7 +38,16 @@ from .registry import DEFAULT_SYSTEM, SYSTEMS, MakeSystem, make_system
 from .report import write_report
 from .runner import run_cases, select_cases, text_of, utc_today
 from .scoring.measures import check_labels
-from .store import OutcomeKind, RunDescription, create_run, describe_run, find_run
+from .store import (
+    OutcomeKind,
+    RunDescription,
+    create_run,
+    day_of,
+    describe_run,
+    find_run,
+    newest_day,
+    run_dirs,
+)
 from .suites import SUITES
 from .system import System, SystemPaused
 from .untrusted import shown
@@ -61,12 +71,28 @@ def _suite_to_pin(name: str) -> str:
     return name
 
 
+def _date(text: str) -> date:
+    day = day_of(text)
+    if day is None:
+        raise argparse.ArgumentTypeError("not a date in the form YYYY-MM-DD")
+    return day
+
+
 def _add_cache_option(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--cache-dir",
         type=Path,
         metavar="DIR",
         help=f"where downloads are kept (default: ${CACHE_VARIABLE}, else eval/.cache)",
+    )
+
+
+def _add_results_option(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--results-dir",
+        type=Path,
+        metavar="DIR",
+        help="where runs and reports are kept (default: eval/results)",
     )
 
 
@@ -97,12 +123,7 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
         action="store_true",
         help="run the failed and incomplete cases of the newest run of the same kind again",
     )
-    command.add_argument(
-        "--results-dir",
-        type=Path,
-        metavar="DIR",
-        help="where runs and reports are kept (default: eval/results)",
-    )
+    _add_results_option(command)
     _add_cache_option(command)
 
 
@@ -141,6 +162,15 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
             command.add_argument("--commit", required=True, metavar="SHA", help="40 hex characters")
     text = "review the open cases of an experiment one by one and write the report of the date"
     _add_run(commands.add_parser("run", help=text, description=text), systems)
+    text = "write the report of a date again from its stored runs"
+    command = commands.add_parser("report", help=text, description=text)
+    command.add_argument(
+        "--date",
+        type=_date,
+        metavar="YYYY-MM-DD",
+        help="the date on which the runs were started, in UTC (default: the newest with a run)",
+    )
+    _add_results_option(command)
     text = "choose the CVE cases by rule and record them in the lock (network, maintainers)"
     command = commands.add_parser("cve-select", help=text, description=text)
     _add_cache_option(command)
@@ -291,10 +321,11 @@ def _run_locked(
         run_cases(run, cases, system, _say, again=again)
     except SystemPaused as error:
         reason = text_of(error)
+        # Not that the case stays open: one that is tried again keeps its old outcome.
         # --new does not search, so it would start with the first case again.
         same = "the same command without --new" if args.new else "the same command"
         stopped = (
-            f"the system paused{f' ({reason})' if reason else ''}: its case stays open; "
+            f"the system paused{f' ({reason})' if reason else ''}: this review is not stored; "
             f"{same} goes on with this run"
         )
     except RecordRefused as error:
@@ -311,6 +342,16 @@ def _run_locked(
     return EXIT_OK
 
 
+def _report_again(results_dir: Path, wanted: date | None) -> None:
+    """Write a report from what is stored. It needs neither the cache nor git."""
+    day = newest_day(results_dir) if wanted is None else wanted
+    if day is None:
+        raise EvalError(f"there is no run in {results_dir}")
+    if not run_dirs(results_dir, day):
+        raise EvalError(f"no run in {results_dir} was started on {day.isoformat()}")
+    print(write_report(results_dir, day))
+
+
 def _run(
     args: argparse.Namespace,
     git: GitClient | None,
@@ -319,6 +360,9 @@ def _run(
 ) -> int:
     if args.command == "suites":
         _print_suites(pins_dir)
+        return EXIT_OK
+    if args.command == "report":
+        _report_again(resolve_results_dir(args.results_dir), args.date)
         return EXIT_OK
     layout = CacheLayout(resolve_cache_root(args.cache_dir, os.environ))
     ctx = EvalContext(

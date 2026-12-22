@@ -19,6 +19,7 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 | `uv run crossguard-eval count <suite>` | counts a fetched suite again and compares it with its pin and its fetch record | no |
 | `uv run crossguard-eval adapt <suite>` | writes the golden cases of a fetched suite and prints how many | no |
 | `uv run crossguard-eval run <experiment> --system <name>` | reviews the open cases of an experiment one by one and writes the report of the date | no |
+| `uv run crossguard-eval report [--date YYYY-MM-DD]` | writes the report of a date again from its stored runs; without a date, of the newest one that has a run | no |
 
 Two commands are for maintainers. They change the pin files of this package:
 
@@ -108,6 +109,10 @@ A report shows how many cases were completed, how long they took, and what was m
 stands with the cases it is over, the model, the prompt version, the commit of the benchmark and the
 revision of the rules. A number that does not exist is shown as missing, with the reason, and never
 as 0. As long as a case is open, every measure is missing.
+
+`crossguard-eval report` takes the cases and their labels from the stored runs and not from the
+cache. The same runs give the same report. A report holds no text from a review: no
+finding, file name, rule id, explanation or message of an exception.
 
 What a run stores can quote third-party files. `eval/results` is ignored by git; do not commit
 anything from it, or from another directory you chose.
