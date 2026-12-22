@@ -25,6 +25,7 @@ ALLOWED_MODULES = {
     "crossguard_contracts",
     "dataclasses",
     "datetime",
+    "difflib",
     "enum",
     "fnmatch",
     "hashlib",
