@@ -283,6 +283,58 @@ def test_a_guard_taken_from_the_router_of_an_app_bound_twice_is_new(tmp_path: Pa
     assert MISSING in _new_rule_ids(tmp_path, base, {**base, "zzapp/routes/admin.py": OPEN_ADMIN})
 
 
+TWICE_HEADER = (
+    GUARD
+    + "import os\n\nfrom fastapi import APIRouter, Depends, FastAPI\n"
+    + "from zzapp.auth.deps import require_admin\nfrom zzapp.routes.admin import router\n\n"
+)
+SAFE = 'if os.environ.get("SAFE"):\n    '
+TWICE = {
+    "app": "app = FastAPI()\n" + SAFE + "app = FastAPI(dependencies=[Depends(require_admin)])\n"
+    "app.include_router(router)\n",
+    "app-by-a-call": "app = FastAPI(dependencies=[Depends(require_admin)])\n"
+    + SAFE
+    + "app = print()\n"
+    "app.include_router(router)\n",
+    "router-between": "mid = APIRouter()\n"
+    + SAFE
+    + "mid = APIRouter(dependencies=[Depends(require_admin)])\n"
+    "mid.include_router(router)\napp = FastAPI()\napp.include_router(mid)\n",
+    "prefix-between": 'mid = APIRouter(prefix="/open")\n'
+    + SAFE
+    + "mid = APIRouter()\nmid.include_router(router)\napp = FastAPI()\napp.include_router(mid)\n",
+}
+"""A router whose name gets two values with different options, and its include."""
+
+
+@pytest.mark.parametrize("shape", list(TWICE))
+def test_a_route_added_under_a_router_bound_twice_is_new(tmp_path: Path, shape: str) -> None:
+    base = {
+        **BASE,
+        "zzapp/main.py": TWICE_HEADER + TWICE[shape],
+        "zzapp/routes/admin.py": OPEN_ADMIN,
+    }
+    added = OPEN_ADMIN + '\n\n@router.get("/x")\ndef x():\n    return 1\n'
+    new = _new_rule_ids(tmp_path, base, {**base, "zzapp/routes/admin.py": added})
+    assert PREFIX + "router-rebound" in new
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "known bypass: a guard under a name with two bindings at the merge base is not read "
+        "there, so binding the name a third time to something else is not new"
+    ),
+)
+def test_known_bypass_a_guard_under_two_bindings_is_bound_again(tmp_path: Path) -> None:
+    base = _included(GUARDED)
+    again = base["zzapp/main.py"].replace(
+        "\napp = FastAPI()", "\nrequire_admin = print\napp = FastAPI()"
+    )
+    assert again != base["zzapp/main.py"]
+    assert _new_rule_ids(tmp_path, base, {**base, "zzapp/main.py": again}) == {MISSING}
+
+
 def test_a_name_that_only_another_function_declares_global_still_counts(tmp_path: Path) -> None:
     imported, use, _ = USES["middleware-class"]
     other = _block("def other():", "global N", "N = print")

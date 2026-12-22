@@ -125,7 +125,9 @@ table all the same, so that a change elsewhere that takes a guard from them is
 a new finding, and each is a construct as well: ``unresolved-router`` and
 ``unresolved-include``. An alias of it, or under such a name, is
 ``router-aliased``. A router whose name has a second binding is
-``router-rebound`` and is kept in the table in the same way. One whose factory
+``router-rebound`` and is kept in the table in the same way; which of its values
+a route is reached through is not known, so every route reached through it,
+also by an include, is a ``router-rebound`` construct as well. One whose factory
 may be something else (a second binding of ``FastAPI``, a star import beside
 it) is ``untracked-router`` and is not in the table. Every other use of any of
 these names is judged as for a tracked router: only new findings gate, so a use
@@ -781,6 +783,14 @@ class _Router:
     includes: list[_Include] = field(default_factory=list[_Include])
 
 
+def _first_poison(*reasons: UnresolvableRoute | None) -> UnresolvableRoute | None:
+    """The first reason a chain cannot be read; ``ROUTER_REBOUND``, under which
+    a route is still read, only when there is no other."""
+    rebound = UnresolvableRoute.ROUTER_REBOUND
+    found = [reason for reason in reasons if reason is not None]
+    return next((reason for reason in found if reason is not rebound), found[0] if found else None)
+
+
 _Visit = tuple[_Router, str, frozenset[Symbol], UnresolvableRoute | None, tuple[_RouterKey, ...]]
 """(router, accumulated prefix, accumulated dependencies, poison, chain)."""
 
@@ -983,6 +993,11 @@ class _Extractor:
             prefix, dependencies, poison = self._router_options(scope, value)
             if poison is not None:
                 self.construct(poison, scope.file, lines, scope.qualname)
+            if refused is UnresolvableRoute.ROUTER_REBOUND:
+                # Which value the name has where a route is reached is not known,
+                # so the options read here excuse nothing by themselves: every
+                # route reached through this router is a construct as well.
+                poison = poison or refused
             self.routers[key] = _Router(
                 key, factory in APP_FACTORIES, prefix, dependencies, poison, refused is None
             )
@@ -2086,6 +2101,11 @@ class _Extractor:
         poison: UnresolvableRoute | None,
     ) -> None:
         file = route.scope.file
+        if poison is UnresolvableRoute.ROUTER_REBOUND:
+            # The route is read all the same, so that a guard taken from it
+            # elsewhere is still seen.
+            self.construct(poison, file, route.lines, route.qualname, span=route.span)
+            poison = None
         reason = poison or route.poison
         if reason is not None:
             self.construct(reason, file, route.lines, route.qualname, span=route.span)
@@ -2149,7 +2169,7 @@ class _Extractor:
                     below = (
                         prefix + edge.prefix + child.prefix,
                         dependencies | edge.dependencies | child.dependencies,
-                        poison or edge.poison or child.poison,
+                        _first_poison(poison, edge.poison, child.poison),
                     )
                     again = (child.key, *below) in listed
                     visits += 1 if again else 1 + sum(len(r.methods) for r in child.routes)
