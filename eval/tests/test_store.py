@@ -49,7 +49,7 @@ from crossguard_eval.system import (
     StageUsage,
     SystemIdentity,
 )
-from crossguard_testkit.examples import run_record
+from crossguard_testkit.examples import finding, run_record
 
 type MakeE1Cases = Callable[[Sequence[tuple[int, str, bool, int]]], ExperimentCases]
 type MakeRecord = Callable[..., RunRecord]
@@ -103,20 +103,24 @@ def reviewed(case_id: str, record: RunRecord, attempt: int = 1) -> Outcome:
     )
 
 
-def test_an_outcome_is_read_back_as_it_was(run: StoredRun) -> None:
+def test_an_outcome_is_read_back_as_it_was(
+    run: StoredRun, cases: ExperimentCases, make_record: MakeRecord
+) -> None:
     usage = StageUsage(stage="verify", input_tokens=3, api_equivalent_usd=0.25)
+    with pull_request(cases.cases[0], 1) as material:
+        record = make_record(material, findings=[finding()])
     outcome = Outcome(
         format=1,
         case_id=ONE,
         attempt=run.start_attempt(ONE),
         seconds=1.25,
-        review=StoredReview(record=run_record(), usage=(usage,)),
+        review=StoredReview(record=record, usage=(usage,)),
         failure=None,
     )
     run.store(outcome)
     stored = json.loads((run.directory / "outcomes" / f"{ONE}.json").read_bytes())
-    [finding] = stored["review"]["record"]["findings"]
-    assert finding["class"] == "sast"
+    [written] = stored["review"]["record"]["findings"]
+    assert written["class"] == "sast"
 
     again = open_run(run.directory)
     assert again == run
@@ -378,6 +382,42 @@ def test_an_outcome_whose_attempt_was_removed_is_refused(run: StoredRun) -> None
     (run.directory / "attempts" / f"{ONE}.1").rename(run.directory / "attempts" / f"{ONE}.2")
     with pytest.raises(DataError, match=rf"outcomes/{ONE}\.json is of attempt 1, which was never"):
         open_run(run.directory)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "rule"),
+    [
+        ('"pr_number": ', '"pr_number": 1', "pull request"),
+        (f'"head_sha": "{"a" * 40}"', f'"head_sha": "{"b" * 40}"', "head commit"),
+        ('"resolution": "blocking"', '"resolution": null', "validation error"),
+    ],
+)
+def test_a_record_that_was_changed_by_hand_is_refused_by_name(
+    old: str,
+    new: str,
+    rule: str,
+    run: StoredRun,
+    cases: ExperimentCases,
+    make_record: MakeRecord,
+) -> None:
+    with pull_request(cases.cases[0], 1) as material:
+        record = make_record(material, findings=[finding()])
+    run.start_attempt(ONE)
+    run.store(reviewed(ONE, record))
+    assert open_run(run.directory) == run
+    path = run.directory / "outcomes" / f"{ONE}.json"
+    text = path.read_text()
+    assert old in text
+    path.write_text(text.replace(old, new, 1))
+    with pytest.raises(DataError, match=rf"^2026-01-02/e1-scripted/outcomes/{ONE}\.json: .*{rule}"):
+        open_run(run.directory)
+
+
+def test_a_stage_has_one_entry(run: StoredRun) -> None:
+    usage = [StageUsage(stage=stage) for stage in ("scan", "verify", "scan")]
+    assert StoredReview(record=run_record(), usage=tuple(usage[:2])).usage == tuple(usage[:2])
+    with pytest.raises(ValidationError, match="two entries for one stage"):
+        StoredReview(record=run_record(), usage=tuple(usage))
 
 
 @pytest.mark.parametrize("name", [f"{ONE}.0", f"{ONE}.x", ONE, "owasp-bp-benchmarktest00009.1"])

@@ -21,6 +21,8 @@ from crossguard_contracts import (
     LineRange,
     Novelty,
     Provider,
+    Resolution,
+    ResolutionReason,
     RunRecord,
     Severity,
 )
@@ -88,6 +90,8 @@ def run_answers(
         file=HOSTILE,
         lines=LineRange(start=1, end=1),
         novelty=Novelty.NEW,
+        resolution=Resolution.BLOCKING,
+        resolution_reason=ResolutionReason.OPEN,
     )
 
     def make(*answers: str, name: str = "scripted", selected: int = 3) -> StoredRun:

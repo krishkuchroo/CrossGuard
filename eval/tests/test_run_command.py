@@ -26,7 +26,7 @@ from crossguard_eval.pinfile import load_pin
 from crossguard_eval.report import MEASURE_TITLES, Report
 from crossguard_eval.scoring.rows import Level, Measure, Missing, Row, Unit
 from crossguard_eval.suites import SUITES
-from crossguard_eval.system import PullRequestMaterial, Review, System
+from crossguard_eval.system import PullRequestMaterial, Review, System, SystemPaused
 
 type MakeE1Cases = Callable[[Sequence[tuple[int, str, bool, int]]], ExperimentCases]
 type MakeFinding = Callable[..., Finding]
@@ -248,6 +248,89 @@ def test_a_failed_case_gives_status_1_and_its_time_does_not_count(
     assert rows[Measure.SECONDS_MEDIAN].value == statistics.median([1.0, 4.0])
     assert rows[Measure.SECONDS_LONGEST].value == 4.0
     assert rows[Measure.SECONDS_LONGEST].n == 2
+
+
+HOSTILE = "zzz\n\x1b[2J" + "x" * 10_000
+
+
+@pytest.mark.usefixtures("three_cases")
+@pytest.mark.parametrize(
+    ("pause", "line"),
+    [
+        (SystemPaused("usage limit"), r"the system paused \(usage limit\): its case stays open.*"),
+        (SystemPaused(), r"the system paused: its case stays open.*"),
+        (SystemPaused(HOSTILE), r"the system paused \(zzz\S*x\.\.\.\): its case stays open.*"),
+    ],
+    ids=["message", "no-message", "hostile"],
+)
+def test_a_pause_gives_status_1_and_leaves_the_case_open(
+    pause: SystemPaused,
+    line: str,
+    run: Run,
+    results: Path,
+    make_record: MakeRecord,
+    make_scripted: MakeScripted,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        if pull_request.changed_files[0].path.endswith("2.py"):
+            raise pause
+        return Review(make_record(pull_request))
+
+    assert run("e1", "--system", "scripted", scripted=make_scripted(answer)) == 1
+    captured = capsys.readouterr()
+    assert re.fullmatch(f"crossguard-eval: {line}\n", captured.err)
+    assert captured.err[:-1].isprintable()
+    assert len(captured.err) < 600
+    assert captured.out.splitlines()[-1] == str(results / DAY / "report.md")
+    rows = rows_of(results)
+    assert (rows[Measure.CASES_COMPLETED].value, rows[Measure.CASES_OPEN].value) == (1, 2)
+    for name in ("report.md", "report.json"):
+        assert "zzz" not in (results / DAY / name).read_text("utf-8")
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_a_refused_record_gives_status_1_and_leaves_the_case_open(
+    run: Run,
+    results: Path,
+    make_record: MakeRecord,
+    make_scripted: MakeScripted,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        record = make_record(pull_request)
+        if pull_request.changed_files[0].path.endswith("2.py"):
+            record = record.model_copy(
+                update={"run": record.run.model_copy(update={"repo": HOSTILE})}
+            )
+        return Review(record)
+
+    assert run("e1", "--system", "scripted", scripted=make_scripted(answer)) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith(f"crossguard-eval: {TWO}: the record names repository zzz")
+    assert captured.err.endswith("; the case stays open\n")
+    assert captured.err[:-1].isprintable()
+    assert len(captured.err) < 700
+    assert captured.out.splitlines()[-1] == str(results / DAY / "report.md")
+    rows = rows_of(results)
+    assert (rows[Measure.CASES_COMPLETED].value, rows[Measure.CASES_OPEN].value) == (1, 2)
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_the_message_of_a_failure_is_not_on_the_terminal(
+    run: Run,
+    results: Path,
+    make_scripted: MakeScripted,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        raise RuntimeError(HOSTILE)
+
+    assert run("e1", "--system", "scripted", scripted=make_scripted(answer)) == 1
+    captured = capfd.readouterr()
+    assert "zzz" not in captured.out + captured.err
+    for name in ("report.md", "report.json"):
+        assert "zzz" not in (results / DAY / name).read_text("utf-8")
 
 
 @pytest.mark.usefixtures("three_cases")

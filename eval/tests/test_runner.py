@@ -5,16 +5,27 @@ from __future__ import annotations
 import json
 import tempfile
 import time
+from asyncio import CancelledError
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
-from crossguard_contracts import AnalysisNotObtainedReason, Provider, RunRecord
+from crossguard_contracts import (
+    AnalysisNotObtainedReason,
+    Disposition,
+    Provider,
+    RunRecord,
+    VerdictEnvelope,
+)
 from crossguard_eval.errors import DataError, EvalError
+from crossguard_eval.git import SignalExit
 from crossguard_eval.material import ExperimentCases
-from crossguard_eval.runner import run_cases, select_cases, utc_today
+from crossguard_eval.records import RecordRefused
+from crossguard_eval.runner import run_cases, select_cases, text_of, utc_today
 from crossguard_eval.store import OutcomeKind, StoredRun, create_run, describe_run, open_run
 from crossguard_eval.system import (
     ModelIdentity,
@@ -26,8 +37,10 @@ from crossguard_eval.system import (
 )
 
 type MakeE1Cases = Callable[[Sequence[tuple[int, str, bool, int]]], ExperimentCases]
+type MakeEnvelope = Callable[..., VerdictEnvelope]
 type MakeRecord = Callable[..., RunRecord]
 type MakeScripted = Callable[..., System]
+type Answer = Callable[[RunRecord], Any]
 
 ROWS = ((1, "cmdi", True, 78), (2, "hash", False, 328), (3, "hash", True, 328))
 ONE, TWO, THREE = (f"owasp-bp-benchmarktest0000{number}" for number in (1, 2, 3))
@@ -135,6 +148,159 @@ def test_an_exception_of_the_system_costs_one_case(
     assert open_run(run.directory) == run
 
 
+class Silent(Exception):
+    """Even its message cannot be asked for."""
+
+    def __str__(self) -> str:
+        raise RuntimeError("no message")
+
+
+class WiderRecord(RunRecord):
+    more: str = "more"
+
+
+def raising(error: BaseException) -> Answer:
+    def answer(record: RunRecord) -> Review:
+        raise error
+
+    return answer
+
+
+def with_parts(**parts: object) -> Answer:
+    """The record with these values, which nothing has validated."""
+    return lambda record: Review(record.model_copy(update=parts))
+
+
+SCAN = StageUsage(stage="scan")
+# In a file each of them has a line of its own. That makes the file too large, and nothing else.
+MANY_NAMES = ["abcdefghij"] * 900_000
+
+# What the system does with one case, and the failure that is stored for it.
+UNUSABLE: dict[str, tuple[Answer, str, str]] = {
+    "cancelled": (raising(CancelledError("cut")), "CancelledError", "cut"),
+    "exit-0": (raising(SystemExit(0)), "SystemExit", "0"),
+    "exit-with-text": (raising(SystemExit("gone\n")), "SystemExit", r"gone\n"),
+    "no-message": (raising(Silent()), "Silent", "cannot be read"),
+    "os-error": (raising(OSError("disk")), "OSError", "disk"),
+    "none": (lambda record: None, "NotStorable", "not a review"),
+    "other-object": (
+        lambda record: SimpleNamespace(record=record, usage=()),
+        "NotStorable",
+        "not a review",
+    ),
+    "no-record": (lambda record: Review(cast("Any", None)), "NotStorable", "not a run record"),
+    "record-as-dict": (
+        lambda record: Review(cast("Any", record.model_dump())),
+        "NotStorable",
+        "not a run record",
+    ),
+    "lone-surrogate": (
+        with_parts(files_not_analysed=["zzz\ud800.js"]),
+        "NotStorable",
+        "cannot be written",
+    ),
+    "fields-missing": (
+        lambda record: Review(RunRecord.model_construct(run=record.run)),
+        "NotStorable",
+        "cannot be written",
+    ),
+    "wrong-type": (with_parts(ungrounded_count="zzz"), "NotStorable", "cannot be written"),
+    "against-the-contract": (with_parts(ungrounded_count=-1), "NotStorable", "ungrounded_count"),
+    "field-lost": (
+        lambda record: Review(WiderRecord.model_validate(record.model_dump())),
+        "NotStorable",
+        "not the same",
+    ),
+    "stage-twice": (
+        lambda record: Review(record, (SCAN, SCAN)),
+        "NotStorable",
+        "cannot be written",
+    ),
+    "too-large": (with_parts(files_not_analysed=MANY_NAMES), "NotStorable", "over the limit"),
+}
+
+
+@pytest.mark.parametrize("name", UNUSABLE)
+def test_an_answer_that_cannot_be_used_costs_one_case(
+    name: str,
+    cases: ExperimentCases,
+    new_run: Callable[[System], StoredRun],
+    make_record: MakeRecord,
+    make_scripted: MakeScripted,
+    capfd: pytest.CaptureFixture[str],
+    recwarn: pytest.WarningsRecorder,
+) -> None:
+    answer, error, said = UNUSABLE[name]
+
+    def review(pull_request: PullRequestMaterial) -> Any:
+        record = make_record(pull_request)
+        broken = pull_request.changed_files[0].path.endswith("2.py")
+        return answer(record) if broken else Review(record)
+
+    system = make_scripted(review)
+    run = new_run(system)
+    run_cases(run, cases, system, silent)
+    assert [run.kind(case_id) for case_id in (ONE, TWO, THREE)] == [
+        OutcomeKind.COMPLETED,
+        OutcomeKind.FAILED,
+        OutcomeKind.COMPLETED,
+    ]
+    failure = run.outcomes[TWO].failure
+    assert failure is not None
+    assert failure.error == error
+    assert said in failure.message
+    assert "zzz" not in failure.message
+    # A later start can read all of it.
+    assert open_run(run.directory) == run
+    # A warning would be text of the system on the terminal.
+    assert capfd.readouterr() == ("", "")
+    assert list(recwarn) == []
+
+
+def test_a_record_of_another_provider_ends_the_run(
+    cases: ExperimentCases,
+    new_run: Callable[[System], StoredRun],
+    make_record: MakeRecord,
+    make_envelope: MakeEnvelope,
+    make_scripted: MakeScripted,
+) -> None:
+    asked: list[str] = []
+
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        asked.append(pull_request.changed_files[0].path)
+        envelope = make_envelope(["some:0"], {"some:0": Disposition.TRUE_POSITIVE})
+        if len(asked) == 2:
+            # The system fell back without saying so.
+            envelope = envelope.model_copy(update={"provider": Provider.ANTHROPIC_API})
+        return Review(make_record(pull_request, envelopes=[envelope]))
+
+    model = ModelIdentity(
+        provider=Provider.OLLAMA, model_id="example-model-1", prompt_version="verifier-0"
+    )
+    system = make_scripted(answer, model=model)
+    run = new_run(system)
+    lines: list[str] = []
+    with pytest.raises(RecordRefused, match=rf"^{TWO}: .*provider anthropic_api, not ollama"):
+        run_cases(run, cases, system, lines.append)
+    assert [run.kind(case_id) for case_id in (ONE, TWO, THREE)] == [
+        OutcomeKind.COMPLETED,
+        None,
+        None,
+    ]
+    assert len(asked) == 2
+    assert len(lines) == 1
+    assert names_in(run.directory / "outcomes") == [f"{ONE}.json"]
+    assert names_in(run.directory / "attempts") == [f"{ONE}.1", f"{TWO}.1"]
+    assert open_run(run.directory) == run
+
+
+def test_the_text_of_an_exception_is_read_with_care() -> None:
+    assert text_of(ValueError("a\n\x1b[2J")) == r"a\n\x1b[2J"
+    assert len(text_of(ValueError("x" * 10_000))) < 210
+    assert text_of(SystemPaused()) == ""
+    assert text_of(Silent()) == "its message cannot be read"
+
+
 def test_the_kind_of_an_incomplete_outcome_is_said(
     cases: ExperimentCases,
     new_run: Callable[[System], StoredRun],
@@ -154,7 +320,7 @@ def test_the_kind_of_an_incomplete_outcome_is_said(
     assert run.completed() == []
 
 
-@pytest.mark.parametrize("ending", [KeyboardInterrupt, SystemExit, SystemPaused])
+@pytest.mark.parametrize("ending", [KeyboardInterrupt, SignalExit, SystemPaused])
 def test_a_review_that_is_cut_off_leaves_its_case_open(
     ending: type[BaseException],
     cases: ExperimentCases,

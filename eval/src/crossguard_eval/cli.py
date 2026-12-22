@@ -29,12 +29,14 @@ from .experiments import EXPERIMENTS, load_experiment, require_runnable
 from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite, pin_suite
 from .git import GitClient, exit_on_signals
 from .pinfile import LicenceRef, SuitePin, default_pins_dir, flat_counts, load_pin
+from .records import RecordRefused
 from .registry import DEFAULT_SYSTEM, SYSTEMS, MakeSystem, make_system
 from .report import write_report
-from .runner import run_cases, select_cases, utc_today
+from .runner import run_cases, select_cases, text_of, utc_today
 from .scoring.measures import check_labels
 from .store import create_run, describe_run
 from .suites import SUITES
+from .system import SystemPaused
 from .untrusted import shown
 
 EXIT_OK: Final = 0
@@ -233,8 +235,17 @@ def _run_experiment(
     description = describe_run(cases, selected, system.identity, utc_today())
     check_labels(description)
     run = create_run(results_dir, description)
-    run_cases(run, cases, system, _say)
+    stopped: str | None = None
+    try:
+        run_cases(run, cases, system, _say)
+    except SystemPaused as error:
+        reason = text_of(error)
+        stopped = f"the system paused{f' ({reason})' if reason else ''}: its case stays open"
+    except RecordRefused as error:
+        stopped = f"{error}; the case stays open"
     print(write_report(results_dir, description.started_on))
+    if stopped is not None:
+        return _refused(stopped)
     left = len(selected) - len(run.completed())
     if left:
         return _refused(f"{left} of {len(selected)} cases not completed")

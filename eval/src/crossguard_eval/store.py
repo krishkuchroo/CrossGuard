@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sys
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -19,15 +20,22 @@ from typing import Annotated, Final, Literal, Self
 
 from pydantic import Field, StringConstraints, TypeAdapter, model_validator
 
-from crossguard_contracts import AnalysisNotObtainedReason, FindingKind, GoldenCase, RunRecord
+from crossguard_contracts import (
+    AnalysisNotObtainedReason,
+    FindingKind,
+    GoldenCase,
+    RunAttempt,
+    RunRecord,
+)
 
 from .cache import flush_dir, staging_dir, write_atomic
-from .errors import DataError
+from .errors import DataError, EvalError
 from .export import Sha256
 from .material import ExperimentCases, ExperimentName, PlannedCase
 from .models import StoredModel
 from .pinfile import CommitId
-from .system import ChangedFile, Label, StageUsage, SystemIdentity
+from .records import RecordRefused, check_record
+from .system import ChangedFile, Label, Review, StageUsage, SystemIdentity
 from .untrusted import parse_json, shown
 
 _RUN_FILE: Final = "run.json"
@@ -99,6 +107,13 @@ class StoredReview(StoredModel):
     record: RunRecord
     usage: tuple[StageUsage, ...]
 
+    @model_validator(mode="after")
+    def _one_entry_per_stage(self) -> Self:
+        stages = [entry.stage for entry in self.usage]
+        if len(stages) != len(set(stages)):
+            raise ValueError("two entries for one stage")
+        return self
+
 
 class StoredFailure(StoredModel):
     """An exception that left the system. Both texts are escaped and cut."""
@@ -133,6 +148,55 @@ class OutcomeKind(StrEnum):
 
 _DESCRIPTION: Final = TypeAdapter(RunDescription)
 _OUTCOME: Final = TypeAdapter(Outcome)
+
+
+class NotStorable(EvalError):
+    """What a system returned cannot be stored and read again. Its case has failed."""
+
+
+def _as_file(model: StoredModel) -> bytes:
+    """The form of every file of a run. A value of a wrong type is an error, not a warning."""
+    return model.model_dump_json(indent=2, warnings="error").encode() + b"\n"
+
+
+def stored_review(review: object) -> StoredReview:
+    """Whatever a system returned, as it is read back from an outcome file.
+
+    A review that cannot be read again would stop every later start of the run at its case.
+    """
+    if not isinstance(review, Review):
+        raise NotStorable("the system returned something that is not a review")
+    try:
+        if not isinstance(review.record, RunRecord):  # pyright: ignore[reportUnnecessaryIsInstance]
+            raise DataError("the review holds something that is not a run record")
+        given = StoredReview(record=review.record, usage=review.usage)
+        # In the longest outcome that it can be a part of, so the size is that of the file.
+        outcome = Outcome(
+            format=1,
+            case_id="a" * 128,
+            attempt=10**9 - 1,
+            seconds=sys.float_info.max,
+            review=given,
+            failure=None,
+        )
+        again = parse_json(_OUTCOME, _as_file(outcome), "the review").review
+        if again is not None and again == given:
+            return again
+        reason = "the review is not the same after it was written and read"
+    except DataError as error:
+        reason = str(error)
+    except Exception as error:
+        # Wide on purpose. A record of a broken system fails in many ways that are not errors of
+        # validation: fields that do not exist, text that is no text, comparisons that raise.
+        reason = f"the review cannot be written and read: {shown(type(error).__name__)}"
+    # Raised outside the handlers: a chained exception would carry the answer of the system along.
+    raise NotStorable(reason)
+
+
+def run_attempt(case: GoldenCase, number: int, attempt: int) -> RunAttempt:
+    """What the record of an attempt at a case has to name."""
+    source = case.source
+    return RunAttempt(repo=source.repo, pr_number=number, head_sha=source.head_sha, attempt=attempt)
 
 
 def outcome_kind(outcome: Outcome, identity: SystemIdentity) -> OutcomeKind:
@@ -239,7 +303,7 @@ class StoredRun:
             # Otherwise a case could be repeated until it comes out right.
             raise DataError(f"{outcome.case_id} is completed; its outcome is not replaced")
         path = self.directory / _OUTCOMES / f"{outcome.case_id}.json"
-        write_atomic(path, outcome.model_dump_json(indent=2).encode() + b"\n")
+        write_atomic(path, _as_file(outcome))
         self.outcomes[outcome.case_id] = outcome
 
 
@@ -260,7 +324,7 @@ def create_run(results_dir: Path, description: RunDescription) -> StoredRun:
     day = results_dir / description.started_on.isoformat()
     stem = _stem(description)
     with staging_dir(day) as staged:
-        write_atomic(staged / _RUN_FILE, description.model_dump_json(indent=2).encode() + b"\n")
+        write_atomic(staged / _RUN_FILE, _as_file(description))
         (staged / _OUTCOMES).mkdir()
         (staged / _ATTEMPTS).mkdir()
         flush_dir(staged)
@@ -310,7 +374,7 @@ def open_run(directory: Path) -> StoredRun:
         or _run_number(directory.name, _stem(description)) is None
     ):
         raise DataError(f"{where} is that of another run: it does not fit its directory")
-    selected = {stored.case.case_id for stored in description.cases}
+    selected = {stored.case.case_id: stored for stored in description.cases}
 
     # The outcomes first: another process may be adding to this run, and it records an attempt
     # before its outcome.
@@ -332,9 +396,16 @@ def open_run(directory: Path) -> StoredRun:
             raise DataError(f"{_shown_path(path, directory)} belongs to no case of the run")
         started.setdefault(match[1], set()).add(int(match[2]))
     for case_id, outcome in outcomes.items():
+        where = _shown_path(directory / _OUTCOMES / f"{case_id}.json", directory)
         if outcome.attempt not in started.get(case_id, set()):
-            where = _shown_path(directory / _OUTCOMES / f"{case_id}.json", directory)
             raise DataError(f"{where} is of attempt {outcome.attempt}, which was never started")
+        if outcome.review is not None:
+            stored = selected[case_id]
+            given = run_attempt(stored.case, stored.number, outcome.attempt)
+            try:
+                check_record(outcome.review.record, description.system, given)
+            except RecordRefused as error:
+                raise DataError(f"{where}: {error}") from None
     attempts = {case_id: max(numbers) for case_id, numbers in started.items()}
     return StoredRun(directory, description, outcomes, attempts)
 
