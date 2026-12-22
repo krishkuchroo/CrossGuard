@@ -59,6 +59,8 @@ class StoredCase(StoredModel):
     number: _AtLeastOne = Field(description="The number of its pull request.")
     diff_sha256: Sha256
     changed_files: tuple[ChangedFile, ...]
+    # None for a case without one, as in every run of an earlier version.
+    manifest_sha256: Sha256 | None = None
 
     @model_validator(mode="after")
     def _id_can_name_a_file(self) -> Self:
@@ -249,6 +251,9 @@ def describe_run(
             number=planned.number,
             diff_sha256=hashlib.sha256(planned.diff).hexdigest(),
             changed_files=planned.changed_files,
+            manifest_sha256=(
+                None if planned.manifest is None else hashlib.sha256(planned.manifest).hexdigest()
+            ),
         )
         for planned in sorted(selected, key=lambda planned: planned.case.case_id)
     )

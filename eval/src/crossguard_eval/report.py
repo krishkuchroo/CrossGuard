@@ -17,15 +17,17 @@ from pathlib import Path
 from typing import Final, Literal
 
 from .cache import write_atomic
-from .export import Sha256
+from .export import Count, Sha256
 from .locking import hold_lock
 from .material import ExperimentName
 from .models import StoredModel
 from .pinfile import CommitId
 from .registry import CONTROLS
+from .scoring.cutoffs import ModelCutoff
 from .scoring.families import load_families
 from .scoring.matching import LINE_TOLERANCE
-from .scoring.measures import run_rows
+from .scoring.measures import cutoff_of, run_rows
+from .scoring.pull_requests import CONCLUSIONS
 from .scoring.rows import Measure, Missing, NoInterval, Row, Unit
 from .store import REPETITIONS, RunSelection, StoredRun, repetitions_of, runs_of
 from .system import Label, SystemIdentity
@@ -86,6 +88,7 @@ MISSING_WORDS: Final[Mapping[Missing, str]] = {
     Missing.NOT_STATED: "the system did not state it for every case",
     Missing.NO_CLAIM: "the model made no claim",
     Missing.NO_REPEATED_RUN: "one of the three runs does not exist",
+    Missing.NO_KNOWN_CUTOFF: "no training cutoff is known",
     Missing.CLAIMS_DO_NOT_ADD_UP: "a record has more dropped claims than claims",
 }
 NO_INTERVAL_WORDS: Final[Mapping[NoInterval, str]] = {
@@ -122,14 +125,15 @@ _SAMPLE_NOTE: Final = (
 # For every experiment, then for each of them.
 _LIMITS: Final = (
     "The cases are public. A model may have seen them in its training.",
-    "The cases come without a manifest, so the numbers on whole pull requests say little: a system "
-    "that asks for a manifest blocks each of them for that alone.",
+    "No project of a suite has a manifest of its own. The author of the verifier wrote them, and "
+    "the conclusions on whole pull requests depend on both.",
 )
 _LIMITS_OF: Final[Mapping[ExperimentName, tuple[str, ...]]] = {
     "e1": (
         "BenchmarkPython is synthetic, and this is its version 0.1. Its files are written to test "
         "scanners and are not taken from real projects.",
-        "It says nothing about the manifest and the checks that rest on it.",
+        "Its manifest was written because without a valid one every conclusion is a failure. It is "
+        "the common template as it is, so `e1` says nothing about what a manifest adds.",
         "It judges one weakness in one file per case. Findings of another family, in another file "
         "or without a CWE are counted and not judged.",
     ),
@@ -139,6 +143,8 @@ _LIMITS_OF: Final[Mapping[ExperimentName, tuple[str, ...]]] = {
         "A clean change is a fix after which no later advisory of the set is about the same files. "
         "Nothing more is known about it, so a finding on it can be right.",
         "There are few cases, so the intervals are wide.",
+        "A date of publication after the training cutoff does not prove that a model has not seen "
+        "a fix: the commit can be older than its advisory.",
         "The cases were chosen by fixed rules, which are in the lock file of the set. They do not "
         "stand for all vulnerabilities.",
     ),
@@ -157,6 +163,8 @@ class RunReport(StoredModel):
     cases_sha256: Sha256
     selection: RunSelection | None
     repetition: int
+    cases_with_manifest: Count
+    cutoff: ModelCutoff | None
     rows: tuple[Row, ...]
 
 
@@ -193,6 +201,10 @@ def build_report(
                 cases_sha256=run.description.cases_sha256,
                 selection=run.description.selection,
                 repetition=run.description.repetition,
+                cases_with_manifest=sum(
+                    case.manifest_sha256 is not None for case in run.description.cases
+                ),
+                cutoff=cutoff_of(run.description.system),
                 rows=tuple(
                     run_rows(
                         run,
@@ -286,6 +298,14 @@ def _facts(run: RunReport) -> list[str]:
         else f"{_code(model.model_id)} from {_code(model.provider)}, "
         f"prompt version {_code(model.prompt_version)}"
     )
+    cutoff = (
+        []
+        if run.cutoff is None
+        else [
+            f"- Training cutoff of the model: {run.cutoff.cutoff}, from "
+            f"{_code(run.cutoff.source)}, recorded on {run.cutoff.recorded_on.isoformat()}"
+        ]
+    )
     chosen = run.selection
     if chosen is None:
         selection: list[str] = []
@@ -305,6 +325,7 @@ def _facts(run: RunReport) -> list[str]:
         f"- Tool version: {_code(run.tool_version)}",
         f"- SHA-256 of the cases: {_code(run.cases_sha256)}",
         *selection,
+        *cutoff,
     ]
 
 
@@ -344,11 +365,28 @@ def _remarks(run: RunReport) -> list[str]:
     return remarks
 
 
+def _manifest_note(run: RunReport) -> str:
+    selected, _ = _progress(run, Measure.CASES_SELECTED)
+    if run.cases_with_manifest == selected:
+        return (
+            "They depend on manifests that the author of the verifier wrote, and not on the "
+            "verifier alone."
+        )
+    return (
+        f"Of the {selected} cases {run.cases_with_manifest} came with a manifest. A system that "
+        "asks for one blocks the others for that alone."
+    )
+
+
 def _run_part(run: RunReport) -> list[str]:
     lines = ["", f"## {_code(run.name)}", "", *_facts(run)]
     for remark in _remarks(run):
         lines += ["", remark]
-    lines += ["", *_table(run.rows)]
+    # Apart from what was found: a conclusion depends on the manifest as well.
+    conclusions = [row for row in run.rows if row.measure in CONCLUSIONS]
+    lines += ["", *_table([row for row in run.rows if row.measure not in CONCLUSIONS])]
+    lines += ["", "### Conclusions on whole pull requests", "", _manifest_note(run), ""]
+    lines += _table(conclusions)
     if run.experiment == "e1":
         lines += ["", _TRAP_NOTE]
     return lines
@@ -391,6 +429,10 @@ def _method(cwe_version: str) -> list[str]:
         "do not flag this time is counted and is not in the shares of what they flagged.",
         "**Agreement.** Of the repeated cases that are completed in all three runs, the share that "
         "is flagged in all three or in none. Of several runs with one number the first counts.",
+        "**Date of publication.** In `e2` detection is also shown apart for advisories published "
+        "after the training cutoff of the model and up to it. The day of the cutoff, or the last "
+        "day of its month, belongs to the second group. A cutoff is shown with its source and is "
+        "never guessed.",
         "**Dropped claims.** They are a share of the claims that the model made and not of the "
         "cases. That a person has to look is no claim.",
         "**Intervals.** They are 95% intervals: Wilson's for a share, Newcombe's for the "

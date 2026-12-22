@@ -16,6 +16,7 @@ from .material import (
     pull_request_numbers,
 )
 from .pinfile import SuitePin
+from .project_manifest import manifest_for
 from .suites import SUITES, agentdojo, baxbench, owasp, redcode
 from .system import ChangedFile, ChangeStatus
 from .untrusted import shown
@@ -35,7 +36,7 @@ def require_runnable(name: str) -> ExperimentName:
     raise NotBuilt(f"{shown(name)} is not built")
 
 
-def owasp_cases(tree: Path, pin: SuitePin) -> ExperimentCases:
+def owasp_cases(tree: Path, pin: SuitePin, manifest: bytes) -> ExperimentCases:
     """One pull request per test file of an exported BenchmarkPython."""
     base = owasp.base_tree(tree)
     adapted = sorted(owasp.adapt(tree, pin), key=lambda item: item.case.case_id)
@@ -50,6 +51,7 @@ def owasp_cases(tree: Path, pin: SuitePin) -> ExperimentCases:
                 diff=item.diff,
                 changed_files=(ChangedFile(path=path, status=ChangeStatus.ADDED),),
                 trees=AddedFile(base, path, (tree / path).read_bytes()),
+                manifest=manifest,
             )
         )
     return ExperimentCases(
@@ -66,4 +68,5 @@ def load_experiment(ctx: EvalContext, name: ExperimentName) -> ExperimentCases:
     if name == "e2":
         return cve_experiment(ctx)
     pin, tree = open_export(ctx, owasp.SUITE)
-    return owasp_cases(tree, pin)
+    manifest = manifest_for(pin.repo, ctx.manifests_dir)
+    return owasp_cases(tree, pin, manifest.content)

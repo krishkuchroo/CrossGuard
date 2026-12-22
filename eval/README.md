@@ -100,6 +100,20 @@ uv run crossguard-eval run e1 --system <name> --selection eval/results/selection
 - **What it can say.** The numbers of a sample are shares of what the scanners flagged and not rates
   of the benchmark, because a case that the scanners missed cannot be drawn.
 
+### Manifests
+
+No project of a suite has a `security-arch.yaml` of its own, and without a valid one CrossGuard blocks
+every pull request. So this package brings one per project, in `src/crossguard_eval/manifests`:
+
+- Each starts from `template.yaml` and is written from the public documentation of the project. The
+  file names its sources. A manifest for a project of `e2` is written by somebody who is not told
+  which vulnerabilities the set is about.
+- The author of the verifier is also the author of the manifests, and each file says so. Whatever a
+  conclusion says depends on both.
+- A run stores the digest of the manifest with each case, so another manifest makes another run. The
+  comment lines are not a part of what a system gets.
+- The one for BenchmarkPython is the template as it is.
+
 A case with an outcome is one of three kinds:
 
 | Kind | Meaning |
@@ -207,6 +221,9 @@ project before and after.
   vulnerability, so one match is enough.
 - **Detected at the place.** The same, and the finding also overlaps the lines of that expected
   finding, widened by 3 on both sides.
+- **By date.** Both again, apart for advisories published after the training cutoff of the model and
+  up to it. The cutoffs are in `data/model-cutoffs.json`, each with its source. The list is empty: a
+  date is entered when the provider or the owner states it, and until then the split is missing.
 - **Lost.** After the raw level, the share of the reverted fixes that the scanners detected in the
   file and that are not detected any more.
 - **Clean changes flagged.** The share of the fixes with a new finding of a scanner or of the model,
@@ -228,8 +245,8 @@ These come from the conclusion that the gate computed, also when it published an
   sent to a person;
 - of all pull requests, the share that is sent to a person.
 
-When a completed case has no valid manifest, all of these are missing, because that alone blocks. No
-case of E1 or E2 has a manifest yet, so they will be missing for a system that asks for one.
+When a completed case has no valid manifest, all of these are missing, because that alone blocks.
+They stand under a heading of their own, because they depend on the manifest as well.
 
 ### Other numbers
 
@@ -340,9 +357,8 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 - A connection to CrossGuard itself. A strict expected-fail test in `tests/test_registry.py` records
   it.
-- Manifests for the cases of E1 and E2.
-- A smaller sample of E1, repeated runs to see how much the answers vary, and a split of E2 by the
-  date of the advisories.
+- The manifests of the projects of E2. `run e2` names the missing ones and refuses to start. A strict
+  expected-fail test in `tests/test_manifests.py` records it.
 - The experiments `e3` to `e8`.
 - Adapters for `redcode-exec`, `baxbench` and `agentdojo`. The golden case format describes a pull
   request, and their cases are not pull requests. `adapt` refuses them and names the missing

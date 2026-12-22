@@ -6,6 +6,7 @@ hand from the tables below. No number here is a result.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -38,6 +39,8 @@ from crossguard_eval.errors import DataError
 from crossguard_eval.material import ExperimentCases, PlannedCase
 from crossguard_eval.registry import make_system
 from crossguard_eval.runner import run_cases
+from crossguard_eval.scoring import measures
+from crossguard_eval.scoring.cutoffs import read_cutoffs
 from crossguard_eval.scoring.e2 import E2Case, e2_case
 from crossguard_eval.scoring.measures import check_labels, run_rows
 from crossguard_eval.scoring.rows import Level, Measure, Missing, NoInterval, Row, Unit
@@ -101,14 +104,19 @@ class NoTrees:
         pass
 
 
-def planned(number: int, places: Sequence[Place]) -> PlannedCase:
+def planned(number: int, places: Sequence[Place], published: date | None = None) -> PlannedCase:
     """A reverted fix with these expected findings, or without any a clean change."""
     case_id = f"case-{number}-{'revert' if places else 'fix'}"
     return PlannedCase(
         case=GoldenCase(
             case_id=case_id,
             suite=Suite.CVE if places else Suite.CLEAN,
-            source=CaseSource(repo="acme/some-thing", base_sha="b" * 40, head_sha="c" * 40),
+            source=CaseSource(
+                repo="acme/some-thing",
+                base_sha="b" * 40,
+                head_sha="c" * 40,
+                published_date=published,
+            ),
             diff_path=f"diffs/{case_id}.diff",
             expected=Expected(
                 findings=[
@@ -159,8 +167,8 @@ def run_answers(tmp_path: Path, make_record: MakeRecord, make_scripted: MakeScri
 
 
 def measured(run: StoredRun) -> list[Row]:
-    """The rows of a run without those that every experiment has."""
-    return [row for row in run_rows(run) if row.measure in OF_E2]
+    """The rows of a run without those that every experiment has, and without the split by date."""
+    return [row for row in run_rows(run) if row.measure in OF_E2 and row.category is None]
 
 
 def one(rows: Sequence[Row], measure: Measure, level: Level) -> Row:
@@ -420,3 +428,84 @@ def test_every_label_of_a_run_is_checked() -> None:
     broken = second.model_copy(update={"case": second.case.model_copy(update={"tags": []})})
     with pytest.raises(DataError, match=second.case.case_id):
         check_labels(description.model_copy(update={"cases": (first, broken)}))
+
+
+# --- detection by date of publication ------------------------------------------------------------
+
+
+@pytest.fixture
+def by_date(
+    tmp_path: Path,
+    make_record: MakeRecord,
+    make_finding: MakeFinding,
+    make_scripted: MakeScripted,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[..., list[Row]]:
+    """The split of a run. Only the reverted fixes with an odd number are detected."""
+
+    def split(
+        days: Sequence[date | None], cutoff: str | None, model: ModelIdentity | None = MODEL
+    ) -> list[Row]:
+        entry = {
+            "model_id": MODEL.model_id,
+            "cutoff": cutoff,
+            "source": "https://example.org/models",
+            "recorded_on": "2026-01-02",
+        }
+        known = read_cutoffs(json.dumps([] if cutoff is None else [entry]).encode())
+        monkeypatch.setattr(measures, "load_cutoffs", lambda: known)
+
+        def review(pull_request: PullRequestMaterial) -> Review:
+            lines = LineRange(start=11, end=11)
+            found = make_finding("a", cwe="CWE-89", file="a.py", lines=lines, **KEPT)
+            findings = [found] if pull_request.number % 2 else []
+            return Review(make_record(pull_request, findings=findings))
+
+        planned_cases = tuple(
+            planned(number, ONE_PLACE, day) for number, day in enumerate(days, start=1)
+        )
+        cases = ExperimentCases("e2", "cve", "a" * 40, planned_cases)
+        system = make_scripted(review, model=model)
+        run = create_run(tmp_path, describe_run(cases, cases.cases, system.identity, DAY))
+        run_cases(run, cases, system, lambda line: None)
+        return [row for row in run_rows(run) if row.category is not None]
+
+    return split
+
+
+def test_the_day_of_the_cutoff_is_not_after_it(by_date: Callable[..., list[Row]]) -> None:
+    days = [date(2025, 12, 31), date(2026, 1, 31), date(2026, 2, 1), date(2026, 2, 2)]
+    rows = by_date(days, "2026-01")
+    expected = [
+        (measure, level, category, 1, 2)
+        for level in Level
+        for category in ("published-after-cutoff", "published-up-to-cutoff")
+        for measure in (IN_FILE, AT_PLACE)
+    ]
+    assert [(r.measure, r.level, r.category, r.k, r.n) for r in rows] == expected
+
+
+def test_a_group_without_a_case_has_no_number(by_date: Callable[..., list[Row]]) -> None:
+    rows = by_date([date(2026, 1, 15)], "2026-01-15")
+    found = {(row.category, row.k, row.missing) for row in rows}
+    assert found == {
+        ("published-after-cutoff", None, Missing.NO_SUCH_CASE),
+        ("published-up-to-cutoff", 1, None),
+    }
+
+
+def test_without_a_stated_cutoff_nothing_is_guessed(by_date: Callable[..., list[Row]]) -> None:
+    rows = by_date([date(2026, 1, 15)], None)
+    assert len(rows) == 12
+    assert {row.missing for row in rows} == {Missing.NO_KNOWN_CUTOFF}
+    rows = by_date([date(2026, 1, 15)], "2026-01", None)
+    assert {(row.level, row.missing) for row in rows} == {
+        (RAW, Missing.NO_KNOWN_CUTOFF),
+        (DISPOSITION, Missing.NO_MODEL_STEP),
+        (GATE, Missing.NO_KNOWN_CUTOFF),
+    }
+
+
+def test_a_case_without_a_date_cannot_be_split(by_date: Callable[..., list[Row]]) -> None:
+    with pytest.raises(DataError, match="when its advisory was published"):
+        by_date([None], "2026-01")

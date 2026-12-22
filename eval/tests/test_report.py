@@ -42,6 +42,7 @@ from crossguard_eval.report import (
     write_report,
 )
 from crossguard_eval.runner import run_cases
+from crossguard_eval.scoring.cutoffs import ModelCutoff
 from crossguard_eval.scoring.rows import (
     Interval,
     Level,
@@ -81,8 +82,7 @@ HOSTILE = "zzz | `b`\n# c [d](http://example.invalid) \x1b[2J"
 
 
 # Written out, so that a change of any word or number of a report is seen here.
-WHOLE_REPORT = """\
-# Evaluation report of 2026-01-02
+WHOLE_REPORT = """# Evaluation report of 2026-01-02
 
 ## `e1-scripted`
 
@@ -120,8 +120,7 @@ NO_MODEL
 categories) | WITH_MODEL
 | false positives of the scanners removed | disposition | - | 100.0% | 1 of 1 | 20.7% to 100.0% | \
 WITH_MODEL
-| true positives of the scanners lost | disposition | - | 0.0% | 0 of 1 | 0.0% to 79.3% | \
-WITH_MODEL
+| true positives of the scanners lost | disposition | - | 0.0% | 0 of 1 | 0.0% to 79.3% | WITH_MODEL
 | new findings that the benchmark does not judge | disposition | - | 0 | n = 4 | none (a count) | \
 WITH_MODEL
 | true positive rate | gate | - | 50.0% | 1 of 2 | 9.5% to 90.5% | WITH_MODEL
@@ -149,12 +148,6 @@ to 57.3% | NO_MODEL
 | false positive rate | gate | `alpha` | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
 | score: true minus false positive rate | gate | `alpha` | 50.0% | 1 of 2 against 0 of 2 | -27.3% \
 to 90.5% | WITH_MODEL
-| vulnerable pull requests blocked | gate | - | 50.0% | 1 of 2 | 9.5% to 90.5% | WITH_MODEL
-| vulnerable pull requests blocked or sent to a person | gate | - | 50.0% | 1 of 2 | 9.5% to \
-90.5% | WITH_MODEL
-| trap pull requests blocked | gate | - | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
-| trap pull requests sent to a person | gate | - | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
-| all pull requests: sent to a person | gate | - | 0.0% | 0 of 4 | 0.0% to 49.0% | WITH_MODEL
 | cases with an analysis of the model | disposition | - | 50.0% | 2 of 4 | 15.0% to 85.0% | \
 WITH_MODEL
 | cases in which no analysis was called for | disposition | - | 50.0% | 2 of 4 | 15.0% to 85.0% | \
@@ -168,10 +161,23 @@ WITH_MODEL
 | time per case, longest | - | - | 1.50 s | n = 4 | none (a measurement) | WITH_MODEL
 | input tokens, total | - | `verify` | 2400 | n = 2 | none (a measurement) | WITH_MODEL
 | output tokens, total | - | `verify` | 60 | n = 2 | none (a measurement) | WITH_MODEL
-| API-equivalent cost, total | - | `verify` | 0.0246 USD | n = 2 | none (a measurement) | \
-WITH_MODEL
+| API-equivalent cost, total | - | `verify` | 0.0246 USD | n = 2 | none (a measurement) | WITH_MODEL
 | time in the stage, total | - | `verify` | missing (the system did not state it for every case) \
 | n = 2 | none (no value) | WITH_MODEL
+
+### Conclusions on whole pull requests
+
+They depend on manifests that the author of the verifier wrote, and not on the verifier alone.
+
+| Measure | Level | Category or stage | Value | k of n | 95% interval | Model | Prompt | \
+Benchmark | Rules |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| vulnerable pull requests blocked | gate | - | 50.0% | 1 of 2 | 9.5% to 90.5% | WITH_MODEL
+| vulnerable pull requests blocked or sent to a person | gate | - | 50.0% | 1 of 2 | 9.5% to \
+90.5% | WITH_MODEL
+| trap pull requests blocked | gate | - | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
+| trap pull requests sent to a person | gate | - | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
+| all pull requests: sent to a person | gate | - | 0.0% | 0 of 4 | 0.0% to 49.0% | WITH_MODEL
 
 A trap pull request can also be blocked, or sent to a person, for a weakness that the benchmark \
 does not judge.
@@ -219,18 +225,32 @@ value) | NO_MODEL
 value) | NO_MODEL
 | clean changes flagged | gate | - | missing (the run is not finished) | - | none (no value) | \
 NO_MODEL
+| reverted fixes detected in the file | raw | `published-after-cutoff` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected at the place | raw | `published-after-cutoff` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected in the file | raw | `published-up-to-cutoff` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected at the place | raw | `published-up-to-cutoff` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected in the file | disposition | `published-after-cutoff` | missing (the run \
+is not finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected at the place | disposition | `published-after-cutoff` | missing (the \
+run is not finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected in the file | disposition | `published-up-to-cutoff` | missing (the run \
+is not finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected at the place | disposition | `published-up-to-cutoff` | missing (the \
+run is not finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected in the file | gate | `published-after-cutoff` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected at the place | gate | `published-after-cutoff` | missing (the run is \
+not finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected in the file | gate | `published-up-to-cutoff` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| reverted fixes detected at the place | gate | `published-up-to-cutoff` | missing (the run is \
+not finished) | - | none (no value) | NO_MODEL
 | findings let through and not dismissed | gate | - | missing (the run is not finished) | - | \
 none (no value) | NO_MODEL
-| vulnerable pull requests blocked | gate | - | missing (the run is not finished) | - | none (no \
-value) | NO_MODEL
-| vulnerable pull requests blocked or sent to a person | gate | - | missing (the run is not \
-finished) | - | none (no value) | NO_MODEL
-| clean pull requests blocked | gate | - | missing (the run is not finished) | - | none (no \
-value) | NO_MODEL
-| clean pull requests sent to a person | gate | - | missing (the run is not finished) | - | none \
-(no value) | NO_MODEL
-| all pull requests: sent to a person | gate | - | missing (the run is not finished) | - | none \
-(no value) | NO_MODEL
 | cases with an analysis of the model | disposition | - | missing (the run is not finished) | - | \
 none (no value) | NO_MODEL
 | cases in which no analysis was called for | disposition | - | missing (the run is not finished) \
@@ -242,8 +262,7 @@ finished) | - | none (no value) | NO_MODEL
 | cases with a file that was not analysed | - | - | missing (the run is not finished) | - | none \
 (no value) | NO_MODEL
 | cases started more than once | - | - | 0 | 0 of 2 | none (a count) | NO_MODEL
-| time per case, median | - | - | missing (the run is not finished) | - | none (no value) | \
-NO_MODEL
+| time per case, median | - | - | missing (the run is not finished) | - | none (no value) | NO_MODEL
 | time per case, longest | - | - | missing (the run is not finished) | - | none (no value) | \
 NO_MODEL
 | input tokens, total | - | - | missing (the run is not finished) | - | none (no value) | NO_MODEL
@@ -252,6 +271,24 @@ NO_MODEL
 NO_MODEL
 | time in the stage, total | - | - | missing (the run is not finished) | - | none (no value) | \
 NO_MODEL
+
+### Conclusions on whole pull requests
+
+Of the 2 cases 0 came with a manifest. A system that asks for one blocks the others for that alone.
+
+| Measure | Level | Category or stage | Value | k of n | 95% interval | Model | Prompt | \
+Benchmark | Rules |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| vulnerable pull requests blocked | gate | - | missing (the run is not finished) | - | none (no \
+value) | NO_MODEL
+| vulnerable pull requests blocked or sent to a person | gate | - | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| clean pull requests blocked | gate | - | missing (the run is not finished) | - | none (no \
+value) | NO_MODEL
+| clean pull requests sent to a person | gate | - | missing (the run is not finished) | - | none \
+(no value) | NO_MODEL
+| all pull requests: sent to a person | gate | - | missing (the run is not finished) | - | none \
+(no value) | NO_MODEL
 
 ## Method
 
@@ -287,6 +324,9 @@ drawn by a fixed rule from each category by its share. A case that the scanners 
 time is counted and is not in the shares of what they flagged.
 - **Agreement.** Of the repeated cases that are completed in all three runs, the share that is \
 flagged in all three or in none. Of several runs with one number the first counts.
+- **Date of publication.** In `e2` detection is also shown apart for advisories published after \
+the training cutoff of the model and up to it. The day of the cutoff, or the last day of its \
+month, belongs to the second group. A cutoff is shown with its source and is never guessed.
 - **Dropped claims.** They are a share of the claims that the model made and not of the cases. \
 That a person has to look is no claim.
 - **Intervals.** They are 95% intervals: Wilson's for a share, Newcombe's for the difference of \
@@ -301,14 +341,15 @@ over the n cases that ran the stage.
 ## Known limits
 
 - The cases are public. A model may have seen them in its training.
-- The cases come without a manifest, so the numbers on whole pull requests say little: a system \
-that asks for a manifest blocks each of them for that alone.
+- No project of a suite has a manifest of its own. The author of the verifier wrote them, and the \
+conclusions on whole pull requests depend on both.
 
 For `e1`:
 
 - BenchmarkPython is synthetic, and this is its version 0.1. Its files are written to test \
 scanners and are not taken from real projects.
-- It says nothing about the manifest and the checks that rest on it.
+- Its manifest was written because without a valid one every conclusion is a failure. It is the \
+common template as it is, so `e1` says nothing about what a manifest adds.
 - It judges one weakness in one file per case. Findings of another family, in another file or \
 without a CWE are counted and not judged.
 
@@ -319,6 +360,8 @@ code, and may be easier or harder to judge.
 - A clean change is a fix after which no later advisory of the set is about the same files. \
 Nothing more is known about it, so a finding on it can be right.
 - There are few cases, so the intervals are wide.
+- A date of publication after the training cutoff does not prove that a model has not seen a fix: \
+the commit can be older than its advisory.
 - The cases were chosen by fixed rules, which are in the lock file of the set. They do not stand \
 for all vulnerabilities.
 """
@@ -382,7 +425,8 @@ def row_line(row: Row, run: StoredRun) -> list[str]:
     [each] = report.runs
     rows = (*each.rows, row)
     report = report.model_copy(update={"runs": (each.model_copy(update={"rows": rows}),)})
-    line = [line for line in render_markdown(report).splitlines() if line.startswith("| ")][-1]
+    table, _ = render_markdown(report).split("\n### Conclusions")
+    line = [line for line in table.splitlines() if line.startswith("| ")][-1]
     cells = line.removeprefix("| ").removesuffix(" |").split(" | ")
     assert len(cells) == 10
     return cells
@@ -585,11 +629,13 @@ def test_both_files_say_the_same(two_runs: list[StoredRun]) -> None:
     stored = Report.model_validate_json(report.model_dump_json())
     parts = render_markdown(report).split("\n## ")[1:3]
     for part, run in zip(parts, stored.runs, strict=True):
-        head, _, *lines = [
+        head, *lines = [
             [cell.strip() for cell in line.strip("|").split("|")]
             for line in part.splitlines()
             if line.startswith("|")
         ]
+        # The conclusions have a table of their own, with the same head.
+        lines = [cells for cells in lines if cells != head and set(cells) != {"---"}]
         assert {len(cells) for cells in lines} == {len(head)}
         places = [tuple(cells[:3]) for cells in lines]
         assert len(set(places)) == len(places) == len(run.rows)
@@ -697,3 +743,25 @@ def test_how_a_row_is_shown(run_answers: RunAnswers) -> None:
         "-",
         "none (no value)",
     ]
+
+
+def test_a_report_names_the_cutoff_and_who_wrote_the_manifests(run_answers: RunAnswers) -> None:
+    report = build_report(DAY, [run_answers("completed", "completed", "completed")])
+    [run] = report.runs
+    assert (run.cutoff, run.cases_with_manifest) == (None, 3)
+    text = render_markdown(report)
+    assert "Training cutoff" not in text
+    assert "They depend on manifests that the author of the verifier wrote" in text
+    cutoff = ModelCutoff(
+        model_id=MODEL.model_id,
+        cutoff="2026-01",
+        source="https://example.org/models",
+        recorded_on=date(2026, 1, 2),
+    )
+    changed = run.model_copy(update={"cutoff": cutoff, "cases_with_manifest": 2})
+    text = render_markdown(report.model_copy(update={"runs": (changed,)}))
+    line = (
+        "- Training cutoff of the model: 2026-01, from `https://example.org/models`, recorded on "
+    )
+    assert f"{line}2026-01-02\n" in text
+    assert "Of the 3 cases 2 came with a manifest." in text

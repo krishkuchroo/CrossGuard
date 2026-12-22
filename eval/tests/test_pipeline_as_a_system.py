@@ -13,12 +13,12 @@ from typing import NoReturn, get_args, get_type_hints
 
 import pytest
 
-from crossguard_contracts import DEFAULT_SEVERITY_MAP, Conclusion, FindingKind, Manifest
+from crossguard_contracts import DEFAULT_SEVERITY_MAP, Conclusion, Manifest
 from crossguard_eval import cli
 from crossguard_eval.cli import main
 from crossguard_eval.fetching import EvalContext
 from crossguard_eval.report import Report
-from crossguard_eval.scoring.rows import Measure, Missing
+from crossguard_eval.scoring.rows import Measure
 from crossguard_eval.store import open_run
 from crossguard_eval.system import (
     ChangeStatus,
@@ -127,18 +127,18 @@ def test_the_record_of_the_pipeline_is_accepted_stored_and_reported(
     assert len(completed) == 2
     for case in completed:
         record = case.review.record
-        assert [finding.kind for finding in record.findings] == [FindingKind.MANIFEST_MISSING]
-        assert record.would_conclude is Conclusion.FAILURE
+        # The manifest that came with the case is accepted, or there would be a finding about it.
+        assert record.findings == []
+        assert record.would_conclude is Conclusion.SUCCESS
 
     report = Report.model_validate_json((results / DAY / "report.json").read_bytes())
     [reported] = report.runs
     assert reported.system == PipelineSystem.identity
     [row] = [row for row in reported.rows if row.measure is Measure.CASES_COMPLETED]
     assert (row.k, row.n) == (2, 2)
-    # The pipeline blocks for the missing manifest alone.
     whole = [row for row in reported.rows if row.measure in PULL_REQUESTS]
     assert {row.measure for row in whole} == PULL_REQUESTS
-    assert {(row.value, row.missing) for row in whole} == {(None, Missing.NO_VALID_MANIFEST)}
+    assert {(row.value, row.missing) for row in whole} == {(0, None)}
     assert {row.rule_revision for row in reported.rows} == {DEFAULT_SEVERITY_MAP.revision}
 
 

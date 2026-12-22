@@ -12,6 +12,7 @@ from ..export import FILE_MODES, check_sizes, export_stored_tree, list_export
 from ..fetching import EvalContext
 from ..git import BareRepository, ObjectMissing
 from ..material import ExperimentCases, PlannedCase, pull_request_numbers
+from ..project_manifest import manifests_for
 from ..system import ChangedFile, ChangeStatus
 from ..untrusted import shown
 from .cases import CveCase, golden_cases
@@ -68,7 +69,7 @@ def _require_trees(fix: FetchedFix) -> None:
             check_sizes(fix.repository, list_export(fix.repository, commit))
 
 
-def _planned(each: CveCase, number: int) -> PlannedCase:
+def _planned(each: CveCase, number: int, manifest: bytes) -> PlannedCase:
     source = each.adapted.case.source
     with naming(each.fix.entry.ghsa_id):
         files = changed_files(each.fix.changes, reverted=each.reverted)
@@ -78,6 +79,7 @@ def _planned(each: CveCase, number: int) -> PlannedCase:
         diff=each.adapted.diff,
         changed_files=files,
         trees=CommitTrees(each.fix.repository, source.base_sha, source.head_sha),
+        manifest=manifest,
     )
 
 
@@ -96,9 +98,13 @@ def cve_experiment(ctx: EvalContext) -> ExperimentCases:
         ) from None
     made.sort(key=lambda each: each.adapted.case.case_id)
     numbers = pull_request_numbers(each.adapted.case.case_id for each in made)
+    manifests = manifests_for((each.fix.entry.repo for each in made), ctx.manifests_dir)
     return ExperimentCases(
         experiment="e2",
         suite=SUITE,
         benchmark_version=database_commit,
-        cases=tuple(_planned(each, numbers[each.adapted.case.case_id]) for each in made),
+        cases=tuple(
+            _planned(each, numbers[each.adapted.case.case_id], manifests[each.fix.entry.repo])
+            for each in made
+        ),
     )

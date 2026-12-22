@@ -6,7 +6,7 @@ A fetch record exists only for a fetch that agreed with its pin in every point.
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
@@ -35,6 +35,7 @@ from .pinfile import (
     load_pin,
     write_pin,
 )
+from .project_manifest import default_manifests_dir
 from .suites import SUITES
 from .untrusted import parse_json, shown
 
@@ -48,6 +49,7 @@ class EvalContext:
     layout: CacheLayout
     git: GitClient
     pins_dir: Path
+    manifests_dir: Path = field(default_factory=default_manifests_dir)
 
 
 def _measured_pin(ctx: EvalContext, suite: str) -> tuple[SuitePin, Measurement]:

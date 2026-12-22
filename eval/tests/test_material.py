@@ -48,6 +48,7 @@ LEFT_OUT = {
     "templates/web/cmdi-00/BenchmarkTest00001.html": b"<p>One</p>\n",
     "helpers/BenchmarkTest00002.html": b"<p>Two</p>\n",
 }
+MANIFEST = b'schema_version: "1"\n'
 ROWS = ((1, "cmdi", True, 78), (2, "hash", False, 328))
 LABEL_WORDS = ("seeded", "clean", "real", "trap", "expectedresults", "vulnerab", "false")
 
@@ -158,7 +159,7 @@ def test_the_head_is_the_base_and_one_file(planned: tuple[PlannedCase, PlannedCa
             assert material.diff.startswith(f"diff --git a/{path} b/{path}\nnew file".encode())
             assert material.base_sha == material.head_sha == "a" * 40
             assert (material.number, material.attempt) == (case.number, 1)
-            assert material.manifest is None
+            assert material.manifest == case.manifest == MANIFEST
 
 
 def handed_over(material: PullRequestMaterial) -> str:

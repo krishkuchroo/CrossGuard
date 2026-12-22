@@ -120,7 +120,11 @@ def test_the_pull_requests_of_the_set(
             assert files_below(material.head_dir) == head
             assert_nothing_tells_the_fix(material, each.case)
         assert [(file.path, file.status) for file in material.changed_files] == changed
-        assert (material.repo, material.manifest) == (each.case.source.repo, None)
+        # The same for a fix and for taking it back.
+        project = each.case.source.repo.removeprefix("acme/").removesuffix("-thing")
+        assert material.manifest == (
+            f'schema_version: "1"\nsensitive_paths: ["{project}/**"]\n'.encode()
+        )
         assert (material.base_sha, material.head_sha) == (
             each.case.source.base_sha,
             each.case.source.head_sha,

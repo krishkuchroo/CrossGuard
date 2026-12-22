@@ -17,6 +17,17 @@ from .e1 import e1_case
 from .e2 import e2_case
 from .rows import Level, Measure, Missing, Row, RowMaker, Unit
 
+CONCLUSIONS: Final = frozenset(
+    {
+        Measure.VULNERABLE_BLOCKED,
+        Measure.VULNERABLE_BLOCKED_OR_PERSON,
+        Measure.TRAP_BLOCKED,
+        Measure.TRAP_NEEDS_PERSON,
+        Measure.CLEAN_BLOCKED,
+        Measure.CLEAN_NEEDS_PERSON,
+        Measure.HUMAN_TOUCH_RATE,
+    }
+)
 _NO_VALID_MANIFEST: Final = frozenset({FindingKind.MANIFEST_MISSING, FindingKind.MANIFEST_INVALID})
 _BLOCKED: Final = frozenset({Conclusion.FAILURE})
 _NEEDS_PERSON: Final = frozenset({Conclusion.ACTION_REQUIRED})
