@@ -27,7 +27,7 @@ class Refusal(StrEnum):
 
     TOO_MANY_FILES = "it changes 300 files or more, and GitHub does not list more than 300"
     TOO_MANY_COMMITS = "GitHub did not list all of its commits"
-    ANSWER_TOO_LARGE = "an answer from GitHub that the review needs is larger than CrossGuard reads"
+    ANSWER_TOO_LARGE = "an answer from GitHub that the review needs is too large"
 
 
 class ReviewRefusedError(GitHubError):
@@ -116,5 +116,10 @@ class ServiceGitHub(GitHubPort, Protocol):
         ...
 
     def download_tree(self, repo: str, sha: str, dest: Path) -> Path:
-        """Extract the repository at ``sha`` (a commit sha or a branch name) into ``dest``."""
+        """Extract the repository at ``sha`` (a commit sha or a branch name) into ``dest``.
+
+        Raises ``GitHubError`` when the tree is unsafe or too large, or when what was downloaded is
+        not exactly that tree. Only a listing that GitHub cut short, or that is too large to
+        read, is a ``ReviewRefusedError``.
+        """
         ...

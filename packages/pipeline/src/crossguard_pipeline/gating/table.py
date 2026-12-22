@@ -1,0 +1,465 @@
+"""The resolution table of spec 5.2 step 8: one row for each new finding.
+
+A row's id is the ``rule_id`` of the decision record and is stored in audit
+events, so an id is never reused or renamed. A combination of kind, class and
+source that the table does not name is ``gate.unknown``, which is blocking.
+
+What the table reads of a model's output is the ``disposition`` and
+``reason_code`` of a verdict, the names and results of the checks the
+corroboration code wrote, and a cited rule id that is looked up in the
+default-branch manifest. A model's prose, its quotes and the places it cites
+reach no branch here.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from types import MappingProxyType
+
+from crossguard_contracts import (
+    AnalysisNotObtainedReason,
+    AutoDismiss,
+    Check,
+    CorroborationCheck,
+    Disposition,
+    Enforce,
+    Finding,
+    FindingClass,
+    FindingKind,
+    FindingSource,
+    FindingVerdict,
+    Manifest,
+    ReasonCode,
+    Resolution,
+    ResolutionReason,
+    Severity,
+)
+
+from ..types import CorroboratedNetNew, CorroboratedVerdict
+
+
+class Row(StrEnum):
+    """The rows of the table, by the id a decision record carries."""
+
+    SECRET = "gate.secret"
+    SCA_FIX_AVAILABLE = "gate.sca-fix-available"
+    SCA_OTHER = "gate.sca-other"
+    COVERAGE_GAP = "gate.coverage-gap"
+    ROUTE_AUTH = "gate.route-auth"
+    SUPPRESSION_ADDED = "gate.suppression-added"
+    MANIFEST_MISSING = "gate.manifest-missing"
+    MANIFEST_INVALID = "gate.manifest-invalid"
+    PROTECTED_CHANGE = "gate.protected-change"
+    MANIFEST_TIGHTENED = "gate.manifest-tightened"
+    SUPPRESSED_PATH = "gate.suppressed-path"
+    DISMISSED = "gate.dismissed"
+    SAST_HIGH_OPEN = "gate.sast-high-open"
+    SAST_LOW_OPEN = "gate.sast-low-open"
+    NET_NEW_BLOCKING = "gate.net-new-blocking"
+    NET_NEW_ADVISORY = "gate.net-new-advisory"
+    ANALYSIS_NOT_OBTAINED_APPROVAL_PATH = "gate.analysis-not-obtained.approval-path"
+    ANALYSIS_NOT_OBTAINED = "gate.analysis-not-obtained"
+    UNKNOWN = "gate.unknown"
+    """The table names no row for this kind, class and source."""
+    ERROR = "gate.error"
+    """Resolving the finding, or building its record, raised."""
+    WAIVED = "gate.waived"
+    """An approver waived a blocking finding. ``resolve_row`` never returns it."""
+    APPROVED = "gate.approved"
+    """An approver approved a finding that needs a person. ``resolve_row`` never returns it."""
+
+
+@dataclass(frozen=True)
+class RowRule:
+    """What a row decides. ``would_change_if`` completes "this decision would change if ..."
+
+    The sentence is written here and holds no data of the run.
+    """
+
+    resolution: Resolution
+    reason: ResolutionReason
+    would_change_if: str
+
+
+def _open(resolution: Resolution, would_change_if: str) -> RowRule:
+    return RowRule(resolution, ResolutionReason.OPEN, would_change_if)
+
+
+ROWS: Mapping[Row, RowRule] = MappingProxyType(
+    {
+        Row.SECRET: _open(
+            Resolution.BLOCKING,
+            "the value were no longer in the pull request's head; a secret finding is never "
+            "suppressed, dismissed, approved or waived",
+        ),
+        Row.SCA_FIX_AVAILABLE: _open(
+            Resolution.BLOCKING,
+            "the dependency moved to a release the advisory does not cover, "
+            "or an approver waived it",
+        ),
+        Row.SCA_OTHER: _open(
+            Resolution.ADVISORY,
+            "it were rated high or critical with a fixed release available",
+        ),
+        Row.COVERAGE_GAP: _open(
+            Resolution.BLOCKING,
+            "every scanner that applies to the file finished on it, or an approver waived it",
+        ),
+        Row.ROUTE_AUTH: _open(
+            Resolution.BLOCKING,
+            "the route carried the dependency its rule requires or, where no rule covers it, "
+            "the default-branch manifest listed it as public, or an approver waived it",
+        ),
+        Row.SUPPRESSION_ADDED: _open(
+            Resolution.BLOCKING,
+            "the added suppression were removed, or an approver waived it",
+        ),
+        Row.MANIFEST_MISSING: _open(
+            Resolution.BLOCKING,
+            "the default branch held a security-arch.yaml that validates",
+        ),
+        Row.MANIFEST_INVALID: _open(
+            Resolution.BLOCKING, "the default branch's security-arch.yaml validated"
+        ),
+        Row.PROTECTED_CHANGE: _open(
+            Resolution.NEEDS_PERSON, "an approver approved it, or the change were removed"
+        ),
+        Row.MANIFEST_TIGHTENED: _open(
+            Resolution.OK, "any part of the change loosened the manifest"
+        ),
+        Row.SUPPRESSED_PATH: RowRule(
+            Resolution.OK,
+            ResolutionReason.SUPPRESSED_PATH,
+            "a production module imported the file, or the default-branch manifest classed "
+            "its path as production",
+        ),
+        Row.DISMISSED: RowRule(
+            Resolution.OK,
+            ResolutionReason.DISMISSED,
+            "a required check failed, or a verdict for it were not a false positive",
+        ),
+        Row.SAST_HIGH_OPEN: _open(
+            Resolution.BLOCKING,
+            "the flagged code changed, or a false-positive verdict passed every required "
+            "check, or an approver waived it",
+        ),
+        Row.SAST_LOW_OPEN: _open(
+            Resolution.ADVISORY,
+            "it were rated high or critical, or a false-positive verdict passed every "
+            "required check",
+        ),
+        Row.NET_NEW_BLOCKING: _open(
+            Resolution.BLOCKING,
+            "the code changed, c1 or c3 failed, the cited rule stopped being enforce: block, "
+            "or an approver waived it",
+        ),
+        Row.NET_NEW_ADVISORY: _open(
+            Resolution.ADVISORY,
+            "c1 and c3 passed and it cited a default-branch rule with enforce: block",
+        ),
+        Row.ANALYSIS_NOT_OBTAINED_APPROVAL_PATH: _open(
+            Resolution.NEEDS_PERSON,
+            "a later run obtained a verdict, or an approver approved it",
+        ),
+        Row.ANALYSIS_NOT_OBTAINED: _open(Resolution.ADVISORY, "a later run obtained a verdict"),
+        Row.UNKNOWN: _open(
+            Resolution.BLOCKING,
+            "the gate table gained a row for this kind, class and source, or an approver waived it",
+        ),
+        Row.ERROR: _open(
+            Resolution.BLOCKING,
+            "the gate resolved it without an internal error, or an approver waived it",
+        ),
+        Row.WAIVED: RowRule(
+            Resolution.ADVISORY,
+            ResolutionReason.WAIVED,
+            "the waiver comment were no longer on the pull request at the next run, or its "
+            "author were no longer an approver in the default-branch manifest",
+        ),
+        Row.APPROVED: RowRule(
+            Resolution.ADVISORY,
+            ResolutionReason.APPROVED,
+            "the approval comment were no longer on the pull request at the next run, or its "
+            "author were no longer an approver in the default-branch manifest",
+        ),
+    }
+)
+"""Every row's resolution, reason and ``would_change_if``.
+
+``Row.WAIVED`` and ``Row.APPROVED`` are not rows of the table: the gate puts
+them in place of a finding's row when an approver's command counts for it
+(``gating.commands``), and keeps the row itself as the first check.
+"""
+
+
+@dataclass(frozen=True)
+class RowOutcome:
+    """The row a finding falls in, and the checks that put it there."""
+
+    row: Row
+    checks: tuple[Check, ...] = ()
+    verdict: FindingVerdict | None = None
+    """The verdict the row was decided on, if any."""
+    table_row: Row | None = None
+    """The row the table gave the finding, when an accepted command replaced it."""
+
+
+@dataclass(frozen=True)
+class GateInputs:
+    """What the table may read next to a finding.
+
+    ``manifest`` is the default branch's, which the pull request cannot write.
+    ``verdicts`` and ``net_new`` are keyed by finding id. ``suppressed`` is what
+    triage listed; only a scanner's SAST finding is looked up in it.
+    """
+
+    manifest: Manifest | None
+    eligible: bool
+    not_obtained_reason: AnalysisNotObtainedReason | None
+    suppressed: frozenset[str]
+    verdicts: Mapping[str, tuple[CorroboratedVerdict, ...]]
+    net_new: Mapping[str, tuple[CorroboratedNetNew, ...]]
+    approval_path_touched: bool
+
+
+def _levels(dismiss: AutoDismiss, severity: Severity) -> list[CorroborationCheck]:
+    match severity:
+        case Severity.LOW:
+            return dismiss.low
+        case Severity.MEDIUM:
+            return dismiss.medium
+        case Severity.HIGH:
+            return dismiss.high
+        case _:
+            return dismiss.critical
+
+
+def required_checks(
+    manifest: Manifest | None, severity: Severity
+) -> tuple[CorroborationCheck, ...]:
+    """The checks a dismissal needs at this severity, in enum order.
+
+    Anchor: the floors are constants of the contract, and ``manifest`` is the
+    default branch's. The pull request can write neither, and a manifest can
+    only add to the floors. A severity this function does not know uses the
+    list for critical.
+    """
+    needed = set(_levels(AutoDismiss(), severity))
+    if manifest is not None:
+        needed.update(_levels(manifest.gate.auto_dismiss, severity))
+    return tuple(check for check in CorroborationCheck if check in needed)
+
+
+def _shortfall(checks: Sequence[Check], name: str) -> str | None:
+    """Why ``name`` does not count as passed: ``absent``, ``failed`` or ``None``.
+
+    A name that is present twice passed only when both did.
+    """
+    results = [c.passed for c in checks if c.name == name]
+    if not results:
+        return "absent"
+    return None if all(passed is True for passed in results) else "failed"
+
+
+def _distinct(checks: Iterable[Check]) -> tuple[Check, ...]:
+    """The first check of each name and result."""
+    kept: dict[tuple[str, bool], Check] = {}
+    for check in checks:
+        kept.setdefault((check.name, check.passed), check)
+    return tuple(kept.values())
+
+
+def _objection(
+    entry: CorroboratedVerdict, severity: Severity, required: Sequence[CorroborationCheck]
+) -> Check | None:
+    """The first thing that keeps a verdict from dismissing its finding, or ``None``."""
+    verdict = entry.verdict
+    if verdict.disposition is not Disposition.FALSE_POSITIVE:
+        return Check(name=f"disposition.{verdict.disposition.value}", passed=False)
+    if verdict.reason_code is None:
+        return Check(name="reason_code.missing", passed=False)
+    may_be_other = severity in (Severity.LOW, Severity.MEDIUM)
+    if verdict.reason_code == ReasonCode.OTHER and not may_be_other:
+        return Check(name="reason_code.other", passed=False)
+    for check in required:
+        shortfall = _shortfall(entry.checks, check.value)
+        if shortfall is not None:
+            return Check(name=check.value, passed=False, detail=shortfall)
+    return None
+
+
+def _no_verdict(inputs: GateInputs, *, handed: bool) -> Check:
+    """Names why no verdict counts for a finding."""
+    reason = inputs.not_obtained_reason
+    if not inputs.eligible and (handed or reason is None):
+        reason = AnalysisNotObtainedReason.INELIGIBLE
+    name = "none_for_finding" if reason is None else reason.value
+    return Check(name=f"verdict.{name}", passed=False)
+
+
+def _open_sast_row(severity: Severity) -> Row:
+    match severity:
+        case Severity.LOW | Severity.MEDIUM:
+            return Row.SAST_LOW_OPEN
+        case _:
+            return Row.SAST_HIGH_OPEN
+
+
+def _scanner_sast(finding: Finding, inputs: GateInputs) -> RowOutcome:
+    """Suppressed by path, else dismissed, else open.
+
+    Anchors: triage wrote ``suppressed`` from the default-branch manifest and
+    the head's import closure. A verdict counts only in an eligible run, every
+    verdict for the finding must qualify, and the checks it needs come from
+    ``required_checks``. The checks themselves are written by the corroboration
+    code, not by the model.
+    """
+    if finding.finding_id in inputs.suppressed:
+        return RowOutcome(
+            Row.SUPPRESSED_PATH, checks=(Check(name="path-suppression", passed=True),)
+        )
+    open_row = _open_sast_row(finding.severity)
+    handed = inputs.verdicts.get(finding.finding_id, ())
+    if not handed or not inputs.eligible:
+        return RowOutcome(open_row, checks=(_no_verdict(inputs, handed=bool(handed)),))
+    required = required_checks(inputs.manifest, finding.severity)
+    backing = [check for entry in handed for check in entry.checks]
+    for entry in handed:
+        objection = _objection(entry, finding.severity, required)
+        if objection is not None:
+            return RowOutcome(open_row, _distinct([objection, *backing]), entry.verdict)
+    return RowOutcome(Row.DISMISSED, _distinct(backing), handed[0].verdict)
+
+
+def _cited_rule_shortfall(
+    manifest: Manifest | None, finding: Finding, entry: CorroboratedNetNew | None
+) -> str | None:
+    """Why the finding cites no rule that blocks, or ``None`` when it does.
+
+    Anchor: the cited id is only looked up in the default-branch manifest's
+    ``rules``. An id the model or the pull request made up is in no list.
+    """
+    cited = {finding.manifest_rule, entry.manifest_rule if entry is not None else None} - {None}
+    if not cited:
+        return "absent"
+    rules = () if manifest is None else manifest.rules
+    blocking = any(r.id in cited and r.enforce is Enforce.BLOCK for r in rules)
+    return None if blocking else "failed"
+
+
+def _net_new_checks(
+    finding: Finding, inputs: GateInputs, entry: CorroboratedNetNew | None
+) -> tuple[Check, ...]:
+    backing = () if entry is None else entry.checks
+    shortfalls = {
+        CorroborationCheck.C1_GROUNDING.value: _shortfall(
+            backing, CorroborationCheck.C1_GROUNDING.value
+        ),
+        CorroborationCheck.C3_STABILITY.value: _shortfall(
+            backing, CorroborationCheck.C3_STABILITY.value
+        ),
+        "cited-rule.enforce-block": _cited_rule_shortfall(inputs.manifest, finding, entry),
+    }
+    checks = [
+        Check(name=name, passed=shortfall is None, detail=shortfall or "")
+        for name, shortfall in shortfalls.items()
+    ]
+    return tuple(sorted(checks, key=lambda check: check.passed))
+
+
+def _net_new(finding: Finding, inputs: GateInputs) -> RowOutcome:
+    """Blocking with a passed c1, a passed c3 and a cited rule that blocks; else advisory.
+
+    Reads no eligibility: this row can only add a finding to the run.
+    """
+    entries = inputs.net_new.get(finding.finding_id, ())
+    results = [_net_new_checks(finding, inputs, entry) for entry in entries or (None,)]
+    for checks in results:
+        if all(check.passed for check in checks):
+            return RowOutcome(Row.NET_NEW_BLOCKING, checks)
+    return RowOutcome(Row.NET_NEW_ADVISORY, results[0])
+
+
+def _sast(finding: Finding, inputs: GateInputs) -> RowOutcome:
+    match (finding.kind, finding.source):
+        case (FindingKind.SCANNER_FINDING, FindingSource.SCANNER):
+            return _scanner_sast(finding, inputs)
+        case (FindingKind.LLM_NET_NEW, FindingSource.LLM):
+            return _net_new(finding, inputs)
+        case _:
+            return RowOutcome(Row.UNKNOWN)
+
+
+def _sca(finding: Finding) -> RowOutcome:
+    if finding.kind is not FindingKind.SCANNER_FINDING or finding.sca is None:
+        return RowOutcome(Row.UNKNOWN)
+    match finding.severity:
+        case Severity.LOW | Severity.MEDIUM:
+            return RowOutcome(Row.SCA_OTHER)
+        case _:
+            fix_ruled_out = finding.sca.fix_available is False
+            return RowOutcome(Row.SCA_OTHER if fix_ruled_out else Row.SCA_FIX_AVAILABLE)
+
+
+def _policy(finding: Finding, inputs: GateInputs) -> RowOutcome:
+    if finding.source not in (FindingSource.MANIFEST_CHECK, FindingSource.COVERAGE):
+        return RowOutcome(Row.UNKNOWN)
+    match finding.kind:
+        case (
+            FindingKind.FILE_NOT_ANALYSED
+            | FindingKind.TOOL_ERROR
+            | FindingKind.TOOL_TIMEOUT
+            | FindingKind.UNSCANNABLE_CONTENT
+        ):
+            return RowOutcome(Row.COVERAGE_GAP)
+        case FindingKind.ROUTE_AUTH_VIOLATION:
+            return RowOutcome(Row.ROUTE_AUTH)
+        case FindingKind.SUPPRESSION_ADDED:
+            return RowOutcome(Row.SUPPRESSION_ADDED)
+        case FindingKind.MANIFEST_MISSING:
+            return RowOutcome(Row.MANIFEST_MISSING)
+        case FindingKind.MANIFEST_INVALID:
+            return RowOutcome(Row.MANIFEST_INVALID)
+        case (
+            FindingKind.MANIFEST_LOOSENED
+            | FindingKind.TRUST_ANCHOR_CHANGED
+            | FindingKind.PROTECTED_FILE_CHANGED
+        ):
+            return RowOutcome(Row.PROTECTED_CHANGE)
+        case FindingKind.MANIFEST_TIGHTENED if finding.source is FindingSource.MANIFEST_CHECK:
+            # The one policy row that is ok, so only the comparator may reach it.
+            return RowOutcome(
+                Row.MANIFEST_TIGHTENED,
+                checks=(Check(name="manifest-comparison.tightened", passed=True),),
+            )
+        case FindingKind.ANALYSIS_NOT_OBTAINED:
+            if inputs.approval_path_touched:
+                return RowOutcome(Row.ANALYSIS_NOT_OBTAINED_APPROVAL_PATH)
+            return RowOutcome(Row.ANALYSIS_NOT_OBTAINED)
+        case _:
+            return RowOutcome(Row.UNKNOWN)
+
+
+def resolve_row(finding: Finding, inputs: GateInputs) -> RowOutcome:
+    """The one row of a new finding.
+
+    Anchor: ``finding_class``, ``kind``, ``source`` and ``severity`` are written
+    by the scan, manifest-check and corroboration code, never copied from the
+    pull request's text or a model's. Every ``match`` ends in a case that is
+    blocking, so a value added to an enum later blocks until the table names it.
+    A secret is decided on its class alone, before anything that could let a
+    finding pass is looked at.
+    """
+    match finding.finding_class:
+        case FindingClass.SECRET:
+            return RowOutcome(Row.SECRET)
+        case FindingClass.SCA:
+            return _sca(finding)
+        case FindingClass.POLICY:
+            return _policy(finding, inputs)
+        case FindingClass.SAST:
+            return _sast(finding, inputs)
+        case _:
+            return RowOutcome(Row.UNKNOWN)

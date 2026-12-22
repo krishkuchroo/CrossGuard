@@ -29,8 +29,9 @@ from crossguard_worker.messages import (
 )
 from crossguard_worker.workflow import (
     BODY_TIMEOUT,
+    CLEANUP_RETRIES,
     EXECUTION_TIMEOUT,
-    RETRY_POLICIES,
+    STAGE_RETRIES,
     START_TO_CLOSE,
     PRReviewWorkflow,
 )
@@ -184,8 +185,20 @@ def test_the_timeouts_retries_and_timers_are_the_decided_constants() -> None:
         "llm": 900,
         "sandbox": 780,
     }
-    assert RETRY_POLICIES["github"].maximum_attempts == 3
-    assert RETRY_POLICIES["scan"].maximum_attempts == 3
-    assert RETRY_POLICIES["llm"].maximum_attempts == 1
-    assert RETRY_POLICIES["sandbox"].maximum_attempts == 1
-    assert "ContentMismatch" in (RETRY_POLICIES["github"].non_retryable_error_types or [])
+    assert {name: policy.maximum_attempts for name, policy in STAGE_RETRIES.items()} == {
+        "prepare": 3,
+        "check_eligibility": 5,
+        "scan": 5,
+        "manifest_checks": 5,
+        "triage": 5,
+        "verify": 2,
+        "corroborate": 2,
+        "request_proof": 2,
+        "propose_patch": 2,
+        "verify_patch": 5,
+        "gate": 5,
+        "conclude": 5,
+    }
+    assert CLEANUP_RETRIES.maximum_attempts == 3
+    for policy in (*STAGE_RETRIES.values(), CLEANUP_RETRIES):
+        assert "ContentMismatch" in (policy.non_retryable_error_types or [])

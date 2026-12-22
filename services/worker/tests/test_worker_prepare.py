@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import errno
+import hashlib
 import html
 import io
 import logging
@@ -21,6 +23,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from temporalio import exceptions as temporal_exceptions
@@ -29,10 +32,11 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
 import crossguard_testkit
+from crossguard_api import tarball
 from crossguard_api.context import attempt_dir
 from crossguard_api.github_port import Refusal, ReviewRefusedError
 from crossguard_api.state import AttemptStatus
-from crossguard_api.tarball import extract_tarball
+from crossguard_api.tarball import FILE, TreeEntry, extract_tarball
 from crossguard_api.testing import FakeClock
 from crossguard_contracts import AuditEvent, Manifest
 from crossguard_pipeline import stages
@@ -230,34 +234,83 @@ def stop_here(env: ActivityEnvironment, details: ActivityCancellationDetails) ->
     raise AssertionError("the signal did not arrive")
 
 
-def test_a_stop_during_the_extraction_is_retried_and_blames_nothing(
-    seeded: SeededReview, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+CONTENT = b"x"
+LISTED = {
+    name: TreeEntry(FILE, hashlib.sha1(b"blob 1\0" + CONTENT, usedforsecurity=False).hexdigest())
+    for name in ("a.py", "b.py")
+}
+
+
+def extracting(tmp_path: Path, listed: dict[str, TreeEntry]) -> Callable[..., Path]:
+    """A ``download_tree`` that really extracts an archive and compares it with ``listed``."""
     archive = tmp_path / "tree.tar.gz"
     with tarfile.open(archive, "w:gz") as tar:
-        for name in ("top/a.py", "top/b.py"):
-            member = tarfile.TarInfo(name)
-            member.size = 1
-            tar.addfile(member, io.BytesIO(b"x"))
+        for name in LISTED:
+            member = tarfile.TarInfo("top/" + name)
+            member.size = len(CONTENT)
+            tar.addfile(member, io.BytesIO(CONTENT))
+
+    def download(_repo: str, _sha: str, dest: Path) -> Path:
+        return extract_tarball(archive, dest, listed)
+
+    return download
+
+
+@pytest.mark.parametrize("cause", ["stop signal", "unknown error"])
+def test_a_stop_or_an_unknown_error_during_the_extraction_is_retried_and_blames_nothing(
+    seeded: SeededReview, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
     env = environment()
-    download = seeded.github.download_tree
 
-    def stopped(*_args: object, **_kwargs: object) -> None:
-        stop_here(env, SHUTDOWN)
+    class Unknown(Exception):
+        pass
 
-    def extracting(_repo: str, _sha: str, dest: Path) -> Path:
-        return extract_tarball(archive, dest)
+    def broken(*_args: object, **_kwargs: object) -> None:
+        if cause == "stop signal":
+            stop_here(env, SHUTDOWN)
+        raise Unknown(MARKER)
 
-    monkeypatch.setattr(seeded.github, "download_tree", extracting)
+    monkeypatch.setattr(seeded.github, "download_tree", extracting(tmp_path, LISTED))
     with monkeypatch.context() as patch:
-        patch.setattr(tarfile.TarFile, "extractall", stopped)
+        patch.setattr(tarfile.TarFile, "extractall", broken)
         error = error_of(lambda: env.run(prepare, seeded))
-    assert (error.type, error.non_retryable) == ("WorkerStopped", False)
+    expected = "WorkerStopped" if cause == "stop signal" else "GitHubError"
+    assert (error.type, error.non_retryable) == (expected, False)
     (run,) = seeded.github.in_progress
     assert on_disk(seeded) == []
-    monkeypatch.setattr(seeded.github, "download_tree", download)
-    assert_complete(trees_of(seeded, prepare(seeded)))
+    assert (trees_of(seeded, prepare(seeded)) / "head" / "a.py").read_bytes() == CONTENT
     assert seeded.github.check_run_list == [run]
+
+
+@pytest.mark.parametrize("cause", ["different", "other on disk", "stop signal", "fault"])
+def test_a_tree_that_did_not_pass_the_comparison_is_never_there_for_a_stage(
+    seeded: SeededReview, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    env = environment()
+    compare = tarball._tree_on_disk  # pyright: ignore[reportPrivateUsage]
+    in_place: list[bool] = []
+
+    def comparing(*args: Any) -> dict[str, TreeEntry]:
+        in_place.extend(path.exists() for path in seeded.checkouts_root.glob("*/head"))
+        in_place.append(args[0].name == "head")
+        found = compare(*args)
+        if cause == "stop signal":
+            stop_here(env, SHUTDOWN)
+        if cause == "fault":
+            raise OSError(errno.EIO, MARKER)
+        if cause == "other on disk":
+            del found["a.py"]
+        return found
+
+    monkeypatch.setattr(tarball, "_tree_on_disk", comparing)
+    listed = LISTED if cause != "different" else {**LISTED, "hidden.py": LISTED["a.py"]}
+    monkeypatch.setattr(seeded.github, "download_tree", extracting(tmp_path, listed))
+    assert not error_of(lambda: env.run(prepare, seeded)).non_retryable
+    # nothing is written if the archive differs; else compared where no stage would look for it
+    assert in_place == ([] if cause == "different" else [False])
+    # no descriptor, so no stage has a tree to run on, and nothing on disk either
+    assert "context" not in {kind for kind, _ in seeded.blobs.values()}
+    assert on_disk(seeded) == []
 
 
 @pytest.mark.parametrize("then", [refuse, fail, lambda: None])
@@ -472,6 +525,22 @@ def test_abort_refuses_a_refusal_without_its_reason_or_of_another_run(
     for wrong in (dataclasses.replace(answer, ref=None), other):
         assert error_of(lambda wrong=wrong: abort(seeded, wrong)).type == "StageInputError"
     assert "conclude_check_run" not in seeded.github.calls
+
+
+def test_a_refusal_whose_reason_cannot_be_read_ends_the_check_and_starts_again(
+    seeded: SeededReview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    once(seeded, "compare", refuse)
+    answer = prepare(seeded)
+
+    def down(_digest: str) -> str:
+        raise OSError(MARKER)
+
+    monkeypatch.setattr(seeded.store, "get", down)
+    abort(seeded, answer)
+    (run,) = seeded.github.check_run_list
+    assert (run.status, run.conclusion) == ("completed", "cancelled")
+    assert MARKER not in (run.summary or "")
 
 
 def test_a_try_that_fails_leaves_its_check_run_to_the_next_try(seeded: SeededReview) -> None:

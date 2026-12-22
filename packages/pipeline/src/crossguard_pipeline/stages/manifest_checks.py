@@ -27,6 +27,7 @@ from ..conformance.protected import (
 )
 from ..conformance.pytree import PythonTree
 from ..conformance.route_check import route_auth_pending, route_tables
+from ..scanning.binding import bind_to_head
 from ..scanning.findings import PendingFinding, build_findings
 from ..scanning.fs import PathKind, classify_path, read_regular
 from ..types import ReviewContext
@@ -92,6 +93,19 @@ def manifest_change_pending(ctx: ReviewContext, manifest: Manifest) -> list[Pend
 
 def _load_tree(root: Path | None, max_bytes: int) -> PythonTree | None:
     return None if root is None else PythonTree.load(root, max_bytes=max_bytes)
+
+
+def _built(ctx: ReviewContext, pending: list[PendingFinding]) -> tuple[Finding, ...]:
+    """The stage's findings, with the ids of the bound kinds tied to the head.
+
+    ``scanning.binding.bind_to_head`` puts the head content a finding is about
+    into its fingerprint, so an approval of one edit to a protected file, a
+    manifest field or a trust anchor's file stops counting when another edit is
+    pushed. Route violations keep their fingerprints: the differential compares
+    them with the merge base's.
+    """
+    bound = bind_to_head(pending, head_dir=ctx.head_dir, head_sha=ctx.pr.head_sha)
+    return build_findings(bound)
 
 
 def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
@@ -179,7 +193,7 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     pending.extend(protected_file_pending(manifest, ctx.changed_files))
     pending.extend(manifest_change_pending(ctx, manifest))
     if not ctx.changed_files and ctx.head_dir is None:
-        return build_findings(pending)
+        return _built(ctx, pending)
     limit = manifest.gate.limits.max_file_bytes
     head_tree = _load_tree(ctx.head_dir, limit)
     reference_dir = reference_root(ctx)
@@ -205,4 +219,4 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
         ctx, manifest, head_tree=head_tree, base_tree=base_tree, reference_tree=reference_tree
     )
     pending.extend(route_auth_pending(ctx, manifest, tables))
-    return build_findings(pending)
+    return _built(ctx, pending)
