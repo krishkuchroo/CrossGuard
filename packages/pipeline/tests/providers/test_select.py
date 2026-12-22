@@ -240,7 +240,7 @@ def test_claude_child_gets_home_and_path_only_by_default(monkeypatch: pytest.Mon
 
     select_provider(config, runner=runner).complete(REQUEST)
 
-    assert set(runner.calls[0]["env"]) == {"HOME", "PATH"}
+    assert set(runner.calls[0]["env"]) == {"HOME", "PATH", "CLAUDE_CODE_MAX_RETRIES"}
 
 
 def test_claude_child_gets_the_token_of_the_named_file_and_the_proxy_names(
@@ -265,6 +265,7 @@ def test_claude_child_gets_the_token_of_the_named_file_and_the_proxy_names(
     assert set(env) == {
         "HOME",
         "PATH",
+        "CLAUDE_CODE_MAX_RETRIES",
         "CLAUDE_CODE_OAUTH_TOKEN",
         "HTTPS_PROXY",
         "HTTP_PROXY",
@@ -284,7 +285,7 @@ def test_claude_child_gets_one_proxy_name_when_only_that_is_set(name: str) -> No
         REQUEST
     )
 
-    assert set(runner.calls[0]["env"]) == {"HOME", "PATH", name}
+    assert set(runner.calls[0]["env"]) == {"HOME", "PATH", "CLAUDE_CODE_MAX_RETRIES", name}
 
 
 # --- mappings that describe no provider --------------------------------------------------------

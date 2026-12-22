@@ -87,6 +87,7 @@ REPLY_MARKER = "okapi-in-the-reply"
 _BEGIN = re.compile(r"^([0-9a-f]{32}) BEGIN ", re.MULTILINE)
 
 TOKEN_VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
+RETRIES = "CLAUDE_CODE_MAX_RETRIES"
 PROXIES = {
     "HTTPS_PROXY": "http://proxy.invalid:3128",
     "HTTP_PROXY": "http://proxy.invalid:3128",
@@ -441,7 +442,7 @@ def test_the_child_gets_exactly_the_variables_the_mapping_names(
     run = _run(recorded.ctx, llm, recorded.config)
 
     (call,) = tool.calls
-    assert set(call.env) == {"HOME", "PATH", TOKEN_VARIABLE, *PROXIES}
+    assert set(call.env) == {"HOME", "PATH", RETRIES, TOKEN_VARIABLE, *PROXIES}
     assert call.env[TOKEN_VARIABLE] == token
     assert call.env["HOME"] == config["CROSSGUARD_CLAUDE_HOME"]
     assert call.env["PATH"] == DEFAULT_PATH, "a fixed list, not the PATH of this process"
@@ -458,7 +459,7 @@ def test_the_child_gets_exactly_the_variables_the_mapping_names(
     bare = _recorded(tmp_path / "bare", manifest=Manifest())
     _run(bare.ctx, select_provider(_claude_config(tmp_path), runner=bare_tool), bare.config)
     (bare_call,) = bare_tool.calls
-    assert set(bare_call.env) == {"HOME", "PATH"}, "without a token file and a proxy"
+    assert set(bare_call.env) == {"HOME", "PATH", RETRIES}, "without a token file and a proxy"
 
 
 def test_a_token_file_that_cannot_be_read_starts_nothing_and_blocks_as_before(
