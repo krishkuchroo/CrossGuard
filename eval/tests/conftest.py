@@ -7,6 +7,7 @@ import os
 import shutil
 import socket
 import subprocess
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NoReturn
@@ -33,7 +34,9 @@ from crossguard_contracts import (
     VerdictEnvelope,
 )
 from crossguard_eval.cache import CacheLayout
-from crossguard_eval.cve.lock import CveLock, load_lock, write_lock
+from crossguard_eval.cve.changes import check_paths, fetch_change
+from crossguard_eval.cve.fetching import fetch_cve
+from crossguard_eval.cve.lock import CveEntry, CveLock, load_lock, write_lock
 from crossguard_eval.cve.select import build_lock
 from crossguard_eval.experiments import owasp_cases
 from crossguard_eval.fetching import EvalContext, fetch_suite, pin_suite
@@ -55,6 +58,7 @@ type Content = bytes | tuple[str, bytes] | None
 type FixtureGit = Callable[..., bytes]
 type MakeRemote = Callable[[str, Sequence[Mapping[str, Content]]], list[str]]
 type MakeLock = Callable[[Sequence[Mapping[str, Any]]], CveLock]
+type StoreChangesOnly = Callable[[EvalContext], None]
 type SuiteTrees = dict[str, dict[str, bytes]]
 type MakeFinding = Callable[..., Finding]
 type MakeEnvelope = Callable[..., VerdictEnvelope]
@@ -218,6 +222,101 @@ def make_lock(make_remote: MakeRemote, cve_context: EvalContext) -> MakeLock:
         return lock
 
     return make
+
+
+@pytest.fixture
+def store_changes_only() -> StoreChangesOnly:
+    """Leave the cache as a fetch did when it stored only the files that the fixes changed."""
+
+    def store(ctx: EvalContext) -> None:
+        lock = load_lock(ctx.pins_dir)
+        assert lock.selection is not None
+        entries_of: defaultdict[str, list[CveEntry]] = defaultdict(list)
+        for entry in lock.selection.cases:
+            entries_of[entry.repo].append(entry)
+        shutil.rmtree(ctx.layout.cve_repos)
+        for repo, entries in entries_of.items():
+            repository = ctx.git.new_repository(ctx.layout.cve_repo(repo), repo)
+            for entry in entries:
+                repository.fetch_commit(entry.fix_sha, depth=2)
+                changes = check_paths(repository.changed_paths(entry.parent_sha, entry.fix_sha))
+                fetch_change(repository, changes, lock.criteria)
+
+    return store
+
+
+@pytest.fixture(scope="session")
+def built_e2(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Where the first test that needs the CVE set leaves it for the others."""
+    return tmp_path_factory.mktemp("built-e2")
+
+
+@pytest.fixture
+def e2_context(
+    built_e2: Path,
+    remotes: Path,
+    make_remote: MakeRemote,
+    make_lock: MakeLock,
+    cve_context: EvalContext,
+    fixture_git: FixtureGit,
+) -> EvalContext:
+    """A fetched CVE set of three invented advisories in two repositories.
+
+    The second fix changes a file of the first one again, so the first is no clean case. It also
+    adds a file and removes one. The third fix removes a file.
+    """
+    root, pins_dir = cve_context.layout.root, cve_context.pins_dir
+    if (built_e2 / "pins").exists():
+        # A selection starts many git processes, so it is run once and copied.
+        shutil.copytree(built_e2 / "remotes", remotes)
+        shutil.copytree(built_e2 / "cache", root)
+        shutil.copytree(built_e2 / "pins", pins_dir, dirs_exist_ok=True)
+        for owner_and_name in ("acme/flask-thing", "acme/django-thing"):
+            fixture_git(
+                *(cve_context.layout.cve_repo(owner_and_name), "config", "remote.origin.url"),
+                cve_context.git.remote_url(owner_and_name),
+            )
+        return cve_context
+    flask = make_remote(
+        "acme/flask-thing",
+        [
+            {
+                "README.md": b"A small project.\n",
+                "bin/start.sh": ("100755", b"#!/bin/sh\n"),
+                "data/letters.bin": b"\x00\xff\r\n",
+                "link": ("120000", b"README.md"),
+                "module": ("160000", b"1" * 40),
+                "src/b.py": b"one\ntwo\nthree\nfour\nfive\n",
+                "src/c.py": b"old\n",
+            },
+            {"src/b.py": b"one\nTWO\nthree\nfour\nfive\n"},
+            {
+                "src/a.py": b"new\n",
+                "src/b.py": b"one\nTWO\nthree\nFOUR\nfive\n",
+                "src/c.py": None,
+            },
+        ],
+    )
+    django = make_remote(
+        "acme/django-thing",
+        [
+            {"LICENSE": b"Terms.\n", "views.py": b"a\nb\nc\n", "helper.py": b"help\n"},
+            {"views.py": b"a\nB\nc\n", "helper.py": None},
+        ],
+    )
+    make_lock(
+        [
+            {"repo": "acme/flask-thing", "commit": flask[1]},
+            {"repo": "acme/flask-thing", "commit": flask[2], "cwe_ids": ["CWE-89", "CWE-22"]},
+            {"repo": "acme/django-thing", "commit": django[1], "package": "django-thing"},
+        ]
+    )
+    shutil.rmtree(root)
+    fetch_cve(cve_context)
+    shutil.copytree(remotes, built_e2 / "remotes")
+    shutil.copytree(root, built_e2 / "cache")
+    shutil.copytree(pins_dir, built_e2 / "pins")
+    return cve_context
 
 
 def redcode_entries(language: str, code: str) -> bytes:

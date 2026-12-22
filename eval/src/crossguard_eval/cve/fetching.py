@@ -10,12 +10,20 @@ import hashlib
 from collections import Counter, defaultdict
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final, Literal
 
 from ..cache import CacheLayout, remove_dir, replace_dir, staging_dir
 from ..errors import DataError, EvalError, Mismatch, PinNotMeasured, VerificationError
-from ..export import ExportStats, digest_tree, tree_digest, write_file
+from ..export import (
+    ExportStats,
+    Listing,
+    check_sizes,
+    digest_tree,
+    list_export,
+    tree_digest,
+    write_file,
+)
 from ..fetching import EvalContext, read_record, require, require_counts, write_record
 from ..git import BareRepository
 from ..pinfile import CveCounts, FetchRecord
@@ -96,6 +104,41 @@ def _require_change(repository: BareRepository, entry: CveEntry, changes: list[F
     require(Mismatch.CHANGE, entry.change_sha256, change_digest(repository, changes))
 
 
+def require_distinct_names(listing: Listing) -> None:
+    """Refuse a tree that a file system which ignores letter case cannot hold.
+
+    A run would stop in the middle at such a tree, and on some machines only.
+    """
+    files = [path for same in listing.paths_of.values() for path in same]
+    folders = {str(folder) for path in files for folder in PurePosixPath(path).parents}
+    seen: dict[str, str] = {}
+    for name in sorted([*files, *folders]):
+        other = seen.get(name.casefold())
+        if other is not None:
+            raise DataError(
+                f"{shown(other)} and {shown(name)} are one name where letter case is ignored"
+            )
+        seen[name.casefold()] = name
+
+
+def _fetch_trees(repository: BareRepository, entries: Sequence[CveEntry]) -> None:
+    """Store all files of the parent and the fix commit of each entry, in one request.
+
+    They pass the checks of an export here, so that a run finds nothing to refuse later.
+    """
+    listings: list[tuple[CveEntry, Listing]] = []
+    for entry in entries:
+        with naming(entry.ghsa_id):
+            for commit in (entry.parent_sha, entry.fix_sha):
+                listing = list_export(repository, commit)
+                require_distinct_names(listing)
+                listings.append((entry, listing))
+    repository.fetch_blobs(oid for _, listing in listings for oid in listing.paths_of)
+    for entry, listing in listings:
+        with naming(entry.ghsa_id):
+            check_sizes(repository, listing)
+
+
 def recount(lock: CveLock, advisories: Path, fixes: Sequence[FetchedFix]) -> CveCounts:
     """Count the advisory files stored below a directory, which have to be those of the lock.
 
@@ -121,7 +164,11 @@ def recount(lock: CveLock, advisories: Path, fixes: Sequence[FetchedFix]) -> Cve
 
 
 def fetch_cve(ctx: EvalContext) -> FetchRecord:
-    """Download every advisory and fix commit of the lock and compare them with it."""
+    """Download every advisory and fix of the lock and compare them with it.
+
+    The files that a fix does not change are stored too, because a run lays out whole projects.
+    The lock has no digest for them: git's object ids tie them to the pinned commit.
+    """
     lock = load_lock(ctx.pins_dir)
     selection = _selection(lock)
     entries_of: defaultdict[str, list[CveEntry]] = defaultdict(list)
@@ -149,6 +196,7 @@ def fetch_cve(ctx: EvalContext) -> FetchRecord:
                     fetch_change(repository, changes, lock.criteria)
                     _require_change(repository, entry, changes)
                 fixes.append(FetchedFix(entry, repository, changes))
+            _fetch_trees(repository, entries)
         counts = recount(lock, stored, fixes)
         replace_dir(stored, ctx.layout.cve_advisories(lock.commit))
         replace_dir(new.cve_repos, ctx.layout.cve_repos)

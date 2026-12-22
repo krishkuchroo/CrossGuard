@@ -40,8 +40,9 @@ Exit status:
 `fetch all` ends with 1 when any suite was refused, and `run` when any chosen case is not completed.
 
 Downloads and generated cases go to `eval/.cache`. To use another directory, pass
-`--cache-dir DIR` or set `CROSSGUARD_EVAL_CACHE`. The whole set takes about 35 MB. A command that
-is killed can leave a directory named `.staging-…` there; nothing reads it, and it can be deleted.
+`--cache-dir DIR` or set `CROSSGUARD_EVAL_CACHE`. The whole set takes about 100 MB. About 70 MB of
+that are the projects behind the CVE cases. A command that is killed can leave a directory named
+`.staging-…` there; nothing reads it, and it can be deleted.
 
 ## Runs
 
@@ -164,7 +165,15 @@ For a suite, in this order:
 6. The new counts are those of the pin.
 
 For `cve`, the SHA-256 of each advisory, the parent of each fix commit and the SHA-256 over the
-files that the fix changed are compared with the lock file `pins/cve.json`.
+files that the fix changed are compared with the lock file `pins/cve.json`. Then all files of both
+commits are stored, because a run needs the whole project before and after the change:
+
+- Links and submodules are left out. A path outside the project, two names that differ in letter
+  case only, or a size over the limits refuses the fetch.
+- **Known limit:** the lock holds no SHA-256 for the files that a fix does not change. They are
+  identified by git's object ids alone, which follow from the pinned commit.
+- A cache from an earlier version has the changed files only. That is enough for `count` and
+  `adapt`. For a run, fetch the set again.
 
 Any difference ends the fetch with status 1. The fetch record is written last, so a suite without
 one counts as not fetched.
