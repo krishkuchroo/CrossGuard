@@ -47,6 +47,7 @@ type MakeFinding = Callable[..., Finding]
 type MakeRecord = Callable[..., RunRecord]
 type MakeScripted = Callable[..., System]
 type Run = Callable[..., int]
+type StoreChangesOnly = Callable[[EvalContext], None]
 
 DAY = "2026-01-02"
 ONE, TWO, THREE = (f"owasp-bp-benchmarktest0000{number}" for number in (1, 2, 3))
@@ -210,7 +211,7 @@ def test_new_starts_another_run(run: Run, results: Path) -> None:
     ("experiment", "named"),
     [
         ("e1", "model step and its merge gate are not built"),
-        ("e2", "e2 is not built"),
+        ("e2", "model step and its merge gate are not built"),
         ("e3", str(SUITES["baxbench"].gap)),
         ("e4", "e4 is not built"),
     ],
@@ -225,6 +226,60 @@ def test_what_cannot_be_run_is_refused_in_one_line(
     assert captured.err.count("\n") == 1
     assert named in captured.err
     assert list(tmp_path.iterdir()) == []
+
+
+def test_a_run_of_e2_uses_no_network(
+    e2_context: EvalContext,
+    run: Run,
+    results: Path,
+    remotes: Path,
+    make_record: MakeRecord,
+    make_scripted: MakeScripted,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The client still expects the same remotes, but nothing is there.
+    remotes.rename(remotes.with_name("moved"))
+    # The first argument of every git command, and one entry for each review.
+    seen: list[str] = []
+    run_git = GitClient.run
+
+    def recorded(self: GitClient, args: Sequence[str], **options: Any) -> bytes:
+        assert not options.get("network")
+        assert "fetch" not in args
+        seen.append(args[0])
+        return run_git(self, args, **options)
+
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        seen.append("review")
+        return Review(make_record(pull_request))
+
+    monkeypatch.setattr(GitClient, "run", recorded)
+    assert run("e2", "--system", "scripted", scripted=make_scripted(answer)) == 0
+    assert seen.count("review") == 5
+    # The trees are read again for each case.
+    assert "ls-tree" in seen[seen.index("review") :]
+    assert rows_of(results)[Measure.CASES_COMPLETED].value == 5
+
+
+def test_a_cache_without_the_whole_trees_is_refused_before_the_first_review(
+    e2_context: EvalContext,
+    store_changes_only: StoreChangesOnly,
+    run: Run,
+    results: Path,
+    make_scripted: MakeScripted,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def answer(pull_request: PullRequestMaterial) -> NoReturn:
+        raise AssertionError("a case was reviewed")
+
+    store_changes_only(e2_context)
+    capsys.readouterr()
+    assert run("e2", "--system", "scripted", scripted=make_scripted(answer)) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.count("\n") == 1
+    assert "crossguard-eval fetch cve" in captured.err
+    assert not results.exists()
 
 
 @pytest.mark.usefixtures("three_cases")

@@ -135,14 +135,24 @@ def _case(
     )
 
 
-def adapt_cve(ctx: EvalContext) -> int:
-    """Write the cases of the fetched set to the cache; gives their number. Uses no network."""
-    # Before the checks, so that a refusal leaves no cases that look current.
-    remove_dir(ctx.layout.cases_dir(SUITE, load_lock(ctx.pins_dir).commit))
+@dataclass(frozen=True)
+class CveCase:
+    """A golden case, the fix that it is made of, and whether it takes that fix back."""
+
+    adapted: AdaptedCase
+    fix: FetchedFix
+    reverted: bool
+
+
+def golden_cases(ctx: EvalContext) -> tuple[str, list[CveCase]]:
+    """The commit of the database and the cases of the fetched set.
+
+    What is stored is compared with the lock first. Uses no network and writes nothing.
+    """
     lock, selection, _ = open_cve(ctx)
     fixes = open_fixes(ctx, selection)
     not_clean = fixes_with_a_later_one(fixes, lock.criteria)
-    adapted: list[AdaptedCase] = []
+    made: list[CveCase] = []
     for fix in fixes:
         entry, repository = fix.entry, fix.repository
         with naming(entry.ghsa_id):
@@ -153,5 +163,14 @@ def adapt_cve(ctx: EvalContext) -> int:
             for case in cases:
                 # The diff is material for the case. Nothing is verified with its text.
                 diff = repository.diff(case.source.base_sha, case.source.head_sha)
-                adapted.append(AdaptedCase(case, diff))
-    return write_cases(ctx.layout, SUITE, lock.commit, adapted)
+                reverted = case.source.base_sha == entry.fix_sha
+                made.append(CveCase(AdaptedCase(case, diff), fix, reverted))
+    return lock.commit, made
+
+
+def adapt_cve(ctx: EvalContext) -> int:
+    """Write the cases of the fetched set to the cache; gives their number. Uses no network."""
+    # Before the checks, so that a refusal leaves no cases that look current.
+    remove_dir(ctx.layout.cases_dir(SUITE, load_lock(ctx.pins_dir).commit))
+    commit, made = golden_cases(ctx)
+    return write_cases(ctx.layout, SUITE, commit, (each.adapted for each in made))

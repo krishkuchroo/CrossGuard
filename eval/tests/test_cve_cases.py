@@ -13,8 +13,8 @@ import pytest
 from crossguard_contracts import GoldenCase, LineRange, Severity, Suite
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cli import main
-from crossguard_eval.cve.cases import Hunk, parent_lines, parse_hunks
-from crossguard_eval.cve.lock import CveLock
+from crossguard_eval.cve.cases import Hunk, golden_cases, parent_lines, parse_hunks
+from crossguard_eval.cve.lock import CveLock, load_lock
 from crossguard_eval.errors import DataError
 from crossguard_eval.fetching import EvalContext
 from crossguard_eval.golden import line_count, read_cases
@@ -257,6 +257,21 @@ def test_a_second_run_writes_the_same_bytes(
     assert lines == [case.model_dump_json() for case in cases.values()]
     assert run("adapt") == 0
     assert written() == before
+
+
+def test_the_cases_can_be_made_without_writing_them(e2_context: EvalContext) -> None:
+    commit, made = golden_cases(e2_context)
+    assert commit == load_lock(e2_context.pins_dir).commit
+    # The second fix changes a file of the first one again, so the first gives no clean case.
+    assert [(each.adapted.case.case_id, each.reverted) for each in made] == [
+        ("cve-2026-1234-revert", True),
+        ("cve-2026-1235-revert", True),
+        ("cve-2026-1235-fix", False),
+        ("cve-2026-1236-revert", True),
+        ("cve-2026-1236-fix", False),
+    ]
+    assert all(each.fix.entry.fix_sha == each.adapted.case.source.fix_sha for each in made)
+    assert not (e2_context.layout.root / "cases").exists()
 
 
 def other_change_digest(data: dict[str, Any]) -> None:

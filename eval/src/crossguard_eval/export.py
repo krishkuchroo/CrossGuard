@@ -23,7 +23,8 @@ from .untrusted import shown
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Count = Annotated[int, Field(ge=0)]
 
-_FILE_MODES: Final = frozenset({"100644", "100755"})
+# The modes of a regular file, which are the entries that an export writes.
+FILE_MODES: Final = frozenset({"100644", "100755"})
 _SYMLINK_MODE: Final = "120000"
 _SUBMODULE_MODE: Final = "160000"
 
@@ -152,7 +153,7 @@ def list_export(
             symlinks += 1
         elif entry.mode == _SUBMODULE_MODE:
             submodules += 1
-        elif entry.mode in _FILE_MODES:
+        elif entry.mode in FILE_MODES:
             paths_of[entry.oid].append(path)
         else:
             raise DataError(f"mode {entry.mode} is not known: {shown(path)}")
