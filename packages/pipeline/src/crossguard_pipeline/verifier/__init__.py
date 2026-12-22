@@ -3,10 +3,12 @@
 ``stages.verify`` puts them together. ``options`` holds what a driver may set
 and the ``Completer`` seam through which a provider is called; ``prompt``
 holds the system prompt and the layout that keeps untrusted text inside
-delimited blocks; ``material`` chooses what a model is shown; ``validate``
-turns an answer into a strict ``Verdict`` or nothing.
+delimited blocks; ``material`` chooses what a model is shown; ``chunks``
+splits it into requests of whole files; ``validate`` turns an answer into a
+strict ``Verdict`` or nothing.
 """
 
+from .chunks import Chunk, ChunkPlan, plan_chunks
 from .material import (
     AUTHOR_TEXT_MAX_BYTES,
     CONTEXT_LINES,
@@ -69,6 +71,8 @@ __all__ = [
     "PROMPT_VERSION",
     "SYSTEM_PROMPT",
     "AuthorText",
+    "Chunk",
+    "ChunkPlan",
     "Completer",
     "FileLines",
     "FindingEntry",
@@ -83,6 +87,7 @@ __all__ = [
     "merge_ranges",
     "occurs_in_data",
     "parse_verdict",
+    "plan_chunks",
     "render",
     "rendered_bytes",
     "single_attempt",
