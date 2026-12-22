@@ -32,9 +32,10 @@ not resolve or that sits inside an ``if``, ``try``, loop, ``with`` or
 ``match``; a router no app reaches; a router name bound more than once in its
 scope; a class derived from a router class; an include cycle; any
 ``dependency_overrides`` in a file that is not a test file; a module that
-cannot be read, or that mentions ``fastapi`` or ``starlette`` and does not
-parse; and a tree too deeply nested to analyse (``analysis-limit``, the whole
-table). A route whose chain holds a non-literal value is a construct at its handler with that
+cannot be read, that mentions ``fastapi`` or ``starlette`` and does not parse,
+or that has a class name too long for its private names to be read; and a tree
+too deeply nested to analyse (``analysis-limit``, the whole table). A route
+whose chain holds a non-literal value is a construct at its handler with that
 reason, as well as the construct at the value's own site.
 A module or package named like a framework module inside a regular package
 (``zzapp/typing.py``) is ``framework-module-in-package``: it shadows only when a
@@ -876,6 +877,8 @@ class _Extractor:
                 if data is None or any(name.encode() in data for name in FRAMEWORK_MODULES):
                     self.construct(UnresolvableRoute.UNPARSABLE_MODULE, rel, None, None)
                 continue
+            if rel in self.tree.unread_names:
+                self.construct(UnresolvableRoute.UNPARSABLE_MODULE, rel, None, None)
             self._build_scopes(rel, module)
             lambda_parameters = self._lambda_parameters.setdefault(rel, set())
             for node in ast.walk(module):
@@ -913,7 +916,7 @@ class _Extractor:
                 scope.names.add(node, package)
                 if not isinstance(node, (*_FUNCTIONS, ast.ClassDef)) or node is scope.node:
                     continue
-                name = node.name
+                name = self.tree.written_name(node)
                 qualname = f"{scope.qualname}.{name}" if scope.qualname else name
                 key = f"{scope.key}.{node.name}" if scope.key else node.name
                 seen[key] += 1
@@ -1923,7 +1926,7 @@ class _Extractor:
         scope: _Scope,
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
     ) -> None:
-        name = fn.name
+        name = self.tree.written_name(fn)
         qualname = f"{scope.qualname}.{name}" if scope.qualname else name
         span = self._span(fn)
         lines = (span[0], fn.lineno)
