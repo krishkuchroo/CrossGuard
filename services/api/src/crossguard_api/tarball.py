@@ -200,9 +200,13 @@ def _same_target(path: str, link_text: str, target: str) -> bool:
     # PurePosixPath drops "." and empty parts and keeps "..", but it reads "" as "."
     if not link_text or PurePosixPath(link_text) != PurePosixPath(target):
         return False
+    if link_text.rpartition("/")[2] not in {"", "."}:
+        return True
     # "f/" and "f/." work for a directory only, "f" for a file too
-    wants_directory = link_text.rpartition("/")[2] in {"", "."}
-    return not wants_directory or os.path.isdir(path) or not os.path.exists(path)
+    try:
+        return stat.S_ISDIR(os.stat(path).st_mode)
+    except FileNotFoundError:  # any other error does not say where the link leads
+        return True
 
 
 def _entry_on_disk(path: str, info: os.stat_result, link_text: str | None) -> TreeEntry:
@@ -265,7 +269,8 @@ def extract_tarball(
     symbolic links and submodules by path. On any failure neither ``dest`` nor the staging
     directory next to it remains, unless removing them fails too, which is logged.
 
-    Raises a plain ``GitHubError`` for whatever goes wrong: nothing here blames the commit.
+    Raises a plain ``GitHubError`` for whatever goes wrong with the tree: nothing here blames the
+    commit. An ``OSError`` passes through if the staging directory cannot be made.
     """
     if dest.exists() or dest.is_symlink():
         raise GitHubError("the destination already exists")

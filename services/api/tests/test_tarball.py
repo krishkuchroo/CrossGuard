@@ -285,12 +285,28 @@ def test_links_that_the_data_filter_can_write_are_accepted(
 
 
 CHAIN = {"l0000": "f", **{f"l{i:04}": f"l{i - 1:04}" for i in range(1, 1200)}}
+# more links than a kernel follows (macOS 32, Linux 40), fewer than the data filter does
+LONG_WAY_TO_A_FILE = {**dict(list(CHAIN.items())[:60]), "z": "l0059/"}
 
 
 @pytest.mark.parametrize(
     "links",
-    [{"a": "b", "b": "a", "c": "a"}, {"z": "f/x"}, CHAIN, {"z": "f/"}, {"z": "f/."}],
-    ids=["circle", "file-as-a-folder", "chain", "slash-on-a-file", "dot-on-a-file"],
+    [
+        {"a": "b", "b": "a", "c": "a"},
+        {"z": "f/x"},
+        CHAIN,
+        {"z": "f/"},
+        {"z": "f/."},
+        LONG_WAY_TO_A_FILE,
+    ],
+    ids=[
+        "circle",
+        "file-as-a-folder",
+        "chain",
+        "slash-on-a-file",
+        "dot-on-a-file",
+        "slash-on-a-file-far-away",
+    ],
 )
 def test_links_that_extraction_cannot_keep_are_not_accepted(
     tmp_path: Path, links: dict[str, str]
@@ -301,6 +317,17 @@ def test_links_that_extraction_cannot_keep_are_not_accepted(
         extract_tarball(_write(tmp_path, archive), out, tree)
     assert type(caught.value) is GitHubError
     assert list(out.parent.iterdir()) == []
+
+
+def test_a_disk_fault_does_not_hide_that_a_link_lost_its_slash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive, tree = _linked({"z": "f/"})
+    _fails("os.stat", errno.EIO, name="z")(monkeypatch)
+    with pytest.raises(GitHubError) as caught:
+        extract_tarball(_write(tmp_path, archive), tmp_path / "out" / "head", tree)
+    assert type(caught.value) is GitHubError
+    assert list((tmp_path / "out").iterdir()) == []
 
 
 def _deep(parts: int) -> tuple[bytes, dict[str, TreeEntry]]:

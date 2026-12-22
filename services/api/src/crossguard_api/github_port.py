@@ -119,6 +119,7 @@ class ServiceGitHub(GitHubPort, Protocol):
         """Extract the repository at ``sha`` (a commit sha or a branch name) into ``dest``.
 
         Raises ``GitHubError`` when the tree is unsafe or too large, or when what was downloaded is
-        not exactly that tree. Only a listing that GitHub cut short is a ``ReviewRefusedError``.
+        not exactly that tree. Only a listing that GitHub cut short, or that is too large to
+        read, is a ``ReviewRefusedError``.
         """
         ...
