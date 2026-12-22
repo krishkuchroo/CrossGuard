@@ -51,11 +51,16 @@ Differences between the documentation and the plan this was built from:
   were run. The reference describes ``--setting-sources`` as a comma-separated
   list and does not say what an empty value means; the list is kept as the
   spec has it.
-- The tool retries some API errors by itself inside one call. This module
-  passes no variable that would change that; the call as a whole still ends at
-  its timeout.
+- The tool retries failed API requests by itself inside one call, ten times by
+  default. ``https://code.claude.com/docs/en/env-vars`` and the section "Tune
+  retry behavior" of ``.../errors`` (read 2026-12-22) name
+  ``CLAUDE_CODE_MAX_RETRIES`` for the number of retries and say to lower it to
+  surface failures faster in scripts. This module always sets it to
+  ``TOOL_RETRIES``, a fixed value, so the waiting stays with the stage and its
+  budget. The call as a whole still ends at its timeout.
 
-The environment of the child (context ruling D-30): ``HOME`` and ``PATH`` and,
+The environment of the child (context ruling D-30): ``HOME``, ``PATH`` and
+``CLAUDE_CODE_MAX_RETRIES`` with its fixed value and,
 only when the driver handed them to the constructor, ``CLAUDE_CODE_OAUTH_TOKEN``
 (read from the named file at call time) and ``HTTPS_PROXY``, ``HTTP_PROXY``,
 ``NO_PROXY``. Nothing is inherited from this process, so a key or token in the
@@ -101,6 +106,13 @@ MAX_TOKEN_FILE_BYTES = 4096
 
 TOKEN_VARIABLE = "CLAUDE_CODE_OAUTH_TOKEN"
 PROXY_VARIABLES = ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY")
+RETRY_VARIABLE = "CLAUDE_CODE_MAX_RETRIES"
+TOOL_RETRIES = "2"
+"""How often the tool itself may send a failed API request again inside one call.
+
+The tool's default is 10. Waiting on a limit is the stage's job, inside its own
+time budget, so the tool is told to give up early and report.
+"""
 
 _BAD_MODEL = "model_id must be a non-empty id without spaces that does not start with a dash"
 _BAD_HOME = "home must be an absolute path"
@@ -292,7 +304,7 @@ class ClaudeSubscriptionProvider:
 
     def _environment(self) -> dict[str, str]:
         """The whole environment of the child, built from nothing (D-30)."""
-        env = {"HOME": str(self._home), "PATH": self._path}
+        env = {"HOME": str(self._home), "PATH": self._path, RETRY_VARIABLE: TOOL_RETRIES}
         env.update(self._proxy_env)
         if self._token_file is not None:
             token = _read_token(self._token_file)

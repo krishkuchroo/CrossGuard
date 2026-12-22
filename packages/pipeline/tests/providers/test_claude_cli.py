@@ -32,6 +32,7 @@ MARKERS = (STDERR_MARKER, STDOUT_MARKER, INPUT_MARKER)
 # Names an interpreter adds to its own environment at start (locale coercion on
 # Linux, CoreFoundation on macOS). The stand-in is such an interpreter; the
 # provider never sets them, which the injected-runner tests show exactly.
+RETRIES = "CLAUDE_CODE_MAX_RETRIES"
 INTERPRETER_NAMES = {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
 
 SCHEMA: dict[str, object] = Verdict.model_json_schema()
@@ -310,7 +311,7 @@ def test_stand_in_environment_is_home_and_path_only(
     provider.complete(_request())
 
     (seen,) = _records(record)
-    assert set(seen["env"]) - INTERPRETER_NAMES == {"HOME", "PATH"}
+    assert set(seen["env"]) - INTERPRETER_NAMES == {"HOME", "PATH", RETRIES}
     assert seen["env"]["HOME"] == str(tmp_path / "home")
     assert seen["env"]["PATH"] == claude_cli.DEFAULT_PATH
 
@@ -363,6 +364,19 @@ def test_result_that_names_several_models() -> None:
 
     assert _injected(runner).complete(_request()).model_id == "main-model"
     assert _injected(runner).complete(_request(model_id="helper-model")).model_id == "helper-model"
+
+
+def test_a_requested_model_that_was_not_used_shows_in_the_response() -> None:
+    """A caller that compares the two ids sees a switch; it is never reported as the requested."""
+    for used in ({"another-model": {"outputTokens": 5}}, {"a": {}, "b": {"outputTokens": 1}}):
+        runner = RecordingRunner(Completed(0, json.dumps(_result(modelUsage=used)).encode()))
+        provider = _injected(runner)
+
+        response = provider.complete(_request(model_id=""))
+
+        assert provider.model_id not in used
+        assert response.model_id in used
+        assert response.model_id != provider.model_id
 
 
 def test_cost_and_counts_that_are_not_numbers_are_left_out() -> None:
@@ -674,7 +688,11 @@ def test_environment_names_without_token_and_proxy(monkeypatch: pytest.MonkeyPat
 
     _injected(runner, home=Path("/srv/claude-home"), path="/opt/bin:/usr/bin").complete(_request())
 
-    assert runner.calls[0]["env"] == {"HOME": "/srv/claude-home", "PATH": "/opt/bin:/usr/bin"}
+    assert runner.calls[0]["env"] == {
+        "HOME": "/srv/claude-home",
+        "PATH": "/opt/bin:/usr/bin",
+        "CLAUDE_CODE_MAX_RETRIES": "2",
+    }
 
 
 def test_environment_names_with_the_token_file(tmp_path: Path) -> None:
@@ -684,7 +702,7 @@ def test_environment_names_with_the_token_file(tmp_path: Path) -> None:
 
     provider.complete(_request())
 
-    assert _env_names(runner) == {"HOME", "PATH", "CLAUDE_CODE_OAUTH_TOKEN"}
+    assert _env_names(runner) == {"HOME", "PATH", RETRIES, "CLAUDE_CODE_OAUTH_TOKEN"}
     assert runner.calls[0]["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == token
     assert all(token not in element for element in runner.calls[0]["argv"])
     assert token.encode() not in runner.calls[0]["stdin"]
@@ -697,7 +715,7 @@ def test_environment_names_with_one_proxy_variable(name: str) -> None:
 
     _injected(runner, proxy_env={name: "http://proxy.invalid:3128"}).complete(_request())
 
-    assert _env_names(runner) == {"HOME", "PATH", name}
+    assert _env_names(runner) == {"HOME", "PATH", RETRIES, name}
     assert runner.calls[0]["env"][name] == "http://proxy.invalid:3128"
 
 
@@ -720,6 +738,7 @@ def test_environment_names_with_every_input(
     assert _env_names(runner) == {
         "HOME",
         "PATH",
+        "CLAUDE_CODE_MAX_RETRIES",
         "CLAUDE_CODE_OAUTH_TOKEN",
         "HTTPS_PROXY",
         "HTTP_PROXY",
@@ -732,7 +751,7 @@ def test_empty_proxy_value_is_not_passed() -> None:
 
     _injected(runner, proxy_env={"HTTPS_PROXY": "", "NO_PROXY": "localhost"}).complete(_request())
 
-    assert _env_names(runner) == {"HOME", "PATH", "NO_PROXY"}
+    assert _env_names(runner) == {"HOME", "PATH", RETRIES, "NO_PROXY"}
 
 
 def test_token_file_is_read_at_call_time(tmp_path: Path) -> None:
