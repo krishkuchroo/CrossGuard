@@ -164,7 +164,25 @@ def test_a_finished_run_without_a_remark(run_answers: RunAnswers) -> None:
 `verifier-0` | `aaaaaaaaaaaa` | `rules-1` |
 """
     )
-    assert "missing" not in text
+    times = [line for line in text.splitlines() if line.startswith("| time per case")]
+    assert len(times) == 2
+    assert all("missing" not in line for line in times)
+
+
+def test_a_measure_of_a_category_names_it(run_answers: RunAnswers) -> None:
+    lines = shown(run_answers("completed", "completed", "completed")).splitlines()
+    context = "`none` | `none` | `aaaaaaaaaaaa` | `rules-1` |"
+    # The scripted finding is in another file, so nothing is flagged.
+    for line in (
+        "| true positive rate | raw | `hash` | 0.0% | 0 of 1 | 0.0% to 79.3% ",
+        "| false positive rate | raw | `cmdi` | missing (no completed case of this kind) | n = 0 "
+        "| none (no value) ",
+        "| score: true minus false positive rate | raw | `hash` | 0.0% | 0 of 1 against 0 of 1 "
+        "| -79.3% to 79.3% ",
+        "| score: true minus false positive rate | raw | `cmdi` "
+        "| missing (no completed case of this kind) | - | none (no value) ",
+    ):
+        assert f"{line}| {context}" in lines
 
 
 def test_an_unfinished_run_shows_its_progress_and_no_measure(run_answers: RunAnswers) -> None:

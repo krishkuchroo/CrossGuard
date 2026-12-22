@@ -8,13 +8,14 @@ import statistics
 import subprocess
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import NoReturn
 
 import pytest
 
-from crossguard_contracts import RunRecord
+from crossguard_contracts import Finding, Resolution, ResolutionReason, RunRecord
 from crossguard_eval import cli
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cli import main
@@ -22,12 +23,13 @@ from crossguard_eval.fetching import EvalContext
 from crossguard_eval.git import GitClient
 from crossguard_eval.material import ExperimentCases
 from crossguard_eval.pinfile import load_pin
-from crossguard_eval.report import Report
-from crossguard_eval.scoring.rows import Measure, Missing, Row, Unit
+from crossguard_eval.report import MEASURE_TITLES, Report
+from crossguard_eval.scoring.rows import Level, Measure, Missing, Row, Unit
 from crossguard_eval.suites import SUITES
 from crossguard_eval.system import PullRequestMaterial, Review, System
 
 type MakeE1Cases = Callable[[Sequence[tuple[int, str, bool, int]]], ExperimentCases]
+type MakeFinding = Callable[..., Finding]
 type MakeRecord = Callable[..., RunRecord]
 type MakeScripted = Callable[..., System]
 type Run = Callable[..., int]
@@ -75,8 +77,13 @@ def run(tmp_path: Path, results: Path, layout: CacheLayout, git_client: GitClien
 @pytest.fixture
 def three_cases(e1_cases: MakeE1Cases, monkeypatch: pytest.MonkeyPatch) -> None:
     """The suite has three cases and needs no fetch."""
-    cases = e1_cases(((1, "cmdi", True, 78), (2, "hash", False, 328), (3, "hash", True, 328)))
+    use_cases(
+        monkeypatch,
+        e1_cases(((1, "cmdi", True, 78), (2, "hash", False, 328), (3, "hash", True, 328))),
+    )
 
+
+def use_cases(monkeypatch: pytest.MonkeyPatch, cases: ExperimentCases) -> None:
     def load(ctx: EvalContext, name: str) -> ExperimentCases:
         return cases
 
@@ -88,8 +95,9 @@ def read_report(results: Path) -> Report:
 
 
 def rows_of(results: Path) -> dict[Measure, Row]:
+    """The rows on the progress and the time of a run."""
     [run] = read_report(results).runs
-    return {row.measure: row for row in run.rows}
+    return {row.measure: row for row in run.rows if row.level is None}
 
 
 def table_lines(text: str) -> list[list[str]]:
@@ -134,7 +142,8 @@ def test_a_fetched_suite_becomes_outcomes_and_a_report(
     [stored] = read_report(results).runs
     assert (stored.name, stored.control) == ("e1-silent-control", True)
     assert stored.benchmark_version == commit
-    assert [row.measure for row in stored.rows] == PROGRESS + TIMES
+    about_the_run, measured = stored.rows[:7], stored.rows[7:]
+    assert [row.measure for row in about_the_run] == PROGRESS + TIMES
     assert [(row.k, row.n) for row in stored.rows[:5]] == [(2, 2), (2, 2), (0, 2), (0, 2), (0, 2)]
     for row in stored.rows:
         assert (row.model_id, row.prompt_version, row.rule_revision) == ("none",) * 3
@@ -145,11 +154,18 @@ def test_a_fetched_suite_becomes_outcomes_and_a_report(
     lines = table_lines(text)
     assert len(lines) == len(stored.rows)
     for cells, row in zip(lines, stored.rows, strict=True):
+        category = "-" if row.category is None else f"`{row.category}`"
+        assert cells[:3] == [MEASURE_TITLES[row.measure], row.level or "-", category]
+        assert cells[3].startswith("missing (") == (row.value is None)
+        assert cells[6:] == ["`none`", "`none`", f"`{commit[:12]}`", "`none`"]
+    for cells, row in zip(lines, about_the_run, strict=False):
         assert row.value is not None
         value = f"{row.value:.2f} s" if row.unit is Unit.SECONDS else str(row.value)
         counts = f"n = {row.n}" if row.k is None else f"{row.k} of {row.n}"
         assert cells[3:5] == [value, counts]
-        assert cells[6:] == ["`none`", "`none`", f"`{commit[:12]}`", "`none`"]
+    rate = next(row for row in measured if row.measure is Measure.TRUE_POSITIVE_RATE)
+    assert (rate.value, rate.k, rate.n) == (0.0, 0, 1)
+    assert {row.category for row in measured} == {None, "cmdi", "hash"}
 
 
 @pytest.mark.usefixtures("three_cases")
@@ -247,4 +263,70 @@ def test_a_run_without_a_completed_case_has_no_time(
         assert rows[measure].value is None
         assert rows[measure].missing is Missing.NO_SUCH_CASE
     stored = json.loads((results / DAY / "report.json").read_bytes())
-    assert [row["value"] for row in stored["runs"][0]["rows"]] == [3, 0, 0, 3, 0, None, None]
+    values = [row["value"] for row in stored["runs"][0]["rows"]]
+    assert values[:5] == [3, 0, 0, 3, 0]
+    # Neither a time nor a measure is shown as 0.
+    assert len(values) > 7
+    assert set(values[5:]) == {None}
+
+
+def test_a_case_with_a_wrong_label_is_refused_before_the_first_review(
+    run: Run,
+    results: Path,
+    e1_cases: MakeE1Cases,
+    make_record: MakeRecord,
+    make_scripted: MakeScripted,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cases = e1_cases(((1, "cmdi", True, 78), (2, "hash", False, 328)))
+    first, second = cases.cases
+    tags = [tag for tag in second.case.tags if not tag.startswith("owasp:cwe:")]
+    broken = replace(second, case=second.case.model_copy(update={"tags": tags}))
+    use_cases(monkeypatch, replace(cases, cases=(first, broken)))
+    asked: list[int] = []
+
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        asked.append(pull_request.number)
+        return Review(make_record(pull_request))
+
+    assert run("e1", "--system", "scripted", scripted=make_scripted(answer)) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert re.fullmatch(f"crossguard-eval: {TWO} .*owasp:cwe:\n", captured.err)
+    assert asked == []
+    assert not results.exists()
+
+
+def test_there_can_be_more_findings_than_cases(
+    run: Run,
+    results: Path,
+    e1_cases: MakeE1Cases,
+    make_finding: MakeFinding,
+    make_record: MakeRecord,
+    make_scripted: MakeScripted,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cases = e1_cases(((1, "cmdi", True, 78), (2, "hash", False, 328)))
+    use_cases(monkeypatch, cases)
+
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        path = pull_request.changed_files[0].path
+        number = 3 if path.endswith("1.py") else 2
+        parts = {
+            "file": path,
+            "cwe": "CWE-22",
+            "resolution": Resolution.OK,
+            "resolution_reason": ResolutionReason.SUPPRESSED_PATH,
+        }
+        findings = [make_finding(f"finding-{each}", **parts) for each in range(number)]
+        return Review(make_record(pull_request, findings=findings))
+
+    assert run("e1", "--system", "scripted", scripted=make_scripted(answer)) == 0
+    [stored] = read_report(results).runs
+    lines = table_lines((results / DAY / "report.md").read_text("utf-8"))
+    for measure in (Measure.UNJUDGED_FINDINGS, Measure.FINDINGS_LET_THROUGH):
+        [row] = [row for row in stored.rows if (row.measure, row.level) == (measure, Level.GATE)]
+        assert (row.value, row.k, row.n) == (5, None, 2)
+        [cells] = [cells for cells in lines if cells[:2] == [MEASURE_TITLES[measure], "gate"]]
+        assert cells[3:6] == ["5", "n = 2", "none (a count)"]

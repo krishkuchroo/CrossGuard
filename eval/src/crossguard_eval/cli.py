@@ -31,6 +31,7 @@ from .pinfile import LicenceRef, SuitePin, default_pins_dir, flat_counts, load_p
 from .registry import DEFAULT_SYSTEM, SYSTEMS, MakeSystem, make_system
 from .report import write_report
 from .runner import run_cases, select_cases, utc_today
+from .scoring.measures import check_labels
 from .store import create_run, describe_run
 from .suites import SUITES
 from .untrusted import shown
@@ -225,6 +226,7 @@ def _run_experiment(
     cases = load_experiment(ctx, name)
     selected = select_cases(cases, args.case_ids)
     description = describe_run(cases, selected, system.identity, utc_today())
+    check_labels(description)
     run = create_run(results_dir, description)
     run_cases(run, cases, system, _say)
     print(write_report(results_dir, description.started_on))

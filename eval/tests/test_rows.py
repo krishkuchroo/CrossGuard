@@ -243,6 +243,9 @@ def test_the_most_general_reason_wins(make: Make, own: Missing | None) -> None:
         row = make(rows, level)
         assert (row.value is None) == (row.missing is not None)
         assert row.value is not None or (row.k, row.interval) == (None, None)
+        if row.missing is not own:
+            # Not even over how many: that can be a count of what was found.
+            assert row.n is None
         return row.missing
 
     for level in (None, *Level):

@@ -63,11 +63,39 @@ Results go to `eval/results`, or to the directory given with `--results-dir`:
 
 A second run of an experiment and system on one date gets `-2`, the next `-3`. The date is in UTC.
 
-A report shows how many cases were completed and how long they took. It has no measure of quality
-yet. A number that does not exist is shown as missing, with the reason, and never as 0.
+A report shows how many cases were completed, how long they took, and what was measured. Each number
+stands with the cases it is over, the model, the prompt version, the commit of the benchmark and the
+revision of the rules. A number that does not exist is shown as missing, with the reason, and never
+as 0. As long as a case is open, every measure is missing.
 
 What a run stores can quote third-party files. `eval/results` is ignored by git; do not commit
 anything from it, or from another directory you chose.
+
+### What E1 measures
+
+The unit is the case. A case is flagged when a finding is new, is in the file that the pull request
+adds, and has a CWE of the same family as the one under test. Two such findings flag it once.
+
+- **Three levels.** `raw` has the findings of the scanners. `disposition` has all findings, those
+  that only the model reported too, except the ones that the verifier called false positives; the
+  first call that was asked about a finding decides. `gate` has all findings except the ones that
+  the gate dismissed. A finding that the gate lets through for another reason, such as its path or a
+  waiver, still counts, and a row of its own says how many there are. A system without a model has
+  no `disposition`, and one without a gate has no `gate`.
+- **Family.** The parent of a CWE in MITRE's view 1003, or the CWE itself at the top of that view.
+  For a CWE outside the view, the families of its nearest ancestors in it. SQL, command, code, LDAP
+  and XPath injection and cross-site scripting are one family by this rule.
+- **At each level:** the true and the false positive rate, precision, the score (the first rate minus
+  the second), the mean of the scores of the categories, and both rates and the score per category.
+  After the raw level also the share of the scanners' false positives that was removed, and the share
+  of their true positives that was lost.
+- **Not judged.** New findings of another family, in another file or without a CWE. The benchmark
+  does not say whether they are right, so they are only counted.
+- **Intervals.** A share has a 95% Wilson interval, and a difference of two shares Newcombe's. A row
+  without an interval says why.
+
+Only completed cases are counted. A case whose tags, expected finding and added file do not agree is
+refused before the first review.
 
 ## Suites and pins
 
@@ -148,8 +176,9 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 ## Third-party files
 
-- Nothing that is downloaded or generated is committed. This repository holds commit ids, digests,
-  counts, and the identifiers of the chosen advisories.
+- No file of a suite and nothing that is generated is committed. This repository holds commit ids,
+  digests, counts, the identifiers of the chosen advisories, and the parent relations of the CWE
+  list in `src/crossguard_eval/data/cwe-parents.json`, with their source and MITRE's notice.
 - Nothing that is downloaded is run or imported. Python files are parsed at most.
 - The cache directory holds third-party files under their own licences, including the GPL for
   BenchmarkPython. Check those licences before you pass any of it on.
@@ -159,7 +188,7 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 - A connection to CrossGuard itself. A strict expected-fail test in `tests/test_registry.py` records
   it.
-- Scoring. Continuing a run that was cut off. Runs of `cve`.
+- Continuing a run that was cut off. Runs of `cve`, and their scoring.
 - Adapters for `redcode-exec`, `baxbench` and `agentdojo`. The golden case format describes a pull
   request, and their cases are not pull requests. `adapt` refuses them and names the missing
   fields. Three strict expected-fail tests in `tests/test_contract_gaps.py` record the gap.

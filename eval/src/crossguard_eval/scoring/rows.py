@@ -278,15 +278,18 @@ class RowMaker:
         stage: str | None = None,
     ) -> Row:
         """A number that does not exist, for this reason unless a more general one applies."""
+        general = self._always_missing(level)
         return self._row(
             measure,
             unit,
             level=level,
             category=category,
             stage=stage,
-            n=n,
+            # The n of a precision is how many cases are flagged so far, and an unfinished run does
+            # not say that.
+            n=n if general is None else None,
             no_interval=NoInterval.NO_VALUE,
-            missing=self._always_missing(level) or reason,
+            missing=general or reason,
         )
 
     def _has_no_value(self, level: Level | None, *sizes: int) -> bool:
