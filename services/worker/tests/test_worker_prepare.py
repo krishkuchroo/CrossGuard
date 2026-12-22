@@ -304,17 +304,9 @@ def test_a_tree_that_did_not_pass_the_comparison_is_never_there_for_a_stage(
     monkeypatch.setattr(tarball, "_tree_on_disk", comparing)
     listed = LISTED if cause != "different" else {**LISTED, "hidden.py": LISTED["a.py"]}
     monkeypatch.setattr(seeded.github, "download_tree", extracting(tmp_path, listed))
-    if cause == "different":
-        answer = env.run(prepare, seeded)
-        assert answer.status == REFUSED
-        abort(seeded, answer)
-        (run,) = seeded.github.check_run_list
-        assert run.conclusion == "failure"
-        assert Refusal.TREE.value.partition("(")[0] in (run.summary or "")
-        assert in_place == []  # the archive differs, so nothing was written
-    else:
-        assert not error_of(lambda: env.run(prepare, seeded)).non_retryable
-        assert in_place == [False]  # compared where no stage would look for it
+    assert not error_of(lambda: env.run(prepare, seeded)).non_retryable
+    # nothing is written if the archive differs; else compared where no stage would look for it
+    assert in_place == ([] if cause == "different" else [False])
     # no descriptor, so no stage has a tree to run on, and nothing on disk either
     assert "context" not in {kind for kind, _ in seeded.blobs.values()}
     assert on_disk(seeded) == []

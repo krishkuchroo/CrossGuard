@@ -27,11 +27,7 @@ class Refusal(StrEnum):
 
     TOO_MANY_FILES = "it changes 300 files or more, and GitHub does not list more than 300"
     TOO_MANY_COMMITS = "GitHub did not list all of its commits"
-    ANSWER_TOO_LARGE = "an answer from GitHub that the review needs is larger than CrossGuard reads"
-    TREE = (
-        "the files GitHub sent for one of its commits are too many, too large or unsafe, or are "
-        "not the files of that commit (a .gitattributes file can cause this)"
-    )
+    ANSWER_TOO_LARGE = "an answer from GitHub that the review needs is too large"
 
 
 class ReviewRefusedError(GitHubError):
@@ -43,18 +39,6 @@ class ReviewRefusedError(GitHubError):
     def __init__(self, message: str, reason: Refusal) -> None:
         super().__init__(message)
         self.reason = reason
-
-
-class TreeRefusedError(ReviewRefusedError):
-    """A commit's tree cannot be used: unsafe, too large, or its archive holds something else.
-
-    Raised only for causes that are known to lie in the commit. The usual cause of a difference is
-    a ``.gitattributes`` in the commit (``export-ignore``, ``export-subst``, ``ident``,
-    ``eol=crlf``, ``working-tree-encoding``).
-    """
-
-    def __init__(self, message: str) -> None:
-        super().__init__(message, Refusal.TREE)
 
 
 def refusal_summary(reason: Refusal) -> str:
@@ -134,7 +118,7 @@ class ServiceGitHub(GitHubPort, Protocol):
     def download_tree(self, repo: str, sha: str, dest: Path) -> Path:
         """Extract the repository at ``sha`` (a commit sha or a branch name) into ``dest``.
 
-        Raises ``TreeRefusedError`` when that commit's tree is unsafe or too large, or when what
-        was downloaded is not exactly that tree.
+        Raises ``GitHubError`` when the tree is unsafe or too large, or when what was downloaded is
+        not exactly that tree. Only a listing that GitHub cut short is a ``ReviewRefusedError``.
         """
         ...

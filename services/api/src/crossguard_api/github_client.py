@@ -42,7 +42,6 @@ from .github_port import (
     OpenPullRequest,
     Refusal,
     ReviewRefusedError,
-    TreeRefusedError,
 )
 from .tarball import (
     EXECUTABLE,
@@ -641,7 +640,9 @@ class GitHubAppClient:
         with _shape("GET", template):
             body = _obj(data)
             if body.get("truncated") is True:
-                raise TreeRefusedError(f"GET {template}: the listing is truncated")
+                raise ReviewRefusedError(
+                    f"GET {template}: the listing is truncated", Refusal.ANSWER_TOO_LARGE
+                )
             if body.get("truncated") is not False:
                 raise _ShapeError
             for item in _arr(body.get("tree")):
@@ -653,7 +654,7 @@ class GitHubAppClient:
                 if not _GIT_MODE_RE.fullmatch(mode):
                     raise _ShapeError
                 if mode not in {FILE, EXECUTABLE, SYMLINK, SUBMODULE} or path in found:
-                    raise TreeRefusedError(f"GET {template}: an entry that cannot be compared")
+                    raise GitHubError(f"GET {template}: an entry that cannot be compared")
                 object_id = _sha(entry.get("sha"))
                 found[path] = TreeEntry(mode, None if mode == SUBMODULE else object_id)
         return found
@@ -696,7 +697,7 @@ class GitHubAppClient:
         finally:
             try:
                 archive.unlink(missing_ok=True)
-            except OSError as exc:  # it must not replace a refusal or undo a good tree
+            except OSError as exc:  # it must not replace another error or undo a good tree
                 _log.error("download not removed error=%s", type(exc).__name__)
 
     def _stream_to(self, template: str, url: str, out: BinaryIO) -> None:
@@ -709,7 +710,7 @@ class GitHubAppClient:
                 for chunk in r.iter_bytes():
                     total += len(chunk)
                     if total > MAX_BYTES:
-                        raise TreeRefusedError(f"GET {template}: download too large")
+                        raise GitHubError(f"GET {template}: download too large")
                     out.write(chunk)
         except (httpx.HTTPError, httpx.InvalidURL):
             raise GitHubError(f"GET {template}: transport error during download") from None
