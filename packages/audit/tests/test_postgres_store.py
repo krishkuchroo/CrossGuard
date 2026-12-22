@@ -10,6 +10,7 @@ import json
 import os
 import threading
 from datetime import UTC, datetime
+from typing import cast
 from uuid import uuid4
 
 import psycopg
@@ -72,6 +73,33 @@ def test_connection_failure_hides_the_driver_message() -> None:
     assert isinstance(raised.value, AuditError)
     assert raised.value.__cause__ is None
     assert raised.value.__suppress_context__ is True
+
+
+class RecordingConnection:
+    """Notes every statement; stands in for a connection, no server is asked."""
+
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+
+    def __enter__(self) -> RecordingConnection:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.statements.append("END")
+
+    def execute(self, statement: str) -> None:
+        self.statements.append(statement)
+
+
+def test_the_tables_are_created_under_a_lock() -> None:
+    made = RecordingConnection()
+    store = PostgresChainStore(connect=lambda: cast("psycopg.Connection[TupleRow]", made))
+    store.ensure_schema()
+    lock, *tables, end = made.statements
+    assert lock.startswith("SELECT pg_advisory_xact_lock(")
+    assert len(tables) == 2
+    assert all(table.startswith("CREATE TABLE") for table in tables)
+    assert end == "END"
 
 
 @pytest.mark.integration

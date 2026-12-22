@@ -26,8 +26,10 @@ Stated residuals:
 
 * ``conclude`` stores the run record, publishes, then emits its audit event. If GitHub cannot be
   reached at any try, the check ends as failed (or stays for the reconciler) while the stored
-  record names the gate's result; the attempt's last event says ``failed``. If only the audit
-  store fails, and only after the publication, the published result of the gate stands.
+  record names the gate's result; the attempt's last event says ``failed``. The stored record can
+  also name a result that was never published when it was saved and storing its blob in the
+  content store then failed. If only the audit store fails, and only after the publication, the
+  published result of the gate stands.
 * The emit-once check is read-then-emit and not atomic. A straggler racing a retry of the same
   stage could emit its audit event twice.
 * ``abort`` without a descriptor, or with one it cannot read, ends the unfinished Check Runs whose

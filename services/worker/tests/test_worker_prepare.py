@@ -605,6 +605,9 @@ def test_the_attempts_end_in_one_failed_check_that_does_not_blame_the_pull_reque
             assert conclusion == "failure"
             assert "could not be reviewed" in summary
             assert "The cause is not known and may not be in the pull request" in summary
+            if attempt == MAX_ATTEMPTS:
+                assert "100 files" in summary
+                assert "10 MB" in summary
     # an attempt that a newer one replaced has no result, whatever its number
     assert ending(seeded, MAX_ATTEMPTS, "superseded")[0] == "cancelled"
 

@@ -101,6 +101,7 @@ class SqlContentStore:
 
     def ensure_schema(self) -> None:
         with self._db.transaction() as tx:
+            tx.lock_schema()
             tx.execute(_SCHEMA)
 
     def put(self, kind: str, body: str) -> str:

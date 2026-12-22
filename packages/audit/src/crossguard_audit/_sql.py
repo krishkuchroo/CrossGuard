@@ -29,6 +29,10 @@ SCHEMA_STATEMENTS: Final[tuple[LiteralString, ...]] = (
     "ledger_seq INTEGER)",
 )
 
+LOCK_SCHEMA: Final[LiteralString] = "SELECT pg_advisory_xact_lock(7305421968)"
+"""Postgres only: one process creates tables at a time; the lock ends with the transaction. The
+service's state and content stores use the same key (``crossguard_api.db``)."""
+
 INSERT_CHAIN: Final[LiteralString] = (
     "INSERT INTO audit_chains (chain_id, next_seq) VALUES (%s, 0) ON CONFLICT (chain_id) DO NOTHING"
 )

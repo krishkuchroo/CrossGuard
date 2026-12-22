@@ -1161,7 +1161,7 @@ def test_a_fetched_file_is_not_written_through_a_link(pem: bytes, tmp_path: Path
         str(item["sha"]): data for item, data in zip(listed, (b"a", b"real", b"other"), strict=True)
     }
     rig = _Download(pem, archive, _listing(listed), blobs=blobs)
-    _refused(rig, tmp_path)
+    assert "a file and a directory of one name" in _refused(rig, tmp_path)
 
 
 @pytest.mark.parametrize("good", [True, False])
