@@ -109,6 +109,7 @@ from .ledger import (
 from .model import (
     DEFAULT_TIMEOUT_S,
     GITLEAKS_ALLOWLISTED_PATHS,
+    OSV_PROXY_NAMES,
     SEMGREP_RULES_ENV,
     TOOL_PINS,
     AdapterError,
@@ -230,6 +231,7 @@ __all__ = [
     "NO_HEAD_CHECKOUT_NOTE",
     "NO_METRICS",
     "OSV_NO_EVIDENCE",
+    "OSV_PROXY_NAMES",
     "OSV_RECOGNISED",
     "OVER_SIZE_CAP",
     "PARSE_ERROR",

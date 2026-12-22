@@ -97,6 +97,14 @@ def semgrep_rule_dirs_from_env() -> tuple[Path, ...]:
     return tuple(Path(part) for part in raw.split(os.pathsep) if part)
 
 
+OSV_PROXY_NAMES: Final[frozenset[str]] = frozenset({"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"})
+"""The only variables a driver can add to a scanner's environment, and only to OSV-Scanner's."""
+
+
+def _no_proxy() -> Mapping[str, str]:
+    return MappingProxyType({})
+
+
 @dataclass(frozen=True)
 class ScanConfig:
     runner: ToolRunner = field(default_factory=SubprocessRunner)
@@ -105,6 +113,20 @@ class ScanConfig:
     max_workers: int = 4
     max_targets_per_call: int = 500
     semgrep_rule_dirs: tuple[Path, ...] = field(default_factory=semgrep_rule_dirs_from_env)
+    osv_proxy: Mapping[str, str] = field(default_factory=_no_proxy, repr=False, hash=False)
+    """Proxy variables for OSV-Scanner, the one scanner that uses the network.
+
+    Handed in by the driver and never read from this process's environment.
+    Only ``OSV_PROXY_NAMES`` are taken, any other name is a ``ValueError``, and
+    an empty value counts as not set. Left out of ``repr``, because a proxy
+    address can hold a password.
+    """
+
+    def __post_init__(self) -> None:
+        if not OSV_PROXY_NAMES.issuperset(self.osv_proxy):
+            raise ValueError("osv_proxy takes HTTPS_PROXY, HTTP_PROXY and NO_PROXY only")
+        given = {name: value for name, value in self.osv_proxy.items() if value}
+        object.__setattr__(self, "osv_proxy", MappingProxyType(given))
 
 
 class Side(StrEnum):

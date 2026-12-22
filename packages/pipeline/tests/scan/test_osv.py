@@ -223,6 +223,62 @@ def test_argv_and_trusted_config(tmp_path: Path) -> None:
     assert seen_config == [trusted, trusted]
 
 
+PROXY = {
+    "HTTPS_PROXY": "http://proxy.invalid:8888",
+    "HTTP_PROXY": "http://proxy.invalid:8889",
+    "NO_PROXY": "localhost",
+}
+BASE_NAMES = {"PATH", "HOME", "TMPDIR"}
+
+
+@pytest.mark.parametrize(
+    "given",
+    [{}, {"HTTPS_PROXY": PROXY["HTTPS_PROXY"]}, PROXY, {**PROXY, "NO_PROXY": ""}],
+    ids=["none", "https-only", "all", "empty-value"],
+)
+def test_proxy_variables_reach_osv_scanner_and_no_other_scanner(
+    given: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "https_proxy"):
+        monkeypatch.setenv(name, "http://inherited.invalid:1")
+    monkeypatch.setenv("DATABASE_URL", "inherited")
+    calls: list[ToolCall] = []
+    ctx = _tree_ctx(tmp_path, toml_at_default=None)
+    (tmp_path / "head" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    ctx = dataclasses.replace(
+        ctx, changed_files=(*ctx.changed_files, ChangedFile(path="app.py", status="added"))
+    )
+    fake = _fake(0, EMPTY_SARIF, json.dumps({"results": []}), calls)
+    scan(ctx, config=ScanConfig(runner=fake, semgrep_rule_dirs=(), osv_proxy=given))
+
+    expected = {name: value for name, value in given.items() if value}
+    osv = [call for call in calls if call.argv[0] == "osv-scanner"]
+    others = [call for call in calls if call.argv[0] != "osv-scanner"]
+    assert len(osv) == 2
+    for call in osv:
+        assert set(call.env) == BASE_NAMES | set(expected)
+        assert {name: call.env[name] for name in expected} == expected
+    assert {call.argv[0] for call in others} == {"gitleaks", "semgrep", "bandit"}
+    for call in others:
+        assert not {name for name in call.env if name.upper().endswith("_PROXY")}
+        assert "DATABASE_URL" not in call.env
+
+
+@pytest.mark.parametrize("name", ["ALL_PROXY", "https_proxy", "PATH", "DATABASE_URL"])
+def test_any_other_variable_is_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="HTTPS_PROXY, HTTP_PROXY and NO_PROXY only") as caught:
+        ScanConfig(osv_proxy={name: "planted-value"})
+    assert "planted-value" not in str(caught.value)
+
+
+def test_the_proxy_address_is_not_in_the_repr_and_later_changes_do_not_count() -> None:
+    given = {"HTTPS_PROXY": "http://planted-value.invalid"}
+    config = ScanConfig(osv_proxy=given)
+    given["DATABASE_URL"] = "added later"
+    assert "planted-value" not in repr(config)
+    assert set(config.osv_proxy) == {"HTTPS_PROXY"}
+
+
 def test_config_is_empty_without_a_regular_default_branch_file(tmp_path: Path) -> None:
     dirs = make_run_dirs("crossguard-test-osv-")
     try:

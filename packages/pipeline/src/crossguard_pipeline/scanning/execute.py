@@ -425,7 +425,11 @@ def _run_osv(req: _Request) -> ToolRun:
     dirs = req.dirs
     config_path = prepare_osv_config(dirs, req.default_branch_dir)
     sarif_call, json_call = osv_calls(
-        dirs, side=req.side, config_path=config_path, timeout_s=req.config.timeout_s
+        dirs,
+        side=req.side,
+        config_path=config_path,
+        timeout_s=req.config.timeout_s,
+        proxy=req.config.osv_proxy,
     )
     sarif_refs: list[str] = []
     artifact_refs: list[str] = []
