@@ -57,7 +57,9 @@ from .github_port import (
     Comparison,
     IssueComment,
     OpenPullRequest,
+    ReviewRefusedError,
     ServiceGitHub,
+    refusal_summary,
 )
 from .ports import PortsFactory
 from .state import AttemptStatus, StateStore
@@ -227,6 +229,10 @@ class _AttemptSandbox:
         return self._inner.run(request)
 
 
+def _unfinished(cause: str) -> str:
+    return html.escape(f"CrossGuard could not finish this run ({cause}).")
+
+
 class AttemptRunner:
     def __init__(
         self,
@@ -363,7 +369,7 @@ class AttemptRunner:
             )
             if not attempt.concluded:
                 # the pipeline returned without publishing a conclusion: fail closed
-                self._publish_failure(attempt, "NoConclusion")
+                self._publish_failure(attempt, _unfinished("NoConclusion"))
                 return AttemptStatus.FAILED
             self._state.save_run_record(outcome.record)
         except AttemptSuperseded:
@@ -379,7 +385,12 @@ class AttemptRunner:
                 pr.repo_id,
                 type(exc).__name__,
             )
-            self._publish_failure(attempt, type(exc).__name__)
+            self._publish_failure(
+                attempt,
+                refusal_summary(exc.reason)
+                if isinstance(exc, ReviewRefusedError)
+                else _unfinished(type(exc).__name__),
+            )
             return AttemptStatus.FAILED
         return AttemptStatus.COMPLETED
 
@@ -400,15 +411,11 @@ class AttemptRunner:
         except Exception as exc:
             _LOG.error("abort not published run=%s error=%s", attempt.run_id, type(exc).__name__)
 
-    def _publish_failure(self, attempt: _Attempt, exception_type: str) -> None:
+    def _publish_failure(self, attempt: _Attempt, summary: str) -> None:
         if attempt.concluded or attempt.check_run_id is None:
             return
         try:
-            self._github.conclude_check_run(
-                attempt.check_run_id,
-                Conclusion.FAILURE,
-                html.escape(f"CrossGuard could not finish this run ({exception_type})."),
-            )
+            self._github.conclude_check_run(attempt.check_run_id, Conclusion.FAILURE, summary)
             attempt.concluded = True
         except Exception as exc:
             _LOG.error("failure not published run=%s error=%s", attempt.run_id, type(exc).__name__)

@@ -17,7 +17,12 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 from crossguard_api.github_auth import AppAuth
 from crossguard_api.github_client import GitHubAppClient, build_http_client
-from crossguard_api.github_port import GitHubError
+from crossguard_api.github_port import (
+    NO_REPOSITORY,
+    GitHubError,
+    Refusal,
+    ReviewRefusedError,
+)
 from crossguard_contracts import Conclusion
 from crossguard_pipeline import EntryPoint, PullRequestLocator, PullRequestRef
 
@@ -322,7 +327,7 @@ def test_twenty_pages_that_end_are_accepted(rig: Rig) -> None:
     assert len(rig.client.eligibility_facts(_pr()).write_collaborator_ids) == 20
 
 
-def test_a_missing_head_repo_raises(rig: Rig) -> None:
+def test_a_deleted_head_repository_is_no_repository(rig: Rig) -> None:
     _eligibility_routes(rig, [_page([222])])
     rig.server.on(
         "GET",
@@ -331,6 +336,31 @@ def test_a_missing_head_repo_raises(rig: Rig) -> None:
             {
                 "user": {"id": 222},
                 "head": {"sha": SHA_A, "repo": None},
+                "base": {"sha": SHA_B, "ref": "main", "repo": {"id": 7001}},
+            }
+        ),
+    )
+    locator = PullRequestLocator.for_reconciler(
+        repo=REPO, repo_id=7001, pr_number=12, installation_id=INSTALLATION
+    )
+    assert rig.client.pull_request(locator).head_repo_id == NO_REPOSITORY
+    facts = rig.client.eligibility_facts(_pr())
+    assert facts.head_repo_id == NO_REPOSITORY
+    assert facts.head_repo_id != facts.base_repo_id
+
+
+@pytest.mark.parametrize("head", [{"sha": SHA_A}, {"sha": SHA_A, "repo": {"id": 0}}])
+def test_a_head_repository_that_is_missing_or_numbered_zero_raises(
+    rig: Rig, head: dict[str, object]
+) -> None:
+    _eligibility_routes(rig, [_page([222])])
+    rig.server.on(
+        "GET",
+        f"/repos/{REPO}/pulls/12",
+        _json(
+            {
+                "user": {"id": 222},
+                "head": head,
                 "base": {"sha": SHA_B, "ref": "main", "repo": {"id": 7001}},
             }
         ),
@@ -502,14 +532,54 @@ def test_compare_maps_statuses_and_follows_commit_pages(rig: Rig) -> None:
     ]
 
 
-def test_compare_with_300_files_or_a_short_commit_list_raises(rig: Rig) -> None:
+def _refusal(call: Callable[[], object]) -> Refusal:
+    with pytest.raises(ReviewRefusedError) as caught:
+        call()
+    return caught.value.reason
+
+
+def test_compare_with_300_files_or_a_short_commit_list_is_refused(rig: Rig) -> None:
     many = [{"filename": f"f{i}.py", "status": "added"} for i in range(300)]
-    rig.server.on("GET", f"/repos/{REPO}/compare/{SHA_B}...{SHA_A}", _compare_page(many, ["m"], 1))
-    with pytest.raises(GitHubError, match="truncated"):
-        rig.client.compare(REPO, SHA_B, SHA_A)
-    rig.server.on("GET", f"/repos/{REPO}/compare/{SHA_B}...{SHA_A}", _compare_page([], ["m"], 5))
-    with pytest.raises(GitHubError, match="truncated"):
-        rig.client.compare(REPO, SHA_B, SHA_A)
+    path = f"/repos/{REPO}/compare/{SHA_B}...{SHA_A}"
+    rig.server.on("GET", path, _compare_page(many, ["m"], 1))
+    assert _refusal(lambda: rig.client.compare(REPO, SHA_B, SHA_A)) is Refusal.TOO_MANY_FILES
+    rig.server.on("GET", path, _compare_page([], ["m"], 5))
+    assert _refusal(lambda: rig.client.compare(REPO, SHA_B, SHA_A)) is Refusal.TOO_MANY_COMMITS
+
+
+def test_an_answer_that_is_too_large_or_too_long_is_refused(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = f"/repos/{REPO}/issues/12/comments"
+    url = f"{API}{path}?page=2&per_page=100"
+    endless = _json([], headers={"Link": f'<{url}>; rel="next"'})
+    rig.server.on("GET", path, *[endless] * 21)
+    assert _refusal(lambda: rig.client.issue_comments(REPO, 12)) is Refusal.ANSWER_TOO_LARGE
+    monkeypatch.setattr("crossguard_api.github_client.FILE_MAX_BYTES", 3)
+    rig.server.on(
+        "GET", f"/repos/{REPO}/contents/a.yaml", lambda _r: httpx.Response(200, content=b"four")
+    )
+    assert _refusal(lambda: rig.client.file_at(REPO, "main", "a.yaml")) is Refusal.ANSWER_TOO_LARGE
+
+
+def test_an_error_answer_that_is_too_large_counts_by_its_status(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("crossguard_api.github_client.FILE_MAX_BYTES", 3)
+
+    def answer(status: int) -> Responder:
+        return lambda _r: httpx.Response(status, content=b"a long page")
+
+    path = f"/repos/{REPO}/contents/a.yaml"
+    rig.server.on("GET", path, answer(502), lambda _r: httpx.Response(200, content=b"yes"))
+    assert rig.client.file_at(REPO, "main", "a.yaml") == "yes"
+    rig.server.on("GET", path, answer(404))
+    assert rig.client.file_at(REPO, "main", "a.yaml") is None
+    for status in (403, 500):
+        rig.server.on("GET", path, answer(status))
+        with pytest.raises(GitHubError, match=f"status {status}") as caught:
+            rig.client.file_at(REPO, "main", "a.yaml")
+        assert not isinstance(caught.value, ReviewRefusedError)
 
 
 def test_issue_comments_are_listed_in_api_order(rig: Rig) -> None:

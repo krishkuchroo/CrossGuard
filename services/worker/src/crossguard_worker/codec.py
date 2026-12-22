@@ -27,7 +27,7 @@ from crossguard_pipeline import (
     VerifyResult,
 )
 
-from .context import ContextDescriptor
+from .context import ContextDescriptor, RefusedReview
 
 
 class CodecError(ValueError):
@@ -48,8 +48,10 @@ ADAPTERS: Final[dict[str, TypeAdapter[Any]]] = {
     "patches": TypeAdapter(tuple[PatchVerification, ...]),
     "gate": TypeAdapter(GateResult),
     "record": TypeAdapter(RunRecord),
+    "refusal": TypeAdapter(RefusedReview),
 }
-"""Kind to adapter: the ref keys of ``messages.REF_KEYS`` (``trigger`` is ``pr``) and ``record``."""
+"""Kind to adapter: the ref keys of ``messages.REF_KEYS`` (``trigger`` is ``pr``), ``record`` and
+``refusal``."""
 
 
 def _adapter(kind: str) -> TypeAdapter[Any]:

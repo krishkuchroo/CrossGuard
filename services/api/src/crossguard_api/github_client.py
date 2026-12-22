@@ -34,11 +34,14 @@ from crossguard_pipeline import (
 
 from .github_auth import AppAuth
 from .github_port import (
+    NO_REPOSITORY,
     CheckRunInfo,
     Comparison,
     GitHubError,
     IssueComment,
     OpenPullRequest,
+    Refusal,
+    ReviewRefusedError,
 )
 from .tarball import MAX_BYTES, extract_tarball
 
@@ -143,6 +146,20 @@ def _int(value: object) -> int:
     return value
 
 
+def _head_repo_id(pull: dict[str, object]) -> int:
+    """The head repository's id, or ``NO_REPOSITORY`` where GitHub says that it is gone."""
+    head = _obj(pull["head"])
+    if "repo" not in head:
+        raise _ShapeError
+    repo = head["repo"]
+    if repo is None:
+        return NO_REPOSITORY
+    found = _int(_obj(repo)["id"])
+    if found == NO_REPOSITORY:
+        raise _ShapeError
+    return found
+
+
 def _sha(value: object) -> str:
     text = _str(value)
     if not _SHA_RE.fullmatch(text):
@@ -223,7 +240,9 @@ class GitHubAppClient:
             for chunk in r.iter_bytes():
                 total += len(chunk)
                 if total > max_bytes:
-                    raise _TooLarge
+                    if r.is_success:
+                        raise _TooLarge
+                    break  # an error counts by its status; nothing reads its body
                 chunks.append(chunk)
             link = r.links.get("next")
             return _Reply(
@@ -259,7 +278,9 @@ class GitHubAppClient:
                     max_bytes=max_bytes,
                 )
             except _TooLarge:
-                raise GitHubError(f"{method} {template}: reply too large") from None
+                raise ReviewRefusedError(
+                    f"{method} {template}: reply too large", Refusal.ANSWER_TOO_LARGE
+                ) from None
             except (httpx.HTTPError, httpx.InvalidURL):
                 if attempt < attempts:
                     _log.warning("github_retry endpoint=%s reason=transport", template)
@@ -310,7 +331,9 @@ class GitHubAppClient:
                 raise GitHubError(f"GET {template}: unexpected pagination link")
             target = reply.next_url
             query = None
-        raise GitHubError(f"GET {template}: more than {MAX_PAGES} pages")
+        raise ReviewRefusedError(
+            f"GET {template}: more than {MAX_PAGES} pages", Refusal.ANSWER_TOO_LARGE
+        )
 
     # ------------------------------------------------------------ tokens
 
@@ -447,8 +470,7 @@ class GitHubAppClient:
         )
         with _shape("GET", "/repos/{repo}/pulls/{n}"):
             author_id = _int(_obj(pull["user"])["id"])
-            head_repo = pull["head"]
-            head_repo_id = _int(_obj(_obj(head_repo)["repo"])["id"])
+            head_repo_id = _head_repo_id(pull)
             base_repo_id = _int(_obj(_obj(_obj(pull["base"])["repo"]))["id"])
         with _shape("GET", "/repos/{repo}"):
             repository_id = _int(_obj(repository)["id"])
@@ -477,7 +499,7 @@ class GitHubAppClient:
                 head_sha=_sha(head["sha"]),
                 base_sha=_sha(base["sha"]),
                 base_ref=_str(base["ref"]),
-                head_repo_id=_int(_obj(head["repo"])["id"]),
+                head_repo_id=_head_repo_id(pull),
                 author_id=_int(_obj(pull["user"])["id"]),
                 installation_id=locator.installation_id,
                 labels=tuple(_str(_obj(label)["name"]) for label in _arr(pull.get("labels", []))),
@@ -559,9 +581,13 @@ class GitHubAppClient:
                 for commit in _arr(body.get("commits", [])):
                     messages.append(_str(_obj(_obj(commit)["commit"])["message"]))
         if len(files) >= COMPARE_FILE_CAP:
-            raise GitHubError(f"GET {template}: the file list may be truncated")
+            raise ReviewRefusedError(
+                f"GET {template}: the file list may be truncated", Refusal.TOO_MANY_FILES
+            )
         if len(messages) != total_commits:
-            raise GitHubError(f"GET {template}: the commit list may be truncated")
+            raise ReviewRefusedError(
+                f"GET {template}: the commit list may be truncated", Refusal.TOO_MANY_COMMITS
+            )
         return Comparison(
             merge_base_sha=merge_base,
             changed_files=tuple(files.values()),

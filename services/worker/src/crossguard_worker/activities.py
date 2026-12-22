@@ -14,8 +14,8 @@ for that stage; ``conclude`` and ``abort`` read the Check Run's status before ch
 
 A stage activity first checks that its attempt is still in flight in the state store. When it is
 not (the attempt was superseded, timed out or finished) the activity returns the status
-``superseded`` and touches no tree, no store entry and no audit chain, so a straggler cannot
-write under an attempt directory after ``finish`` removed it. ``abort`` and ``finish`` do not make
+``superseded`` and touches no tree, no store entry and no audit chain. Where the trees live and who
+removes them is in ``checkouts``. ``abort`` and ``finish`` do not make
 this check: they close an attempt and must run whatever its state. The check reads the state store
 through a read-only lookup (``AttemptLookup``); a worker never gets the state store's write side
 unless its queue needs it.
@@ -27,10 +27,13 @@ Stated residuals:
 * ``abort`` without a descriptor aborts the unfinished Check Runs whose ``external_id`` is this
   run id; ``prepare`` reuses only such a run. A Check Run without an ``external_id`` is neither
   adopted nor swept (one made by an older version of the service stays for the reconciler).
-* ``prepare`` creates the Check Run before it stores the descriptor. A retry reuses the unfinished
+* ``prepare`` creates the Check Run before anything else. A retry reuses the unfinished
   Check Run with this run id as ``external_id``; a listing that does not yet show the one just
-  created can still lead to a second, which ``abort`` without a descriptor or the API's
-  reconciler settles.
+  created, or a late try whose request GitHub answers slowly, can still lead to a second, which
+  ``abort`` without a descriptor or the API's reconciler settles. That can cost one more review.
+* A Check Run that GitHub refuses to create cannot show anything; the reconciler then starts the
+  head again on every pass.
+* A directory that a killed worker left stays until a review ends an hour or more later.
 * The trees live under ``checkouts_root`` of the worker that downloaded them. Workers that run
   later stages need the same directory (a shared volume); this module does not provide one.
 """
@@ -40,13 +43,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import html
-import shutil
+import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol
+from typing import Any, Final, Literal, Protocol
 from uuid import uuid4
 
 import temporalio.exceptions
@@ -55,8 +58,8 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from crossguard_api.config import ServiceConfig
-from crossguard_api.context import MANIFEST_PATH, attempt_dir, build_context
-from crossguard_api.github_port import ServiceGitHub
+from crossguard_api.context import MANIFEST_PATH, build_context
+from crossguard_api.github_port import ReviewRefusedError, ServiceGitHub, refusal_summary
 from crossguard_api.state import AttemptRow, AttemptStatus, StateStore
 from crossguard_contracts import (
     AuditEvent,
@@ -78,10 +81,12 @@ from crossguard_pipeline import (
 )
 
 from . import codec
-from .context import ContextDescriptor, DescriptorError, rebuild
+from .checkouts import new_checkout, remove_abandoned, remove_checkout, remove_checkouts
+from .context import ContextDescriptor, DescriptorError, RefusedReview, rebuild
 from .messages import (
     ACTIVITY_QUEUES,
     NON_RETRYABLE_TYPES,
+    REFUSED,
     REVIEW_ORDER,
     STAGE_OUTPUT,
     STAGE_REFS,
@@ -95,6 +100,20 @@ from .refs import ContentStore
 COMPONENT = "pipeline.temporal"
 _SUPERSEDED = "superseded"
 _COMPLETED = "completed"
+
+MAX_ATTEMPTS: Final = 5
+"""From this attempt on one head on, an attempt that did not finish is that head's result."""
+
+PUBLISH_SECONDS: Final = 30.0
+"""What must be left of a try's time to create a Check Run: the HTTP client's own timeout."""
+
+
+class TimeLimitPassed(Exception):
+    """This try is past its time limit. Temporal no longer takes its answer; nothing is done."""
+
+
+class WorkerStopped(Exception):
+    """The worker shut down during this try; the next one runs on another worker or later."""
 
 
 class PortNotAvailable(Exception):
@@ -220,15 +239,60 @@ def deps_for_queue(
     )
 
 
+def _stopped() -> bool:
+    """Whether the SDK asked this activity to stop, also when the exception was caught since."""
+    return activity.in_activity() and activity.is_cancelled()
+
+
+def _leave_if_stopped() -> None:
+    """Asked before anything is published or recorded: pipeline code can have caught the signal
+    and gone on with a result that only the stop explains."""
+    if _stopped():
+        raise temporalio.exceptions.CancelledError("stopped")
+
+
+def _why_stopped() -> str | None:
+    """The error type of a stop that nobody asked for: this try ends, its work is still wanted."""
+    details = activity.cancellation_details() if activity.in_activity() else None
+    if details is None:
+        return None
+    if details.timed_out:
+        return TimeLimitPassed.__name__
+    return WorkerStopped.__name__ if details.worker_shutdown else None
+
+
+def _time_left(begun: float, *, reserve: float = 0.0) -> bool:
+    """Whether a try that began at ``begun`` (monotonic) has more than ``reserve`` seconds left."""
+    if not activity.in_activity():
+        return True
+    limit = activity.info().start_to_close_timeout
+    return limit is None or time.monotonic() - begun < limit.total_seconds() - reserve
+
+
 @contextmanager
 def _boundary(stage: str) -> Generator[None]:
-    """Turn any exception into an ``ApplicationError`` carrying the class name and nothing else."""
+    """Turn any exception into an ``ApplicationError`` carrying the class name and nothing else.
+
+    A stop signal (the worker shuts down, or the time limit passed) is raised by the SDK inside
+    the activity's thread as an ordinary exception, so code that catches ``Exception`` can take it
+    for a fault of its input and answer or fail with that. Whatever a stopped activity answered or
+    raised is therefore dropped here. Both causes become an error that Temporal retries. A
+    cancellation somebody asked for is passed on as the SDK's signal, and is not retried.
+    """
     try:
         yield
-    except (asyncio.CancelledError, temporalio.exceptions.CancelledError):
-        # a cancellation is the SDK's signal, not a failure: it must not become a retryable error
-        raise
+        _leave_if_stopped()
+    except (asyncio.CancelledError, temporalio.exceptions.CancelledError) as signal:
+        why = _why_stopped()
+        if why is not None:
+            raise ApplicationError(f"{stage} stopped", type=why) from None
+        raise signal from None  # without the text of an error that it interrupted
     except Exception as exc:
+        if _stopped():
+            why = _why_stopped()
+            if why is not None:
+                raise ApplicationError(f"{stage} stopped", type=why) from None
+            raise temporalio.exceptions.CancelledError("stopped") from None
         name = type(exc).__name__
         raise ApplicationError(
             f"{stage} failed", type=name, non_retryable=name in NON_RETRYABLE_TYPES
@@ -244,6 +308,7 @@ class _Run:
     repo: str
     pr_number: int
     head_sha: str
+    attempt: int
 
     def load(self, key: str) -> Any:
         return codec.load(
@@ -298,10 +363,10 @@ class ReviewActivities:
 
     def _parse(self, run_id: str, call: StageCall) -> _Run:
         try:
-            repo, pr_number, head_sha, _ = parse_run_id(run_id)
+            repo, pr_number, head_sha, attempt = parse_run_id(run_id)
         except ValueError:
             raise StageInputError("the run id is malformed") from None
-        return _Run(self, call, repo, pr_number, head_sha)
+        return _Run(self, call, repo, pr_number, head_sha, attempt)
 
     def _in_flight(self, run: _Run) -> bool:
         rows = self.deps.attempt_lookup().in_flight(run.repo, run.pr_number)
@@ -323,6 +388,7 @@ class ReviewActivities:
         for text in self.deps.audit.stored(run_id):
             if AuditEvent.model_validate_json(text).body.get("stage") == name:
                 return
+        _leave_if_stopped()
         self.deps.audit.emit(
             AuditEventDraft(
                 ts=datetime.now(UTC),
@@ -367,63 +433,79 @@ class ReviewActivities:
 
     @activity.defn(name="prepare")
     def prepare(self, call: StageCall) -> StageResult:
+        """Create the Check Run, download the trees and store the descriptor.
+
+        Temporal can start the next try while the thread of this one runs on, so a try shares
+        nothing with another: it has its own directory, and it publishes no result.
+        """
+        begun = time.monotonic()
         with _boundary("prepare"):
             run = self._enter("prepare", call)
             if run is None:
                 return StageResult(call.run_id, "prepare", None, _SUPERSEDED)
-            github = self.deps.github_port()
             pr: PullRequestRef = run.load("trigger")
             if pr.run_id != call.run_id:
                 raise StageInputError("the stored pull request belongs to another run")
-            ctx = build_context(pr, github, self.deps.service_config(), self.deps.checkouts_root)
-            # a retry of this attempt reuses the Check Run its earlier try created
-            own = self._own_unfinished_check_runs(run)
-            handle = (
-                CheckRunHandle(own[0], CHECK_RUN_NAME)
-                if own
-                else stages.create_check_run(ctx.pr, github)
-            )
+            # first: whatever goes wrong below, or takes too long, has a Check Run to end
+            handle = self._check_run(run, pr, begun)
+            checkout = new_checkout(self.deps.checkouts_root, call.run_id)
+            kept = False
             try:
-                manifest_text = github.file_at(
-                    pr.repo, github.default_branch(pr.repo), MANIFEST_PATH
+                ref = self._store_context(pr, handle, checkout)
+                if not self._in_flight(run):
+                    # the attempt ended while this thread ran on past its time limit
+                    return StageResult(call.run_id, "prepare", None, _SUPERSEDED)
+                if not _time_left(begun):
+                    raise TimeLimitPassed("prepare")
+                self._emit_once(
+                    call.run_id,
+                    run.repo,
+                    run.pr_number,
+                    run.head_sha,
+                    Surface.OPERATIONAL,
+                    {"stage": "create_check_run", "status": _COMPLETED},
                 )
-                store = self.deps.store
-                descriptor = ContextDescriptor(
-                    pr=ctx.pr,
-                    check_run_id=handle.check_run_id,
-                    manifest_ref=None
-                    if manifest_text is None
-                    else store.put("manifest", manifest_text),
-                    trees=tuple(
-                        name
-                        for name, path in (
-                            ("head", ctx.head_dir),
-                            ("merge_base", ctx.merge_base_dir),
-                            ("default", ctx.default_branch_dir),
-                        )
-                        if path is not None
-                    ),
-                    merge_base_sha=ctx.merge_base_sha,
-                    changed_files=ctx.changed_files,
-                    commit_message_refs=tuple(
-                        store.put("commit_message", message) for message in ctx.commit_messages
-                    ),
-                    commands=ctx.commands,
-                    allowlist=ctx.allowlist,
+                kept = True
+                return StageResult(call.run_id, "prepare", ref, _COMPLETED)
+            except ReviewRefusedError as refused:
+                # an answer, not a result: only ``abort`` publishes it, and only if it is accepted
+                reason = RefusedReview(call.run_id, handle.check_run_id, refused.reason)
+                return StageResult(call.run_id, "prepare", self._put("refusal", reason), REFUSED)
+            finally:
+                if not kept:
+                    remove_checkout(checkout)
+
+    def _store_context(self, pr: PullRequestRef, handle: CheckRunHandle, checkout: Path) -> str:
+        """Download the trees into ``checkout`` and store the descriptor; its digest."""
+        github = self.deps.github_port()
+        store = self.deps.store
+        ctx = build_context(
+            pr, github, self.deps.service_config(), self.deps.checkouts_root, root=checkout
+        )
+        manifest_text = github.file_at(pr.repo, github.default_branch(pr.repo), MANIFEST_PATH)
+        descriptor = ContextDescriptor(
+            pr=ctx.pr,
+            check_run_id=handle.check_run_id,
+            manifest_ref=None if manifest_text is None else store.put("manifest", manifest_text),
+            checkout=checkout.name,
+            trees=tuple(
+                name
+                for name, path in (
+                    ("head", ctx.head_dir),
+                    ("merge_base", ctx.merge_base_dir),
+                    ("default", ctx.default_branch_dir),
                 )
-                ref = self._put("context", descriptor)
-            except Exception:
-                self._conclude_failure(run, handle.check_run_id, "prepare")
-                raise DescriptorError("the context could not be stored") from None
-            self._emit_once(
-                call.run_id,
-                run.repo,
-                run.pr_number,
-                run.head_sha,
-                Surface.OPERATIONAL,
-                {"stage": "create_check_run", "status": _COMPLETED},
-            )
-            return StageResult(call.run_id, "prepare", ref, _COMPLETED)
+                if path is not None
+            ),
+            merge_base_sha=ctx.merge_base_sha,
+            changed_files=ctx.changed_files,
+            commit_message_refs=tuple(
+                store.put("commit_message", message) for message in ctx.commit_messages
+            ),
+            commands=ctx.commands,
+            allowlist=ctx.allowlist,
+        )
+        return self._put("context", descriptor)
 
     @activity.defn(name="check_eligibility")
     def check_eligibility(self, call: StageCall) -> StageResult:
@@ -473,6 +555,7 @@ class ReviewActivities:
             github = self.deps.github_port()
             if not self._check_run_completed(run, descriptor.check_run_id):
                 handle = CheckRunHandle(descriptor.check_run_id, CHECK_RUN_NAME)
+                _leave_if_stopped()
                 stages.conclude_check_run(handle, record, github)
             self.deps.state_store().save_run_record(record)
             ref = self._put("record", record)
@@ -482,15 +565,20 @@ class ReviewActivities:
     @activity.defn(name="abort")
     def abort(self, result: StageResult) -> StageResult:
         with _boundary("abort"):
-            if result.status not in STATUSES or result.status == _COMPLETED:
+            if result.status not in (*STATUSES, REFUSED) or result.status == _COMPLETED:
                 raise StageInputError("abort was sent a status it does not handle")
             run = self._parse(result.run_id, StageCall(result.run_id, "abort", {}))
             stage = result.stage if result.stage in REVIEW_ORDER else "prepare"
-            if result.ref is None:
-                # prepare may have created a Check Run before the workflow saw it finish: abort
-                # the unfinished ones this attempt made, matched by ``external_id``
+            if result.status == REFUSED:
+                self._publish_refusal(run, result)
+            elif result.ref is None:
+                # prepare did not finish, or the workflow did not see it finish: end the
+                # unfinished Check Runs this attempt made, matched by ``external_id``
                 for check_run_id in self._own_unfinished_check_runs(run):
-                    self._abort_check_run(run, check_run_id, result.status, stage)
+                    if result.status == "failed":
+                        self._end_unfinished(run, check_run_id)
+                    else:
+                        self._abort_check_run(run, check_run_id, result.status, stage)
             else:
                 descriptor = codec.load("context", self.deps.store.get(result.ref))
                 if not isinstance(descriptor, ContextDescriptor):
@@ -500,6 +588,26 @@ class ReviewActivities:
                 if not self._check_run_completed(run, descriptor.check_run_id):
                     self._abort_check_run(run, descriptor.check_run_id, result.status, stage)
             return StageResult(result.run_id, "abort", None, result.status)
+
+    def _check_run(self, run: _Run, pr: PullRequestRef, begun: float) -> CheckRunHandle:
+        """The unfinished Check Run an earlier try of this attempt created, or a new one."""
+        own = self._own_unfinished_check_runs(run)
+        if own:
+            return CheckRunHandle(own[0], CHECK_RUN_NAME)
+        if not _time_left(begun, reserve=PUBLISH_SECONDS):
+            raise TimeLimitPassed("prepare")
+        return stages.create_check_run(pr, self.deps.github_port())
+
+    def _publish_refusal(self, run: _Run, result: StageResult) -> None:
+        if result.ref is None:
+            raise StageInputError("abort was sent a refusal without its reason")
+        refusal = codec.load("refusal", self.deps.store.get(result.ref))
+        if not isinstance(refusal, RefusedReview) or refusal.run_id != result.run_id:
+            raise StageInputError("the refusal belongs to another run")
+        if not self._check_run_completed(run, refusal.check_run_id):
+            self.deps.github_port().conclude_check_run(
+                refusal.check_run_id, Conclusion.FAILURE, refusal_summary(refusal.reason)
+            )
 
     def _own_unfinished_check_runs(self, run: _Run) -> list[int]:
         """Ids of the unfinished Check Runs this attempt created.
@@ -524,6 +632,9 @@ class ReviewActivities:
         if status == "failed":
             self._conclude_failure(run, check_run_id, stage)
             return
+        if status == "timed_out" and run.attempt >= MAX_ATTEMPTS:
+            self._end_unfinished(run, check_run_id)
+            return
         conclusion: Literal["cancelled", "timed_out"] = (
             "cancelled" if status == _SUPERSEDED else "timed_out"
         )
@@ -534,6 +645,31 @@ class ReviewActivities:
         )
         github.abort_check_run(
             check_run_id, conclusion, html.escape(f"CrossGuard stopped this run: {reason}.")
+        )
+
+    def _end_unfinished(self, run: _Run, check_run_id: int) -> None:
+        """End the Check Run of an attempt that did not finish, for a cause that may pass.
+
+        ``cancelled`` is no result, so the reconciler starts the head again. The cause may also be
+        permanent and unknown here, so from attempt ``MAX_ATTEMPTS`` on the run ends as a failure,
+        which is a result. The text must not blame the pull request.
+        """
+        github = self.deps.github_port()
+        if run.attempt < MAX_ATTEMPTS:
+            github.abort_check_run(
+                check_run_id,
+                "cancelled",
+                html.escape("CrossGuard could not prepare this review. It will try again."),
+            )
+            return
+        github.conclude_check_run(
+            check_run_id,
+            Conclusion.FAILURE,
+            html.escape(
+                "This pull request could not be reviewed: CrossGuard did not finish after several "
+                "attempts. The cause is not known and may not be in the pull request. Re-run this "
+                "check to try again."
+            ),
         )
 
     def _conclude_failure(self, run: _Run, check_run_id: int, stage: str) -> None:
@@ -552,7 +688,6 @@ class ReviewActivities:
                 raise StageInputError("finish was sent a status it does not know") from None
             run = self._parse(result.run_id, StageCall(result.run_id, "finish", {}))
             state = self.deps.state_store()
-            shutil.rmtree(attempt_dir(self.deps.checkouts_root, result.run_id), ignore_errors=True)
             self._emit_once(
                 result.run_id,
                 run.repo,
@@ -563,6 +698,10 @@ class ReviewActivities:
             )
             self.deps.audit.finish_chain(result.run_id)
             state.end_attempt(result.run_id, final)
+            # last, and never a reason to fail: a late try that still writes finds its attempt
+            # ended and removes its own directory
+            remove_checkouts(self.deps.checkouts_root, result.run_id)
+            remove_abandoned(self.deps.checkouts_root)
             return StageResult(result.run_id, "finish", None, final.value)
 
     # ------------------------------------------------------------ scan queue

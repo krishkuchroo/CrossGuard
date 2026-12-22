@@ -46,12 +46,16 @@ def build_context(
     github: ServiceGitHub,
     config: ServiceConfig,
     workdir: Path,
+    *,
+    root: Path | None = None,
 ) -> ReviewContext:
     """Assemble the inputs for one attempt.
 
     Creates the attempt directory with ``head``, ``merge_base`` and ``default`` trees in it and
     leaves it for the runner to remove. A stale directory with the same run id (a process that
     died mid-run) is replaced. On failure the directory is removed before the error propagates.
+    ``root`` names another directory to use instead; a caller whose tries can overlap gives each
+    its own.
     """
     branch = github.default_branch(pr.repo)
     manifest = _load_manifest(github.file_at(pr.repo, branch, MANIFEST_PATH))
@@ -63,7 +67,8 @@ def build_context(
         )
         if command is not None:
             commands.append(command)
-    root = attempt_dir(workdir, pr.run_id)
+    if root is None:
+        root = attempt_dir(workdir, pr.run_id)
     shutil.rmtree(root, ignore_errors=True)
     root.mkdir(parents=True)
     try:
