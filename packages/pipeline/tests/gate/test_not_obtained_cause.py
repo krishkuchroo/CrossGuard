@@ -7,6 +7,8 @@ that was not obtained gains a clause, written by code from a closed list.
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from crossguard_contracts import (
@@ -228,6 +230,22 @@ def test_the_event_of_the_decision_holds_the_same_sentence() -> None:
     assert body["would_change_if"] == record.would_change_if == ADVISORY + BECAUSE + OVER_LIMIT
     assert MARKER not in event.model_dump_json()
     assert sink.chain_is_intact()
+
+
+def test_a_result_whose_entries_cannot_be_read_names_no_cause_and_stops_nothing() -> None:
+    """A driver may hand the gate a result it stored and loaded again. One that is
+    not what the verify stage wrote must not end the gate: the sentence stays the row's."""
+    junk: Any = ("not an entry", 7, None)
+    verified = VerifyResult(
+        obtained=False,
+        not_obtained_reason=AnalysisNotObtainedReason.PROVIDER_FAILED,
+        not_sent=junk,
+    )
+
+    result = _decide(verified)
+
+    assert _missing(result).would_change_if == ADVISORY
+    assert result.would_conclude is Conclusion.NEUTRAL
 
 
 def test_the_check_run_summary_shows_the_sentence_of_the_record() -> None:

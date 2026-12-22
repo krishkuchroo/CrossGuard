@@ -392,6 +392,20 @@ def _emit_ignored_commands(audit: RunAudit, ignored: Sequence[IgnoredCommand]) -
 _NOT_OBTAINED_ROWS = frozenset({Row.ANALYSIS_NOT_OBTAINED, Row.ANALYSIS_NOT_OBTAINED_APPROVAL_PATH})
 
 
+def _cause_of(verified: VerifyResult) -> str | None:
+    """Why the verify stage did not send everything, in the fixed words of
+    ``gating.not_sent_cause``; ``None`` when it names no such reason.
+
+    A result whose entries cannot be read, such as one a driver stored and
+    loaded as something else, names no cause: the gate does not end over a
+    sentence.
+    """
+    try:
+        return not_sent_cause(verified.not_sent)
+    except Exception:
+        return None
+
+
 def _name_cause(decided: list[_Decided | None], cause: str) -> None:
     """Put ``cause`` on the record of the finding for analysis that was not obtained.
 
@@ -489,7 +503,7 @@ def gate(
     ignored_commands = _apply_commands(ctx, findings, decided, parts)
     named = name_not_sent and eligibility.eligible
     if named and reason is AnalysisNotObtainedReason.PROVIDER_FAILED:
-        cause = not_sent_cause(verified.not_sent)
+        cause = _cause_of(verified)
         if cause is not None:
             _name_cause(decided, cause)
 
