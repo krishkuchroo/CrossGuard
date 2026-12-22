@@ -59,7 +59,12 @@ SUBCOMMANDS: tuple[Subcommand, ...] = (
         "crossguard_sandbox.cli",
     ),
     Subcommand("worker", "run Temporal workers for the review workflow", "crossguard_worker.cli"),
-    # Subcommand("why", "<one-line help>", "<dotted.module.path>"),
+    Subcommand(
+        "why",
+        "print a recorded decision from a harness session's audit chains",
+        "crossguard_harness.why",
+    ),
+    Subcommand("doctor", "say what is missing here and how to fix it", "crossguard_cli.doctor"),
     # --- end of other lanes' subcommands ---
 )
 

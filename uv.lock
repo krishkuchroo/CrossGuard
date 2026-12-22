@@ -17,6 +17,7 @@ members = [
     "crossguard-eval",
     "crossguard-harness",
     "crossguard-pipeline",
+    "crossguard-preflight",
     "crossguard-sandbox",
     "crossguard-testkit",
     "crossguard-worker",
@@ -251,6 +252,7 @@ dependencies = [
     { name = "crossguard-contracts" },
     { name = "crossguard-harness" },
     { name = "crossguard-pipeline" },
+    { name = "crossguard-preflight" },
     { name = "crossguard-sandbox" },
     { name = "crossguard-testkit" },
     { name = "crossguard-worker" },
@@ -264,6 +266,7 @@ requires-dist = [
     { name = "crossguard-contracts", editable = "packages/contracts" },
     { name = "crossguard-harness", editable = "harness" },
     { name = "crossguard-pipeline", editable = "packages/pipeline" },
+    { name = "crossguard-preflight", editable = "services/preflight" },
     { name = "crossguard-sandbox", editable = "services/sandbox" },
     { name = "crossguard-testkit", editable = "packages/testkit" },
     { name = "crossguard-worker", editable = "services/worker" },
@@ -326,6 +329,11 @@ requires-dist = [
     { name = "crossguard-contracts", editable = "packages/contracts" },
     { name = "pydantic", specifier = ">=2.11" },
 ]
+
+[[package]]
+name = "crossguard-preflight"
+version = "0.1.0"
+source = { editable = "services/preflight" }
 
 [[package]]
 name = "crossguard-sandbox"

@@ -8,6 +8,7 @@ import pytest
 
 from crossguard_cli.main import main
 from crossguard_cli.registry import SUBCOMMANDS, Subcommand, load
+from crossguard_harness.why import EXIT_NOT_FOUND
 from crossguard_testkit.fixtures import PULL_REQUEST_OPENED
 
 CONCLUSIONS = {"success", "failure", "neutral", "action_required"}
@@ -80,3 +81,13 @@ def test_every_registered_subcommand_resolves_and_shows_help(
             main([subcommand.name, "--help"])
         assert stopped.value.code == 0
     capsys.readouterr()
+
+
+def test_why_reaches_the_harness_module(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        main(["why", "--help"])
+    assert stopped.value.code == 0
+    assert "--session" in capsys.readouterr().out
+    unknown = "0" * 32
+    assert main(["why", unknown, "--home", str(tmp_path)]) == EXIT_NOT_FOUND
+    assert unknown in capsys.readouterr().err

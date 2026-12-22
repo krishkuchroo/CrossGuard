@@ -23,6 +23,7 @@ crossguard-action = { workspace = true }
 crossguard-sandbox = { workspace = true }
 crossguard-worker = { workspace = true }
 crossguard-eval = { workspace = true }
+crossguard-preflight = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -52,6 +53,7 @@ known-first-party = [
     "crossguard_eval",
     "crossguard_harness",
     "crossguard_pipeline",
+    "crossguard_preflight",
     "crossguard_sandbox",
     "crossguard_testkit",
     "crossguard_worker",
