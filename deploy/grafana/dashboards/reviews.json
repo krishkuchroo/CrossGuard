@@ -58,7 +58,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 5
       },
       "type": "stat",
@@ -109,9 +109,9 @@
     {
       "id": 2,
       "gridPos": {
-        "x": 6,
+        "x": 5,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 5
       },
       "type": "stat",
@@ -163,9 +163,9 @@
     {
       "id": 3,
       "gridPos": {
-        "x": 12,
+        "x": 10,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 5
       },
       "type": "stat",
@@ -217,14 +217,14 @@
     {
       "id": 4,
       "gridPos": {
-        "x": 18,
+        "x": 15,
         "y": 0,
-        "w": 6,
+        "w": 4,
         "h": 5
       },
       "type": "stat",
       "title": "Estimated dollars per completed review",
-      "description": "The estimate of the model port, for all model calls in the range, over completed reviews. Both spellings of the metric are asked for: whether the unit USD is added to the name has not been checked.",
+      "description": "The estimate of the model port, for all model calls in the range, over completed reviews.",
       "datasource": {
         "type": "prometheus",
         "uid": "${prometheus}"
@@ -236,7 +236,7 @@
             "type": "prometheus",
             "uid": "${prometheus}"
           },
-          "expr": "(sum(increase({__name__=~\"harness_cost_usd_total|harness_cost_usd_USD_total\"}[$__range])) or vector(0)) / sum(increase(crossguard_reviews_total{crossguard_status=\"completed\"}[$__range]))",
+          "expr": "(sum(increase(harness_cost_usd_total[$__range])) or vector(0)) / sum(increase(crossguard_reviews_total{crossguard_status=\"completed\"}[$__range]))",
           "legendFormat": "USD",
           "instant": true,
           "range": false,
@@ -247,6 +247,60 @@
         "defaults": {
           "unit": "currencyUSD",
           "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none",
+        "textMode": "auto"
+      }
+    },
+    {
+      "id": 11,
+      "gridPos": {
+        "x": 19,
+        "y": 0,
+        "w": 5,
+        "h": 5
+      },
+      "type": "stat",
+      "title": "Escalated (share of completed reviews with a trigger)",
+      "description": "Over the selected time range. A counter's very first value is not counted by increase().",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          },
+          "expr": "(sum(increase(crossguard_reviews_total{crossguard_status=\"completed\", escalated=\"yes\"}[$__range])) or vector(0)) / sum(increase(crossguard_reviews_total{crossguard_status=\"completed\"}[$__range]))",
+          "legendFormat": "share",
+          "instant": true,
+          "range": false,
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
           "color": {
             "mode": "fixed",
             "fixedColor": "blue"
