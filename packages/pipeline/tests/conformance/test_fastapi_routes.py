@@ -182,7 +182,10 @@ HANDLER = "def h():\n    return 1\n"
             UnresolvableRoute.ADD_API_WEBSOCKET_ROUTE,
             HANDLER + "app.add_api_websocket_route('/x', h)\n",
         ),
-        (UnresolvableRoute.MOUNT, "app.mount('/static', object())\n"),
+        (
+            UnresolvableRoute.MOUNTED_APP_NOT_ROUTE_CHECKED,
+            "app.mount('/static', object())\n",
+        ),
         (UnresolvableRoute.STARLETTE_ROUTE_DECORATOR, "@app.route('/x')\n" + HANDLER),
         (UnresolvableRoute.NON_LITERAL_PATH, "P = '/x'\n\n@app.get(P)\n" + HANDLER),
         (
@@ -194,12 +197,6 @@ HANDLER = "def h():\n    return 1\n"
         (
             UnresolvableRoute.NON_LITERAL_DEPENDENCIES,
             "D = [Depends(print)]\n\n@app.get('/x', dependencies=D)\n" + HANDLER,
-        ),
-        (
-            UnresolvableRoute.ROUTER_REBOUND,
-            "r = APIRouter()\nr = APIRouter()\n\n@r.get('/y')\n"
-            + HANDLER
-            + "app.include_router(r)\n",
         ),
         (
             UnresolvableRoute.CONDITIONAL_INCLUDE,
@@ -230,6 +227,16 @@ def test_each_unreadable_construct_has_its_reason(
     assert reason in reasons
     assert all(c.file == "zzapp/main.py" for c in table.unresolvable)
     assert [r for r in table.routes if r.handler == "h"] == []
+
+
+def test_a_router_whose_name_is_bound_twice_stays_in_the_table(tmp_path: Path) -> None:
+    body = (
+        "r = APIRouter()\nr = APIRouter()\n\n@r.get('/y')\n" + HANDLER + "app.include_router(r)\n"
+    )
+    table = _table(tmp_path, {"zzapp/main.py": GUARD + HEADER + body})
+    reasons = {c.reason for c in table.unresolvable}
+    assert {UnresolvableRoute.ROUTER_REBOUND, UnresolvableRoute.UNRESOLVED_ROUTER} <= reasons
+    assert [r.path for r in table.routes if r.handler == "h"] == ["/y"]
 
 
 def test_an_unparsable_framework_module_is_a_construct(tmp_path: Path) -> None:

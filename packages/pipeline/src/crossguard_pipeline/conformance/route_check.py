@@ -3,7 +3,8 @@
 
 Every route of a ``RouteTable`` is matched against every rule of
 ``manifest.routes.rules`` (the default-branch manifest). A route matching no
-rule is a violation (``route-auth.no-matching-rule``). For each matching rule,
+rule is a violation (``route-auth.no-matching-rule``) unless the same manifest
+lists it as public (below). For each matching rule,
 the rule's ``requires`` must be attached to the route; if not, the route is a
 violation (``route-auth.missing-dependency``, ``manifest_rule`` = the rule id).
 Each construct the extractor could not read is a violation
@@ -29,6 +30,18 @@ escapes, that is, when no single rule surely matches every path it serves
 (default deny for the rest). A pattern segment written exactly as the route's
 template segment (``{v}``) surely matches it.
 
+Public routes. ``routes.public`` lists the route patterns that need no
+dependency. A route no rule covers is not ``no-matching-rule`` when a public
+pattern covers it. That is all a public entry does: a route that a rule
+matches, or for a templated path could apply to, gets that rule's dependency
+check whether or not it is also public (a rule always wins). A literal path is
+matched as for a rule. For a templated path the public pattern must surely
+match every concrete path the route serves, and a route that also serves ``/``
+is public only when ``/`` is listed as well. A public pattern ``match_path``
+refuses covers nothing, the reverse of a rule's pattern: a rule demands
+something, a public entry takes a finding away, and each fails closed. The
+list is read from the judging manifest, the default branch's.
+
 Attachment (D-19) compares identities, never names. A rule's ``requires`` is
 resolved in the trusted reference tree (the default branch's checkout, else the
 merge base's) to one file and symbol, and it counts only when the anchor is
@@ -47,8 +60,16 @@ Novelty (D-17) mirrors ``scanning.differential.mark_novelty``. The check runs
 over the whole head tree and the whole merge-base tree with the same manifest.
 Per fingerprint, the head occurrences above the base count are new, taking
 first those whose span the diff touches, then the highest start line. Any
-violation whose span the diff touches, or whose file was added, is new. With
-no merge-base checkout every violation is new.
+violation whose span the diff touches, or whose file was added, is new. For a
+span that is a whole definition or ``for``, its text decides whether a line was
+removed from it: it is touched when the merge-base file does not hold that text,
+and a neighbour that is removed does not touch it. With no merge-base checkout
+every violation is new. ``include-limit`` says that the head table is not
+complete, so it is new whenever a Python file changed: what the pull request took
+from the missing part would show nowhere else. A route's violation is also new
+when the route had, at the merge base, a dependency that is written but not read
+(a name with two bindings) and no longer has it: the check cannot say that the
+dependency was not the guard.
 
 Nothing read from a checkout reaches a ``Finding`` except a validated path in
 ``file`` and a handler's qualified name in ``enclosing_function`` (only when
@@ -78,13 +99,20 @@ from crossguard_contracts import (
     match_path,
 )
 
-from ..analysis.linediff import line_changes
-from ..analysis.pysource import safe_qualname
+from ..analysis.linediff import LineChanges, line_changes
+from ..analysis.pysource import safe_qualname, split_lines
 from ..scanning.findings import PendingFinding
 from ..scanning.fs import validate_repo_path
 from ..types import ChangedFile, ReviewContext
 from .anchors import anchor_state, reference_root
-from .fastapi_routes import Route, RouteTable, UnresolvableRoute, extract_route_table
+from .fastapi_routes import (
+    UNREAD,
+    Route,
+    RouteTable,
+    UnresolvableRoute,
+    block_spans,
+    extract_route_table,
+)
 from .policy import manifest_check_pending
 from .pytree import PythonTree, Symbol, resolve_qualified_name
 
@@ -95,6 +123,7 @@ UNRESOLVABLE_PREFIX: Final = "route-auth.unresolvable."
 """Followed by an ``UnresolvableRoute`` value or ``unmatchable-path``."""
 UNMATCHABLE_PATH: Final = UNRESOLVABLE_PREFIX + "unmatchable-path"
 NO_HEAD_CHECKOUT: Final = UNRESOLVABLE_PREFIX + UnresolvableRoute.NO_HEAD_CHECKOUT.value
+INCLUDE_LIMIT: Final = UNRESOLVABLE_PREFIX + UnresolvableRoute.INCLUDE_LIMIT.value
 
 
 @dataclass(frozen=True)
@@ -104,7 +133,8 @@ class RouteViolation:
     ``lines`` is the finding's line range (decorator through ``def`` line for
     a route, the construct's own lines otherwise); ``span`` is what the diff
     must touch for the violation to count as new (the handler's whole
-    definition for a route). ``canonical`` holds no line numbers, so moving a
+    definition for a route, and for a construct that stands for one handler;
+    ``RouteConstruct.span``). ``canonical`` holds no line numbers, so moving a
     route keeps its fingerprint. ``file``, ``lines`` and ``span`` are absent
     only for constructs that have no location.
     """
@@ -116,6 +146,8 @@ class RouteViolation:
     handler: str | None
     manifest_rule: str | None
     canonical: str
+    unread: frozenset[Symbol] = frozenset()
+    """The dependencies of the route that are written but not read."""
 
 
 @dataclass(frozen=True)
@@ -259,6 +291,18 @@ def _rule_matches(rule: RouteRule, path: str) -> bool:
         return match_path(_strip(rule.pattern), _strip(path))
     except ValueError:
         return True  # an unusable pattern counts as matching (fail closed)
+
+
+def _public_literal_match(pattern: str, path: str) -> bool:
+    """``_rule_matches`` for a public pattern, except that a pattern which
+    cannot be used matches nothing: it would take a finding away, where a rule
+    adds one (fail closed on both)."""
+    if path == "/" or pattern == "/":
+        return path == pattern
+    try:
+        return match_path(_strip(pattern), _strip(path))
+    except ValueError:
+        return False
 
 
 # Templated routes. A route path becomes a list of tokens: a literal segment,
@@ -407,6 +451,38 @@ def _templated_rules(rules: Sequence[RouteRule], path: str) -> tuple[list[RouteR
     return applicable, covered
 
 
+def _public_templated_match(pattern: str, path: str) -> bool:
+    """Whether a public pattern covers every concrete path ``path`` stands for,
+    the root left out (``public_excuses`` asks for it by itself)."""
+    if pattern == "/":
+        return False
+    try:
+        match_path(_strip(pattern), "x")
+    except ValueError:
+        return False
+    return _surely_matches(_pattern_segments(pattern), _route_tokens(path))
+
+
+def public_excuses(manifest: Manifest, path: str) -> bool:
+    """Whether ``manifest.routes.public`` covers the route path ``path``.
+
+    A templated path is covered only by one pattern that surely matches every
+    concrete path it serves, and when it also serves ``/``, only if ``/`` is
+    an entry too. A pattern that cannot be used covers nothing.
+
+    Anchor: the list is read from the judging manifest the caller passes, which
+    ``manifest_checks`` takes from ``ctx.manifest``, the default branch. The
+    head tree's own ``security-arch.yaml`` is never read here, so a pull
+    request cannot make its own routes public.
+    """
+    public = manifest.routes.public
+    if not is_templated(path):
+        return any(_public_literal_match(pattern, path) for pattern in public)
+    if _could_be_root(path) and "/" not in public:
+        return False
+    return any(_public_templated_match(pattern, path) for pattern in public)
+
+
 def _handler_name(handler: str | None) -> str | None:
     """``handler`` when it passes ``safe_qualname`` (ASCII identifier parts, at
     most 200 characters), else None."""
@@ -423,6 +499,7 @@ def _route_violation(route: Route, rule_id: str, manifest_rule: str | None) -> R
         handler=_handler_name(route.handler),
         manifest_rule=manifest_rule,
         canonical=f"{rule_id}|{manifest_rule or ''}|{route.handler}|{route.method}|{route.path}",
+        unread=frozenset(d for d in route.dependencies if d.name.startswith(UNREAD)),
     )
 
 
@@ -449,7 +526,7 @@ def route_violations(
         else:
             matching = [rule for rule in rules if _rule_matches(rule, route.path)]
             covered = bool(matching)
-        if not covered:
+        if not covered and not public_excuses(manifest, route.path):
             out.append(_route_violation(route, NO_MATCHING_RULE, None))
         if not matching:
             continue
@@ -460,12 +537,13 @@ def route_violations(
     for construct in table.unresolvable:
         rule_id = UNRESOLVABLE_PREFIX + construct.reason.value
         file = construct.file if construct.file and validate_repo_path(construct.file) else None
+        span = construct.lines if construct.span is None else construct.span
         out.append(
             RouteViolation(
                 rule_id=rule_id,
                 file=file,
                 lines=construct.lines if file is not None else None,
-                span=construct.lines if file is not None else None,
+                span=span if file is not None else None,
                 handler=_handler_name(construct.scope),
                 manifest_rule=None,
                 canonical=f"{rule_id}|{construct.scope or ''}",
@@ -502,16 +580,56 @@ def _pending(v: RouteViolation, novelty: Novelty) -> PendingFinding:
     )
 
 
+def _changed_blocks(
+    head_tree: PythonTree, path: str, base_tree: PythonTree, previous: str
+) -> dict[tuple[int, int], bool]:
+    """The spans of the head file's blocks (``block_spans``), and for each whether
+    the base file does not hold its text as a block, or holds it fewer times."""
+
+    def blocks(tree: PythonTree, rel: str) -> dict[tuple[int, int], tuple[bytes, ...]]:
+        module, source = tree.module(rel), tree.source(rel)
+        if module is None or source is None:
+            return {}
+        lines = split_lines(source, python=True)
+        return {(a, b): tuple(lines[a - 1 : b]) for a, b in block_spans(module)}
+
+    before = Counter(blocks(base_tree, previous).values())
+    after = blocks(head_tree, path)
+    counts = Counter(after.values())
+    return {span: counts[text] > before[text] for span, text in after.items()}
+
+
+def _touching(
+    changes: LineChanges, blocks: Mapping[tuple[int, int], bool]
+) -> Callable[[int, int], bool]:
+    """Whether the diff touches a span, for a block by its text as well.
+
+    ``line_changes`` puts a deletion at the next line that is left. For the last
+    lines of a block that is a line behind it, and for a neighbour in front it is
+    the block's own first line. So for a block a deletion point says nothing, and
+    its text does."""
+    added = LineChanges(changes.changed, frozenset(), changes.whole_file)
+
+    def touches(start: int, end: int) -> bool:
+        block = blocks.get((start, end))
+        if block is None:
+            return changes.touches_range(start, end)
+        return block or added.touches_range(start, end)
+
+    return touches
+
+
 def span_touched(
     changed: Sequence[ChangedFile], tables: RouteTables
 ) -> Callable[[str, tuple[int, int]], bool]:
     """Whether the diff touches ``span`` of the head file ``path``.
 
     Changed lines come from ``line_changes`` over the merge-base bytes (at the
-    previous path for a rename) and the head bytes. An added file is touched
-    throughout, and so is a changed file whose head bytes cannot be read, or
-    any changed file when there is no head tree (toward new). A file that is
-    not among ``changed`` is never touched.
+    previous path for a rename) and the head bytes, changed definitions and
+    loops from ``_changed_blocks``. An added file is touched throughout, and so
+    is a changed file when either side cannot be read, or any changed file when
+    there is no head tree (toward new). A file that is not among ``changed`` is
+    never touched.
     """
     by_path = {cf.path: cf for cf in changed if validate_repo_path(cf.path)}
     cache: dict[str, Callable[[int, int], bool]] = {}
@@ -541,9 +659,15 @@ def span_touched(
                 if tables.base_tree is not None and validate_repo_path(previous)
                 else None
             )
-            result = (
-                _always if head is None else line_changes(base, head, python=True).touches_range
-            )
+            if head is None or base is None or tables.base_tree is None:
+                result = _always
+            else:
+                changes = line_changes(base, head, python=True)
+                if changes.whole_file:  # over the line guard: no block is read
+                    result = _always
+                else:
+                    blocks = _changed_blocks(tables.head_tree, path, tables.base_tree, previous)
+                    result = _touching(changes, blocks)
         cache[path] = result
         return result
 
@@ -634,6 +758,7 @@ def _route_auth_pending(
         requirements=route_requirements(manifest, tree=head_tree, reference=tables.reference_tree),
     )
     base_pending: list[PendingFinding] | None = None
+    base_unread: dict[str, frozenset[Symbol]] = {}
     if tables.base is not None and tables.base_tree is not None:
         base_violations = route_violations(
             tables.base,
@@ -643,9 +768,18 @@ def _route_auth_pending(
             ),
         )
         base_pending = [_pending(v, Novelty.PRE_EXISTING) for v in base_violations]
+        for v in base_violations:
+            base_unread[v.canonical] = base_unread.get(v.canonical, frozenset()) | v.unread
     diff_touches = span_touched(ctx.changed_files, tables)
+    python_changed = any(
+        name.endswith(".py")
+        for changed in ctx.changed_files
+        for name in (changed.path, changed.previous_path or "")
+    )
     touched = [
-        v.file is not None and v.span is not None and diff_touches(v.file, v.span)
+        (v.rule_id == INCLUDE_LIMIT and python_changed)
+        or not base_unread.get(v.canonical, frozenset()) <= v.unread
+        or (v.file is not None and v.span is not None and diff_touches(v.file, v.span))
         for v in head_violations
     ]
     provisional = [_pending(v, Novelty.NEW) for v in head_violations]

@@ -120,7 +120,10 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     Checks: the manifest status, changed protected files, the field-by-field
     comparison of a changed ``security-arch.yaml``, changed trust anchors
     (D-14), and FastAPI route auth with default deny over the head and
-    merge-base trees, marked new or pre-existing (D-17..D-21).
+    merge-base trees, marked new or pre-existing (D-17..D-21). Which routes need
+    no dependency is ``routes.public`` of the judging manifest, so a pull request
+    cannot make its own routes public; its change to that list is a finding of
+    the comparison.
 
     All pending findings go through one ``build_findings`` call, so finding ids
     are assigned over the whole stage.
@@ -130,27 +133,48 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     are outside an anchor's hash, so an edit to an imported helper's body does
     not change the anchor; a dependency re-exported through a package
     ``__init__`` is unresolvable; a conditional ``include_router`` adds no
-    edge, so its routes are unreachable constructs; a decorated handler and a
-    tree that could shadow ``fastapi``, ``starlette``, ``uvicorn`` or
-    ``typing`` are constructs; the contract has no way to mark a route public
-    other than a rule whose ``requires`` names a marker dependency.
+    edge, so its routes are unreachable constructs; a decorated handler is a
+    construct as well as a route, so its dependency is still checked; a tree
+    that could shadow ``fastapi``, ``starlette``, ``uvicorn`` or ``typing`` is
+    one construct and no route, while a module of such a name inside a regular
+    package is a violation of its own and the routes are still read.
 
     Known bypasses (each has a strict expected-fail test; the stage reports
-    nothing for them):
+    nothing, or nothing new, for them):
 
     * route auth, a router the adapter does not track, used in call form or
-      through ``add_*`` / ``mount`` / ``.router.routes``: bound by a star
-      import, re-exported through a package ``__init__`` (a decorator on it is
-      a construct, the call form is not), imported in two places, returned by
-      a function (``get_app().get(...)``, ``.add_api_route``, ``.mount``,
-      ``.router.routes.append``, ``.add_middleware``, or passed on to a
-      helper), made from an aliased base class, with ``FastAPI.__new__`` or
-      ``type(...)``, reached through a non-literal ``import_module``, or a
-      parameter of a helper a test file calls with the router;
-    * route auth, a router reached without naming it: ``sys.modules[...]``,
-      ``gc``, ``globals()``, ``importlib.import_module('m').app``,
-      ``__import__``, ``exec`` and ``eval`` of a string;
+      through ``.router.routes``, and in a file that imports neither
+      ``fastapi`` nor ``starlette`` also through ``add_*``, ``mount`` or a hook
+      decorator: re-exported through a package ``__init__`` or any other module
+      (a decorator on it is a construct, the call form is not), returned by a
+      function (``get_app().get(...)``, or passed on to a helper), made from an
+      aliased base class, with ``FastAPI.__new__`` or ``type(...)``, from a
+      factory that another module re-exports, reached through a non-literal
+      ``import_module`` or a module kept under another name, or a parameter of
+      a helper a test file calls with the router;
+    * route auth, a router reached without naming it: ``request.app``,
+      ``getattr`` on its module, ``sys.modules[...]``, ``gc``, ``globals()``,
+      ``importlib.import_module('m').app``, ``__import__``, ``exec`` and
+      ``eval`` of a string, or a route read back through a closure cell in a
+      loop over ``app.routes`` that is accepted;
     * route auth, a framework module imported with a non-literal name;
+    * route auth, library code replaced through another name of a framework
+      class, ``__dict__`` or ``mock.patch.object``, or
+      ``contextlib.asynccontextmanager``, the function's ``__code__`` or the
+      attribute of its module replaced around an accepted lifespan function;
+    * route auth, the same uses added through a place that is not followed (the
+      parameter of a helper that is given the router, an attribute, a container
+      item, a name bound together with others or by a walrus, a kept
+      ``app.routes``, a refused alias), of a router whose own finding is
+      pre-existing;
+    * route auth, a guard taken elsewhere from the routes of an app made in one
+      of these ways: its routes are not in the table;
+    * route auth, a use in a file that has a module of the router's module path
+      in its own source root as well;
+    * route auth, a change in another place to what a finding is about (the
+      definition of a decorator, the class given to ``add_middleware``, the
+      function given to ``add_exception_handler``): the finding stays
+      pre-existing;
     * trust anchors, another module mutating or rebinding an anchor or a
       global it reads (``deps.ROLES.add(...)``, ``deps.require_admin = ...``),
       which is outside the anchor's digest;
