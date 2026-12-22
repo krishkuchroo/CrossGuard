@@ -68,10 +68,25 @@ def test_a_happy_run_completes_the_check_run_and_records_everything(
     _assert_chain_finished(sink, run_id)
     stored = state.run_record(run_id)
     assert stored is not None
-    assert RunRecord.model_validate_json(stored).run_id == run_id
+    record = RunRecord.model_validate_json(stored)
+    assert (record.run_id, record.ledger_head) == (run_id, None)  # the ledger was empty
     assert not attempt_dir(config.workdir, run_id).exists()
     assert state.in_flight(REPO, 12) == ()
     assert runner.active(REPO, 12) == ()
+
+
+def test_a_record_names_the_ledger_head_from_before_its_run(
+    make_runner: RunnerFactory, state: MemoryStateStore, sink: LedgerAuditSink, pr: PullRequestRef
+) -> None:
+    runner = make_runner()
+    runner.wait(runner.submit(pr), WAIT)
+    head = sink.ledger_head()
+    assert head is not None
+    second = runner.submit(pr)
+    runner.wait(second, WAIT)
+    stored = state.run_record(second)
+    assert stored is not None
+    assert RunRecord.model_validate_json(stored).ledger_head == head != sink.ledger_head()
 
 
 def test_attempts_number_per_head_sha(

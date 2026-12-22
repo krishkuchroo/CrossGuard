@@ -10,7 +10,9 @@ type is the exception's class name and whose text is written here, raised ``from
 pipeline exception message, cause or context reaches Temporal's history.
 
 Retries are idempotent. A stage's audit event is emitted only when the run's chain holds no event
-for that stage; ``conclude`` and ``abort`` read the Check Run's status before changing it. A stage
+for that stage; ``conclude`` and ``abort`` read the Check Run's status before changing it. The gate
+emits one event per decision, and its second try takes the stored ones (``decisions``); its result
+is stored after its events. ``conclude`` keeps the run record that an earlier try stored. A stage
 that fails is tried again as a whole, also when only storing its result failed, so the second try
 of a model stage can repeat its model calls (``workflow.STAGE_TRIES`` allows two tries).
 
@@ -31,7 +33,11 @@ Stated residuals:
   content store then failed. If only the audit store fails, and only after the publication, the
   published result of the gate stands.
 * The emit-once check is read-then-emit and not atomic. A straggler racing a retry of the same
-  stage could emit its audit event twice.
+  stage could emit its audit event twice. The gate reads the chain again before it stores its
+  result and refuses extra events, so such a race ends the review as failed; only an event that a
+  straggler stores after that check stays on the chain, and no record names it. Two tries of
+  ``conclude`` at the same moment can each store a run record; the later one stays, and the two
+  can differ in ``ledger_head``.
 * ``abort`` without a descriptor, or with one it cannot read, ends the unfinished Check Runs whose
   ``external_id`` is this run id; ``prepare`` reuses only such a run. A Check Run without an
   ``external_id`` is neither adopted nor swept (one made by an older version of the service stays
@@ -77,7 +83,6 @@ from crossguard_contracts import (
     AuditEvent,
     AuditEventDraft,
     Conclusion,
-    GateMode,
     RunAttempt,
     RunRecord,
     Surface,
@@ -88,10 +93,12 @@ from crossguard_ops.telemetry import ReviewIds, Telemetry, build_telemetry
 from crossguard_pipeline import (
     CHECK_RUN_NAME,
     CheckRunHandle,
+    LedgerHeadSource,
     LLMProvider,
     PatchSandboxPort,
     PullRequestRef,
     ReviewContext,
+    RunAudit,
     ScanConfig,
     SubprocessRunner,
     stages,
@@ -100,6 +107,7 @@ from crossguard_pipeline import (
 from . import codec
 from .checkouts import new_checkout, remove_abandoned, remove_checkout, remove_checkouts
 from .context import ContextDescriptor, RefusedReview, rebuild
+from .decisions import DecisionConflict, GateEvents
 from .messages import (
     ACTIVITY_QUEUES,
     NON_RETRYABLE_TYPES,
@@ -512,6 +520,11 @@ class ReviewActivities:
         self._stage_event(run, stage)
         return StageResult(call.run_id, stage, ref, _COMPLETED)
 
+    def _ledger_head(self) -> str | None:
+        """The head of the audit ledger, when the sink can say it. This run is not in it yet."""
+        audit = self.deps.audit
+        return audit.ledger_head() if isinstance(audit, LedgerHeadSource) else None
+
     def _check_run_completed(self, run: _Run, check_run_id: int) -> bool:
         infos = self.deps.github_port().check_runs(
             run.repo, run.head_sha, CHECK_RUN_NAME, all_runs=True
@@ -622,6 +635,9 @@ class ReviewActivities:
             verified: Any = run.load("verify")
             corroborated: Any = run.load("corroborate")
             result: Any = run.load("gate")
+            state = self.deps.state_store()
+            text = state.run_record(call.run_id)
+            kept = None if text is None else RunRecord.model_validate_json(text)
             record = RunRecord(
                 run_id=ctx.pr.run_id,
                 run=RunAttempt(
@@ -642,19 +658,23 @@ class ReviewActivities:
                 findings=list(result.findings),
                 decisions=list(result.decisions),
                 files_not_analysed=list(scanned.files_not_analysed),
-                ledger_head=None,
+                # the ledger can have moved since an earlier try stored the record
+                ledger_head=self._ledger_head() if kept is None else kept.ledger_head,
             )
             self.deps.telemetry.annotate(
                 {"harness.gate.conclusion": record.published_conclusion.value}
             )
             # stored first: a result whose reasons cannot be kept is not published
-            self.deps.state_store().save_run_record(record)
+            if kept is None:
+                state.save_run_record(record)
+            elif kept != record:
+                raise DecisionConflict("the stored run record differs from this try's")
             ref = self._put("record", record)
             github = self.deps.github_port()
             if not self._check_run_completed(run, descriptor.check_run_id):
                 handle = CheckRunHandle(descriptor.check_run_id, CHECK_RUN_NAME)
                 _leave_if_stopped()
-                stages.conclude_check_run(handle, record, github)
+                stages.conclude_check_run(handle, record, github, coverage=scanned.coverage)
             self._stage_event(run, "conclude_check_run")
             return StageResult(call.run_id, "conclude", ref, _COMPLETED)
 
@@ -884,22 +904,24 @@ class ReviewActivities:
             verified: Any = run.load("verify")
             corroborated: Any = run.load("corroborate")
             patches: Any = run.load("patches")
-            result = stages.gate(ctx, triaged, eligibility, verified, corroborated, patches)
-            self.deps.telemetry.annotate(describe(result))
-            ref = self._put("gate", result)
-            self._emit_once(
+            events = GateEvents(
+                self.deps.audit,
                 call.run_id,
-                run.repo,
-                run.pr_number,
-                run.head_sha,
-                Surface.DECISION,
-                {
-                    "stage": "gate",
-                    "would_conclude": result.would_conclude.value,
-                    "published_conclusion": result.published_conclusion.value,
-                    "shadow": ctx.gate_mode is GateMode.SHADOW,
-                },
+                place=lambda: self.deps.telemetry.place(run.ids),
+                leave_if_stopped=_leave_if_stopped,
             )
+            result = stages.gate(
+                ctx,
+                triaged,
+                eligibility,
+                verified,
+                corroborated,
+                patches,
+                audit=RunAudit(ctx, events, component=COMPONENT),
+            )
+            self.deps.telemetry.annotate(describe(result))
+            events.check_stored()
+            ref = self._put("gate", result)
             return StageResult(call.run_id, "gate", ref, _COMPLETED)
 
     # ------------------------------------------------------------ llm queue

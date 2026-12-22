@@ -82,8 +82,8 @@ def test_a_review_is_one_trace_and_its_audit_events_name_its_spans(tmp_path: Pat
         assert event["trace_id"] == trace_id_of(run_id)
         assert event["span_id"] in spans
         assert event["parent_span_id"] == root_id
-    gate = next(event for event in events if event["body"]["stage"] == "gate")
-    assert spans[gate["span_id"]].name == "gate"
+    gate = [event for event in events if event["body"]["stage"] == "gate"]
+    assert {spans[event["span_id"]].name for event in gate} == {"gate"}
     record = seeded.state.run_record(run_id)
     assert record is not None
     published = RunRecord.model_validate_json(record).published_conclusion.value
