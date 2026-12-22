@@ -1,0 +1,627 @@
+"""The sink of a scanner finding (D-12): which call a rule reports, which of its
+arguments is checked, and the one such call on the finding's own lines.
+
+Anchors. The tool, rule id, CWE and lines are the scanner finding's, written by
+the scan stage from the tool's output. ``SINK_TABLE`` is a constant of this
+package. The head file is the pull request's: it is parsed with ``ast`` and
+never imported or run, and it decides only what can be shown about the call
+that is there. Nothing a model wrote is a parameter of anything in this module;
+the place a verdict cites is never used.
+
+One sink or none. Besides the callees a row names, a rule may report other
+calls (a pattern with a wildcard function, another entry of the same Bandit
+test, a name a scanner follows through an import this module does not read).
+Every call on the lines that the rule may have reported counts
+(``ModuleNames.may_be``); with more than one the answer is ``sink-ambiguous``,
+so a second call in a confirmed form cannot stand in for the reported one.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from enum import StrEnum
+from types import MappingProxyType
+from typing import Final
+
+from crossguard_contracts import (
+    DEFAULT_SEVERITY_MAP,
+    CweCategory,
+    Finding,
+    FindingClass,
+    FindingKind,
+)
+
+from ..analysis.imports import package_of
+from ..conformance.pytree import STAR, BindingKind, bindings_of, import_targets, scope_bindings
+from ..scanning.model import Scanner
+from .outcome import ReasonDetail
+
+FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+class SinkFamily(StrEnum):
+    SQL = "sql"
+    PROCESS = "process"
+    DESERIALISATION = "deserialisation"
+    YAML = "yaml"
+    CODE_EVAL = "code_eval"
+    PATH = "path"
+    URL = "url"
+
+
+class CalleeKind(StrEnum):
+    LIBRARY = "library"
+    """A function of a library, by its dotted name (``subprocess.run``)."""
+    BUILTIN = "builtin"
+    """A builtin, by its bare name (``eval``)."""
+    METHOD = "method"
+    """A method of any object, by its attribute name (``execute``)."""
+
+
+class RowSource(StrEnum):
+    """What a row of the table was written from."""
+
+    RECORDED = "recorded"
+    """A recording of the pinned tool holds the rule on such a call."""
+    RULE_FILE = "rule-file"
+    """The package's own Semgrep rule file; no recording holds the rule."""
+    RULE_SET = "rule-set"
+    """Bandit's published test ids and CWEs for the pinned version; no recording."""
+
+
+@dataclass(frozen=True)
+class Callee:
+    """One callee a rule reports and where its sink argument is."""
+
+    kind: CalleeKind
+    name: str
+    position: int = 0
+    keyword: str | None = None
+
+
+@dataclass(frozen=True)
+class SinkRow:
+    """What one rule of one tool reports.
+
+    ``also`` lists dotted names the rule may report besides ``callees``: a
+    call at or under one of them is never the sink and makes it ambiguous.
+    ``any_call`` is for a test that reports a string, not a call: the string
+    may sit in any call on the lines.
+    """
+
+    family: SinkFamily
+    categories: frozenset[CweCategory]
+    callees: tuple[Callee, ...]
+    source: RowSource
+    also: tuple[str, ...] = ()
+    any_call: bool = False
+
+
+def _library(name: str, position: int = 0, keyword: str | None = None) -> Callee:
+    return Callee(CalleeKind.LIBRARY, name, position, keyword)
+
+
+SUBPROCESS_CALLEES: Final = tuple(
+    _library(f"subprocess.{name}", keyword="args")
+    for name in ("run", "call", "check_call", "check_output", "Popen")
+)
+_OS_SHELL: Final = (
+    _library("os.system", keyword="command"),
+    _library("os.popen", keyword="cmd"),
+)
+_EXECUTE: Final = (Callee(CalleeKind.METHOD, "execute"),)
+_EVAL: Final = Callee(CalleeKind.BUILTIN, "eval")
+_EXEC: Final = Callee(CalleeKind.BUILTIN, "exec")
+_YAML_LOAD: Final = _library("yaml.load", keyword="stream")
+_URLOPEN: Final = _library("urllib.request.urlopen", keyword="url")
+_HTTP_LIBRARIES: Final = ("requests", "httpx")
+_HTTP: Final = (
+    *(
+        _library(f"{library}.{verb}", keyword="url")
+        for library in _HTTP_LIBRARIES
+        for verb in ("get", "post", "put", "patch", "delete", "head", "options")
+    ),
+    *(_library(f"{library}.request", 1, "url") for library in _HTTP_LIBRARIES),
+)
+
+_INJECTION: Final = frozenset({CweCategory.INJECTION})
+_EXECUTION: Final = frozenset({CweCategory.COMMAND_OR_CODE_EXECUTION})
+_DESERIALISATION: Final = frozenset({CweCategory.DESERIALISATION})
+_SHELL_MODULES: Final = ("subprocess", "os", "popen2", "commands")
+_SEMGREP: Final = Scanner.SEMGREP.value
+_BANDIT: Final = Scanner.BANDIT.value
+
+SINK_TABLE: Final[Mapping[tuple[str, str], SinkRow]] = MappingProxyType(
+    {
+        (_SEMGREP, "crossguard.python.sql-string-build"): SinkRow(
+            SinkFamily.SQL, _INJECTION, _EXECUTE, RowSource.RULE_FILE
+        ),
+        (_SEMGREP, "crossguard.python.subprocess-shell"): SinkRow(
+            SinkFamily.PROCESS,
+            _EXECUTION,
+            (*SUBPROCESS_CALLEES, *_OS_SHELL),
+            RowSource.RECORDED,
+            also=("subprocess",),
+        ),
+        (_SEMGREP, "crossguard.python.pickle-deserialisation"): SinkRow(
+            SinkFamily.DESERIALISATION,
+            _DESERIALISATION,
+            (
+                _library("pickle.loads"),
+                _library("pickle.load"),
+                _library("marshal.loads"),
+                _library("dill.loads"),
+            ),
+            RowSource.RECORDED,
+        ),
+        (_SEMGREP, "crossguard.python.yaml-load"): SinkRow(
+            SinkFamily.YAML,
+            _DESERIALISATION,
+            (_YAML_LOAD, _library("yaml.unsafe_load", keyword="stream")),
+            RowSource.RECORDED,
+        ),
+        (_SEMGREP, "crossguard.python.eval-exec"): SinkRow(
+            SinkFamily.CODE_EVAL,
+            _EXECUTION,
+            (_EVAL, _EXEC),
+            RowSource.RECORDED,
+            also=("builtins.eval", "builtins.exec"),
+        ),
+        (_SEMGREP, "crossguard.python.path-traversal"): SinkRow(
+            SinkFamily.PATH,
+            frozenset({CweCategory.PATH_TRAVERSAL}),
+            (
+                Callee(CalleeKind.BUILTIN, "open", keyword="file"),
+                _library("flask.send_file", keyword="path_or_file"),
+            ),
+            RowSource.RULE_FILE,
+            also=("send_file",),
+        ),
+        (_SEMGREP, "crossguard.python.ssrf"): SinkRow(
+            SinkFamily.URL,
+            frozenset({CweCategory.SSRF}),
+            (*_HTTP, _URLOPEN),
+            RowSource.RULE_FILE,
+            also=_HTTP_LIBRARIES,
+        ),
+        (_BANDIT, "B301"): SinkRow(
+            SinkFamily.DESERIALISATION,
+            _DESERIALISATION,
+            (
+                _library("pickle.loads"),
+                _library("pickle.load"),
+                _library("dill.loads"),
+                _library("dill.load"),
+            ),
+            RowSource.RECORDED,
+            also=("pickle", "dill", "shelve", "jsonpickle", "pandas"),
+        ),
+        (_BANDIT, "B302"): SinkRow(
+            SinkFamily.DESERIALISATION,
+            _DESERIALISATION,
+            (_library("marshal.loads"), _library("marshal.load")),
+            RowSource.RULE_SET,
+            also=("marshal",),
+        ),
+        (_BANDIT, "B307"): SinkRow(
+            SinkFamily.CODE_EVAL,
+            _EXECUTION,
+            (_EVAL,),
+            RowSource.RECORDED,
+            also=("builtins.eval",),
+        ),
+        (_BANDIT, "B102"): SinkRow(
+            SinkFamily.CODE_EVAL,
+            _EXECUTION,
+            (_EXEC,),
+            RowSource.RULE_SET,
+            also=("builtins.exec",),
+        ),
+        (_BANDIT, "B506"): SinkRow(
+            SinkFamily.YAML,
+            frozenset({CweCategory.OTHER}),
+            (_YAML_LOAD,),
+            RowSource.RECORDED,
+            also=("yaml",),
+        ),
+        (_BANDIT, "B602"): SinkRow(
+            SinkFamily.PROCESS,
+            _EXECUTION,
+            SUBPROCESS_CALLEES,
+            RowSource.RECORDED,
+            also=("subprocess",),
+        ),
+        (_BANDIT, "B603"): SinkRow(
+            SinkFamily.PROCESS,
+            _EXECUTION,
+            SUBPROCESS_CALLEES,
+            RowSource.RULE_SET,
+            also=("subprocess",),
+        ),
+        (_BANDIT, "B607"): SinkRow(
+            SinkFamily.PROCESS,
+            _EXECUTION,
+            SUBPROCESS_CALLEES,
+            RowSource.RULE_SET,
+            also=_SHELL_MODULES,
+        ),
+        (_BANDIT, "B605"): SinkRow(
+            SinkFamily.PROCESS, _EXECUTION, _OS_SHELL, RowSource.RULE_SET, also=_SHELL_MODULES
+        ),
+        (_BANDIT, "B608"): SinkRow(
+            SinkFamily.SQL, _INJECTION, _EXECUTE, RowSource.RULE_SET, any_call=True
+        ),
+        (_BANDIT, "B310"): SinkRow(
+            SinkFamily.URL,
+            frozenset({CweCategory.PATH_TRAVERSAL}),
+            (_URLOPEN,),
+            RowSource.RULE_SET,
+            also=("urllib", "urllib2", "six"),
+        ),
+    }
+)
+"""The rules whose sink this package can find, by tool and rule id as the tool
+prints it: the seven rules of the package's Semgrep rule file and eleven Bandit
+tests that name a call.
+
+Eight rows are backed by a recording of the pinned tools. Three Semgrep rows are
+written from the rule file alone. Seven Bandit rows (``RowSource.RULE_SET``) are
+written from Bandit's published test ids and CWEs for the pinned version, and no
+recording holds them. A finding whose CWE category is not one its row expects
+is treated as a rule the table does not know, and a callee the pinned tool does
+not report is never found on a finding's lines; so a row that is wrong for the
+pinned version gives cannot-confirm. A rule of a repository's own Semgrep file
+has no row, nor have Bandit tests that name no single callee (``B403``,
+``B404``, ``B105``, ``B604``, ``B606``, ``B609``).
+"""
+
+_CATEGORIES: Final = {
+    rule.cwe: rule.category
+    for rule in DEFAULT_SEVERITY_MAP.rules
+    if rule.finding_class is FindingClass.SAST
+}
+
+
+def cwe_category(cwe: str | None) -> CweCategory:
+    """The category of the contract's severity rule for ``cwe`` and class
+    ``sast``; ``other`` when the map has none."""
+    if cwe is None:
+        return CweCategory.OTHER
+    return _CATEGORIES.get(cwe, CweCategory.OTHER)
+
+
+def row_for(finding: Finding) -> SinkRow | None:
+    """The table's row for a scanner finding; None for any other kind or class
+    of finding, a tool and rule id without a row, and a CWE whose category the
+    row does not expect.
+
+    Anchor: every field read is written by the scan stage from the tool's
+    output and the contract's severity map; none comes from a verdict."""
+    if finding.kind is not FindingKind.SCANNER_FINDING:
+        return None
+    if finding.finding_class is not FindingClass.SAST:
+        return None
+    row = SINK_TABLE.get((finding.tool, finding.rule_id))
+    if row is None or cwe_category(finding.cwe) not in row.categories:
+        return None
+    return row
+
+
+def chain_of(expr: ast.expr) -> tuple[str, ...] | None:
+    """``("a", "b", "c")`` for the expression ``a.b.c``; None when it does not
+    start from a plain name."""
+    parts: list[str] = []
+    node = expr
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    parts.append(node.id)
+    parts.reverse()
+    return tuple(parts)
+
+
+def _root(node: ast.expr) -> str | None:
+    while isinstance(node, ast.Attribute | ast.Subscript):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
+def bound_names(node: ast.AST) -> Iterator[str]:
+    """The names this one node binds, in any scope: a name that is stored or
+    deleted, a parameter, a definition, an import alias, ``except ... as``, a
+    ``match`` capture, a type parameter, and a ``global`` or ``nonlocal``
+    declaration. Storing or deleting an attribute or an item of a name
+    (``lib.f = g``, ``xs[0] = v``) counts as a binding of that name: what the
+    name stands for is no longer what its one binding gave it."""
+    if isinstance(node, ast.Name):
+        if not isinstance(node.ctx, ast.Load):
+            yield node.id
+    elif isinstance(node, ast.Attribute | ast.Subscript):
+        root = None if isinstance(node.ctx, ast.Load) else _root(node)
+        if root is not None:
+            yield root
+    elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        yield node.name
+    elif isinstance(node, ast.arg):
+        yield node.arg
+    elif isinstance(node, ast.Import):
+        for alias in node.names:
+            yield alias.asname or alias.name.split(".")[0]
+    elif isinstance(node, ast.ImportFrom):
+        for alias in node.names:
+            if alias.name != STAR:
+                yield alias.asname or alias.name
+    elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar):
+        if node.name:
+            yield node.name
+    elif isinstance(node, ast.MatchMapping):
+        if node.rest:
+            yield node.rest
+    elif isinstance(node, ast.Global | ast.Nonlocal):
+        yield from node.names
+    elif isinstance(node, ast.TypeVar | ast.ParamSpec | ast.TypeVarTuple):
+        yield node.name
+
+
+def renamed_in_a_class(name: str) -> bool:
+    """Whether Python may read ``name`` as another name: ``__x`` written in the
+    body of a class ``C`` is ``_C__x``. Every name with two underscores in a row
+    is treated so, and no rule of this package reads such a name."""
+    return "__" in name
+
+
+@dataclass(frozen=True)
+class Imported:
+    """The dotted name an expression stands for through the file's one import
+    of its root name; ``relative`` when that import starts with a dot."""
+
+    name: str
+    relative: bool
+
+
+class ModuleNames:
+    """What the names of one parsed file stand for. This is the only way this
+    package decides what a call is.
+
+    A root name is read only when the whole file binds it exactly once, by one
+    import statement directly in the module body, and no star import occurs
+    anywhere in the file. The dotted name is then that import's target followed
+    by the attribute chain: ``sp.run`` is ``subprocess.run`` after
+    ``import subprocess as sp``. A builtin is read only when the whole file
+    binds its name nowhere and has no star import. Bindings are counted over
+    every scope of the file (``bound_names``), which is stricter than Python's
+    scoping: a local function, class, variable or parameter of the same name
+    anywhere would otherwise be taken for the library.
+
+    Gap, with a strict expected-fail test: a name rebound without a binding
+    statement (``globals()``, ``sys.modules``, ``setattr``, another module
+    assigning into this one) is not seen.
+    """
+
+    def __init__(self, module: ast.Module, file: str) -> None:
+        package = package_of(file)
+        self.file = file
+        self.star = False
+        self.counts: dict[str, int] = {}
+        self.parents: dict[ast.AST, ast.AST] = {}
+        self.calls: list[ast.Call] = []
+        self._imports: dict[str, list[str]] = {}
+        self._body = scope_bindings(module.body, package=package)
+        stack: list[ast.AST] = [module]
+        while stack:
+            node = stack.pop()
+            for child in ast.iter_child_nodes(node):
+                self.parents[child] = node
+                stack.append(child)
+            if isinstance(node, ast.Call):
+                self.calls.append(node)
+            elif isinstance(node, ast.Import | ast.ImportFrom):
+                for name, target in import_targets(node, package):
+                    if name == STAR:
+                        self.star = True
+                    else:
+                        self._imports.setdefault(name, []).append(target)
+            for name in bound_names(node):
+                self.counts[name] = self.counts.get(name, 0) + 1
+
+    def imported(self, expr: ast.expr) -> Imported | None:
+        """The dotted name of ``expr`` through the file's one import of its root
+        name; None when the root is not bound exactly once in the whole file
+        by an import directly in the module body."""
+        chain = chain_of(expr)
+        if chain is None or self.star:
+            return None
+        root = chain[0]
+        if renamed_in_a_class(root) or self.counts.get(root, 0) != 1:
+            return None
+        found = bindings_of(self._body, root)
+        if len(found) != 1:
+            return None
+        binding = found[0]
+        if binding.kind is not BindingKind.IMPORT or not binding.target:
+            return None
+        relative = isinstance(binding.node, ast.ImportFrom) and binding.node.level > 0
+        return Imported(".".join((binding.target, *chain[1:])), relative)
+
+    def library(self, expr: ast.expr) -> str | None:
+        """``imported`` for a library: a relative import names a module of the
+        checkout and is never a library."""
+        found = self.imported(expr)
+        return None if found is None or found.relative else found.name
+
+    def builtin(self, expr: ast.expr, name: str) -> bool:
+        if not isinstance(expr, ast.Name) or expr.id != name:
+            return False
+        return not self.star and self.counts.get(name, 0) == 0
+
+    def callee(self, call: ast.Call, row: SinkRow) -> Callee | None:
+        """The callee of ``row`` that ``call`` calls, by the rules above."""
+        func = call.func
+        for callee in row.callees:
+            if callee.kind is CalleeKind.METHOD:
+                if isinstance(func, ast.Attribute) and func.attr == callee.name:
+                    return callee
+            elif callee.kind is CalleeKind.BUILTIN:
+                if self.builtin(func, callee.name):
+                    return callee
+            elif self.library(func) == callee.name:
+                return callee
+        return None
+
+    def may_be(self, call: ast.Call, row: SinkRow) -> bool:
+        """Whether the rule of ``row`` may have reported ``call``. Wider than
+        ``callee`` on purpose: the callee as it is spelled, and as any import
+        of its root name anywhere in the file would make it, is compared with
+        the row's callees and with the names in ``row.also`` and everything
+        under them. A scanner matches a call by its spelling and by the
+        imports it follows, whatever else the file binds the name to."""
+        if row.any_call:
+            return True
+        func = call.func
+        if isinstance(func, ast.Attribute) and any(
+            c.kind is CalleeKind.METHOD and c.name == func.attr for c in row.callees
+        ):
+            return True
+        chain = chain_of(func)
+        if chain is None:
+            return False
+        spelled = [".".join(chain)]
+        spelled.extend(".".join((target, *chain[1:])) for target in self._imports.get(chain[0], ()))
+        watched = [c.name for c in row.callees if c.kind is not CalleeKind.METHOD]
+        watched.extend(row.also)
+        return any(name == w or name.startswith(w + ".") for name in spelled for w in watched)
+
+
+@dataclass(frozen=True)
+class Sink:
+    """The one call a finding's rule reported on the finding's lines."""
+
+    call: ast.Call
+    argument: ast.expr
+    """The whole sink argument, as the row's callee places it."""
+    family: SinkFamily
+    callee: Callee
+    function: FunctionNode | None
+    """The innermost function definition around the call; None at module level."""
+    direct: bool
+    """Whether the call sits in that function's own scope: in its body and not
+    inside a nested function, ``lambda``, class body or comprehension."""
+    statement: ast.stmt | None
+    """The statement of the function's body that holds the call, when ``direct``."""
+    parents: tuple[ast.AST, ...]
+    """From the module down to the node that holds the call."""
+    names: ModuleNames
+
+
+_NESTED_SCOPE = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.Lambda,
+    ast.ClassDef,
+    ast.ListComp,
+    ast.SetComp,
+    ast.DictComp,
+    ast.GeneratorExp,
+)
+
+
+def _argument(call: ast.Call, callee: Callee) -> ast.expr | None:
+    """The sink argument, given exactly once by position or by its keyword.
+    None when a ``**`` argument may carry it, when a starred argument sits at
+    or before its position, and when it is given both ways or not at all."""
+    if any(keyword.arg is None for keyword in call.keywords):
+        return None
+    upto = call.args[: callee.position + 1]
+    if any(isinstance(arg, ast.Starred) for arg in upto):
+        return None
+    named = [k.value for k in call.keywords if callee.keyword and k.arg == callee.keyword]
+    if len(upto) > callee.position:
+        return None if named else upto[callee.position]
+    return named[0] if len(named) == 1 else None
+
+
+def _placed(
+    names: ModuleNames, call: ast.Call, argument: ast.expr, row: SinkRow, callee: Callee
+) -> Sink:
+    parents: list[ast.AST] = []
+    node: ast.AST = call
+    while node in names.parents:
+        node = names.parents[node]
+        parents.append(node)
+    parents.reverse()
+    function: FunctionNode | None = None
+    below: list[ast.AST] = []
+    for index, parent in enumerate(parents):
+        if isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef):
+            function, below = parent, parents[index + 1 :]
+    statement: ast.stmt | None = None
+    if function is not None and not any(isinstance(n, _NESTED_SCOPE) for n in below):
+        first = below[0] if below else None
+        if isinstance(first, ast.stmt) and any(first is s for s in function.body):
+            statement = first
+    return Sink(
+        call=call,
+        argument=argument,
+        family=row.family,
+        callee=callee,
+        function=function,
+        direct=statement is not None,
+        statement=statement,
+        parents=tuple(parents),
+        names=names,
+    )
+
+
+def find_sink(
+    module: ast.Module, file: str, lines: tuple[int, int], row: SinkRow
+) -> Sink | ReasonDetail:
+    """The one call on ``lines`` (first and last, 1-based, inclusive) that the
+    rule of ``row`` reported, with its sink argument.
+
+    A call is on the lines when its own lines overlap them, so a call written
+    over several lines is found from any of them, and a finding on an argument
+    alone finds the call around it. No call the rule may have reported, or one
+    that is not a callee of the row by the file's imports, or one whose sink
+    argument is not given exactly once: ``sink-not-found``. More than one call
+    the rule may have reported: ``sink-ambiguous``.
+
+    Anchor: ``lines`` are the scanner finding's own, written by the scan stage,
+    and ``row`` is a constant of this package chosen by the finding's tool,
+    rule id and CWE. Nothing a model cited is a parameter of this function.
+    The pull request writes the file, and so can only change which call is
+    there to be checked, or make the answer ``sink-not-found``.
+    """
+    names = ModuleNames(module, file)
+    first, last = lines
+    reported = [
+        call
+        for call in names.calls
+        if call.lineno <= last
+        and (call.end_lineno or call.lineno) >= first
+        and names.may_be(call, row)
+    ]
+    if not reported:
+        return ReasonDetail.SINK_NOT_FOUND
+    if len(reported) > 1:
+        return ReasonDetail.SINK_AMBIGUOUS
+    call = reported[0]
+    callee = names.callee(call, row)
+    if callee is None:
+        return ReasonDetail.SINK_NOT_FOUND
+    argument = _argument(call, callee)
+    if argument is None:
+        return ReasonDetail.SINK_NOT_FOUND
+    return _placed(names, call, argument, row, callee)
+
+
+def names_another_program(sink: Sink) -> bool:
+    """Whether a ``subprocess`` call may run another program than its argv
+    names: an ``executable`` keyword, or any positional argument after the
+    argv (the third is ``executable``)."""
+    if sink.callee not in SUBPROCESS_CALLEES:
+        return False
+    return len(sink.call.args) > 1 or any(k.arg == "executable" for k in sink.call.keywords)
