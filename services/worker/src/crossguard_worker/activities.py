@@ -10,7 +10,9 @@ type is the exception's class name and whose text is written here, raised ``from
 pipeline exception message, cause or context reaches Temporal's history.
 
 Retries are idempotent. A stage's audit event is emitted only when the run's chain holds no event
-for that stage; ``conclude`` and ``abort`` read the Check Run's status before changing it.
+for that stage; ``conclude`` and ``abort`` read the Check Run's status before changing it. A stage
+that fails is tried again as a whole, also when only storing its result failed, so the second try
+of a model stage can repeat its model calls (``workflow.STAGE_TRIES`` allows two tries).
 
 A stage activity first checks that its attempt is still in flight in the state store. When it is
 not (the attempt was superseded, timed out or finished) the activity returns the status
@@ -676,10 +678,18 @@ class ReviewActivities:
         )
 
     def _conclude_failure(self, run: _Run, check_run_id: int, stage: str) -> None:
+        """End the review of an attempt in which ``stage`` failed and has no try left.
+
+        This is a result, so the reconciler does not start the head again. The fault can be in
+        storage, the network, GitHub or this service: the text must not blame the pull request.
+        """
         self.deps.github_port().conclude_check_run(
             check_run_id,
             Conclusion.FAILURE,
-            html.escape(f"CrossGuard could not finish this run (stage {stage})."),
+            html.escape(
+                f"This review could not be completed: the step {stage} failed. The cause is not "
+                "known and may not be in the pull request. Re-run this check to try again."
+            ),
         )
 
     @activity.defn(name="finish")
