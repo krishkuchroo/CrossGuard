@@ -9,6 +9,8 @@ pull request adds or changes it. The fixture is the ``zzapp`` tree (rule
 
 from __future__ import annotations
 
+import ast
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -19,6 +21,7 @@ from crossguard_pipeline.conformance import (
     RouteConstruct,
     UnresolvableRoute,
     extract_route_table,
+    fastapi_routes,
     framework_modules_in_packages,
 )
 from crossguard_pipeline.stages import manifest_checks
@@ -354,6 +357,26 @@ def test_a_judged_block_that_is_moved_is_new(tmp_path: Path) -> None:
     base = _around_block(block, after=others + AFTER)
     head = _around_block("", after=others + "\n\n" + block + AFTER)
     assert _novelties(tmp_path, base, head) == {(rule, "new")}
+
+
+def test_the_span_of_a_definition_is_worked_out_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = MAIN + "\n\n" + "@app.middleware('http')\n" * 2_000 + "def h(): return 1\n"
+    seen: Counter[int] = Counter()
+    real = fastapi_routes._definition_span  # pyright: ignore[reportPrivateUsage]
+
+    def counted(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> tuple[int, int]:
+        seen[id(node)] += 1
+        return real(node)
+
+    monkeypatch.setattr(fastapi_routes, "_definition_span", counted)
+    root = _write(tmp_path, {**BASE, "zzapp/main.py": text})
+    table = extract_route_table(
+        PythonTree.load(root, max_bytes=1_000_000), is_test_path=lambda path: False
+    )
+    assert len(table.unresolvable) == 2_000
+    assert set(seen.values()) == {1}
 
 
 def test_a_decorator_hook_covers_the_whole_class(tmp_path: Path) -> None:

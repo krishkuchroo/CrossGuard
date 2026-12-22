@@ -129,17 +129,15 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     nothing, or nothing new, for them):
 
     * route auth, a router the adapter does not track, used in call form or
-      through ``add_*`` / ``mount`` / ``.router.routes``: re-exported through a
-      package ``__init__`` or any other module (a decorator on it is a
-      construct, the call form is not), bound inside an ``if``, ``with`` or
-      ``try`` of another module, returned by a function
-      (``get_app().get(...)``, ``.add_api_route``, ``.mount``,
-      ``.router.routes.append``, ``.add_middleware``, or passed on to a
-      helper), made from an aliased base class, with ``FastAPI.__new__`` or
-      ``type(...)``, made where ``FastAPI`` itself has a second binding,
-      reached through a non-literal ``import_module`` or a module kept under
-      another name, or a parameter of a helper a test file calls with the
-      router;
+      through ``.router.routes``, and in a file that imports neither
+      ``fastapi`` nor ``starlette`` also through ``add_*``, ``mount`` or a hook
+      decorator: re-exported through a package ``__init__`` or any other module
+      (a decorator on it is a construct, the call form is not), returned by a
+      function (``get_app().get(...)``, or passed on to a helper), made from an
+      aliased base class, with ``FastAPI.__new__`` or ``type(...)``, from a
+      factory that another module re-exports, reached through a non-literal
+      ``import_module`` or a module kept under another name, or a parameter of
+      a helper a test file calls with the router;
     * route auth, a router reached without naming it: ``request.app``,
       ``getattr`` on its module, ``sys.modules[...]``, ``gc``, ``globals()``,
       ``importlib.import_module('m').app``, ``__import__``, ``exec`` and
@@ -148,21 +146,21 @@ def manifest_checks(ctx: ReviewContext) -> tuple[Finding, ...]:
     * route auth, a framework module imported with a non-literal name;
     * route auth, library code replaced through another name of a framework
       class, ``__dict__`` or ``mock.patch.object``, or
-      ``contextlib.asynccontextmanager`` or the function's ``__code__`` replaced
-      around an accepted lifespan function;
-    * route auth, a use added through a place that is not followed (the
-      parameter of a helper that is given the router, a class attribute, the
-      module-level name of a ``global``, a container item, a kept
-      ``app.routes``, a refused alias, an import of a rebound router), of a
-      router whose own finding is pre-existing. The parameter of a helper is the
-      most likely of these in ordinary code: many projects have a
-      ``register(app)`` function;
+      ``contextlib.asynccontextmanager``, the function's ``__code__`` or the
+      attribute of its module replaced around an accepted lifespan function;
+    * route auth, the same uses added through a place that is not followed (the
+      parameter of a helper that is given the router, an attribute, a container
+      item, a name bound together with others or by a walrus, a kept
+      ``app.routes``, a refused alias), of a router whose own finding is
+      pre-existing;
+    * route auth, a guard taken elsewhere from the routes of an app made in one
+      of these ways: its routes are not in the table;
+    * route auth, a use in a file that has a module of the router's module path
+      in its own source root as well;
     * route auth, a change in another place to what a finding is about (the
       definition of a decorator, the class given to ``add_middleware``, the
       function given to ``add_exception_handler``): the finding stays
       pre-existing;
-    * route auth, a dependency whose name a nested function binds again through
-      ``nonlocal``;
     * trust anchors, another module mutating or rebinding an anchor or a
       global it reads (``deps.ROLES.add(...)``, ``deps.require_admin = ...``),
       which is outside the anchor's digest;

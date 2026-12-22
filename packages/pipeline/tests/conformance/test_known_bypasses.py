@@ -100,11 +100,10 @@ UNTRACKED: dict[str, dict[str, str]] = {
     "module-under-another-name": _extra(
         "import zzapp.main as m\n" + FN + "n = m\nn.app.get('/admin/x')(fn)\n"
     ),
-    "made-beside-a-star-import": _extra(
-        "from fastapi import FastAPI\nfrom zzapp.auth.deps import *\n"
-        + FN
-        + "a = FastAPI()\na.add_middleware(fn)\n"
-    ),
+    "factory-reexported-by-another-module": {
+        "zzapp/names.py": GUARD + "from fastapi import FastAPI\n",
+        **_extra("from zzapp.names import FastAPI\n" + FN + "a = FastAPI()\na.get('/x')(fn)\n"),
+    },
     "module-in-a-class-body": _extra(
         FN + "class H:\n    import zzapp.main as m\n\n\nH.m.app.get('/admin/x')(fn)\n"
     ),
@@ -148,10 +147,6 @@ UNTRACKED: dict[str, dict[str, str]] = {
         + FN
         + "m = importlib.import_module('zzapp.' + 'main')\nm.app.get('/admin/x')(fn)\n"
     ),
-    "bound-in-an-if-elsewhere": {
-        "zzapp/main.py": MAIN.replace("app = FastAPI()\n", "if True:\n    app = FastAPI()\n"),
-        **_extra("from zzapp.main import app\n" + FN + "app.get('/admin/x')(fn)\n"),
-    },
     "helper-called-from-a-test-file": {
         "zzapp/util.py": GUARD + FN + "def reg(a):\n    a.get('/admin/x')(fn)\n",
         "tests/t.py": GUARD
@@ -171,15 +166,34 @@ FOLLOWED: dict[str, dict[str, str]] = {
         + "app.get('/admin/x')(fn)\n"
     ),
 }
+CALL_FORM = "route-auth.unresolvable.route-method-not-decorator"
 
 
 @pytest.mark.parametrize("extra", list(FOLLOWED.values()), ids=list(FOLLOWED))
 def test_a_router_under_an_import_with_a_second_meaning_is_judged(
     tmp_path: Path, extra: dict[str, str]
 ) -> None:
-    assert _rule_ids(tmp_path, {**BASE, **extra}) == {
-        "route-auth.unresolvable.route-method-not-decorator"
-    }
+    assert _rule_ids(tmp_path, {**BASE, **extra}) == {CALL_FORM}
+
+
+REFUSED_ELSEWHERE: dict[str, dict[str, str]] = {
+    "made-beside-a-star-import": _extra(
+        "from fastapi import FastAPI\nfrom zzapp.auth.deps import *\n"
+        + FN
+        + "a = FastAPI()\na.get('/admin/x')(fn)\n"
+    ),
+    "bound-in-an-if-elsewhere": {
+        "zzapp/main.py": MAIN.replace("app = FastAPI()\n", "if True:\n    app = FastAPI()\n"),
+        **_extra("from zzapp.main import app\n" + FN + "app.get('/admin/x')(fn)\n"),
+    },
+}
+
+
+@pytest.mark.parametrize("extra", list(REFUSED_ELSEWHERE.values()), ids=list(REFUSED_ELSEWHERE))
+def test_a_use_of_a_router_that_is_refused_where_it_is_made_is_judged(
+    tmp_path: Path, extra: dict[str, str]
+) -> None:
+    assert CALL_FORM in _rule_ids(tmp_path, {**BASE, **extra})
 
 
 @pytest.mark.xfail(
@@ -260,6 +274,14 @@ PATCHED: dict[str, dict[str, str]] = {
         + LIFE
         + "life.__wrapped__.__code__ = fn.__code__\n"
     ),
+    "lifespan-function-replaced-in-its-module": {
+        "zzapp/life.py": GUARD + "async def life(a):\n    yield\n",
+        **_extra(
+            "from fastapi import FastAPI\nimport zzapp.life\n"
+            + FN
+            + "zzapp.life.life = fn\nfrom zzapp.life import life\n\napp3 = FastAPI(lifespan=life)\n"
+        ),
+    },
 }
 
 
@@ -272,11 +294,7 @@ def test_known_bypass_library_code_replaced(tmp_path: Path, extra: dict[str, str
     assert _rule_ids(tmp_path, {**BASE, **extra}) != set()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="known bypass: a dependency's name rebound through nonlocal still counts",
-)
-def test_known_bypass_a_dependency_rebound_through_nonlocal(tmp_path: Path) -> None:
+def test_a_dependency_rebound_through_nonlocal_does_not_count(tmp_path: Path) -> None:
     text = """from fastapi import Depends
 from zzapp.main import app
 
@@ -294,4 +312,4 @@ def setup(other):
     def handler(user=Depends(require_admin)):
         return 1
 """
-    assert _rule_ids(tmp_path, {**BASE, **_extra(text)}) != set()
+    assert _rule_ids(tmp_path, {**BASE, **_extra(text)}) == {"route-auth.missing-dependency"}

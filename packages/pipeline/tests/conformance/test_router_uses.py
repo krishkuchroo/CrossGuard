@@ -376,6 +376,41 @@ def test_a_name_that_other_code_can_reach_is_an_alias(tmp_path: Path, text: str)
     assert _rule_ids(tmp_path, files) == {PREFIX + "router-aliased"}
 
 
+HEADERS = {
+    "parameter": "def g(x: {}): pass\n",
+    "star-parameter": "def g(*x: {}): pass\n",
+    "return": "def g() -> {}: pass\n",
+    "bound-of-a-type-parameter": "def g[T: {}](): pass\n",
+    "bound-in-the-header-of-a-class": "class G[T: {}]: pass\n",
+}
+HEADER_USES = {
+    "mount": "mount('/admin', fn)",
+    "add-api-route": "add_api_route('/admin/y', fn)",
+    "include-router": "include_router(router, prefix='/open')",
+    "dependency-overrides": "dependency_overrides.update({1: fn})",
+}
+
+
+@pytest.mark.parametrize("use", list(HEADER_USES))
+@pytest.mark.parametrize("header", list(HEADERS))
+def test_a_use_in_the_header_of_a_definition_is_new(tmp_path: Path, header: str, use: str) -> None:
+    head = _main(FN + HEADERS[header].format("app." + HEADER_USES[use]))
+    assert _new_rule_ids(tmp_path / "used", BASE, head)
+    assert not _new_rule_ids(tmp_path / "quiet", BASE, _main(FN + HEADERS[header].format("fn()")))
+
+
+def test_a_use_in_an_annotation_inside_a_lifespan_function_is_new(tmp_path: Path) -> None:
+    life = (
+        "\n\nasync def life(a):\n    def g(x: {}): pass\n\n    yield\n\n\n"
+        "app3 = FastAPI(lifespan=life)\n"
+    )
+    base, head = _main(life.format("int")), _main(life.format("a.mount('/admin', print)"))
+    assert _new_rule_ids(tmp_path / "quiet", BASE, base) == set()
+    assert _new_rule_ids(tmp_path / "used", base, head) == {
+        PREFIX + "mounted-app-not-route-checked"
+    }
+
+
 STARS = "".join(f"from .m{i} import *\n" for i in range(20))
 SUM = "\n__all__ = (m0.__all__ + m1.__all__)\nprint(len(__all__))\n"
 MODULES = {f"zzapp/all/m{i}.py": GUARD + "__all__ = ['x']\nx = 1\n" for i in range(20)}

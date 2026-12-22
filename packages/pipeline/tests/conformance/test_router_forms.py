@@ -188,6 +188,10 @@ LIFESPANS = {
         "\n\ndef make():\n    async def life(a):\n        yield\n\n"
         "    made = FastAPI(lifespan=life)\n    return made\n"
     ),
+    "in-two-functions-of-one-name": _main(
+        "\n\ndef make():\n    async def life(a):\n        yield\n\n"
+        "    made = FastAPI(lifespan=life)\n    return made\n" * 2
+    ),
 }
 
 
@@ -245,10 +249,6 @@ REFUSED_LIFESPANS = {
         "    def swap():\n        nonlocal life\n        life = other\n\n    swap()\n"
         "    made = FastAPI(lifespan=life)\n    return made\n"
     ),
-    "in-one-of-two-functions-of-a-name": _main(
-        "\n\ndef make():\n    async def life(a):\n        yield\n\n"
-        "    made = FastAPI(lifespan=life)\n    return made\n" * 2
-    ),
     "no-parameter": _app(CM + _function("pass", signature="")),
     "star-parameter": _app(CM + _function("pass", signature="*a")),
     "keyword-only-parameter": _app(CM + _function("pass", signature="*, a")),
@@ -280,6 +280,11 @@ ALIASES = {
     "assign": _main("\napplication = app\n" + ON_ALIAS),
     "annotated": _main("\napplication: FastAPI = app\n" + ON_ALIAS),
     "in-a-function": _main(
+        "\n\ndef setup():\n    application = app\n\n    @application.get('/admin/y')\n"
+        "    def handler():\n        return 1\n"
+    ),
+    "in-one-of-two-functions-of-a-name": _main(
+        "\n\ndef setup():\n    application = None\n    return application\n"
         "\n\ndef setup():\n    application = app\n\n    @application.get('/admin/y')\n"
         "    def handler():\n        return 1\n"
     ),
@@ -357,9 +362,6 @@ REFUSED_ALIASES = {
     "global": "\n\ndef f():\n    global application\n    application = app\n",
     "nonlocal": (
         "\n\ndef f():\n    application = app\n\n    def g():\n        nonlocal application\n"
-    ),
-    "repeated-function-name": (
-        "\n\ndef f():\n    application = app\n\n\ndef f():\n    application = None\n"
     ),
     "fifth-link": "\na = app\nb = a\nc = b\nd = c\ne = d\n",
 }
@@ -490,6 +492,17 @@ REFUSED_LOOPS = {
         "pass",
         after="\n    def g():\n        print([0 for r in ()])\n        r.dependencies.clear()\n"
         "\n    return g\n",
+    ),
+    # The class body reads the name around it before it binds its own, and a
+    # comprehension there never sees the class's.
+    "class-body-that-binds-the-name-later": _loop(
+        "class K:\n            x = [r.dependencies.clear() for s in xs]\n            r = 1"
+    ),
+    # A ``global`` two functions in is about another variable.
+    "nested-function-with-a-global-further-in": _loop(
+        "pass",
+        after="\n    def g():\n        def k():\n            global r\n            r = 1\n\n"
+        "        k()\n        r.dependencies = []\n\n    return g\n",
     ),
     # A lambda's parameter is not the builtin, or the class, of that name.
     "lambda-parameter-named-print": _loop("(lambda print: print(r))(strip)"),
@@ -627,6 +640,85 @@ def test_a_pull_request_that_adds_middleware_gets_a_new_finding(tmp_path: Path) 
     assert finding.novelty is Novelty.NEW
 
 
+HOLDERS = {
+    "attribute": (
+        "class Server:\n    def __init__(self):\n        self.app = FastAPI()\n{use}",
+        "self.app",
+        "        ",
+    ),
+    "made-by-a-function": (
+        "def create_app():\n    made = FastAPI()\n    return made\n\n\n"
+        "application = create_app()\n{use}",
+        "application",
+        "",
+    ),
+    "parameter-of-a-helper": ("def register(a):\n    a.state.x = 1\n{use}", "a", "    "),
+    "two-targets": ("one = two = FastAPI()\n{use}", "two", ""),
+}
+"""A file that imports the framework, the name an app has there, and its indent."""
+ANSWERS = {
+    "add-middleware": ("X.add_middleware(fn)\n", "middleware-may-answer-request"),
+    "add-exception-handler": (
+        "X.add_exception_handler(404, fn)\n",
+        "exception-handler-may-answer-request",
+    ),
+    "middleware-decorator": (
+        "@X.middleware('http')\ndef hook(request, call_next):\n    y = 1\n    return y\n",
+        "middleware-may-answer-request",
+    ),
+    "exception-handler-decorator": (
+        "@X.exception_handler(404)\ndef hook(request, exc):\n    y = 1\n    return y\n",
+        "exception-handler-may-answer-request",
+    ),
+}
+
+
+def _held(holder: str, use: str) -> dict[str, str]:
+    text, name, indent = HOLDERS[holder]
+    lines = "".join(f"{indent}{line}\n" for line in use.replace("X", name).splitlines())
+    imports = "from fastapi import FastAPI\nfrom fastapi.middleware.cors import CORSMiddleware\n"
+    return _extra(imports + FN + text.replace("{use}", lines))
+
+
+@pytest.mark.parametrize("answer", list(ANSWERS))
+@pytest.mark.parametrize("holder", list(HOLDERS))
+def test_an_answering_form_on_an_object_that_is_not_a_known_router_is_new(
+    tmp_path: Path, holder: str, answer: str
+) -> None:
+    use, reason = ANSWERS[answer]
+    findings = _findings(tmp_path / "added", _held(holder, ""), _held(holder, use))
+    assert [f.rule_id for f in findings if f.novelty is Novelty.NEW] == [PREFIX + reason]
+    if use.startswith("@"):
+        head = _held(holder, use.replace("y = 1", "y = 2"))
+        assert _new(_findings(tmp_path / "body", _held(holder, use), head)) == {PREFIX + reason}
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "X.add_middleware(CORSMiddleware, allow_origins=[])\n",
+        "z = X.middleware('http')\n",
+        "X.exception_handler(404)(fn)\n",
+    ],
+    ids=["framework-middleware", "middleware-kept", "exception-handler-called"],
+)
+@pytest.mark.parametrize("holder", list(HOLDERS))
+def test_other_uses_of_those_names_on_such_an_object_are_not_judged(
+    tmp_path: Path, holder: str, use: str
+) -> None:
+    assert _new(_findings(tmp_path, _held(holder, ""), _held(holder, use))) == set()
+
+
+@pytest.mark.parametrize("answer", list(ANSWERS))
+def test_an_answering_form_on_a_known_router_is_one_finding(tmp_path: Path, answer: str) -> None:
+    use, reason = ANSWERS[answer]
+    head = _main(FN + use.replace("X", "app"))
+    assert [f.rule_id for f in _findings(tmp_path / "used", BASE, head)] == [PREFIX + reason]
+    later = _main(FN + "later = lambda: app.add_middleware(fn)\n")
+    (finding,) = _findings(tmp_path / "in-a-lambda", BASE, later)
+    assert finding.rule_id == PREFIX + "router-used-in-unknown-way"
+
+
 FRAMEWORK_CLASSES = {
     "CORSMiddleware": "cors",
     "GZipMiddleware": "gzip",
@@ -723,13 +815,12 @@ IMPORTS = "from fastapi import APIRouter, Depends\nfrom zzapp.auth.deps import r
 GUARDED_SETUP = _setup(", dependencies=[Depends(require_admin)]", "/z")
 
 
-def test_two_functions_of_one_name_do_not_share_a_router(tmp_path: Path) -> None:
-    files = _main(IMPORTS + _setup("", "/y") + GUARDED_SETUP)
-    assert _rule_ids(tmp_path, files) == {
-        UNTRACKED,
-        PREFIX + "unresolved-router",
-        PREFIX + "unresolved-include",
-    }
+@pytest.mark.parametrize("order", [1, -1], ids=["open-first", "guarded-first"])
+def test_two_functions_of_one_name_do_not_share_a_router(tmp_path: Path, order: int) -> None:
+    parts = [_setup("", "/y"), GUARDED_SETUP][::order]
+    (finding,) = _findings(tmp_path / "one-open", BASE, _main(IMPORTS + "".join(parts)))
+    assert (finding.rule_id, finding.enclosing_function) == (MISSING, "setup.handler")
+    assert _rule_ids(tmp_path / "guarded", _main(IMPORTS + GUARDED_SETUP * 2)) == set()
 
 
 def test_a_router_in_a_function_of_a_unique_name_is_tracked(tmp_path: Path) -> None:
@@ -740,29 +831,28 @@ def test_a_router_in_a_function_of_a_unique_name_is_tracked(tmp_path: Path) -> N
 Q = "from fastapi import APIRouter, FastAPI\n\nq = APIRouter()\n" + FN
 UNFOLLOWED = {
     "global": "def setup():\n    global X\n    X = FastAPI()\n    X.include_router(q)\n{use}",
-    "repeated-function": (
-        "if fn:\n    def setup():\n        X = FastAPI()\n        X.include_router(q)\n{use}"
-        "else:\n    def setup():\n        X = FastAPI()\n"
-    ),
     "class-body": "class H:\n    X = FastAPI()\n    X.include_router(q)\n{use}",
     "bound-twice": (
         "def setup():\n    X = FastAPI()\n    X = FastAPI()\n    X.include_router(q)\n{use}"
     ),
 }
 USES = {
-    "call-form": "X.get('/admin/y')(fn)\n",
-    "add-middleware": "X.add_middleware(fn)\n",
-    "routes-append": "X.router.routes.append(fn)\n",
-    "routes-store": "X.router.routes = []\n",
-    "middleware-decorator": "@X.middleware('http')\ndef m():\n    return 1\n",
-    "route-decorator": "@X.get('/admin/z')\ndef z():\n    return 1\n",
-    "second-include": "X.include_router(q, prefix='/admin')\n",
+    "call-form": ("X.get('/admin/y')(fn)\n", "route-method-not-decorator"),
+    "add-middleware": ("X.add_middleware(fn)\n", "middleware-may-answer-request"),
+    "routes-append": ("X.router.routes.append(fn)\n", "router-internals"),
+    "routes-store": ("X.router.routes = []\n", "router-internals"),
+    "middleware-decorator": (
+        "@X.middleware('http')\ndef m():\n    return 1\n",
+        "middleware-may-answer-request",
+    ),
+    "route-decorator": ("@X.get('/admin/z')\ndef z():\n    return 1\n", "unresolved-router"),
+    "second-include": ("X.include_router(q, prefix='/admin')\n", "unresolved-include"),
+    "alias": ("z = X\n", "router-aliased"),
 }
 
 
 def _unfollowed(shape: str, use: str) -> dict[str, str]:
-    indent = "        " if shape == "repeated-function" else "    "
-    body = "".join(f"{indent}{line}\n" for line in use.splitlines())
+    body = "".join(f"    {line}\n" for line in use.splitlines())
     return _extra(Q + UNFOLLOWED[shape].replace("{use}", body))
 
 
@@ -771,8 +861,9 @@ def _unfollowed(shape: str, use: str) -> dict[str, str]:
 def test_a_use_added_to_a_router_that_is_not_followed_is_a_new_finding(
     tmp_path: Path, shape: str, use: str
 ) -> None:
-    findings = _findings(tmp_path, _unfollowed(shape, ""), _unfollowed(shape, USES[use]))
-    assert _new(findings)
+    added, reason = USES[use]
+    findings = _findings(tmp_path, _unfollowed(shape, ""), _unfollowed(shape, added))
+    assert PREFIX + reason in _new(findings)
     assert any(f.novelty is Novelty.PRE_EXISTING for f in findings), "the router was there before"
 
 
@@ -814,10 +905,6 @@ NOT_FOLLOWED: dict[str, tuple[dict[str, str], str]] = {
         _extra(Q + "class H:\n    X = FastAPI()\n\n\n"),
         "H.X.get('/admin/y')(fn)\n",
     ),
-    "module-level-name-of-a-global": (
-        _extra(Q + "def setup():\n    global X\n    X = FastAPI()\n\n\nsetup()\n"),
-        "X.get('/admin/y')(fn)\n",
-    ),
     "container-item": (
         _extra(Q + "holder = {}\nholder['x'] = FastAPI()\n"),
         "holder['x'].get('/admin/y')(fn)\n",
@@ -827,16 +914,50 @@ NOT_FOLLOWED: dict[str, tuple[dict[str, str], str]] = {
         _extra("from zzapp.main import app\n" + FN + "A = 1\nif A:\n    z = app\n"),
         "z.get('/admin/y')(fn)\n",
     ),
-    "import-of-a-rebound-router": (
+    "bound-by-a-tuple-target": (
+        _extra(Q + "X, y = FastAPI(), 1\n"),
+        "X.get('/admin/y')(fn)\n",
+    ),
+    "bound-by-a-walrus": (_extra(Q + "print(X := FastAPI())\n"), "X.get('/admin/y')(fn)\n"),
+    "beside-another-module-of-that-path": (
         {
-            **_extra("from zzapp.reb import app8\n" + FN),
-            "zzapp/reb.py": GUARD + "from fastapi import FastAPI\n\napp8 = FastAPI()\n" * 2,
+            **_extra("from svc.main import app\n" + FN),
+            "svc/main.py": GUARD + "app = 1\n",
+            "src/svc/main.py": GUARD + "from fastapi import FastAPI\n\napp = FastAPI()\n",
         },
-        "app8.get('/admin/y')(fn)\n",
+        "app.get('/admin/y')(fn)\n",
+    ),
+    "lifespan-parameter-returned-by-a-function": (
+        {
+            **_app("from zzapp.extra import life\n\n"),
+            "zzapp/extra.py": GUARD
+            + "def fn():\n    return 1\n\n\nasync def life(a):\n    def get():\n"
+            "        return a\n\n    yield\n",
+        },
+        "    get().get('/admin/x')(fn)\n",
     ),
     "parameter-of-a-helper": (HELPER, "    a.add_middleware(fn)\n"),
     "parameter-of-a-helper-call-form": (HELPER, "    a.get('/admin/x')(fn)\n"),
 }
+
+
+NOW_JUDGED: dict[str, dict[str, str]] = {
+    "module-level-name-of-a-global": _extra(
+        Q + "def setup():\n    global X\n    X = FastAPI()\n\n\nsetup()\n"
+    ),
+    "import-of-a-rebound-router": {
+        **_extra("from zzapp.reb import X\n" + FN),
+        "zzapp/reb.py": GUARD + "from fastapi import FastAPI\n\nX = FastAPI()\n" * 2,
+    },
+}
+
+
+@pytest.mark.parametrize("base", list(NOW_JUDGED.values()), ids=list(NOW_JUDGED))
+def test_a_use_through_a_module_level_name_of_a_refused_router_is_new(
+    tmp_path: Path, base: dict[str, str]
+) -> None:
+    head = {**base, "zzapp/extra.py": base["zzapp/extra.py"] + "X.get('/admin/y')(fn)\n"}
+    assert _new(_findings(tmp_path, base, head)) == {PREFIX + "route-method-not-decorator"}
 
 
 @pytest.mark.xfail(
@@ -849,6 +970,33 @@ def test_known_bypass_use_added_through_a_place_that_is_not_followed(
 ) -> None:
     head = {**base, "zzapp/extra.py": base["zzapp/extra.py"] + use}
     assert _new(_findings(tmp_path, base, head))
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="known bypass: a guard taken from the routes of an app that is not in the table",
+)
+@pytest.mark.parametrize(
+    "made",
+    [
+        "app = application = FastAPI()\napp.include_router(router)\n",
+        "class Server:\n    def __init__(self):\n        self.app = FastAPI()\n"
+        "        self.app.include_router(router)\n",
+    ],
+    ids=["two-targets", "attribute"],
+)
+def test_known_bypass_a_guard_taken_from_an_app_that_is_not_in_the_table(
+    tmp_path: Path, made: str
+) -> None:
+    guarded = ADMIN.replace(
+        'prefix="/admin"', 'prefix="/admin", dependencies=[Depends(require_admin)]'
+    ).replace("user=Depends(require_admin)", "")
+    main = MAIN.replace("app = FastAPI()\napp.include_router(router)\n", made)
+    base = {**BASE, "zzapp/main.py": main, "zzapp/routes/admin.py": guarded}
+    dropped = guarded.replace(", dependencies=[Depends(require_admin)]", "")
+    assert dropped != guarded
+    assert made in main
+    assert _new(_findings(tmp_path, base, {**base, "zzapp/routes/admin.py": dropped}))
 
 
 # --- (d) stores on framework classes ------------------------------------------------------
