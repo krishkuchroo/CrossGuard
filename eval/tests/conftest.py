@@ -17,13 +17,19 @@ from crossguard_contracts import (
     AnalysisNotObtainedReason,
     Conclusion,
     DecisionRecord,
+    Disposition,
     Eligibility,
     EscalationTrigger,
     Finding,
+    FindingClass,
+    FindingKind,
+    FindingSource,
     GateMode,
     IneligibleReason,
+    Provider,
     RunAttempt,
     RunRecord,
+    Verdict,
     VerdictEnvelope,
 )
 from crossguard_eval.cache import CacheLayout
@@ -41,6 +47,7 @@ from crossguard_eval.system import (
     System,
     SystemIdentity,
 )
+from crossguard_testkit import examples
 
 # bytes: a regular file; None: delete the path; a pair: a mode and its content. For the mode
 # 160000 (a submodule) the content is the commit id the entry points to.
@@ -49,6 +56,8 @@ type FixtureGit = Callable[..., bytes]
 type MakeRemote = Callable[[str, Sequence[Mapping[str, Content]]], list[str]]
 type MakeLock = Callable[[Sequence[Mapping[str, Any]]], CveLock]
 type SuiteTrees = dict[str, dict[str, bytes]]
+type MakeFinding = Callable[..., Finding]
+type MakeEnvelope = Callable[..., VerdictEnvelope]
 type MakeRecord = Callable[..., RunRecord]
 type MakeScripted = Callable[..., System]
 # Test number, category, whether it is real, and the number of the CWE.
@@ -337,6 +346,67 @@ def e1_cases(tmp_path_factory: pytest.TempPathFactory, suite_trees: SuiteTrees) 
             target.write_bytes(content)
         pin = load_pin("owasp-benchmark-python")
         return owasp_cases(tree, pin.model_copy(update={"commit": "a" * 40, "measured": None}))
+
+    return make
+
+
+# Where a finding of each kind comes from. Every other kind is one of the manifest checks.
+_SOURCES = {
+    FindingKind.SCANNER_FINDING: FindingSource.SCANNER,
+    FindingKind.LLM_NET_NEW: FindingSource.LLM,
+    FindingKind.FILE_NOT_ANALYSED: FindingSource.COVERAGE,
+}
+
+
+@pytest.fixture
+def make_finding() -> MakeFinding:
+    """A new finding of a scanner before the gate, with the parts a test names."""
+
+    def make(
+        finding_id: str, *, kind: FindingKind = FindingKind.SCANNER_FINDING, **parts: Any
+    ) -> Finding:
+        source = _SOURCES.get(kind, FindingSource.MANIFEST_CHECK)
+        found_in_code = source in {FindingSource.SCANNER, FindingSource.LLM}
+        values: dict[str, Any] = {
+            "finding_id": finding_id,
+            "kind": kind,
+            "source": source,
+            "finding_class": FindingClass.SAST if found_in_code else FindingClass.POLICY,
+            "resolution": None,
+            "resolution_reason": None,
+        }
+        return Finding.model_validate(dict(examples.finding()) | values | parts)
+
+    return make
+
+
+@pytest.fixture
+def make_envelope() -> MakeEnvelope:
+    """One call of the model: which findings it was asked about, and what it said of which."""
+
+    def make(
+        given: Sequence[str],
+        said: Mapping[str, Disposition],
+        *,
+        insufficient_context: bool = False,
+        **parts: Any,
+    ) -> VerdictEnvelope:
+        [verdict] = examples.verdict().verdicts
+        verdicts = [
+            verdict.model_copy(
+                update={"finding_id": finding_id, "disposition": disposition, **parts}
+            )
+            for finding_id, disposition in said.items()
+        ]
+        return VerdictEnvelope(
+            model_id="example-model-1",
+            prompt_version="verifier-0",
+            provider=Provider.OLLAMA,
+            input_digest="ab" * 32,
+            given_finding_ids=list(given),
+            given_material=[],
+            verdict=Verdict(verdicts=verdicts, insufficient_context=insufficient_context),
+        )
 
     return make
 
