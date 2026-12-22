@@ -9,7 +9,7 @@ puts a run together and names the two steps it leaves open, the reason check
 """
 
 from .details import GroundingDetail
-from .grounding import C1, ground_verdict
+from .grounding import C1, MAX_QUOTE_CHARS, MAX_SYMBOL_CHARS, ground_verdict
 from .head import HeadFiles
 from .options import MAX_STABILITY_CALLS, CorroborationOptions
 from .run import (
@@ -32,7 +32,9 @@ __all__ = [
     "C1",
     "C2",
     "C3",
+    "MAX_QUOTE_CHARS",
     "MAX_STABILITY_CALLS",
+    "MAX_SYMBOL_CHARS",
     "CorroborationOptions",
     "GroundingDetail",
     "HeadFiles",
