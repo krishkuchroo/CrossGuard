@@ -1,0 +1,26 @@
+[project]
+name = "crossguard-loadtest"
+version = "0.1.0"
+description = "CrossGuard load test: a fake GitHub, a stub model, signed webhooks, measurements and a report"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+dependencies = [
+    "crossguard-contracts",
+    "crossguard-pipeline",
+    "crossguard-api",
+    "crossguard-worker",
+    "crossguard-ops",
+    "crossguard-preflight",
+    "fastapi",
+    "uvicorn",
+    "httpx",
+    "temporalio>=1.38",
+    "pydantic>=2.11",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/crossguard_loadtest"]

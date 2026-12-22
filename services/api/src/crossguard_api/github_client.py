@@ -79,6 +79,7 @@ _JSON: Final = "application/vnd.github+json"
 _RAW: Final = "application/vnd.github.raw+json"
 _DIRECTORY: Final = "040000"
 _GIT_MODE_RE: Final = re.compile(r"[0-7]{6}")
+_PORTS: Final = {"http": 80, "https": 443}
 
 
 def build_http_client(
@@ -131,6 +132,29 @@ def _quote_path(path: str) -> str:
     if not path or any(s in {"", ".", ".."} for s in segments) or len(path) > 1024:
         raise GitHubError("invalid file path")
     return "/".join(quote(s, safe="") for s in segments)
+
+
+def _origin(url: str) -> tuple[str, str, int]:
+    """Scheme, host and port of ``url``; ``ValueError`` without a host or with user info."""
+    parts = urlsplit(url)
+    if not parts.hostname or "@" in parts.netloc:
+        raise ValueError
+    port = parts.port
+    return parts.scheme, parts.hostname, _PORTS.get(parts.scheme, 0) if port is None else port
+
+
+def _may_download(location: str, api_base: str) -> bool:
+    """Whether an archive may be fetched from ``location``.
+
+    It must be ``https``, or have the scheme, host and port of the configured API address, and
+    carry no user name. With the real GitHub, whose address is ``https``, that means ``https``
+    only. The other case is the load test, whose fake GitHub speaks plain ``http``.
+    """
+    try:
+        found = _origin(location)
+        return found[0] == "https" or found == _origin(api_base)
+    except ValueError:
+        return False
 
 
 # ---------------------------------------------------------------- reply shape helpers
@@ -712,8 +736,8 @@ class GitHubAppClient:
         ``extract_tarball`` compares the two and says what counts as a difference.
 
         The API answers with one redirect to a download host. That hop is taken by hand: the
-        second request is built fresh, carries none of the installation token, and is only
-        made for an ``https`` location.
+        second request is built fresh, carries none of the installation token, and is only made
+        when ``_may_download`` accepts the address.
         """
         repo = check_repo(repo)
         # a commit sha, or a branch name for the default branch's tip
@@ -729,9 +753,10 @@ class GitHubAppClient:
         )
         if first.status != 302 or first.location is None:
             raise GitHubError(f"GET {template}: expected a redirect")
-        location = urlsplit(first.location)
-        if location.scheme != "https" or not location.hostname:
-            raise GitHubError(f"GET {template}: the redirect is not an https location")
+        if not _may_download(first.location, self._api_base):
+            raise GitHubError(
+                f"GET {template}: the redirect is neither https nor on the API's own origin"
+            )
         dest.parent.mkdir(parents=True, exist_ok=True)
         handle, name = tempfile.mkstemp(prefix=f".{dest.name}-download-", dir=dest.parent)
         archive = Path(name)
