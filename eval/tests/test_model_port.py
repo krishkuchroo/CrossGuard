@@ -264,11 +264,6 @@ def test_a_run_stores_no_score_for_a_missing_answer(
     assert kinds == [OutcomeKind.COMPLETED, OutcomeKind.FAILED, None, None]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=pytest.fail.Exception,
-    reason="the loop stores a refusal that a system raises itself as a failure and goes on",
-)
 def test_a_foreign_answer_ends_the_run(run_script: RunScript, make_record: MakeRecord) -> None:
     port = one_model(answer(model_id="other-2"), answer())
     with pytest.raises(RecordRefused):

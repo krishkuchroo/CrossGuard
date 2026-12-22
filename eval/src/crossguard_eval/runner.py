@@ -69,6 +69,9 @@ def _review(planned: PlannedCase, run: StoredRun, system: System) -> Outcome:
         except (KeyboardInterrupt, SignalExit, SystemPaused):
             # None of them says anything about this case. It stays open.
             raise
+        except RecordRefused as error:
+            # The system noticed itself that another model answered.
+            raise RecordRefused(f"{case_id}: {error}") from None
         except BaseException as error:
             # Also SystemExit: a system could otherwise end this command with status 0 while cases
             # are open. And the few others that are no Exception, such as a cancelled task: they
