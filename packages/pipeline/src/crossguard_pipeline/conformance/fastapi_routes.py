@@ -30,7 +30,8 @@ prefix or ``dependencies`` value (a ``**`` argument counts as non-literal); a
 route on a router that does not resolve; an ``include_router`` whose routers do
 not resolve or that sits inside an ``if``, ``try``, loop, ``with`` or
 ``match``; a router no app reaches; a router name bound more than once in its
-scope; a class derived from a router class; an include cycle; any
+scope; a class derived from a router class; an include cycle; more routes than
+the walk lists (``include-limit``, no location); any
 ``dependency_overrides`` in a file that is not a test file; a module that
 cannot be read, that mentions ``fastapi`` or ``starlette`` and does not parse,
 or that has a class name too long for its private names to be read; and a tree
@@ -134,9 +135,9 @@ Python's own lookup, outward from the scope of the use; a second binding hides
 nothing. In each scope the name counts when it is a router or an accepted alias
 there, is not followed there, or any import of it there, also in a compound
 statement or a star import, leads to a module-level router, followed or not.
-Where several files have the module path of the import, those count whose
-source root holds the importing file, or all of them when there is none. The
-search ends at a function that binds the name itself. It goes on at module
+Where several files have the module path of the import, those that bind the
+name count: the ones whose source root holds the importing file, or all of them
+when there is none. The search ends at a function that binds the name itself. It goes on at module
 level from a class body that binds the name, for what stands directly in that
 body, and from a scope that declares it ``global``. A comprehension's loop
 name, and a ``global`` in a nested definition, bind nothing in the scope around
@@ -199,18 +200,22 @@ the file named, under ``tests/conformance``):
   a construct already: the parameter of a helper that is given the router, an
   attribute (``self.app``, ``H.app``), a container item, a name bound together
   with others (``app = application = FastAPI()``, ``app, x = FastAPI(), 1``), by
-  a walrus or to one of two calls, a kept ``R.routes``, a refused alias;
+  a walrus or to one of two calls, a kept ``R.routes``, a refused alias, and in
+  the function that owns the name of a router that a function inside it makes
+  under ``nonlocal``;
+* ``X.add_*`` and ``X.mount`` on the parameter of a ``lambda``;
 * a guard taken elsewhere from the routes of an app made in one of these ways
   (from their router, an include or a sub-dependency): the routes are
   ``unreachable-router`` already, and not in the table;
 * a use in a file that has a module of the router's module path in its own source
-  root as well (``zzapp/main.py`` beside the ``src/zzapp/main.py`` that runs);
+  root as well (``zzapp/main.py`` beside the ``src/zzapp/main.py`` that runs), if
+  that module binds the router's name to something else;
 * a router reached without naming it: ``request.app``, ``getattr(m, "app")`` on
   its module, ``sys.modules[...]``, ``gc``, ``globals()``,
   ``importlib.import_module('m').app``, ``__import__``, ``exec`` and ``eval`` of
   a string. The same holds inside a loop over ``R.routes`` that is accepted:
-  ``exec``, ``locals()``, a frame or a closure cell, and a replaced builtin reach
-  the route without naming T;
+  ``exec``, ``locals()``, a frame or a closure cell, and a replaced builtin
+  (``builtins.print = fn``) reach the route without naming T;
 * library code replaced in another form than a plain store or ``setattr``: on
   another name of a framework class (``R = APIRoute``) or one with a second
   binding, through ``__dict__``, with ``mock.patch.object``, or with ``setattr``
@@ -221,7 +226,8 @@ the file named, under ``tests/conformance``):
 * a change in another place to what a finding is about: the definition of a
   decorator, the class given to ``add_middleware`` or the function given to
   ``add_exception_handler``. The finding stays pre-existing
-  (``test_handler_span.py``).
+  (``test_handler_span.py``). So does that of a hook cut to the text of another
+  hook that the same pull request removes.
 """
 
 from __future__ import annotations
@@ -232,8 +238,10 @@ import os
 from bisect import bisect_left
 from collections import Counter, deque
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
+from graphlib import CycleError, TopologicalSorter
 from typing import Final, Literal
 
 from ..analysis.imports import module_parts, package_of
@@ -245,9 +253,11 @@ from .pytree import (
     PythonTree,
     Symbol,
     Unresolved,
+    around,
     bindings_of,
     definition_node,
     import_targets,
+    parameters,
     resolve_in_module,
     resolve_module_value,
     resolve_qualified_name,
@@ -286,9 +296,10 @@ SHADOWABLE_MODULES: Final = frozenset(
 ``FastAPI``, ``CORSMiddleware``, ``uvicorn.run``, ``Annotated``)."""
 DEPENDENCY_DEPTH: Final = 16
 MAX_CHAIN_VISITS: Final = 100_000
-"""Includes followed and routes listed under them, per tree. An include graph
-larger than this stops the walk with an ``INCLUDE_CYCLE`` construct where it
-stopped: routers that each include the next one twice double both."""
+"""Includes read and routes listed under them, per tree: routers that each include
+the next one twice, under two prefixes, double both. Past it the walk stops with
+one ``INCLUDE_LIMIT`` construct. A router that is reached again with the same
+prefix and dependencies is not listed again."""
 ALIAS_CHAIN_LIMIT: Final = 4
 """The most plain aliases between a name and its router."""
 IMPORT_TARGET_LIMIT: Final = 16
@@ -335,6 +346,10 @@ class UnresolvableRoute(StrEnum):
     ROUTER_SUBCLASS = "router-subclass"
     CONDITIONAL_INCLUDE = "conditional-include"
     INCLUDE_CYCLE = "include-cycle"
+    INCLUDE_LIMIT = "include-limit"
+    """The includes give more routes than ``MAX_CHAIN_VISITS``, so the table does not
+    hold them all. The differential counts it as new whenever a pull request
+    changes a Python file: an unfinished table cannot show what changed."""
     DEPENDENCY_OVERRIDES = "dependency-overrides"
     UNPARSABLE_MODULE = "unparsable-module"
     NO_HEAD_CHECKOUT = "no-head-checkout"
@@ -615,48 +630,28 @@ def _stored_names(target: ast.expr) -> Iterable[ast.Name]:
             yield node
 
 
-def _parameters(args: ast.arguments) -> list[ast.arg]:
-    params = [*args.posonlyargs, *args.args, *args.kwonlyargs]
-    params.extend(a for a in (args.vararg, args.kwarg) if a is not None)
-    return params
-
-
 def _function_bindings(
     fn: ast.FunctionDef | ast.AsyncFunctionDef, package: tuple[str, ...]
 ) -> dict[str, tuple[Binding, ...]]:
     found = {name: list(bs) for name, bs in scope_bindings(fn.body, package=package).items()}
-    for param in _parameters(fn.args):
+    for param in parameters(fn.args):
         found.setdefault(param.arg, []).append(Binding(BindingKind.OTHER, fn))
     return {name: tuple(bs) for name, bs in found.items()}
-
-
-def _around(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> list[ast.AST]:
-    """The parts of a definition that are evaluated in the scope around it, or
-    may be: decorators, defaults, annotations, bases, keywords, type parameters."""
-    if isinstance(node, ast.ClassDef):
-        return [*node.decorator_list, *node.bases, *node.keywords, *node.type_params]
-    args = node.args
-    parts: list[ast.AST] = [*node.decorator_list, *args.defaults, *node.type_params]
-    parts.extend(d for d in args.kw_defaults if d is not None)
-    parts.extend(p.annotation for p in _parameters(args) if p.annotation is not None)
-    if node.returns is not None:
-        parts.append(node.returns)
-    return parts
 
 
 def _own_nodes(scope: _Scope) -> Iterable[tuple[ast.AST, bool]]:
     """Every node evaluated in ``scope`` and whether it sits in a compound
     statement of that scope. Nested function and class bodies are skipped;
-    what of them is evaluated here (``_around``) is yielded."""
+    what of them is evaluated here (``around``) is yielded."""
     stack: list[tuple[ast.AST, bool]] = [(stmt, False) for stmt in reversed(scope.body)]
     while stack:
         node, conditional = stack.pop()
         yield node, conditional
         if isinstance(node, _FUNCTIONS):
-            stack.extend((child, conditional) for child in reversed(_around(node)))
+            stack.extend((child, conditional) for child in reversed(around(node)))
             continue
         if isinstance(node, ast.ClassDef):
-            stack.extend((child, conditional) for child in reversed(_around(node)))
+            stack.extend((child, conditional) for child in reversed(around(node)))
             continue
         if isinstance(node, ast.Lambda):
             continue
@@ -674,7 +669,7 @@ def _evaluated_nodes(scope: _Scope) -> Iterable[tuple[ast.AST, bool]]:
         node, deferred = stack.pop()
         yield node, deferred
         if isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
-            stack.extend((child, deferred) for child in reversed(_around(node)))
+            stack.extend((child, deferred) for child in reversed(around(node)))
             continue
         inner = deferred or isinstance(node, ast.Lambda)
         stack.extend((child, inner) for child in reversed(list(ast.iter_child_nodes(node))))
@@ -892,7 +887,7 @@ class _Extractor:
                 elif isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
                     self._decorated.update((id(d), node) for d in node.decorator_list)
                 elif isinstance(node, ast.Lambda):
-                    lambda_parameters.update(p.arg for p in _parameters(node.args))
+                    lambda_parameters.update(p.arg for p in parameters(node.args))
                 if any(name.split(".")[0] in FRAMEWORK_MODULES for name in names):
                     self.framework_files.add(rel)
         for scopes in self.file_scopes.values():
@@ -911,7 +906,7 @@ class _Extractor:
         while pending:
             scope = pending.pop()
             if isinstance(scope.node, _FUNCTIONS):
-                scope.names.bound.update(p.arg for p in _parameters(scope.node.args))
+                scope.names.bound.update(p.arg for p in parameters(scope.node.args))
             for node, _ in _own_nodes(scope):
                 scope.names.add(node, package)
                 if not isinstance(node, (*_FUNCTIONS, ast.ClassDef)) or node is scope.node:
@@ -1300,7 +1295,7 @@ class _Extractor:
         over = len(targets) + len(stars) > IMPORT_TARGET_LIMIT
         expr: ast.expr = name
         rest = ""
-        while True:
+        for _ in range(self.tree.depth):  # no module path is longer
             parent = self._parents.get(id(expr))
             if not isinstance(parent, ast.Attribute) or parent.value is not expr:
                 return
@@ -1338,18 +1333,26 @@ class _Extractor:
         ``importer``, is a router, followed or not.
 
         Files under several source roots can have one module path. Which of them an
-        import finds depends on how the code is started: those whose source root
-        holds the importing file count, or all of them when there is none."""
+        import finds depends on how the code is started: of the files that bind the
+        name, those count whose source root holds the importing file, or all of
+        them when there is none. A file that does not bind the name (a star import
+        only may) says nothing about what the import finds."""
         module, _, name = qualname.rpartition(".")
-        if name not in self._router_names:
+        if name not in self._router_names or module.count(".") >= self.tree.depth:
+            return False
+        parts = module.split(".")
+        files = self.tree.modules_for(parts)
+        if not files:  # not kept: a file can hold very many such names
             return False
         if qualname not in self._by_source_root:
-            parts = module.split(".")
-            self._by_source_root[qualname] = {
-                module_parts(rel)[: -len(parts)]: (rel, "", name) in self._unfollowed
-                or self._known((rel, "", name)) is not None
-                for rel in self.tree.modules_for(parts)
-            }
+            roots: dict[tuple[str, ...], bool] = {}
+            for rel in files:
+                key = (rel, "", name)
+                router = key in self._unfollowed or self._known(key) is not None
+                if router or name in (self.tree.module_bindings(rel) or {}):
+                    root = module_parts(rel)[: -len(parts)]
+                    roots[root] = router or roots.get(root, False)
+            self._by_source_root[qualname] = roots
         found = self._by_source_root[qualname]
         here = tuple(importer.split("/")[:-1])
         near = [found[here[:n]] for n in {len(root) for root in found} if here[:n] in found]
@@ -2101,9 +2104,26 @@ class _Extractor:
                 )
             )
 
+    def _off_cycles(self) -> set[_RouterKey]:
+        """The routers from which no chain of includes leads into a cycle. What one
+        of them adds to the table depends only on the prefix, the dependencies and
+        the poison it is reached with, not on the chain."""
+        order = TopologicalSorter(
+            {router.key: [e.child for e in router.includes] for router in self.routers.values()}
+        )
+        with suppress(CycleError):  # it still gives every node no cycle holds back
+            order.prepare()
+        found: set[_RouterKey] = set()
+        while ready := order.get_ready():
+            found.update(ready)
+            order.done(*ready)
+        return found
+
     def walk(self) -> None:
         reached: set[_RouterKey] = set()
         visits = 0
+        off_cycles = self._off_cycles()
+        listed: set[tuple[_RouterKey, str, frozenset[Symbol], UnresolvableRoute | None]] = set()
         apps = sorted((r for r in self.routers.values() if r.is_app), key=lambda r: r.key)
         for app in apps:
             stack: deque[_Visit] = deque(
@@ -2121,22 +2141,22 @@ class _Extractor:
                         )
                         continue
                     child = self.routers[edge.child]
-                    visits += 1 + len(child.routes)
+                    below = (
+                        prefix + edge.prefix + child.prefix,
+                        dependencies | edge.dependencies | child.dependencies,
+                        poison or edge.poison or child.poison,
+                    )
+                    again = (child.key, *below) in listed
+                    visits += 1 if again else 1 + sum(len(r.methods) for r in child.routes)
                     if visits > MAX_CHAIN_VISITS:
-                        self.construct(
-                            UnresolvableRoute.INCLUDE_CYCLE, edge.file, edge.lines, edge.scope
-                        )
+                        self.construct(UnresolvableRoute.INCLUDE_LIMIT, None, None, None)
                         stack.clear()
                         break
-                    stack.append(
-                        (
-                            child,
-                            prefix + edge.prefix + child.prefix,
-                            dependencies | edge.dependencies | child.dependencies,
-                            poison or edge.poison or child.poison,
-                            (*chain, child.key),
-                        )
-                    )
+                    if again:
+                        continue
+                    if child.key in off_cycles:
+                        listed.add((child.key, *below))
+                    stack.append((child, *below, (*chain, child.key)))
         for router in self.routers.values():
             if router.key in reached:
                 continue

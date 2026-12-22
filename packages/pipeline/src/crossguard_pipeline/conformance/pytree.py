@@ -17,8 +17,9 @@ Binding rules. A name in a module or class body must be bound by exactly one
 statement, and that statement must be a ``def``, ``async def`` or ``class``
 directly in the body. Every other way of binding the name counts as one more
 binding: an assignment, augmented assignment, ``for`` or ``with`` target,
-walrus, ``except ... as``, ``match`` capture, ``del``, an import, a definition
-nested in an ``if`` / ``try`` / loop / ``with`` / ``match`` block, a
+walrus (also in the header of a definition, an annotation or the default of a
+``lambda``), ``except ... as``, ``match`` capture, ``del``, an import, a
+definition nested in an ``if`` / ``try`` / loop / ``with`` / ``match`` block, a
 ``global`` declaration in any function of the module, and a star import (which
 may bind any name). So a second binding makes the name ``AMBIGUOUS``, and a
 single binding that is not a direct definition is ``NOT_A_DEFINITION``.
@@ -212,25 +213,49 @@ def import_targets(
             yield alias.asname or alias.name, _import_target(base, alias.name)
 
 
+def parameters(args: ast.arguments) -> list[ast.arg]:
+    params = [*args.posonlyargs, *args.args, *args.kwonlyargs]
+    params.extend(a for a in (args.vararg, args.kwarg) if a is not None)
+    return params
+
+
+def _defaults(args: ast.arguments) -> list[ast.expr]:
+    return [*args.defaults, *(default for default in args.kw_defaults if default is not None)]
+
+
+def around(node: Definition | ast.Lambda) -> list[ast.AST]:
+    """The parts of a definition or ``lambda`` that are evaluated in the scope
+    around it, or may be: decorators, defaults, annotations, bases, keywords,
+    type parameters."""
+    if isinstance(node, ast.Lambda):
+        return [*_defaults(node.args)]
+    if isinstance(node, ast.ClassDef):
+        return [*node.decorator_list, *node.bases, *node.keywords, *node.type_params]
+    parts: list[ast.AST] = [*node.decorator_list, *_defaults(node.args), *node.type_params]
+    parts.extend(p.annotation for p in parameters(node.args) if p.annotation is not None)
+    if node.returns is not None:
+        parts.append(node.returns)
+    return parts
+
+
 def _global_names(node: ast.AST) -> Iterable[str]:
     for inner in ast.walk(node):
         if isinstance(inner, ast.Global):
             yield from inner.names
 
 
-def _nested_bindings(root: ast.AST) -> Iterable[str]:
-    """Every name a statement or expression binds in the scope it sits in,
-    without descending into nested function, class or lambda bodies."""
-    stack: list[ast.AST] = list(ast.iter_child_nodes(root))
-    if isinstance(root, ast.Name) and not isinstance(root.ctx, ast.Load):
-        yield root.id
+def _nested_bindings(*parts: ast.AST) -> Iterable[str]:
+    """Every name the parts of a statement bind in the scope it sits in. The body
+    of a nested function, class or ``lambda`` is left out, what is evaluated
+    around it (``around``) is not."""
+    stack: list[ast.AST] = list(parts)
     while stack:
         node = stack.pop()
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            yield node.name
-            yield from _global_names(node)
-            continue
-        if isinstance(node, ast.Lambda):
+        if isinstance(node, Definition | ast.Lambda):
+            if not isinstance(node, ast.Lambda):
+                yield node.name
+                yield from _global_names(node)
+            stack.extend(around(node))
             continue
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             yield node.id
@@ -248,9 +273,9 @@ def _nested_bindings(root: ast.AST) -> Iterable[str]:
 
 
 def _statement_bindings(stmt: ast.stmt, package: tuple[str, ...]) -> Iterable[tuple[str, Binding]]:
-    if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+    if isinstance(stmt, Definition):
         yield stmt.name, Binding(BindingKind.DEFINITION, stmt)
-        for name in _global_names(stmt):
+        for name in (*_global_names(stmt), *_nested_bindings(*around(stmt))):
             yield name, Binding(BindingKind.OTHER, stmt)
         return
     if isinstance(stmt, ast.Import | ast.ImportFrom):
@@ -270,10 +295,12 @@ def _statement_bindings(stmt: ast.stmt, package: tuple[str, ...]) -> Iterable[tu
             yield name, Binding(BindingKind.OTHER, stmt)
         return
     if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-        if stmt.value is not None:
+        parts = [stmt.annotation]
+        if stmt.value is not None:  # without a value the name itself is not bound
             yield stmt.target.id, Binding(BindingKind.ASSIGNMENT, stmt)
-            for name in _nested_bindings(stmt.value):
-                yield name, Binding(BindingKind.OTHER, stmt)
+            parts.append(stmt.value)
+        for name in _nested_bindings(*parts):
+            yield name, Binding(BindingKind.OTHER, stmt)
         return
     for name in _nested_bindings(stmt):
         yield name, Binding(BindingKind.OTHER, stmt)
@@ -318,6 +345,8 @@ class PythonTree:
             for start in range(len(parts)):
                 index.setdefault(parts[start:], []).append(rel)
         self._index = {parts: tuple(rels) for parts, rels in index.items()}
+        self.depth = max(map(len, index), default=0)
+        """The number of parts of the longest module path."""
         self._sources: dict[str, bytes | None] = {}
         self._modules: dict[str, ast.Module | None] = {}
         self._written: dict[int, str] = {}

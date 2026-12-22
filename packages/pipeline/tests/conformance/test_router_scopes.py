@@ -10,6 +10,7 @@ with the guard two steps away: on the router, through ``current_user``.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -346,14 +347,73 @@ def test_a_second_file_with_the_module_path_does_not_hide_the_app(
     assert _new_rule_ids(tmp_path, base, head) == {PREFIX + "middleware-may-answer-request"}
 
 
+SRC = {f"src/{path}": text for path, text in BASE.items()}
+RUN = GUARD + "from zzapp.main import app\nfrom zzapp.routes.admin import router\n" + FN
+NEAR = {
+    "added-empty": ("zzapp/main.py", None, ""),
+    "there-before": ("zzapp/main.py", "x = 1\n", "x = 1\n"),
+    "star-import": ("zzapp/main.py", None, "from os.path import *\n"),
+}
+"""A module beside the script with the module path of the app, before and after."""
+
+
+@pytest.mark.parametrize(
+    ("use", "reason"),
+    [
+        ("app.get('/admin/x')(fn)\n", "route-method-not-decorator"),
+        ("app.add_middleware(fn)\n", "middleware-may-answer-request"),
+        ("app.routes.clear()\n", "router-internals"),
+    ],
+    ids=["call-form", "add-middleware", "routes"],
+)
+@pytest.mark.parametrize("near", list(NEAR))
+def test_a_near_module_without_the_name_does_not_hide_the_app(
+    tmp_path: Path, near: str, use: str, reason: str
+) -> None:
+    path, before, after = NEAR[near]
+    base = {**SRC, "run.py": RUN} | ({} if before is None else {path: before})
+    head = {**base, "run.py": RUN + use, path: after}
+    assert _new_rule_ids(tmp_path, base, head) == {PREFIX + reason}
+
+
+def test_a_near_module_without_the_name_does_not_hide_an_included_router(tmp_path: Path) -> None:
+    base = {**SRC, "run.py": RUN}
+    head = {**base, "run.py": RUN + "router.routes.clear()\n", "zzapp/routes/admin.py": ""}
+    assert _new_rule_ids(tmp_path, base, head) == {PREFIX + "router-internals"}
+
+
+def test_no_module_path_longer_than_the_tree_has_is_looked_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[int] = []
+    modules_for = PythonTree.modules_for
+
+    def counted(tree: PythonTree, parts: Sequence[str]) -> tuple[str, ...]:
+        asked.append(len(parts))
+        return modules_for(tree, parts)
+
+    monkeypatch.setattr(PythonTree, "modules_for", counted)
+    chain = "m" + ".app" * 500 + "\n"
+    imports = "".join(f"import a{i} as m\n" for i in range(8))
+    root = _write(tmp_path, {**BASE, "zzapp/extra.py": GUARD + imports + chain})
+    tree = PythonTree.load(root, max_bytes=100_000)
+    extract_route_table(tree, is_test_path=str.istitle)
+    assert max(asked) <= 3  # zzapp.routes.admin
+    assert len(asked) < 500
+
+
 # --- the size of the include graph --------------------------------------------------------
 
 
 def _doubling(levels: int, routes: int) -> str:
-    """Routers that each include the next one twice; the last has ``routes`` routes."""
+    """Routers that each include the next one twice, the second time under a
+    prefix; the last has ``routes`` routes."""
     made = "".join(f"r{i} = APIRouter()\n" for i in range(levels))
     listed = "".join(f"@r{levels - 1}.get('/p{i}')\ndef h{i}(): pass\n" for i in range(routes))
-    includes = "".join(f"r{i}.include_router(r{i + 1})\n" * 2 for i in range(levels - 1))
+    includes = "".join(
+        f"r{i}.include_router(r{i + 1})\nr{i}.include_router(r{i + 1}, prefix='/q{i}')\n"
+        for i in range(levels - 1)
+    )
     return (
         GUARD
         + "from fastapi import APIRouter, FastAPI\n\napp = FastAPI()\n"
@@ -372,5 +432,55 @@ def test_the_walk_counts_the_routes_it_lists(
     root = _write(tmp_path, {"zzapp/main.py": _doubling(4, routes)})
     table = extract_route_table(PythonTree.load(root, max_bytes=100_000), is_test_path=str.istitle)
     reasons = {construct.reason for construct in table.unresolvable}
-    assert reasons == ({UnresolvableRoute.INCLUDE_CYCLE} if stops else set())
+    assert reasons == ({UnresolvableRoute.INCLUDE_LIMIT} if stops else set())
     assert len(table.routes) <= 100
+
+
+def test_a_router_that_many_apps_include_is_listed_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fastapi_routes, "MAX_CHAIN_VISITS", 60)
+    shared = ADMIN.replace("/admin", "/shared").replace("/users", "/items")
+    own_app = HEADER.replace("routes.admin", "routes.shared") + MADE
+    base = {
+        **BASE,
+        "zzapp/routes/shared.py": shared,
+        **{f"checks/c{i}.py": own_app for i in range(40)},
+    }
+    head = {**base, "zzapp/routes/admin.py": ADMIN.replace("Depends(current_user)", "")}
+    assert _new_rule_ids(tmp_path, base, head) == {MISSING}
+
+
+def test_a_router_that_is_reached_with_another_prefix_is_listed_again(tmp_path: Path) -> None:
+    text = (
+        HEADER
+        + MADE
+        + "app.include_router(router, prefix='/v2')\n"
+        + "app.include_router(router)\n"
+    )
+    root = _write(tmp_path, {**BASE, "zzapp/main.py": text})
+    table = extract_route_table(PythonTree.load(root, max_bytes=100_000), is_test_path=str.istitle)
+    assert [route.path for route in table.routes] == ["/admin/users", "/v2/admin/users"]
+    assert table.unresolvable == ()
+
+
+@pytest.mark.parametrize(
+    ("changed", "expected"),
+    [("zzapp/extra.py", {PREFIX + "include-limit"}), ("notes.txt", set[str]())],
+    ids=["python-file", "other-file"],
+)
+def test_a_table_that_is_not_complete_is_a_new_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str, expected: set[str]
+) -> None:
+    monkeypatch.setattr(fastapi_routes, "MAX_CHAIN_VISITS", 100)
+    base = {**BASE, "zzapp/main.py": _doubling(4, 20), changed: "x = 1\n"}
+    assert _new_rule_ids(tmp_path, base, {**base, changed: "x = 2\n"}) == expected
+
+
+def test_the_methods_of_a_route_count_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fastapi_routes, "MAX_CHAIN_VISITS", 100)
+    methods = ", ".join(f"'M{i}'" for i in range(60))
+    text = _doubling(2, 0) + f"@r1.api_route('/p', methods=[{methods}])\ndef h(): pass\n"
+    root = _write(tmp_path, {"zzapp/main.py": text})
+    table = extract_route_table(PythonTree.load(root, max_bytes=100_000), is_test_path=str.istitle)
+    assert UnresolvableRoute.INCLUDE_LIMIT in {c.reason for c in table.unresolvable}

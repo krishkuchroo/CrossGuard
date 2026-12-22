@@ -936,6 +936,13 @@ NOT_FOLLOWED: dict[str, tuple[dict[str, str], str]] = {
         },
         "    get().get('/admin/x')(fn)\n",
     ),
+    "made-under-nonlocal": (
+        _extra(
+            Q + "def outer():\n    X = None\n\n    def make():\n        nonlocal X\n"
+            "        X = FastAPI()\n\n    make()\n"
+        ),
+        "    X.get('/admin/y')(fn)\n",
+    ),
     "parameter-of-a-helper": (HELPER, "    a.add_middleware(fn)\n"),
     "parameter-of-a-helper-call-form": (HELPER, "    a.get('/admin/x')(fn)\n"),
 }

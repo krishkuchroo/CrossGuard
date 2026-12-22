@@ -64,7 +64,9 @@ violation whose span the diff touches, or whose file was added, is new. For a
 span that is a whole definition or ``for``, its text decides whether a line was
 removed from it: it is touched when the merge-base file does not hold that text,
 and a neighbour that is removed does not touch it. With no merge-base checkout
-every violation is new.
+every violation is new. ``include-limit`` says that the head table is not
+complete, so it is new whenever a Python file changed: what the pull request took
+from the missing part would show nowhere else.
 
 Nothing read from a checkout reaches a ``Finding`` except a validated path in
 ``file`` and a handler's qualified name in ``enclosing_function`` (only when
@@ -117,6 +119,7 @@ UNRESOLVABLE_PREFIX: Final = "route-auth.unresolvable."
 """Followed by an ``UnresolvableRoute`` value or ``unmatchable-path``."""
 UNMATCHABLE_PATH: Final = UNRESOLVABLE_PREFIX + "unmatchable-path"
 NO_HEAD_CHECKOUT: Final = UNRESOLVABLE_PREFIX + UnresolvableRoute.NO_HEAD_CHECKOUT.value
+INCLUDE_LIMIT: Final = UNRESOLVABLE_PREFIX + UnresolvableRoute.INCLUDE_LIMIT.value
 
 
 @dataclass(frozen=True)
@@ -758,8 +761,14 @@ def _route_auth_pending(
         )
         base_pending = [_pending(v, Novelty.PRE_EXISTING) for v in base_violations]
     diff_touches = span_touched(ctx.changed_files, tables)
+    python_changed = any(
+        name.endswith(".py")
+        for changed in ctx.changed_files
+        for name in (changed.path, changed.previous_path or "")
+    )
     touched = [
-        v.file is not None and v.span is not None and diff_touches(v.file, v.span)
+        (v.rule_id == INCLUDE_LIMIT and python_changed)
+        or (v.file is not None and v.span is not None and diff_touches(v.file, v.span))
         for v in head_violations
     ]
     provisional = [_pending(v, Novelty.NEW) for v in head_violations]

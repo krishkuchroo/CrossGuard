@@ -89,6 +89,9 @@ def _extra(text: str) -> dict[str, str]:
 
 
 UNTRACKED: dict[str, dict[str, str]] = {
+    "parameter-of-a-lambda": _extra(
+        "from fastapi import FastAPI\n" + FN + "register = lambda a: a.add_middleware(fn)\n"
+    ),
     "package-init-reexport": {
         "zzapp/__init__.py": "from zzapp.main import app\n",
         **_extra("from zzapp import app\n" + FN + "app.get('/admin/x')(fn)\n"),
@@ -268,6 +271,16 @@ PATCHED: dict[str, dict[str, str]] = {
         + "contextlib.asynccontextmanager = fn\nfrom contextlib import asynccontextmanager\n\n\n"
         + LIFE
     ),
+    "contextlib-replaced-in-another-file": {
+        "zzapp/first.py": GUARD + "import contextlib\n\ncontextlib.asynccontextmanager = print\n",
+        **_extra(
+            "from contextlib import asynccontextmanager\nfrom fastapi import FastAPI\n" + FN + LIFE
+        ),
+    },
+    "builtin-called-in-a-loop": {
+        "zzapp/first.py": GUARD + "import builtins\n" + FN + "builtins.print = fn\n",
+        "zzapp/main.py": MAIN + "\n\ndef show():\n    for r in app.routes:\n        print(r)\n",
+    },
     "code-of-a-lifespan-function": _extra(
         "from contextlib import asynccontextmanager\nfrom fastapi import FastAPI\n"
         + FN

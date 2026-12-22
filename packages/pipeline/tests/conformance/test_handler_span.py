@@ -430,3 +430,26 @@ def test_known_bypass_a_decorator_changed_elsewhere(tmp_path: Path) -> None:
     base = {**imported, "zzapp/util.py": GUARD + STRIP}
     head = {**imported, "zzapp/util.py": GUARD + STRIP.replace("return f()", "return 1")}
     assert (DECORATED, "new") in _novelties(tmp_path, base, head)
+
+
+TWIN = """def {name}(a):
+    @a.middleware("http")
+    def guard(request, call_next):
+        request.state.seen = 1
+"""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "known bypass: a hook that is cut to the text of another hook, which the same pull "
+        "request removes, is taken for that one"
+    ),
+)
+def test_known_bypass_a_hook_cut_to_the_text_of_a_removed_one(tmp_path: Path) -> None:
+    prod, dev = TWIN.format(name="prod"), TWIN.format(name="dev")
+    both = f"\n\n{prod}        return call_next(request)\n\n\n{dev}"
+    base = {**BASE, "zzapp/main.py": MAIN + both}
+    head = {**BASE, "zzapp/main.py": f"{MAIN}\n\n{prod}"}
+    rule = PREFIX + "middleware-may-answer-request"
+    assert (rule, "new") in _novelties(tmp_path, base, head)

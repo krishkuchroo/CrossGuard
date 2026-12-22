@@ -191,6 +191,71 @@ def test_a_lifespan_decorator_that_is_bound_again_excuses_nothing(
     assert _new_rule_ids(tmp_path, {**BASE}, _main(text)) == expected
 
 
+SWAP = "N := print"
+HEADERS = {
+    "default": f"def g(x=({SWAP})):\n    pass",
+    "keyword-default": f"def g(*, x=({SWAP})):\n    pass",
+    "decorator": f"@(lambda f: f, {SWAP})[0]\ndef g():\n    pass",
+    "annotation": f"def g(x: ({SWAP})):\n    pass",
+    "result-annotation": f"async def g() -> ({SWAP}):\n    pass",
+    "base": f"class G(({SWAP}) and object):\n    pass",
+    "class-keyword": f"class G(metaclass=({SWAP}) and type):\n    pass",
+    "variable-annotation": f"x: ({SWAP}) = 1",
+    "variable-annotation-without-a-value": f"x: ({SWAP})",
+    "lambda-default": f"g = lambda x=({SWAP}): x",
+    "lambda-default-in-a-call": f"print(lambda *, x=({SWAP}): x)",
+}
+"""What Python evaluates in the scope around a definition can bind a name there."""
+
+
+@pytest.mark.parametrize("header", list(HEADERS))
+def test_a_name_that_a_header_binds_again_excuses_nothing(tmp_path: Path, header: str) -> None:
+    imported, use, rule = USES["middleware-class"]
+    text = HEADERS[header]
+    once = _main(f"{imported}\n\n\n{text.replace('N := print', 'M := print')}\n\n\n{use}\n")
+    again = _main(f"{imported}\n\n\n{text}\n\n\n{use}\n")
+    assert _new_rule_ids(tmp_path / "once", {**BASE}, once) == set()
+    assert _new_rule_ids(tmp_path / "again", {**BASE}, again) == {rule}
+
+
+@pytest.mark.parametrize("name", list(USES))
+def test_a_default_that_binds_a_name_again_takes_every_excuse(tmp_path: Path, name: str) -> None:
+    imported, use, rule = USES[name]
+    text = f"{imported}\n\n\n{HEADERS['default']}\n\n\n{use}\n"
+    assert _new_rule_ids(tmp_path, {**BASE}, _main(text)) == {rule}
+
+
+def test_a_default_that_binds_the_guard_again_leaves_its_routes_without_it(tmp_path: Path) -> None:
+    default = "def g(x=(require_admin := print)):\n    pass\n\n\n"
+    head = {**BASE, "zzapp/routes/admin.py": ADMIN.replace("@router", default + "@router")}
+    assert _new_rule_ids(tmp_path, {**BASE}, head) == {MISSING}
+
+
+@pytest.mark.parametrize(
+    ("again", "use", "rule"),
+    [
+        (
+            "async def life(a):\n    yield\n\n\ndef g(x=(life := print)):\n    pass",
+            "made = FastAPI(lifespan=life)",
+            PREFIX + "router-hook",
+        ),
+        (
+            "def g(x=(print := repr)):\n    pass",
+            "def show():\n    for r in app.routes:\n        print(r)",
+            INTERNALS,
+        ),
+    ],
+    ids=["lifespan-function", "call-in-a-loop"],
+)
+def test_a_default_that_binds_a_function_again_excuses_nothing(
+    tmp_path: Path, again: str, use: str, rule: str
+) -> None:
+    once = again.replace(":= ", ":= 1 or ").replace("life :=", "M :=").replace("print :=", "M :=")
+    assert _new_rule_ids(tmp_path / "once", {**BASE}, _main(f"{once}\n\n\n{use}\n")) == set()
+    head = _main(f"{again}\n\n\n{use}\n")
+    assert _new_rule_ids(tmp_path / "again", {**BASE}, head) == {rule}
+
+
 def test_a_name_that_only_another_function_declares_global_still_counts(tmp_path: Path) -> None:
     imported, use, _ = USES["middleware-class"]
     other = _block("def other():", "global N", "N = print")
