@@ -51,6 +51,9 @@ that are the projects behind the CVE cases. A command that is killed can leave a
 `owasp-benchmark-python`, and `run e2` those of a fetched `cve`. A run needs a `fetch` and no
 `adapt`. `--case ID` runs one case only and can be given more than once.
 
+`make eval SUITE=e1 SYSTEM=silent-control` does the same. It has no other options; for those, use
+the command itself.
+
 - **Experiments.** `e1` and `e2` can be run. `e4`, `e7` and `e8` are not built. `e3`, `e5` and `e6`
   are refused, because the golden case format cannot hold the cases of their suites.
 - **Systems.** The default is `crossguard`. It is not connected: its model step and its merge gate
