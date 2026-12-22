@@ -19,6 +19,8 @@ from .material import ExperimentName
 from .models import StoredModel
 from .pinfile import CommitId
 from .registry import CONTROLS
+from .scoring.families import load_families
+from .scoring.matching import LINE_TOLERANCE
 from .scoring.measures import run_rows
 from .scoring.rows import Measure, Missing, NoInterval, Row, Unit
 from .store import StoredRun, runs_of
@@ -103,6 +105,31 @@ _TRAP_NOTE: Final = (
     "benchmark does not judge."
 )
 
+# For every experiment, then for each of them.
+_LIMITS: Final = (
+    "The cases are public. A model may have seen them in its training.",
+    "The cases come without a manifest, so the numbers on whole pull requests say little: a system "
+    "that asks for a manifest blocks each of them for that alone.",
+)
+_LIMITS_OF: Final[Mapping[ExperimentName, tuple[str, ...]]] = {
+    "e1": (
+        "BenchmarkPython is synthetic, and this is its version 0.1. Its files are written to test "
+        "scanners and are not taken from real projects.",
+        "It says nothing about the manifest and the checks that rest on it.",
+        "It judges one weakness in one file per case. Findings of another family, in another file "
+        "or without a CWE are counted and not judged.",
+    ),
+    "e2": (
+        "Taking a fix back mostly removes a check. A pull request that brings in a weakness "
+        "usually adds code, and may be easier or harder to judge.",
+        "A clean change is a fix after which no later advisory of the set is about the same files. "
+        "Nothing more is known about it, so a finding on it can be right.",
+        "There are few cases, so the intervals are wide.",
+        "The cases were chosen by fixed rules, which are in the lock file of the set. They do not "
+        "stand for all vulnerabilities.",
+    ),
+}
+
 
 class RunReport(StoredModel):
     name: Label
@@ -122,6 +149,8 @@ class Report(StoredModel):
 
     format: Literal[1]
     date: Day
+    # Of the list that the families come from. The text on the method names it.
+    cwe_version: Label
     runs: tuple[RunReport, ...]
 
 
@@ -129,6 +158,7 @@ def build_report(day: Day, runs: Sequence[StoredRun]) -> Report:
     return Report(
         format=1,
         date=day,
+        cwe_version=load_families().version,
         runs=tuple(
             RunReport(
                 name=run.directory.name,
@@ -261,6 +291,11 @@ def _remarks(run: RunReport) -> list[str]:
             f"The run is not finished: {selected - still_open} of {selected} cases have an "
             "outcome. Its measures are shown when it is finished."
         )
+    elif incomplete + failed == selected:
+        remarks.append(
+            f"No case is completed: {incomplete} incomplete, {failed} failed. There is nothing to "
+            "measure."
+        )
     elif incomplete or failed:
         remarks.append(
             f"Not every case is completed: {incomplete} incomplete, {failed} failed. The "
@@ -269,16 +304,78 @@ def _remarks(run: RunReport) -> list[str]:
     return remarks
 
 
+def _run_part(run: RunReport) -> list[str]:
+    lines = ["", f"## {_code(run.name)}", "", *_facts(run)]
+    for remark in _remarks(run):
+        lines += ["", remark]
+    lines += ["", *_table(run.rows)]
+    if run.experiment == "e1":
+        lines += ["", _TRAP_NOTE]
+    return lines
+
+
+def _method(cwe_version: str) -> list[str]:
+    """How the numbers of every run are made. It holds for any system, so it names none."""
+    points = (
+        "**Cases.** The unit is the case: one pull request, reviewed on its own. In `e1` a real "
+        "case adds a weakness, and a trap adds code that only looks like one. In `e2` a vulnerable "
+        "case takes a fix back, and a clean one applies it.",
+        "**k of n.** n is how many cases, claims or categories a number is over. For a difference "
+        "both shares are given, and the value is the first minus the second.",
+        "**Which cases count.** Measures are over the completed cases. A case is incomplete when "
+        "its record says that a part of the analysis is missing, and failed when the system ended "
+        "with an error or gave an answer that cannot be stored. A run with an open case shows its "
+        "progress and no measure.",
+        "**Levels.** `raw` has the findings of the scanners alone. `disposition` has all findings "
+        "except those that the verifier called false positives; when it was asked about a finding "
+        "more than once, the first call decides. `gate` has all findings except those that the "
+        "gate dismissed. A finding that the gate let through for another reason, such as its path "
+        "or a waiver, still counts there. Removed and lost are shares of what the scanners "
+        "flagged. Numbers on the work of the model stand at `disposition`, and numbers on whole "
+        "pull requests at `gate`. A system without a model has no `disposition`, and one without a "
+        "gate no `gate`.",
+        "**Match.** A finding matches when it is new, is in the expected file, and has a CWE of "
+        "the same family as the weakness that the case is about. Two matching findings in a case "
+        "count once. A clean change is flagged by any new finding of a scanner or of the model.",
+        "**Family.** The family of a CWE is its parent in view 1003 of MITRE's list, or the CWE "
+        "itself when it stands at the top of that view. A CWE outside the view has the families of "
+        "its nearest ancestors in it, and without one it is only like itself. The list has version "
+        f"{_code(cwe_version)}.",
+        "**Lines.** Only detection at the place looks at lines. The finding has to overlap the "
+        f"expected lines, widened by {LINE_TOLERANCE} on both sides.",
+        "**Pull requests.** Blocked and sent to a person are the conclusions that the gate "
+        "computed, also when it published another one. When a completed case has no valid "
+        "manifest, all these numbers are missing, because that alone blocks.",
+        "**Dropped claims.** They are a share of the claims that the model made and not of the "
+        "cases. That a person has to look is no claim.",
+        "**Intervals.** They are 95% intervals: Wilson's for a share, Newcombe's for the "
+        "difference of two shares. Counts, times, tokens, costs, the mean over the categories and "
+        "the share of dropped claims have none. Neither has the share of removed false positives "
+        "when a trap is flagged that no scanner flagged; that share can be below 0.",
+        "**Missing.** A number that does not exist is shown as missing, with the reason. It is not "
+        "0.",
+        "**Cost.** Costs are API-equivalent: what the tokens would cost at the prices of an API. "
+        "Nobody was billed that amount. Tokens, costs and times of a stage are what the system "
+        "stated, as totals over the n cases that ran the stage.",
+    )
+    return ["", "## Method", "", *(f"- {point}" for point in points)]
+
+
+def _limits(runs: Sequence[RunReport]) -> list[str]:
+    lines = ["", "## Known limits", "", *(f"- {limit}" for limit in _LIMITS)]
+    present = {run.experiment for run in runs}
+    for experiment, limits in _LIMITS_OF.items():
+        if experiment in present:
+            lines += ["", f"For {_code(experiment)}:", "", *(f"- {limit}" for limit in limits)]
+    return lines
+
+
 def render_markdown(report: Report) -> str:
     """The report for people, from nothing but the object that ``report.json`` holds."""
     lines = [f"# Evaluation report of {report.date.isoformat()}"]
     for run in report.runs:
-        lines += ["", f"## {_code(run.name)}", "", *_facts(run)]
-        for remark in _remarks(run):
-            lines += ["", remark]
-        lines += ["", *_table(run.rows)]
-        if run.experiment == "e1":
-            lines += ["", _TRAP_NOTE]
+        lines += _run_part(run)
+    lines += _method(report.cwe_version) + _limits(report.runs)
     return "\n".join(lines) + "\n"
 
 
