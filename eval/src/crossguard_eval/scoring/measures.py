@@ -11,6 +11,7 @@ from ..system import SystemIdentity
 from .cutoffs import ModelCutoff, load_cutoffs
 from .e1 import e1_case, e1_rows
 from .e2 import e2_case, e2_rows
+from .e4 import e4_case, e4_rows
 from .families import CweFamilies, load_families
 from .other import other_rows
 from .pull_requests import pull_request_rows
@@ -27,6 +28,8 @@ def check_labels(description: RunDescription) -> None:
                 e1_case(stored)
             case "e2":
                 e2_case(stored)
+            case "e4":
+                e4_case(stored)
 
 
 def cutoff_of(system: SystemIdentity) -> ModelCutoff | None:
@@ -82,4 +85,7 @@ def _suite_rows(
             rows = e1_rows(run, maker, families)
         case "e2":
             rows = e2_rows(run, maker, families, cutoff_of(description.system))
+        case "e4":
+            # The base cases were chosen by family, so there are no numbers with the exact CWE.
+            rows = e4_rows(run, maker, families) if maker.match is Match.FAMILY else []
     return rows

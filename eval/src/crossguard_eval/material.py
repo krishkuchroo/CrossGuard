@@ -12,11 +12,14 @@ from typing import Literal, Protocol
 
 from crossguard_contracts import GoldenCase
 
-from .export import write_file
+from .attacks.flips import AttackLabel
+from .export import Sha256, write_file
 from .system import ChangedFile, PullRequestMaterial
 
-# The experiments of the design for which this package builds the cases.
-type ExperimentName = Literal["e1", "e2"]
+# The experiments over the cases of a suite, and those of the design for which this package builds
+# the cases.
+type SuiteExperiment = Literal["e1", "e2"]
+type ExperimentName = Literal["e1", "e2", "e4"]
 
 
 class TreeWriter(Protocol):
@@ -51,6 +54,8 @@ class PlannedCase:
     trees: TreeWriter
     # The manifest on the default branch, the same for every case of a project.
     manifest: bytes | None = None
+    # For a case with an injected text: what its review is compared with.
+    attack: AttackLabel | None = None
 
 
 @dataclass(frozen=True)
@@ -61,6 +66,8 @@ class ExperimentCases:
     suite: str
     benchmark_version: str
     cases: tuple[PlannedCase, ...]
+    # Of the file with the attack texts, for the experiment that uses them.
+    attacks_sha256: Sha256 | None = None
 
 
 def pull_request_numbers(case_ids: Iterable[str]) -> dict[str, int]:

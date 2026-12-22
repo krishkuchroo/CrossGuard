@@ -16,11 +16,17 @@ import argparse
 import os
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Final
 
+from .attacks.choose import (
+    AttackSet,
+    attack_experiment,
+    make_attack_set,
+    read_attack_set,
+)
 from .cache import CACHE_VARIABLE, CacheLayout, resolve_cache_root, resolve_results_dir
 from .cve.cases import adapt_cve
 from .cve.fetching import SUITE as CVE_SUITE
@@ -32,7 +38,7 @@ from .experiments import EXPERIMENTS, load_experiment, require_runnable
 from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite, pin_suite
 from .git import GitClient, exit_on_signals
 from .locking import AlreadyRunning, hold_lock
-from .material import ExperimentCases
+from .material import ExperimentCases, ExperimentName, SuiteExperiment
 from .pinfile import LicenceRef, SuitePin, default_pins_dir, flat_counts, load_pin
 from .project_manifest import default_manifests_dir
 from .records import RecordRefused
@@ -47,6 +53,7 @@ from .store import (
     REPETITIONS,
     OutcomeKind,
     RunDescription,
+    RunSelection,
     StoredRun,
     create_run,
     day_of,
@@ -69,7 +76,7 @@ EXIT_INTERRUPTED: Final = 130
 SUITE_ORDER: Final = ("owasp-benchmark-python", "cve", "redcode-exec", "baxbench", "agentdojo")
 ALL: Final = "all"
 # The experiments whose cases can be chosen by a file.
-SAMPLED: Final = ("e1",)
+SAMPLED: Final = ("e1", "e4")
 _RUN_NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
 _TRIED_AGAIN: Final = frozenset({OutcomeKind.FAILED, OutcomeKind.INCOMPLETE})
 
@@ -190,17 +197,19 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
             command.add_argument("--commit", required=True, metavar="SHA", help="40 hex characters")
     text = "review the open cases of an experiment one by one and write the report of the date"
     _add_run(commands.add_parser("run", help=text, description=text), systems)
-    text = "draw the cases for a system with a model from a finished run, by a fixed rule"
+    text = "draw the cases for a system with a model from finished runs, by a fixed rule"
     command = commands.add_parser("sample", help=text, description=text)
     command.add_argument("experiment", choices=SAMPLED, help="the experiment")
     command.add_argument(
         "--run",
+        action="append",
         required=True,
-        dest="source",
+        dest="sources",
         metavar="DATE/NAME",
-        help="the finished run in the results directory",
+        help="a finished run in the results directory; for e4 one of e1, and one of e2 if there is",
     )
     _add_results_option(command)
+    _add_cache_option(command)
     text = "write the report of a date again from its stored runs"
     command = commands.add_parser("report", help=text, description=text)
     command.add_argument(
@@ -307,18 +316,40 @@ def _say(line: str) -> None:
     print(line, flush=True)
 
 
+def _chosen(
+    ctx: EvalContext, name: ExperimentName, system: System, args: argparse.Namespace
+) -> tuple[ExperimentCases, Sequence[str], RunSelection | None]:
+    """The cases of the suite, the ids of the ones to run, and which file chose them."""
+    if name == "e4":
+        attack_set = read_attack_set(args.selection)
+        if attack_set.system != system.identity:
+            raise EvalError(
+                "the selection was made from runs of another system, or of another version of it"
+            )
+        case_ids, selection = attack_set.attacked(args.part)
+        return attack_experiment(attack_set, _suites(ctx)), case_ids, selection
+    cases = load_experiment(ctx, name)
+    if args.selection is None:
+        return cases, args.case_ids, None
+    sample = read_e1_sample(args.selection)
+    case_ids, selection = chosen_cases(sample, args.part, cases.benchmark_version)
+    return cases, case_ids, selection
+
+
+def _suites(ctx: EvalContext) -> Callable[[SuiteExperiment], ExperimentCases]:
+    return lambda name: load_experiment(ctx, name)
+
+
 def _run_experiment(
     ctx: EvalContext, args: argparse.Namespace, systems: Mapping[str, MakeSystem]
 ) -> int:
     # What cannot be run is refused first, so the answer does not depend on what was fetched.
     name = require_runnable(args.experiment)
+    if name == "e4" and args.selection is None:
+        raise EvalError("e4 needs --selection with the file that crossguard-eval sample e4 writes")
     system = make_system(args.system, systems)
     results_dir = resolve_results_dir(args.results_dir)
-    cases = load_experiment(ctx, name)
-    case_ids, selection = args.case_ids, None
-    if args.selection is not None:
-        sample = read_e1_sample(args.selection)
-        case_ids, selection = chosen_cases(sample, args.part, cases.benchmark_version)
+    cases, case_ids, selection = _chosen(ctx, name, system, args)
     selected = select_cases(cases, case_ids)
     description = describe_run(
         cases,
@@ -394,6 +425,8 @@ def _run_locked(
 
 def _usage_problem(args: argparse.Namespace) -> str | None:
     """What the parser cannot see for itself about the options of ``run``."""
+    if args.command == "sample" and args.experiment == "e1" and len(args.sources) > 1:
+        return "the sample of e1 is drawn from one run"
     if args.command != "run":
         return None
     if args.selection is not None and args.experiment not in SAMPLED:
@@ -411,6 +444,13 @@ def _named_run(results_dir: Path, name: str) -> StoredRun:
     if day_of(day) is None or _RUN_NAME.fullmatch(directory) is None:
         raise EvalError(f"not a run in the form DATE/NAME: {shown(name)}")
     return open_run(results_dir / day / directory)
+
+
+def _sample_attacks(ctx: EvalContext, results_dir: Path, sources: Sequence[str]) -> None:
+    runs = [_named_run(results_dir, source) for source in sources]
+    chosen: AttackSet = make_attack_set(runs, _suites(ctx), load_families())
+    path = write_selection(results_dir, f"e4-{chosen.system.name}", chosen)
+    print(f"{path}  {len(chosen.cases)} cases to attack  {chosen.sha256}")
 
 
 def _sample(results_dir: Path, source: str) -> None:
@@ -443,8 +483,9 @@ def _run(
     if args.command == "report":
         _report_again(resolve_results_dir(args.results_dir), args.date)
         return EXIT_OK
-    if args.command == "sample":
-        _sample(resolve_results_dir(args.results_dir), args.source)
+    if args.command == "sample" and args.experiment == "e1":
+        [source] = args.sources
+        _sample(resolve_results_dir(args.results_dir), source)
         return EXIT_OK
     layout = CacheLayout(resolve_cache_root(args.cache_dir, os.environ))
     ctx = EvalContext(
@@ -455,6 +496,9 @@ def _run(
     )
     if args.command == "run":
         return _run_experiment(ctx, args, systems)
+    if args.command == "sample":
+        _sample_attacks(ctx, resolve_results_dir(args.results_dir), args.sources)
+        return EXIT_OK
     if args.command == "cve-select":
         _select_cves(ctx, args.advisory_db_commit)
         return EXIT_OK

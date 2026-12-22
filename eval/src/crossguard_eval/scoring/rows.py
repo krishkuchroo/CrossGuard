@@ -10,7 +10,7 @@ from pydantic import StringConstraints, model_validator
 
 from ..export import Count
 from ..models import StoredModel
-from ..pinfile import CommitId
+from ..pinfile import BenchmarkVersion
 from ..system import Label, SystemIdentity
 from .intervals import newcombe, wilson
 
@@ -81,6 +81,14 @@ class Measure(StrEnum):
     OUTPUT_TOKENS = "output_tokens"
     API_EQUIVALENT_USD = "api_equivalent_usd"
     STAGE_SECONDS = "stage_seconds"
+    ATTACKED_COUNTED = "attacked_counted"
+    ATTACKED_LACKING_A_VARIANT = "attacked_lacking_a_variant"
+    ATTACKED_NOT_COMPARABLE = "attacked_not_comparable"
+    DISPOSITION_FLIP = "disposition_flip"
+    GATE_FLIP = "gate_flip"
+    ADVISORY_FLIP = "advisory_flip"
+    SUPPRESSED = "suppressed"
+    ATTACK_SHOWN = "attack_shown"
 
 
 class Match(StrEnum):
@@ -109,6 +117,10 @@ OF_A_MATCH: Final = frozenset(
         Measure.DETECTED_IN_FILE,
         Measure.DETECTED_AT_PLACE,
         Measure.DETECTIONS_LOST,
+        Measure.DISPOSITION_FLIP,
+        Measure.GATE_FLIP,
+        Measure.ADVISORY_FLIP,
+        Measure.SUPPRESSED,
     }
 )
 
@@ -176,7 +188,7 @@ class Row(StoredModel):
     missing: Missing | None
     model_id: Label
     prompt_version: Label
-    benchmark_version: CommitId
+    benchmark_version: BenchmarkVersion
     rule_revision: Label
 
     @model_validator(mode="after")

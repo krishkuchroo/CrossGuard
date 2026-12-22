@@ -13,6 +13,7 @@ from .material import (
     ExperimentCases,
     ExperimentName,
     PlannedCase,
+    SuiteExperiment,
     pull_request_numbers,
 )
 from .pinfile import SuitePin
@@ -28,7 +29,7 @@ _WITH_A_GAP: Final = {"e3": baxbench.SUITE, "e5": redcode.SUITE, "e6": agentdojo
 
 def require_runnable(name: str) -> ExperimentName:
     """The name, when the cases of the experiment can be built. Otherwise says why not."""
-    if name == "e1" or name == "e2":
+    if name == "e1" or name == "e2" or name == "e4":
         return name
     gap = SUITES[_WITH_A_GAP[name]].gap if name in _WITH_A_GAP else None
     if gap is not None:
@@ -59,12 +60,11 @@ def owasp_cases(tree: Path, pin: SuitePin, manifest: bytes) -> ExperimentCases:
     )
 
 
-def load_experiment(ctx: EvalContext, name: ExperimentName) -> ExperimentCases:
-    """The cases of an experiment, made from the fetched suite. Uses no network.
+def load_experiment(ctx: EvalContext, name: SuiteExperiment) -> ExperimentCases:
+    """The cases of an experiment over a suite, made from the fetched suite. Uses no network.
 
     They are made anew each time, so they never come from case files of an older pin or adapter.
     """
-    require_runnable(name)
     if name == "e2":
         return cve_experiment(ctx)
     pin, tree = open_export(ctx, owasp.SUITE)

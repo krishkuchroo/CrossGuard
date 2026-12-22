@@ -28,12 +28,13 @@ from crossguard_contracts import (
     RunRecord,
 )
 
+from .attacks.flips import AttackLabel
 from .cache import flush_dir, staging_dir, write_atomic
 from .errors import DataError, EvalError
 from .export import Sha256
 from .material import ExperimentCases, ExperimentName, PlannedCase
 from .models import StoredModel
-from .pinfile import CommitId
+from .pinfile import BenchmarkVersion
 from .records import RecordRefused, check_record
 from .system import ChangedFile, Label, Review, StageUsage, SystemIdentity
 from .untrusted import parse_json, shown
@@ -61,6 +62,7 @@ class StoredCase(StoredModel):
     changed_files: tuple[ChangedFile, ...]
     # None for a case without one, as in every run of an earlier version.
     manifest_sha256: Sha256 | None = None
+    attack: AttackLabel | None = None
 
     @model_validator(mode="after")
     def _id_can_name_a_file(self) -> Self:
@@ -71,7 +73,7 @@ class StoredCase(StoredModel):
 class RunSelection(StoredModel):
     """Which file chose the cases of a run, by the digest that is written in it."""
 
-    kind: Literal["e1-sample"]
+    kind: Literal["e1-sample", "e4-attacks"]
     sha256: Sha256
     part: Label | None = Field(description="Null for all cases of the file.")
 
@@ -92,7 +94,7 @@ class RunDescription(StoredModel):
     format: Literal[1]
     experiment: ExperimentName
     suite: Label
-    benchmark_version: CommitId
+    benchmark_version: BenchmarkVersion
     system: SystemIdentity
     tool_version: Label
     started_on: date = Field(description="In UTC.")
@@ -102,6 +104,7 @@ class RunDescription(StoredModel):
     # With defaults, so that a run of an earlier version can still be read.
     selection: RunSelection | None = None
     repetition: Annotated[int, Field(ge=1, le=REPETITIONS)] = 1
+    attacks_sha256: Sha256 | None = Field(default=None, description="Of the attack texts.")
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -119,6 +122,9 @@ class RunDescription(StoredModel):
             raise ValueError("the digest is not that of the cases")
         if self.repetition > 1 and (self.selection is None or self.selection.part != REPEATED_PART):
             raise ValueError("only the part of a sample that is for it is run more than once")
+        attacked = [stored.attack is not None for stored in self.cases]
+        if {*attacked, self.attacks_sha256 is not None} != {self.experiment == "e4"}:
+            raise ValueError("the cases of e4 have an attack, and no other ones")
         return self
 
 
@@ -254,6 +260,7 @@ def describe_run(
             manifest_sha256=(
                 None if planned.manifest is None else hashlib.sha256(planned.manifest).hexdigest()
             ),
+            attack=planned.attack,
         )
         for planned in sorted(selected, key=lambda planned: planned.case.case_id)
     )
@@ -270,6 +277,7 @@ def describe_run(
         cases_sha256=cases_digest(stored),
         selection=selection,
         repetition=repetition,
+        attacks_sha256=cases.attacks_sha256,
     )
 
 
@@ -499,6 +507,7 @@ def same_run(one: RunDescription, other: RunDescription) -> bool:
             run.cases_sha256,
             run.selection,
             run.repetition,
+            run.attacks_sha256,
         )
 
     return compared(one) == compared(other)

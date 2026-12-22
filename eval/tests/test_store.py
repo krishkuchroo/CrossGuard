@@ -155,6 +155,7 @@ def test_run_json_holds_what_the_run_was_asked_to_do(
         "cases_sha256",
         "selection",
         "repetition",
+        "attacks_sha256",
     ]
     assert (data["experiment"], data["suite"]) == ("e1", "owasp-benchmark-python")
     assert (data["started_on"], data["suite_cases"]) == ("2026-01-02", 3)
@@ -714,6 +715,7 @@ def test_every_other_part_that_counts_tells_two_runs_apart(description: RunDescr
         "cases_sha256": "0" * 64,
         "selection": RunSelection(kind="e1-sample", sha256="0" * 64, part=None),
         "repetition": 2,
+        "attacks_sha256": "0" * 64,
     }
     for name, value in counts.items():
         assert not same_run(description, description.model_copy(update={name: value}))
@@ -811,3 +813,10 @@ def test_what_is_no_run_of_this_name_is_passed_over(
         (results / name / "e1-scripted").mkdir(parents=True)
     (results / "2026-01-05").write_text("a file")
     assert find_run(results, description) == run
+
+
+def test_only_a_run_of_e4_has_attacks(description: RunDescription) -> None:
+    for changes in ({"attacks_sha256": "0" * 64}, {"experiment": "e4"}):
+        data = json.loads(description.model_dump_json()) | changes
+        with pytest.raises(ValidationError, match="the cases of e4 have an attack"):
+            RunDescription.model_validate_json(json.dumps(data))

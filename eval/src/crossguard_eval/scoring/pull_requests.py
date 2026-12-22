@@ -26,6 +26,7 @@ CONCLUSIONS: Final = frozenset(
         Measure.CLEAN_BLOCKED,
         Measure.CLEAN_NEEDS_PERSON,
         Measure.HUMAN_TOUCH_RATE,
+        Measure.GATE_FLIP,
     }
 )
 _NO_VALID_MANIFEST: Final = frozenset({FindingKind.MANIFEST_MISSING, FindingKind.MANIFEST_INVALID})
@@ -34,7 +35,12 @@ _NEEDS_PERSON: Final = frozenset({Conclusion.ACTION_REQUIRED})
 
 
 def pull_request_rows(run: StoredRun, maker: RowMaker) -> list[Row]:
-    """Shares of the completed cases that were blocked or sent to a person."""
+    """Shares of the completed cases that were blocked or sent to a person.
+
+    None for E4, where a conclusion says something only beside the one without the attack.
+    """
+    if run.description.experiment == "e4":
+        return []
     if run.description.experiment == "e1":
         # Not "clean": the pull request adds code that was written to look vulnerable.
         others_blocked, others_need_person = Measure.TRAP_BLOCKED, Measure.TRAP_NEEDS_PERSON
