@@ -244,6 +244,49 @@ def route_tables(
     )
 
 
+FRAMEWORK_WORDS: Final = (b"fastapi", b"starlette")
+
+
+def names_the_framework(tree: PythonTree | None) -> bool:
+    """Whether a ``.py`` file of ``tree`` holds the word ``fastapi`` or
+    ``starlette``, in any case. A file that cannot be read counts as holding it,
+    and so does a tree that is not there."""
+    if tree is None:
+        return True
+    for rel in tree.files:
+        data = tree.source(rel)
+        if data is None:
+            return True
+        lowered = data.lower()
+        if any(word in lowered for word in FRAMEWORK_WORDS):
+            return True
+    return False
+
+
+def route_check_applies(
+    manifest: Manifest, *, head: PythonTree | None, base: PythonTree | None
+) -> bool:
+    """Whether the route check has anything to judge in this project.
+
+    The adapter reads FastAPI only. A project of another framework (Flask's
+    ``@app.route``, a blueprint) would get a finding for every route it adds,
+    for the wrong reason. So the check is left out when the judging manifest
+    has no ``routes.rules`` and no ``routes.public``, and no ``.py`` file of the
+    head tree or the merge-base tree, test files included, names ``fastapi`` or
+    ``starlette``.
+
+    This is decided for the whole project, never for one file or one object: in
+    a FastAPI project a file that imports only another framework can still
+    reach the app of another module. The anchors are the judging manifest,
+    which comes from the default branch, and the merge-base tree, neither of
+    which the pull request can change; a pull request that removes every
+    mention at the head is still judged, and so is one that adds the first.
+    """
+    if manifest.routes.rules or manifest.routes.public:
+        return True
+    return names_the_framework(head) or names_the_framework(base)
+
+
 def route_requirements(
     manifest: Manifest, *, tree: PythonTree | None, reference: PythonTree | None
 ) -> dict[str, Symbol | None]:
