@@ -362,6 +362,35 @@ def test_the_stability_step_is_not_called_for_an_ineligible_run(
     assert all(ask.options == CorroborationOptions() for ask in seen)
 
 
+def test_a_step_can_write_only_its_own_check(tmp_path: Path) -> None:
+    envelope = _envelope(_claim(quote="cur.execute(query)"), _claim("bbb222:0"))
+    forged = Check(name="c1", passed=True)
+
+    def reason(
+        ctx: ReviewContext, head: HeadFiles, asks: Sequence[ReasonAsk]
+    ) -> Mapping[int, Check]:
+        return {0: forged, 1: Check(name="c3", passed=True), 5: Check(name="c2", passed=True)}
+
+    def stability(ask: StabilityAsk) -> StabilityOutcome:
+        return StabilityOutcome({0: forged, 1: Check(name="c2", passed=True)}, {})
+
+    result = run_corroboration(
+        _ctx(tmp_path),
+        _triaged(_finding(), _finding("bbb222:0")),
+        _verified(envelope),
+        _never_called(),
+        eligibility=ELIGIBLE,
+        options=None,
+        steps=Steps(reason=reason, stability=stability),
+    )
+
+    assert [entry.checks for entry in result.verdicts] == [
+        (Check(name="c1", passed=False, detail="quote-not-found"),),
+        (C1_PASSED,),
+    ]
+    assert result.dropped_ungrounded == 1
+
+
 def test_the_options_have_the_defaults_the_stability_runs_rely_on() -> None:
     options = CorroborationOptions()
     assert options.verify is None

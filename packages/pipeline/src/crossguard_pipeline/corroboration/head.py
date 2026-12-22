@@ -50,6 +50,12 @@ class HeadFiles:
             self._data[path] = self._read(path)
         return self._data[path]
 
+    def python(self, path: str) -> bool:
+        """Whether the file is read as Python: by its name, or by its first
+        line when the name has no suffix. False for a file that cannot be read."""
+        data = self.data(path)
+        return data is not None and is_python_file(path, data[:_SNIFF_BYTES])
+
     def lines(self, path: str) -> tuple[str, ...] | None:
         """The file's lines, without their line ends, or ``None`` when it
         cannot be read or is not UTF-8 text.
@@ -59,18 +65,18 @@ class HeadFiles:
         """
         if path not in self._lines:
             data = self.data(path)
-            self._lines[path] = None if data is None else _text_lines(path, data)
+            python = self.python(path)
+            self._lines[path] = None if data is None else _text_lines(data, python=python)
         return self._lines[path]
 
 
-def _text_lines(path: str, data: bytes) -> tuple[str, ...] | None:
+def _text_lines(data: bytes, *, python: bool) -> tuple[str, ...] | None:
     if b"\x00" in data:
         return None
     try:
         data.decode("utf-8")
     except UnicodeDecodeError:
         return None
-    python = is_python_file(path, data[:_SNIFF_BYTES])
     return tuple(
         line.decode("utf-8").removesuffix("\r") for line in split_lines(data, python=python)
     )
