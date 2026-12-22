@@ -6,5 +6,15 @@ and a text from ``errors.TEXTS``.
 """
 
 from .claude_cli import ClaudeSubscriptionProvider, Completed, Runner
+from .http import Transport, default_transport, post_json
+from .ollama import OllamaProvider
 
-__all__ = ["ClaudeSubscriptionProvider", "Completed", "Runner"]
+__all__ = [
+    "ClaudeSubscriptionProvider",
+    "Completed",
+    "OllamaProvider",
+    "Runner",
+    "Transport",
+    "default_transport",
+    "post_json",
+]
