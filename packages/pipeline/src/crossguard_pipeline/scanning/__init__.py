@@ -36,6 +36,7 @@ from .bandit import (
     bandit_skips,
     parse_bandit,
 )
+from .binding import BOUND_KINDS, bind_to_head
 from .differential import (
     mark_novelty,
 )
@@ -68,6 +69,7 @@ from .fs import (
     UnsafePathError,
     classify_path,
     copy_targets,
+    digest_regular,
     make_run_dirs,
     read_prefix,
     read_regular,
@@ -198,6 +200,7 @@ from .targets import (
 )
 
 __all__ = [
+    "BOUND_KINDS",
     "CONFIG_NAME",
     "DEFAULT_MAX_OUTPUT_BYTES",
     "DEFAULT_READ_LIMIT",
@@ -285,6 +288,7 @@ __all__ = [
     "bandit_calls",
     "bandit_skips",
     "base_failure",
+    "bind_to_head",
     "build_findings",
     "build_ledger",
     "case_context",
@@ -292,6 +296,7 @@ __all__ = [
     "classify_path",
     "copy_targets",
     "digest_bytes",
+    "digest_regular",
     "digest_text",
     "expand_markers",
     "fingerprint",

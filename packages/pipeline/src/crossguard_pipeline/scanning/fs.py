@@ -173,6 +173,23 @@ def read_regular(root: Path, rel: str, *, max_bytes: int | None = None) -> bytes
         os.close(fd)
 
 
+def digest_regular(root: Path, rel: str) -> tuple[str, bool]:
+    """The SHA-256 hex digest of the regular file ``rel`` under ``root``, and
+    whether any of its executable bits is set.
+
+    Same refusals as ``read_regular``; a file of any size is accepted, read in
+    chunks. The mode is the one of the descriptor the bytes are read from.
+    """
+    fd, st = _open_regular(root, rel)
+    try:
+        digest = hashlib.sha256()
+        while chunk := os.read(fd, _CHUNK):
+            digest.update(chunk)
+        return digest.hexdigest(), bool(st.st_mode & 0o111)
+    finally:
+        os.close(fd)
+
+
 def read_prefix(root: Path, rel: str, n: int = 256) -> bytes:
     """At most the first ``n`` bytes of the regular file ``rel`` under ``root``.
 
