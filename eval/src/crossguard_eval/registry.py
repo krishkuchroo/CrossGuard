@@ -29,9 +29,7 @@ type MakeSystem = Callable[[], System]
 
 
 def _crossguard() -> NoReturn:
-    raise SystemNotConnected(
-        f"{DEFAULT_SYSTEM} cannot be run yet: its model step and its merge gate are not built"
-    )
+    raise SystemNotConnected(f"{DEFAULT_SYSTEM} cannot be run yet: its model step is not built")
 
 
 class _SilentControl:

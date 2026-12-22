@@ -81,3 +81,12 @@ def test_a_system_is_handed_these_values_only() -> None:
         "changed_files",
         "manifest",
     ]
+
+
+@pytest.mark.parametrize(
+    "field", ["input_tokens", "output_tokens", "api_equivalent_usd", "seconds"]
+)
+def test_a_usage_is_bounded_so_that_a_total_is_a_number(field: str) -> None:
+    StageUsage.model_validate({"stage": "verify", field: 10**12})
+    with pytest.raises(ValidationError):
+        StageUsage.model_validate({"stage": "verify", field: 10**12 + 1})

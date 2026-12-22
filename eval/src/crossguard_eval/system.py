@@ -12,14 +12,16 @@ from pydantic import Field, StringConstraints
 from crossguard_contracts import Provider, RunRecord
 
 from .errors import EvalError
-from .export import Count
 from .models import StoredModel
 from .pinfile import NonEmpty
 
 # No space, backtick, pipe or line break: a report shows these strings in code formatting.
 Label = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}$")]
 SystemName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
-_Amount = Annotated[float, Field(ge=0)]
+# Far above what one review can use, and small enough that the total of a run is a number.
+_MOST = 10**12
+_Tokens = Annotated[int, Field(ge=0, le=_MOST)]
+_Amount = Annotated[float, Field(ge=0, le=_MOST)]
 
 
 class ModelIdentity(StoredModel):
@@ -76,8 +78,8 @@ class StageUsage(StoredModel):
     """What one stage used. ``RunRecord`` does not hold it. An absent value was not stated."""
 
     stage: Label
-    input_tokens: Count | None = None
-    output_tokens: Count | None = None
+    input_tokens: _Tokens | None = None
+    output_tokens: _Tokens | None = None
     api_equivalent_usd: _Amount | None = None
     seconds: _Amount | None = None
 

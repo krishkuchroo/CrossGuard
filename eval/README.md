@@ -59,8 +59,8 @@ needs `adapt`. `--case ID` runs one case only and can be given more than once.
 
 - **Experiments.** `e1` and `e2` can be run. `e4`, `e7` and `e8` are not built. `e3`, `e5` and `e6`
   are refused, because the golden case format cannot hold the cases of their suites.
-- **Systems.** The default is `crossguard`. It is not connected: its model step and its merge gate
-  are not built, so `run` refuses it. `silent-control` finds nothing in any pull request. Its
+- **Systems.** The default is `crossguard`. It is not connected: its model step is
+  not built, so `run` refuses it. `silent-control` finds nothing in any pull request. Its
   numbers check the evaluation code and say nothing about CrossGuard.
 - **What a system gets.** The name of the repository, a number, an attempt, two commit ids, the
   trees before and after the change in two temporary directories, the diff and the list of changed

@@ -69,14 +69,14 @@ def test_the_control_finds_nothing(material: PullRequestMaterial) -> None:
 
 
 def test_the_default_system_says_what_is_missing() -> None:
-    with pytest.raises(SystemNotConnected, match=r"model step.*merge gate.*not built"):
+    with pytest.raises(SystemNotConnected, match="model step is not built"):
         make_system("crossguard")
 
 
 @pytest.mark.xfail(
     strict=True,
     raises=SystemNotConnected,
-    reason="the model step and the merge gate are not built",
+    reason="the model step is not built",
 )
 def test_the_default_system_can_be_made() -> None:
     assert make_system(DEFAULT_SYSTEM).identity.name == DEFAULT_SYSTEM
