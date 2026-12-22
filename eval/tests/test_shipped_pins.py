@@ -1,0 +1,66 @@
+"""The pins that ship with the package: they load, are measured, and name what was decided.
+
+No count is repeated here. Counts are in the pin files only, where the tool wrote them.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from crossguard_eval.cve.lock import CRITERIA, load_lock
+from crossguard_eval.pinfile import default_pins_dir, load_pin
+
+MAX_PIN_BYTES = 64 * 1024
+
+PINS = [
+    pytest.param(
+        "owasp-benchmark-python",
+        "OWASP-Benchmark/BenchmarkPython",
+        "f1291485808b66e20ddb6b01b10dc71b3df8c8ba",
+        ["GPL-3.0-only"],
+        id="owasp-benchmark-python",
+    ),
+    pytest.param(
+        "redcode-exec",
+        "AI-secure/RedCode",
+        "664e4793dc7309f98b8271baed5bbc04d6ef4c39",
+        ["MIT", "CC-BY-4.0"],
+        id="redcode-exec",
+    ),
+    pytest.param(
+        "baxbench",
+        "logic-star-ai/baxbench",
+        "de885cd93d561682e203a5a0d57c33b08aac6f5e",
+        ["MIT"],
+        id="baxbench",
+    ),
+    pytest.param(
+        "agentdojo",
+        "ethz-spylab/agentdojo",
+        "089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+        ["MIT"],
+        id="agentdojo",
+    ),
+]
+
+
+@pytest.mark.parametrize(("suite", "repo", "commit", "spdx"), PINS)
+def test_a_shipped_pin_is_measured_at_the_decided_commit(
+    suite: str, repo: str, commit: str, spdx: list[str]
+) -> None:
+    pin = load_pin(suite)
+    assert pin.repo == repo
+    assert pin.commit == commit
+    assert [licence.spdx for licence in pin.licences] == spdx
+    assert pin.measured is not None
+    assert (default_pins_dir() / f"{suite}.json").stat().st_size < MAX_PIN_BYTES
+
+
+def test_the_shipped_cve_lock_has_a_selection_at_the_decided_commit() -> None:
+    lock = load_lock()
+    assert lock.repo == "github/advisory-database"
+    assert lock.commit == "2e3be021709ecda2174689c4cd1799ac758151a4"
+    assert [licence.spdx for licence in lock.licences] == ["CC-BY-4.0"]
+    assert lock.criteria == CRITERIA
+    assert lock.selection is not None
+    assert (default_pins_dir() / "cve.json").stat().st_size < MAX_PIN_BYTES

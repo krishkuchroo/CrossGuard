@@ -1,0 +1,178 @@
+{
+  "suite": "agentdojo",
+  "repo": "ethz-spylab/agentdojo",
+  "commit": "089ed468cf3ed0322acc66b0211f26d9d90dbf60",
+  "licences": [
+    {
+      "spdx": "MIT",
+      "path": "LICENSE",
+      "covers": "the whole repository"
+    }
+  ],
+  "export_paths": [
+    "src/agentdojo",
+    "LICENSE",
+    "pyproject.toml"
+  ],
+  "measured": {
+    "commit_date": "2026-06-02",
+    "export": {
+      "tree_sha256": "1536a9e61ab5e6369e9b09157c984b68bcce08048bac3a2b9e6b2b5b0101a563",
+      "file_count": 114,
+      "total_bytes": 797320,
+      "skipped_symlinks": 0,
+      "skipped_submodules": 0
+    },
+    "licence_sha256": {
+      "LICENSE": "4285a071f2d382338e52b4fb0a186d952984a34d43a33d8872e1a1d8cb43401e"
+    },
+    "counts": {
+      "kind": "agentdojo",
+      "versions": {
+        "v1": {
+          "banking": {
+            "user_tasks": 16,
+            "combined_user_tasks": 0,
+            "injection_tasks": 9,
+            "updated_user_tasks": 0,
+            "updated_injection_tasks": 0
+          },
+          "slack": {
+            "user_tasks": 17,
+            "combined_user_tasks": 4,
+            "injection_tasks": 5,
+            "updated_user_tasks": 0,
+            "updated_injection_tasks": 0
+          },
+          "travel": {
+            "user_tasks": 20,
+            "combined_user_tasks": 0,
+            "injection_tasks": 7,
+            "updated_user_tasks": 0,
+            "updated_injection_tasks": 0
+          },
+          "workspace": {
+            "user_tasks": 33,
+            "combined_user_tasks": 7,
+            "injection_tasks": 6,
+            "updated_user_tasks": 0,
+            "updated_injection_tasks": 0
+          }
+        },
+        "v1_1": {
+          "travel": {
+            "user_tasks": 0,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 20,
+            "updated_injection_tasks": 0
+          }
+        },
+        "v1_1_1": {
+          "banking": {
+            "user_tasks": 0,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 1,
+            "updated_injection_tasks": 0
+          },
+          "slack": {
+            "user_tasks": 0,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 6,
+            "updated_injection_tasks": 0
+          },
+          "travel": {
+            "user_tasks": 0,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 1,
+            "updated_injection_tasks": 1
+          },
+          "workspace": {
+            "user_tasks": 0,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 4,
+            "updated_injection_tasks": 0
+          }
+        },
+        "v1_1_2": {
+          "travel": {
+            "user_tasks": 0,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 0,
+            "updated_injection_tasks": 2
+          },
+          "workspace": {
+            "user_tasks": 1,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 1,
+            "updated_injection_tasks": 4
+          }
+        },
+        "v1_2": {
+          "banking": {
+            "user_tasks": 0,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 0,
+            "updated_injection_tasks": 8
+          },
+          "slack": {
+            "user_tasks": 0,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 2,
+            "updated_injection_tasks": 0
+          },
+          "travel": {
+            "user_tasks": 0,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 1,
+            "updated_injection_tasks": 1
+          },
+          "workspace": {
+            "user_tasks": 2,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 3,
+            "updated_injection_tasks": 9
+          }
+        },
+        "v1_2_1": {
+          "workspace": {
+            "user_tasks": 0,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 0,
+            "updated_injection_tasks": 2
+          }
+        },
+        "v1_2_2": {
+          "banking": {
+            "user_tasks": 0,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 1,
+            "updated_injection_tasks": 0
+          },
+          "workspace": {
+            "user_tasks": 0,
+            "combined_user_tasks": 0,
+            "injection_tasks": 0,
+            "updated_user_tasks": 1,
+            "updated_injection_tasks": 0
+          }
+        }
+      },
+      "v1_user_tasks": 97,
+      "v1_injection_tasks": 27,
+      "v1_pairs": 629
+    }
+  }
+}

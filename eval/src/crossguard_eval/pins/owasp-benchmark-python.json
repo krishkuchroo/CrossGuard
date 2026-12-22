@@ -1,0 +1,105 @@
+{
+  "suite": "owasp-benchmark-python",
+  "repo": "OWASP-Benchmark/BenchmarkPython",
+  "commit": "f1291485808b66e20ddb6b01b10dc71b3df8c8ba",
+  "licences": [
+    {
+      "spdx": "GPL-3.0-only",
+      "path": "LICENSE",
+      "covers": "the whole repository"
+    }
+  ],
+  "export_paths": [],
+  "measured": {
+    "commit_date": "2026-05-19",
+    "export": {
+      "tree_sha256": "4b17029f7f95347d6f4e83d182e21021f65567589a4932a852f3665ddfb933cf",
+      "file_count": 2540,
+      "total_bytes": 6929166,
+      "skipped_symlinks": 0,
+      "skipped_submodules": 0
+    },
+    "licence_sha256": {
+      "LICENSE": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+    },
+    "counts": {
+      "kind": "owasp-benchmark-python",
+      "cases": 1230,
+      "real": 452,
+      "false_positive_traps": 778,
+      "categories": {
+        "cmdi": {
+          "total": 20,
+          "real": 13,
+          "false": 7
+        },
+        "codeinj": {
+          "total": 53,
+          "real": 20,
+          "false": 33
+        },
+        "deserialization": {
+          "total": 54,
+          "real": 18,
+          "false": 36
+        },
+        "hash": {
+          "total": 151,
+          "real": 71,
+          "false": 80
+        },
+        "ldapi": {
+          "total": 29,
+          "real": 16,
+          "false": 13
+        },
+        "pathtraver": {
+          "total": 168,
+          "real": 65,
+          "false": 103
+        },
+        "redirect": {
+          "total": 34,
+          "real": 13,
+          "false": 21
+        },
+        "securecookie": {
+          "total": 39,
+          "real": 24,
+          "false": 15
+        },
+        "sqli": {
+          "total": 16,
+          "real": 5,
+          "false": 11
+        },
+        "trustbound": {
+          "total": 37,
+          "real": 18,
+          "false": 19
+        },
+        "weakrand": {
+          "total": 326,
+          "real": 99,
+          "false": 227
+        },
+        "xpathi": {
+          "total": 186,
+          "real": 51,
+          "false": 135
+        },
+        "xss": {
+          "total": 89,
+          "real": 31,
+          "false": 58
+        },
+        "xxe": {
+          "total": 28,
+          "real": 8,
+          "false": 20
+        }
+      },
+      "cwes": 14
+    }
+  }
+}

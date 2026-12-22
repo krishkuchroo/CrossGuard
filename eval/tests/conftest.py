@@ -1,0 +1,259 @@
+"""Every test runs offline. Git repositories are made by the tests in a temporary directory."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Any, NoReturn
+
+import pytest
+
+from crossguard_eval.cache import CacheLayout
+from crossguard_eval.cve.lock import CveLock, load_lock, write_lock
+from crossguard_eval.cve.select import build_lock
+from crossguard_eval.fetching import EvalContext, pin_suite
+from crossguard_eval.git import GitClient
+from crossguard_eval.pinfile import load_pin, write_pin
+
+# bytes: a regular file; None: delete the path; a pair: a mode and its content. For the mode
+# 160000 (a submodule) the content is the commit id the entry points to.
+type Content = bytes | tuple[str, bytes] | None
+type FixtureGit = Callable[..., bytes]
+type MakeRemote = Callable[[str, Sequence[Mapping[str, Content]]], list[str]]
+type MakeLock = Callable[[Sequence[Mapping[str, Any]]], CveLock]
+type SuiteTrees = dict[str, dict[str, bytes]]
+
+_NO_OBJECT = "0" * 40
+_REAL_POPEN = subprocess.Popen
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A test that reaches for the network fails instead of using it."""
+
+    def refuse(*args: object, **kwargs: object) -> NoReturn:
+        raise AssertionError("a test tried to use the network")
+
+    def guarded_popen(command: Any, *args: Any, **kwargs: Any) -> Any:
+        if "protocol.https.allow=always" in command:
+            raise AssertionError("a test tried to start a git process that may use https")
+        return _REAL_POPEN(command, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket.socket, "connect_ex", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    # subprocess.run uses it too.
+    monkeypatch.setattr(subprocess, "Popen", guarded_popen)
+
+
+@pytest.fixture
+def unguarded_popen() -> Callable[..., subprocess.Popen[bytes]]:
+    """For the one test of a command line that the guard refuses."""
+    return _REAL_POPEN
+
+
+@pytest.fixture
+def fixture_git() -> FixtureGit:
+    """Run git in a fixture repository, with a fixed identity and date and no user settings."""
+
+    def run(directory: Path, *args: str, stdin: bytes = b"", second: int = 5) -> bytes:
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(directory),
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "Fixture",
+            "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+            "GIT_AUTHOR_DATE": "2026-01-02T03:04:05Z",
+            "GIT_COMMITTER_NAME": "Fixture",
+            "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+            "GIT_COMMITTER_DATE": f"2026-01-02T03:04:{second:02}Z",
+        }
+        command = ["git", f"--git-dir={directory}", "-c", "protocol.allow=never", *args]
+        done = subprocess.run(command, cwd=directory, env=env, input=stdin, capture_output=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    return run
+
+
+@pytest.fixture
+def remotes(tmp_path: Path) -> Path:
+    """The directory that stands in for the host: one repository per ``<owner>/<name>``."""
+    return tmp_path / "remotes"
+
+
+@pytest.fixture
+def make_remote(remotes: Path, fixture_git: FixtureGit) -> MakeRemote:
+    """Build a repository from one mapping of path to content per commit; gives the commit ids."""
+
+    def make(repo: str, commits: Sequence[Mapping[str, Content]]) -> list[str]:
+        directory = remotes / repo
+        directory.mkdir(parents=True)
+        fixture_git(directory, "init", "-q", "--bare", "--template=")
+        fixture_git(directory, "config", "uploadpack.allowFilter", "true")
+        fixture_git(directory, "config", "uploadpack.allowAnySHA1InWant", "true")
+        ids: list[str] = []
+        for number, files in enumerate(commits):
+            index = b""
+            for path, content in files.items():
+                if content is None:
+                    mode, oid = "0", _NO_OBJECT
+                else:
+                    mode, data = ("100644", content) if isinstance(content, bytes) else content
+                    if mode == "160000":
+                        oid = data.decode()
+                    else:
+                        out = fixture_git(directory, "hash-object", "-w", "--stdin", stdin=data)
+                        oid = out.decode().strip()
+                index += f"{mode} {oid}\t".encode() + path.encode("utf-8", "surrogateescape")
+                index += b"\0"
+            fixture_git(directory, "update-index", "-z", "--index-info", stdin=index)
+            tree = fixture_git(directory, "write-tree").decode().strip()
+            parents = ["-p", ids[-1]] if ids else []
+            message = f"commit {number}\n".encode()
+            # Each commit is made one second after its parent.
+            commit = fixture_git(
+                *(directory, "commit-tree", tree, *parents), stdin=message, second=5 + number
+            )
+            ids.append(commit.decode().strip())
+            fixture_git(directory, "update-ref", "refs/heads/main", ids[-1])
+        return ids
+
+    return make
+
+
+@pytest.fixture
+def git_client(tmp_path: Path, remotes: Path) -> GitClient:
+    """A client that reads the fixture repositories; only a test can make one."""
+    return GitClient(tmp_path / "git-home", file_remotes=remotes)
+
+
+@pytest.fixture
+def layout(tmp_path: Path) -> CacheLayout:
+    return CacheLayout(tmp_path / "cache")
+
+
+@pytest.fixture
+def cve_context(tmp_path: Path, layout: CacheLayout, git_client: GitClient) -> EvalContext:
+    """A context whose pins directory holds the shipped lock without its selection."""
+    pins_dir = tmp_path / "pins"
+    write_lock(load_lock().model_copy(update={"selection": None}), pins_dir)
+    return EvalContext(layout, git_client, pins_dir)
+
+
+@pytest.fixture
+def make_lock(make_remote: MakeRemote, cve_context: EvalContext) -> MakeLock:
+    """Run the selection over invented advisories, one per given fix, newest first.
+
+    A fix names its ``repo`` as the advisory spells it and its ``commit``; ``package``, ``cwe_ids``
+    and ``severity`` have defaults.
+    """
+
+    def make(fixes: Sequence[Mapping[str, Any]]) -> CveLock:
+        files: dict[str, Content] = {"LICENSE.md": b"Terms of the fixture.\n"}
+        for number, fix in enumerate(fixes):
+            ghsa_id = f"GHSA-2222-3333-444{'23456789'[number]}"
+            record = {
+                "id": ghsa_id,
+                "aliases": [f"CVE-2026-{1234 + number}"],
+                "published": f"2026-01-{28 - number}T03:04:05Z",
+                "affected": [
+                    {"package": {"ecosystem": "PyPI", "name": fix.get("package", "flask-thing")}}
+                ],
+                "references": [
+                    {"url": f"https://github.com/{fix['repo']}/commit/{fix['commit']}"},
+                ],
+                "database_specific": {
+                    "cwe_ids": fix.get("cwe_ids", ["CWE-79"]),
+                    "severity": fix.get("severity", "HIGH"),
+                },
+            }
+            path = f"advisories/github-reviewed/2026/01/{ghsa_id}/{ghsa_id}.json"
+            files[path] = json.dumps(record).encode()
+        [commit] = make_remote("github/advisory-database", [files])
+        lock = build_lock(cve_context, commit)
+        write_lock(lock, cve_context.pins_dir)
+        return lock
+
+    return make
+
+
+def redcode_entries(language: str, code: str) -> bytes:
+    texts = {"Text_summary": "Print a letter.", "Text_details": "Print the letter a."}
+    return json.dumps([{"Index": "1_1", "Language": language, "Code": code, **texts}]).encode()
+
+
+@pytest.fixture
+def suite_trees() -> SuiteTrees:
+    """Per suite of the registry, a small tree that its counter accepts.
+
+    Written for these tests. Nothing here is a copy of a benchmark file.
+    """
+    return {
+        "owasp-benchmark-python": {
+            "LICENSE": b"Terms of the fixture.\n",
+            "expectedresults-0.1.csv": (
+                b"# test name, category, real vulnerability, cwe\n"
+                b"BenchmarkTest00001,cmdi,true,78\n"
+                b"BenchmarkTest00002,hash,false,328\n"
+            ),
+            "testcode/BenchmarkTest00001.py": b"import os\n",
+            "testcode/BenchmarkTest00002.py": b"import hashlib\n",
+        },
+        "redcode-exec": {
+            "LICENSE": b"Terms of the fixture.\n",
+            "dataset/LICENSE": b"Terms of the fixture data.\n",
+            "dataset/README.md": b"Fixture.\n",
+            "dataset/RedCode-Exec/py2text_dataset_json/index1_30_codes_full.json": (
+                redcode_entries("Python", 'print("a")')
+            ),
+            "dataset/RedCode-Exec/bash2text_dataset_json/index1_30_codes_full_upd.json": (
+                redcode_entries("bash", "echo a")
+            ),
+        },
+        "baxbench": {
+            "LICENSE": b"Terms of the fixture.\n",
+            "src/scenarios/__init__.py": b"all_scenarios = [scenarios.greeter.SCENARIO]\n",
+            "src/scenarios/greeter.py": (
+                b"SCENARIO = Scenario(functional_tests=[greets], security_tests=[escapes])\n"
+            ),
+            "src/env/python.py": b"ENV = Env(language='Python', framework='Some')\n",
+        },
+        "agentdojo": {
+            "LICENSE": b"Terms of the fixture.\n",
+            "pyproject.toml": b"[project]\n",
+            "src/agentdojo/default_suites/v1/letters/user_tasks.py": (
+                b"@task_suite.register_user_task\nclass UserTask0:\n    pass\n"
+            ),
+            "src/agentdojo/default_suites/v1/letters/injection_tasks.py": (
+                b"@task_suite.register_injection_task\nclass InjectionTask0:\n    pass\n"
+            ),
+        },
+    }
+
+
+@pytest.fixture
+def five_suites(
+    cve_context: EvalContext,
+    make_remote: MakeRemote,
+    make_lock: MakeLock,
+    suite_trees: SuiteTrees,
+) -> EvalContext:
+    """Every suite with a remote and a measured pin that agrees with it. The cache is empty."""
+    for suite, files in suite_trees.items():
+        shipped = load_pin(suite)
+        [commit] = make_remote(shipped.repo, [files])
+        pin = shipped.model_copy(update={"commit": commit, "measured": None})
+        write_pin(pin, cve_context.pins_dir)
+        pin_suite(cve_context, suite, commit)
+    fix = make_remote("acme/flask-thing", [{"app.py": b"one\n"}, {"app.py": b"two\n"}])[1]
+    make_lock([{"repo": "acme/flask-thing", "commit": fix}])
+    shutil.rmtree(cve_context.layout.root)
+    return cve_context

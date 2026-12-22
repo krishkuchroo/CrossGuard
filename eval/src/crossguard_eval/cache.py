@@ -1,0 +1,109 @@
+"""Where downloaded and generated files are kept, and how they are put there in one step."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from .errors import CacheError
+from .git import split_repo
+
+CACHE_VARIABLE: Final = "CROSSGUARD_EVAL_CACHE"
+
+
+@dataclass(frozen=True)
+class CacheLayout:
+    """The paths below one cache root."""
+
+    root: Path
+
+    @property
+    def git_home(self) -> Path:
+        return self.root / "git-home"
+
+    def source_dir(self, suite: str, commit: str) -> Path:
+        return self.root / "sources" / suite / commit
+
+    def tree_dir(self, suite: str, commit: str) -> Path:
+        return self.source_dir(suite, commit) / "tree"
+
+    def record_path(self, suite: str, commit: str) -> Path:
+        return self.source_dir(suite, commit) / "fetch-record.json"
+
+    def cve_advisories(self, commit: str) -> Path:
+        return self.root / "cve" / "advisories" / commit
+
+    @property
+    def cve_repos(self) -> Path:
+        return self.root / "cve" / "repos"
+
+    def cve_repo(self, repo: str) -> Path:
+        owner, name = split_repo(repo)
+        return self.cve_repos / f"{owner}__{name}.git"
+
+    def cases_dir(self, suite: str, commit: str) -> Path:
+        return self.root / "cases" / suite / commit
+
+    def cases_path(self, suite: str, commit: str) -> Path:
+        return self.cases_dir(suite, commit) / "cases.jsonl"
+
+
+def resolve_cache_root(option: Path | None, environ: Mapping[str, str]) -> Path:
+    """The option, else the variable, else ``eval/.cache`` when run from the source tree."""
+    if option is not None:
+        return option.absolute()
+    variable = environ.get(CACHE_VARIABLE)
+    if variable:
+        return Path(variable).absolute()
+    project = Path(__file__).resolve().parents[2]
+    if (project / "pyproject.toml").is_file():
+        return project / ".cache"
+    raise CacheError(f"no cache directory: pass --cache-dir or set {CACHE_VARIABLE}")
+
+
+def write_atomic(path: Path, data: bytes) -> None:
+    """Write a whole file, or leave what was there."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+    temporary = Path(name)
+    try:
+        with os.fdopen(handle, "wb") as file:
+            file.write(data)
+            os.fchmod(file.fileno(), 0o644)
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def staging_dir(parent: Path) -> Generator[Path]:
+    """A new directory on the same file system as its final place, removed when left behind."""
+    parent.mkdir(parents=True, exist_ok=True)
+    staged = Path(tempfile.mkdtemp(prefix=".staging-", dir=parent))
+    try:
+        yield staged
+    finally:
+        if staged.exists():
+            shutil.rmtree(staged)
+
+
+def remove_dir(path: Path) -> None:
+    """Remove a directory, if it is there, in one step for whoever reads it."""
+    if path.exists():
+        with staging_dir(path.parent) as aside:
+            path.rename(aside / "old")
+
+
+def replace_dir(staged: Path, final: Path) -> None:
+    """Move a finished directory into place. An older one is moved aside first, deleted last."""
+    with staging_dir(final.parent) as aside:
+        if final.exists():
+            final.rename(aside / "old")
+        staged.rename(final)
