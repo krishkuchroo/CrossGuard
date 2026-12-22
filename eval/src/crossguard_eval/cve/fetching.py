@@ -12,6 +12,7 @@ from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal
+from unicodedata import normalize
 
 from ..cache import CacheLayout, remove_dir, replace_dir, staging_dir
 from ..errors import DataError, EvalError, Mismatch, PinNotMeasured, VerificationError
@@ -105,7 +106,7 @@ def _require_change(repository: BareRepository, entry: CveEntry, changes: list[F
 
 
 def require_distinct_names(listing: Listing) -> None:
-    """Refuse a tree that a file system which ignores letter case cannot hold.
+    """Refuse a tree that a file system which ignores letter case or Unicode form cannot hold.
 
     A run would stop in the middle at such a tree, and on some machines only.
     """
@@ -113,12 +114,12 @@ def require_distinct_names(listing: Listing) -> None:
     folders = {str(folder) for path in files for folder in PurePosixPath(path).parents}
     seen: dict[str, str] = {}
     for name in sorted([*files, *folders]):
-        other = seen.get(name.casefold())
+        # macOS also takes a letter with an accent for the letter and the accent.
+        key = normalize("NFC", normalize("NFC", name).casefold())
+        other = seen.get(key)
         if other is not None:
-            raise DataError(
-                f"{shown(other)} and {shown(name)} are one name where letter case is ignored"
-            )
-        seen[name.casefold()] = name
+            raise DataError(f"{shown(other)} and {shown(name)} are one name to some file systems")
+        seen[key] = name
 
 
 def _fetch_trees(repository: BareRepository, entries: Sequence[CveEntry]) -> None:

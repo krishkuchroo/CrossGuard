@@ -321,9 +321,11 @@ def listing_of(*paths: str) -> Listing:
         # Letters whose lower case is not the same, and which are shown escaped.
         (("set.py", "\u017fet.py"), r"set.py and \u017fet.py"),
         (("\u00c9.py", "\u00e9.py"), r"\xc9.py and \xe9.py"),
+        # One letter, written as one character and as two.
+        (("e\u0301.py", "\u00e9.py"), r"e\u0301.py and \xe9.py"),
     ],
 )
-def test_names_that_differ_in_letter_case_only_are_refused(
+def test_names_that_a_file_system_takes_for_one_are_refused(
     paths: tuple[str, ...], names: str
 ) -> None:
     with pytest.raises(DataError, match=f"^{re.escape(names)} are one name"):
