@@ -5,7 +5,7 @@ and the ``Completer`` seam through which a provider is called; ``prompt``
 holds the system prompt and the layout that keeps untrusted text inside
 delimited blocks; ``material`` chooses what a model is shown; ``chunks``
 splits it into requests of whole files; ``validate`` turns an answer into a
-strict ``Verdict`` or nothing.
+strict ``Verdict`` or nothing and reduces it by checks that can only discard.
 """
 
 from .chunks import Chunk, ChunkPlan, plan_chunks
@@ -50,7 +50,7 @@ from .prompt import (
     render,
     rendered_bytes,
 )
-from .validate import parse_verdict
+from .validate import Settled, needs_human_for, parse_verdict, settle, within_caps
 
 __all__ = [
     "AUTHOR_TEXT_MAX_BYTES",
@@ -79,17 +79,21 @@ __all__ = [
     "FixedParts",
     "InputParts",
     "Material",
+    "Settled",
     "VerifyOptions",
     "build_material",
     "input_digest",
     "json_line",
     "manifest_slice",
     "merge_ranges",
+    "needs_human_for",
     "occurs_in_data",
     "parse_verdict",
     "plan_chunks",
     "render",
     "rendered_bytes",
+    "settle",
     "single_attempt",
     "usable_path",
+    "within_caps",
 ]

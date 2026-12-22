@@ -3,11 +3,14 @@
 Code chooses what a model is shown and code reads what comes back. The stage
 asks about the findings triage escalated, shows lines of the head checkout
 inside delimited blocks, splits a large input into requests of whole files,
-and keeps an answer only as a strict ``Verdict``.
+and keeps an answer only as a strict ``Verdict``, asked for at most three
+times for each request and then reduced by checks that can only discard.
 
 A model's raw output reaches control flow at one place: ``parse_verdict`` in
-``verifier.validate``. Nothing here logs, prints or stores the raw output, and
-no exception text is built from it.
+``verifier.validate``. After it, the stage goes by whether there is a verdict
+and by the counts ``settle`` returns, and reads nothing of the answer's text.
+Nothing here logs, prints or stores the raw output, and no exception text is
+built from it.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from crossguard_contracts import (
     VerdictEnvelope,
 )
 
-from ..ports import LLMError, LLMProvider, LLMRequest, LLMResponse
+from ..ports import LLMError, LLMErrorKind, LLMProvider, LLMRequest, LLMResponse
 from ..types import NotSent, NotSentReason, ReviewContext, TriageResult, VerifyResult
 from ..verifier.chunks import Chunk, plan_chunks
 from ..verifier.material import build_material
@@ -46,10 +49,13 @@ from ..verifier.prompt import (
     occurs_in_data,
     render,
 )
-from ..verifier.validate import parse_verdict
+from ..verifier.validate import needs_human_for, parse_verdict, settle
 
 DELIMITER_DRAWS = 4
 """A delimiter that occurs in the data is drawn again, at most three more times."""
+
+SCHEMA_ATTEMPTS = 3
+"""Answers taken for one request: the first and at most two more (spec 5.2 step 5)."""
 
 _SYSTEM_PROMPT_BYTES = len(SYSTEM_PROMPT.encode("utf-8"))
 
@@ -139,12 +145,53 @@ class _Run:
     not_sent: list[NotSent]
     envelopes: list[VerdictEnvelope] = field(default_factory=list[VerdictEnvelope])
     waits: int = 0
+    schema_retries: int = 0
+    dropped_verdicts: int = 0
+    dropped_net_new: int = 0
+    never_valid: bool = False
+    """A request got three answers and none was a valid verdict."""
     stopped: bool = False
-    """No further request is made: a provider did not answer."""
+    """No further request is made: a completer gave up, or the deadline passed."""
+    out_of_time: bool = False
+    """What stopped the run was the end of the waiting that was allowed."""
 
     def _sleep(self, seconds: float) -> None:
         self.waits += 1
         self.options.sleep(seconds)
+
+    def stop(self, *, out_of_time: bool) -> None:
+        self.stopped = True
+        self.out_of_time = out_of_time
+
+    def _answer(
+        self, request: LLMRequest, fallback: LLMProvider | None
+    ) -> tuple[LLMResponse, Verdict | None]:
+        """The last response to ``request`` and its verdict, ``None`` when
+        ``SCHEMA_ATTEMPTS`` answers were all invalid.
+
+        The same request is sent again after an invalid answer. Each call of
+        the completer may wait on typed errors; those waits are counted apart
+        and are not among the attempts. An ``LLMError`` goes through.
+        """
+        chosen = self.options.completer
+        complete = single_attempt if chosen is None else chosen
+        attempts = 0
+        while True:
+            response = complete(
+                self.llm,
+                request,
+                deadline=self.deadline,
+                clock=self.options.clock,
+                sleep=self._sleep,
+                call_timeout_s=self.options.call_timeout_s,
+                fallback=fallback,
+                backoff=self.options.backoff,
+            )
+            attempts += 1
+            verdict = parse_verdict(response.raw_output)
+            if verdict is not None or attempts == SCHEMA_ATTEMPTS:
+                return response, verdict
+            self.schema_retries += 1
 
     def _fallback_for(self, request: LLMRequest) -> tuple[LLMProvider | None, bool]:
         """The fallback to offer for ``request``, and whether one was withheld.
@@ -176,39 +223,53 @@ class _Run:
             seed=self.options.seed,
         )
         fallback, withheld = self._fallback_for(request)
-        no_answer = NotSentReason.FALLBACK_OVER_CAP if withheld else NotSentReason.NO_ANSWER
-        complete = self.options.completer or single_attempt
         try:
-            response = complete(
-                self.llm,
-                request,
-                deadline=self.deadline,
-                clock=self.options.clock,
-                sleep=self._sleep,
-                call_timeout_s=self.options.call_timeout_s,
-                fallback=fallback,
-                backoff=self.options.backoff,
-            )
-        except LLMError:
-            self.not_sent.extend(_unsent(parts, no_answer))
-            self.stopped = True
+            response, verdict = self._answer(request, fallback)
+        except LLMError as error:
+            reason = NotSentReason.FALLBACK_OVER_CAP if withheld else NotSentReason.NO_ANSWER
+            self.not_sent.extend(_unsent(parts, reason))
+            self.stop(out_of_time=error.kind is not LLMErrorKind.UNAVAILABLE)
             return
-        verdict = parse_verdict(response.raw_output)
+        given = [entry.finding_id for entry in parts.findings]
         if verdict is None:
-            self.not_sent.extend(_unsent(parts, no_answer))
-            return
-        self.envelopes.append(_envelope(parts, request, response, verdict))
+            self.never_valid = True
+            stored = needs_human_for(given)
+        else:
+            settled = settle(verdict, given, frozenset(file.path for file in parts.files))
+            self.dropped_verdicts += settled.dropped_verdicts
+            self.dropped_net_new += settled.dropped_net_new
+            stored = settled.verdict
+        self.envelopes.append(_envelope(parts, request, response, stored))
 
     def result(self) -> VerifyResult:
-        """Obtained only when at least one request was answered and nothing
-        that was to be shown is missing."""
-        obtained = bool(self.envelopes) and not any(_is_missing(e) for e in self.not_sent)
+        """Obtained only when every request was sent and validly answered and
+        nothing that was to be shown is missing.
+
+        The reason otherwise: ``time_budget_exhausted`` when the waiting that
+        was allowed ended the run (a completer gave up with a kind other than
+        ``unavailable``, or the deadline had passed before a request), else
+        ``provider_failed``.
+        """
+        obtained = (
+            bool(self.envelopes)
+            and not self.never_valid
+            and not any(_is_missing(entry) for entry in self.not_sent)
+        )
+        if obtained:
+            reason = None
+        elif self.out_of_time:
+            reason = AnalysisNotObtainedReason.TIME_BUDGET_EXHAUSTED
+        else:
+            reason = AnalysisNotObtainedReason.PROVIDER_FAILED
         return VerifyResult(
             envelopes=tuple(self.envelopes),
             obtained=obtained,
-            not_obtained_reason=None if obtained else AnalysisNotObtainedReason.PROVIDER_FAILED,
+            not_obtained_reason=reason,
             not_sent=tuple(self.not_sent),
+            schema_retries=self.schema_retries,
             error_retries=self.waits,
+            dropped_verdicts=self.dropped_verdicts,
+            dropped_net_new=self.dropped_net_new,
         )
 
 
@@ -224,8 +285,11 @@ def verify(
 
     No trigger: not called for, no call. A trigger and an ineligible pull
     request: ineligible, no call. Otherwise the provider is asked through
-    ``options.completer`` (``single_attempt`` when there is none), once for
-    each chunk of whole files, at most ``MAX_CHUNKS`` times.
+    ``options.completer`` (``single_attempt`` when there is none), for each
+    chunk of whole files, at most ``MAX_CHUNKS`` chunks. An answer that is
+    not a valid verdict is asked for again, at most twice; after that the
+    chunk's findings are ``needs_human`` by code and the run is not obtained.
+    An exception that is not ``LLMError`` is not caught.
 
     With a trigger, an eligible run and no escalated finding, one call is
     still made on the changed lines, with an empty list of findings: most
@@ -268,7 +332,10 @@ def _send(run: _Run, chunks: Sequence[Chunk]) -> None:
     for index, chunk in enumerate(chunks):
         if index >= MAX_CHUNKS:
             run.not_sent.extend(_unsent(chunk.parts, NotSentReason.CHUNK_LIMIT))
-        elif run.stopped:
+            continue
+        if not run.stopped and run.options.clock() >= run.deadline:
+            run.stop(out_of_time=True)
+        if run.stopped:
             run.not_sent.extend(_unsent(chunk.parts, NotSentReason.NOT_ATTEMPTED))
         else:
             run.ask(chunk)
