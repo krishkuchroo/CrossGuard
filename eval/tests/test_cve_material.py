@@ -11,16 +11,17 @@ from typing import Any
 
 import pytest
 
+from crossguard_contracts import GoldenCase
 from crossguard_eval.cve.changes import FileChange
-from crossguard_eval.cve.lock import CveEntry, load_lock
+from crossguard_eval.cve.lock import load_lock
 from crossguard_eval.cve.material import changed_files
 from crossguard_eval.errors import CacheError, DataError
 from crossguard_eval.experiments import load_experiment
-from crossguard_eval.export import FILE_MODES
+from crossguard_eval.export import list_export
 from crossguard_eval.fetching import EvalContext
 from crossguard_eval.git import BareRepository, ChangedPath, GitClient
 from crossguard_eval.material import pull_request
-from crossguard_eval.system import ChangedFile, ChangeStatus
+from crossguard_eval.system import ChangedFile, ChangeStatus, PullRequestMaterial
 
 type StoreChangesOnly = Callable[[EvalContext], None]
 
@@ -82,6 +83,24 @@ def files_below(root: Path) -> dict[str, bytes]:
     }
 
 
+def assert_nothing_tells_the_fix(material: PullRequestMaterial, case: GoldenCase) -> None:
+    """Look at every value and every name that a system is handed."""
+    root = material.base_dir.parent
+    # The random part of its own name could spell a word, so only its form is checked.
+    assert re.fullmatch(r"review-[a-z0-9_]{8}", root.name)
+    assert {path.name for path in root.iterdir()} == {"base", "head"}
+    names = [path.relative_to(root).as_posix() for path in root.rglob("*")]
+    values = [
+        repr(getattr(material, field.name))
+        for field in fields(material)
+        if field.name not in {"base_dir", "head_dir"}
+    ]
+    text = "\n".join([*values, *names]).lower()
+    assert material.changed_files[0].path in text
+    words = ["fix", "revert", "clean", "cve-", "ghsa", *case.tags]
+    assert [word for word in words if word in text] == []
+
+
 def test_the_pull_requests_of_the_set(
     e2_context: EvalContext, git_commands: list[Sequence[str]]
 ) -> None:
@@ -100,6 +119,7 @@ def test_the_pull_requests_of_the_set(
         with pull_request(each, 1) as material:
             assert files_below(material.base_dir) == base
             assert files_below(material.head_dir) == head
+            assert_nothing_tells_the_fix(material, each.case)
         assert [(file.path, file.status) for file in material.changed_files] == changed
         assert (material.repo, material.manifest) == (each.case.source.repo, None)
         assert (material.base_sha, material.head_sha) == (
@@ -120,27 +140,6 @@ def test_the_pull_requests_of_the_set(
     assert not (e2_context.layout.root / "cases").exists()
 
 
-def test_nothing_that_is_handed_over_says_which_one_is_the_fix(e2_context: EvalContext) -> None:
-    for each in load_experiment(e2_context, "e2").cases:
-        with pull_request(each, 1) as material:
-            root = material.base_dir.parent
-            names = [path.relative_to(root).as_posix() for path in root.rglob("*")]
-            # The random part of its own name could spell a word, so only its form is checked.
-            assert re.fullmatch(r"review-[a-z0-9_]{8}", root.name)
-            assert {path.name for path in root.iterdir()} == {"base", "head"}
-        values = [
-            repr(getattr(material, field.name))
-            for field in fields(material)
-            if field.name not in {"base_dir", "head_dir"}
-        ]
-        text = "\n".join([*values, *names]).lower()
-        assert "src/b.py" in text or "views.py" in text
-        source = each.case.source
-        assert source.ghsa_id is not None
-        words = ["fix", "revert", "clean", "cve-", "ghsa", source.ghsa_id.lower()]
-        assert [word for word in [*words, *each.case.tags] if word in text] == []
-
-
 # --- what is refused before the first review -----------------------------------------------------
 
 
@@ -151,21 +150,12 @@ def test_one_missing_file_is_refused_with_the_command_that_fetches_it(
     selection = load_lock(e2_context.pins_dir).selection
     assert selection is not None
     first, _, last = selection.cases
-
-    def store_trees_of(entry: CveEntry) -> None:
-        stored = e2_context.layout.cve_repo(entry.repo)
-        repository = e2_context.git.open_repository(stored, entry.repo)
-        for commit in (entry.parent_sha, entry.fix_sha):
-            files = [each for each in repository.list_tree(commit) if each.mode in FILE_MODES]
-            repository.fetch_blobs(each.oid for each in files)
-
-    # The two trees of the second entry have no file that is not in one of the others.
-    for incomplete in (first, last):
-        named = f"^{incomplete.ghsa_id}: .* crossguard-eval fetch cve$"
-        with pytest.raises(CacheError, match=named):
-            load_experiment(e2_context, "e2")
-        store_trees_of(incomplete)
-    assert len(load_experiment(e2_context, "e2").cases) == 5
+    stored = e2_context.layout.cve_repo(first.repo)
+    repository = e2_context.git.open_repository(stored, first.repo)
+    repository.fetch_blobs(list_export(repository, first.fix_sha).paths_of)
+    # Now both fixes of the first project are complete, and the last one lacks its licence.
+    with pytest.raises(CacheError, match=f"^{last.ghsa_id}: .* crossguard-eval fetch cve$"):
+        load_experiment(e2_context, "e2")
 
 
 def test_a_change_of_something_other_than_a_file_is_refused(

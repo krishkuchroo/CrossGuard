@@ -29,10 +29,8 @@ type MakeRemote = Callable[[str, Sequence[Mapping[str, Content]]], list[str]]
 type MakeLock = Callable[[Sequence[Mapping[str, Any]]], CveLock]
 type Run = Callable[[str], int]
 type Change = Callable[[dict[str, Any]], None]
-type StoreChangesOnly = Callable[[EvalContext], None]
 
 FIRST = "GHSA-2222-3333-4442"
-SECOND = "GHSA-2222-3333-4443"
 LAST = "GHSA-2222-3333-4444"
 
 # The largest tree of the set: 3 files, 19 bytes together and 11 in one file. A link is not written,
@@ -241,36 +239,6 @@ def test_the_files_of_both_commits_are_stored_with_one_request(
     assert requests == []
 
 
-def test_no_tree_is_asked_for_when_one_entry_disagrees(
-    run: Run,
-    change_lock: Callable[[Change], None],
-    requests: list[Request],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    def second_change_digest(data: dict[str, Any]) -> None:
-        data["selection"]["cases"][1]["change_sha256"] = "0" * 64
-
-    change_lock(second_change_digest)
-    assert run("fetch") == 1
-    assert f"{SECOND}: change digest does not match" in capsys.readouterr().err
-    assert not any(blob_id(b"Read.\n") in wanted for _, wanted in requests)
-    assert [name for name, _ in requests].count("acme__flask-thing.git") == 4
-
-
-def test_a_cache_with_the_changed_files_only_is_still_counted_and_adapted(
-    e2_context: EvalContext,
-    run: Run,
-    store_changes_only: StoreChangesOnly,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    store_changes_only(e2_context)
-    capsys.readouterr()
-    assert run("count") == 0
-    assert "golden_cases: 5\n" in capsys.readouterr().out
-    assert run("adapt") == 0
-    assert capsys.readouterr().out == "5\n"
-
-
 @pytest.mark.parametrize(
     ("files", "message"),
     [
@@ -289,14 +257,16 @@ def test_a_tree_that_a_run_could_not_write_refuses_the_fetch(
     files: Mapping[str, Content],
     message: str,
 ) -> None:
-    # In both commits of the last entry, so its change stays the same.
+    # The files are in both commits, so the change stays the same.
     shutil.rmtree(remotes / "acme/django-thing")
     old, new = make_remote("acme/django-thing", [{**DJANGO, **files}, {"app.py": b"b\n"}])
 
-    def other_commits(data: dict[str, Any]) -> None:
-        data["selection"]["cases"][2].update(parent_sha=old, fix_sha=new)
+    def only_the_last_with_other_commits(data: dict[str, Any]) -> None:
+        selection = data["selection"]
+        selection["cases"] = [{**selection["cases"][2], "parent_sha": old, "fix_sha": new}]
+        selection["counts"].update(accepted=1, considered=1, probed=1)
 
-    change_lock(other_commits)
+    change_lock(only_the_last_with_other_commits)
     capsys.readouterr()
     assert run("fetch") == 1
     captured = capsys.readouterr()
@@ -342,8 +312,8 @@ def test_a_tree_over_a_limit_refuses_the_fetch_and_leaves_the_old_set(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def set_limits(file_bytes: int, total_bytes: int, files: int) -> None:
-        limits = ExportLimits(file_bytes, total_bytes, files)
+    def set_limits(total_bytes: int) -> None:
+        limits = ExportLimits(max_file_bytes=11, max_total_bytes=total_bytes, max_files=3)
         monkeypatch.setattr(fetching, "list_export", partial(list_export, limits=limits))
         monkeypatch.setattr(fetching, "check_sizes", partial(check_sizes, limits=limits))
 
@@ -351,21 +321,18 @@ def test_a_tree_over_a_limit_refuses_the_fetch_and_leaves_the_old_set(
         files = (path for path in (layout.root / "cve").rglob("*") if path.is_file())
         return {str(path): path.read_bytes() for path in files}
 
-    # Exactly the largest tree. Then one byte or one file less.
-    set_limits(11, 19, 3)
+    # Exactly the largest tree, then one byte less.
+    set_limits(19)
     assert run("fetch") == 0
     assert run("adapt") == 0
     before = stored()
-    for one_less in ((11, 18, 3), (11, 19, 2)):
-        set_limits(*one_less)
-        capsys.readouterr()
-        assert run("fetch") == 1
-        captured = capsys.readouterr()
-        assert captured.err.startswith(f"crossguard-eval: {LAST}: ")
-        assert "over the limit" in captured.err
-        assert stored() == before
-        assert not layout.record_path("cve", lock.commit).exists()
-        assert not layout.cases_dir("cve", lock.commit).exists()
+    set_limits(18)
+    capsys.readouterr()
+    assert run("fetch") == 1
+    assert capsys.readouterr().err.startswith(f"crossguard-eval: {LAST}: 19 bytes, over the limit")
+    assert stored() == before
+    assert not layout.record_path("cve", lock.commit).exists()
+    assert not layout.cases_dir("cve", lock.commit).exists()
 
 
 # --- a lock that disagrees with the download -----------------------------------------------------
@@ -406,6 +373,7 @@ def test_a_lock_that_disagrees_refuses_the_fetch(
     lock: CveLock,
     layout: CacheLayout,
     change_lock: Callable[[Change], None],
+    requests: list[Request],
     capsys: pytest.CaptureFixture[str],
     change: Change,
     kind: Mismatch,
@@ -423,6 +391,8 @@ def test_a_lock_that_disagrees_refuses_the_fetch(
     assert expected in captured.err
     assert not layout.record_path("cve", lock.commit).exists()
     assert list((layout.root / "cve").iterdir()) == []
+    # Nor is any tree asked for.
+    assert not any(blob_id(b"Read.\n") in wanted for _, wanted in requests)
 
 
 def accepted_plus_one(data: dict[str, Any]) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import stat
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -368,23 +369,15 @@ def test_a_listing_says_which_paths_share_a_blob(fetched: Fetched) -> None:
     assert check_sizes(repository, listing) == 4 + 4 + 2
 
 
-@pytest.mark.parametrize(
-    ("exact", "too_low"),
-    [
-        (ExportLimits(max_file_bytes=5), ExportLimits(max_file_bytes=4)),
-        (ExportLimits(max_total_bytes=11), ExportLimits(max_total_bytes=10)),
-        (ExportLimits(max_files=3), ExportLimits(max_files=2)),
-    ],
-    ids=["file size", "total size", "file count"],
-)
-def test_a_stored_commit_has_the_same_limits(
-    tmp_path: Path, fetched: Fetched, exact: ExportLimits, too_low: ExportLimits
-) -> None:
+def test_a_stored_commit_has_the_same_limits(tmp_path: Path, fetched: Fetched) -> None:
     repository, commit = fetched(THREE_FILES)
     repository.fetch_blobs(entry.oid for entry in repository.list_tree(commit))
+    exact = ExportLimits(max_file_bytes=5, max_total_bytes=11, max_files=3)
     assert export_stored_tree(repository, commit, tmp_path / "out", exact).file_count == 3
-    with pytest.raises(DataError, match="over the limit"):
-        export_stored_tree(repository, commit, tmp_path / "refused", too_low)
+    for name in ("max_file_bytes", "max_total_bytes", "max_files"):
+        one_less = replace(exact, **{name: getattr(exact, name) - 1})
+        with pytest.raises(DataError, match="over the limit"):
+            export_stored_tree(repository, commit, tmp_path / "refused", one_less)
     assert not (tmp_path / "refused").exists()
 
 
