@@ -281,7 +281,7 @@ def test_a_stop_or_an_unknown_error_during_the_extraction_is_retried_and_blames_
     assert seeded.github.check_run_list == [run]
 
 
-@pytest.mark.parametrize("cause", ["different", "stop signal", "fault"])
+@pytest.mark.parametrize("cause", ["different", "other on disk", "stop signal", "fault"])
 def test_a_tree_that_did_not_pass_the_comparison_is_never_there_for_a_stage(
     seeded: SeededReview, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cause: str
 ) -> None:
@@ -297,6 +297,8 @@ def test_a_tree_that_did_not_pass_the_comparison_is_never_there_for_a_stage(
             stop_here(env, SHUTDOWN)
         if cause == "fault":
             raise OSError(errno.EIO, MARKER)
+        if cause == "other on disk":
+            del found["a.py"]
         return found
 
     monkeypatch.setattr(tarball, "_tree_on_disk", comparing)
@@ -309,9 +311,10 @@ def test_a_tree_that_did_not_pass_the_comparison_is_never_there_for_a_stage(
         (run,) = seeded.github.check_run_list
         assert run.conclusion == "failure"
         assert Refusal.TREE.value.partition("(")[0] in (run.summary or "")
+        assert in_place == []  # the archive differs, so nothing was written
     else:
         assert not error_of(lambda: env.run(prepare, seeded)).non_retryable
-    assert in_place == [False]  # compared where no stage would look for it
+        assert in_place == [False]  # compared where no stage would look for it
     # no descriptor, so no stage has a tree to run on, and nothing on disk either
     assert "context" not in {kind for kind, _ in seeded.blobs.values()}
     assert on_disk(seeded) == []

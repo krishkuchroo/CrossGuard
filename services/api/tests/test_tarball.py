@@ -14,10 +14,11 @@ import subprocess
 import sys
 import tarfile
 import zlib
-from collections.abc import Callable, Mapping
+from collections.abc import Buffer, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
@@ -25,9 +26,10 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 import crossguard_api.github_client as github_client
+import crossguard_api.tarball as tarball
 from crossguard_api.github_auth import AppAuth
 from crossguard_api.github_client import GitHubAppClient, build_http_client
-from crossguard_api.github_port import GitHubError, TreeRefusedError
+from crossguard_api.github_port import GitHubError, ReviewRefusedError, TreeRefusedError
 from crossguard_api.tarball import TreeEntry, extract_tarball
 
 REPO = "example-org/acme-ledger"
@@ -132,6 +134,16 @@ def test_a_single_top_level_directory_becomes_dest(tmp_path: Path) -> None:
         _special("org-repo-abc/link", tarfile.SYMTYPE, "n" * 4097),
         _special("org-repo-abc/link", tarfile.SYMTYPE, "./" * 101),
         _special("org-repo-abc/link", tarfile.SYMTYPE, "n" * 101 + "\0n"),
+        _special("org-repo-abc/link", tarfile.SYMTYPE, ""),
+        _special("org-repo-abc/link", tarfile.SYMTYPE, "d/../ok"),
+        _special("org-repo-abc/link", tarfile.SYMTYPE, "ok/"),
+        _special("org-repo-abc/link", tarfile.SYMTYPE, "ok/."),
+        _file("org-repo-abc/ok/x"),
+        _dir("org-repo-abc/ok"),
+        _file("org-repo-abc/n\udcff"),
+        _file("org-repo-abc/" + "n" * 256),
+        _file("org-repo-abc/" + "/".join(["d" * 200] * 21)),
+        _file("org-repo-abc/" + "a/" * 99 + "f"),
     ],
     ids=[
         "inner-dotdot",
@@ -147,6 +159,16 @@ def test_a_single_top_level_directory_becomes_dest(tmp_path: Path) -> None:
         "symlink-too-long",
         "symlink-too-many-parts",
         "symlink-with-a-nul",
+        "symlink-to-nothing",
+        "symlink-that-extraction-would-repoint",
+        "symlink-slash-on-a-file",
+        "symlink-dot-on-a-file",
+        "file-below-a-file",
+        "file-and-directory",
+        "not-utf-8",
+        "long-name",
+        "long-path",
+        "deep",
     ],
 )
 def test_unsafe_members_are_refused_and_leave_nothing(tmp_path: Path, bad: Member) -> None:
@@ -264,63 +286,6 @@ def test_the_checksum_of_an_endless_archive_is_not_waited_for(tmp_path: Path) ->
     assert type(caught.value) is GitHubError
 
 
-def _chmod_fails(code: int) -> Callable[..., None]:
-    def chmod(path: str, _mode: int, **_kwargs: object) -> None:
-        raise OSError(code, "SENTINEL", path)
-
-    return chmod
-
-
-def _chmod_fails_once() -> Callable[..., None]:
-    chmod, failed = os.chmod, list[str]()
-
-    def once(path: str, mode: int, **_kwargs: object) -> None:
-        if not failed:
-            failed.append(path)
-            raise OSError(errno.EIO, "SENTINEL", path)
-        chmod(path, mode)
-
-    return once
-
-
-def _chmod_does_nothing(_path: str, _mode: int, **_kwargs: object) -> None:
-    return None
-
-
-def _chmod_always_0777(path: str, _mode: int, *, chmod: Callable[..., None] = os.chmod) -> None:
-    chmod(path, 0o777)
-
-
-@pytest.mark.parametrize(
-    "chmod",
-    [
-        *(_chmod_fails(code) for code in (errno.EIO, errno.EPERM, errno.ENOSPC, errno.EROFS)),
-        _chmod_fails_once(),
-        _chmod_does_nothing,
-        _chmod_always_0777,
-    ],
-    ids=["EIO", "EPERM", "ENOSPC", "EROFS", "EIO-once", "keeps-no-modes", "everything-0777"],
-)
-def test_a_disk_that_loses_the_executable_bit_is_not_the_commits_fault(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, chmod: Callable[..., None]
-) -> None:
-    def script(tar: tarfile.TarFile) -> None:
-        info = tarfile.TarInfo("org-repo-abc/run.sh")
-        info.size, info.mode = 1, 0o755
-        tar.addfile(info, io.BytesIO(b"1"))
-
-    archive = _write(tmp_path, _archive([*GOOD, script]))
-    tree = {**GOOD_TREE, "run.sh": _entry(b"1", "100755")}
-    out = tmp_path / "out" / "head"
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "chmod", chmod)
-        with pytest.raises(GitHubError, match="could not be extracted") as caught:
-            extract_tarball(archive, out, tree)
-    assert type(caught.value) is GitHubError
-    assert list(out.parent.iterdir()) == []
-    assert extract_tarball(archive, out, tree) == out
-
-
 def test_a_failure_after_the_tree_was_put_in_place_takes_it_away_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -334,29 +299,45 @@ def test_a_failure_after_the_tree_was_put_in_place_takes_it_away_again(
     assert list(out.parent.iterdir()) == []
 
 
+CIRCLE = {"a": "b", "b": "a", "c": "a"}
+CHAIN = {"l0000": "f", **{f"l{i:04}": f"l{i - 1:04}" for i in range(1, 1200)}}
+# the archive has the far end last, and only the very last link follows all of it
+CHAIN_FROM_ITS_START = {**{f"l{i:04}": f"l{i + 1:04}" for i in range(1200)}, "z": "l0000"}
+
+
+def _linked(links: Mapping[str, str]) -> tuple[bytes, dict[str, TreeEntry]]:
+    """An archive with the file ``f`` and ``links``, and the listing of the same commit."""
+    members = [_special(f"r/{name}", tarfile.SYMTYPE, to) for name, to in links.items()]
+    tree = {name: _entry(to.encode(), "120000") for name, to in links.items()}
+    return _archive([_dir("r"), _file("r/f"), *members]), {"f": _entry(b"x"), **tree}
+
+
 @pytest.mark.parametrize(
-    "bad",
-    [
-        [_file("r/" + "n" * 300)],
-        [_file("r/" + "/".join(["d" * 200] * 30) + "/f")],
-        [_special("r/a", tarfile.SYMTYPE, "n" * 5000)],
-        [
-            _special("r/a", tarfile.SYMTYPE, "b"),
-            _special("r/b", tarfile.SYMTYPE, "a"),
-            _special("r/c", tarfile.SYMTYPE, "a"),
-        ],
-        [_file("r/f"), _special("r/z", tarfile.SYMTYPE, "f/x")],
-        [_file("r/" + "a/" * 300 + "f")],
-    ],
-    ids=["long-name", "long-path", "long-target", "link-loop", "link-through-file", "deep"],
+    "links",
+    [CIRCLE, {"z": "f/x"}, CHAIN, CHAIN_FROM_ITS_START],
+    ids=["circle", "file", "chain", "chain-from-its-start"],
 )
-def test_names_and_links_the_disk_cannot_hold_are_refused_for_good(
-    tmp_path: Path, bad: list[Member]
+def test_links_that_the_data_filter_cannot_follow_are_refused_for_good(
+    tmp_path: Path, links: dict[str, str]
 ) -> None:
+    archive, tree = _linked(links)
     out = tmp_path / "out" / "head"
-    with pytest.raises(TreeRefusedError, match="unsafe"):
-        extract_tarball(_write(tmp_path, _archive([_dir("r"), *bad])), out, {})
+    with pytest.raises(TreeRefusedError, match="links that lead nowhere"):
+        extract_tarball(_write(tmp_path, archive), out, tree)
     assert list(out.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "links",
+    [{"a": "b", "b": "a"}, {"a": "a"}, {"a": "gone/x"}, {"l0": "f", "l1": "l0", "l2": "./l1"}],
+    ids=["circle-of-two", "itself", "dangling", "short-chain"],
+)
+def test_links_that_the_data_filter_can_write_are_accepted(
+    tmp_path: Path, links: dict[str, str]
+) -> None:
+    archive, tree = _linked(links)
+    out = extract_tarball(_write(tmp_path, archive), tmp_path / "out" / "head", tree)
+    assert {path.name for path in out.iterdir() if path.is_symlink()} == links.keys()
 
 
 def _deep(parts: int) -> tuple[bytes, dict[str, TreeEntry]]:
@@ -434,30 +415,69 @@ def _extraction_fails_with(monkeypatch: pytest.MonkeyPatch, error: Exception) ->
     monkeypatch.setattr(tarfile.TarFile, "extractall", fail)
 
 
+def _blamed_codes(
+    monkeypatch: pytest.MonkeyPatch, source: Path, out: Path, tree: Mapping[str, TreeEntry]
+) -> set[str]:
+    """The error codes that refuse ``tree`` for good when writing it fails with them."""
+    blamed = set[str]()
+    for code, name in errno.errorcode.items():
+        _extraction_fails_with(monkeypatch, OSError(code, "SENTINEL"))
+        with pytest.raises(GitHubError) as caught:
+            extract_tarball(source, out, tree)
+        assert "SENTINEL" not in str(caught.value)
+        if isinstance(caught.value, ReviewRefusedError):
+            blamed.add(name)
+    assert list(out.parent.iterdir()) == []
+    return blamed
+
+
+def test_no_error_code_blames_a_commit_whose_names_and_links_are_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _write(tmp_path, _archive(GOOD))
+    assert _blamed_codes(monkeypatch, source, tmp_path / "out" / "head", GOOD_TREE) == set()
+
+
+def test_only_two_error_codes_blame_a_commit_whose_links_lead_nowhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive, tree = _linked(CIRCLE)
+    source = _write(tmp_path, archive)
+    blamed = _blamed_codes(monkeypatch, source, tmp_path / "out" / "head", tree)
+    assert blamed == {"ELOOP", "ENOTDIR"}
+
+
 @pytest.mark.parametrize(
     "error",
     [
-        *(OSError(code, "SENTINEL") for code in (errno.ENOSPC, errno.EDQUOT, errno.EIO)),
-        *(OSError(code, "SENTINEL") for code in (errno.ENOMEM, errno.EMFILE, errno.ENFILE)),
         MemoryError(),
+        RecursionError("SENTINEL"),
         EOFError("SENTINEL"),
         zlib.error("SENTINEL"),
         gzip.BadGzipFile("SENTINEL"),
         tarfile.ReadError("SENTINEL"),
+        tarfile.AbsoluteLinkError(tarfile.TarInfo("SENTINEL")),
         # the last ones stand for what nobody thought of; a stop signal is one of them for this
         # code, and the worker's tests send a real one
-        OSError(errno.ENOENT, "SENTINEL"),  # the directory was removed underneath
-        OSError(errno.EPERM, "SENTINEL"),
         OSError("SENTINEL"),
         KeyError("SENTINEL"),
         type("Unknown", (Exception,), {})("SENTINEL"),
     ],
-    ids=lambda e: f"{type(e).__name__}-{getattr(e, 'errno', None)}",
+    ids=lambda e: type(e).__name__,
 )
-def test_an_error_that_is_not_known_to_be_the_commits_can_be_tried_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+@pytest.mark.parametrize("step", ["archive", "extraction", "comparison"])
+def test_an_error_that_the_archive_does_not_explain_can_be_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception, step: str
 ) -> None:
-    _extraction_fails_with(monkeypatch, error)
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise error
+
+    if step == "extraction":
+        _extraction_fails_with(monkeypatch, error)
+    elif step == "archive":
+        monkeypatch.setattr(tarfile.TarFile, "extractfile", fail)
+    else:
+        monkeypatch.setattr(tarball, "_tree_on_disk", fail)
     with pytest.raises(GitHubError, match="could not be extracted") as caught:
         extract_tarball(_write(tmp_path, _archive(GOOD)), tmp_path / "out" / "head", GOOD_TREE)
     assert type(caught.value) is GitHubError
@@ -465,36 +485,179 @@ def test_an_error_that_is_not_known_to_be_the_commits_can_be_tried_again(
     assert list((tmp_path / "out").iterdir()) == []
 
 
-@pytest.mark.parametrize(
-    "error",
-    [
-        *(OSError(code, "SENTINEL") for code in (errno.ENAMETOOLONG, errno.EILSEQ, errno.ELOOP)),
-        *(OSError(code, "SENTINEL") for code in (errno.EEXIST, errno.ENOTDIR, errno.EISDIR)),
-        RecursionError("SENTINEL"),
-        tarfile.AbsoluteLinkError(tarfile.TarInfo("SENTINEL")),
-    ],
-    ids=lambda e: f"{type(e).__name__}-{getattr(e, 'errno', None)}",
-)
-def test_the_errors_that_only_a_commit_can_cause_refuse_the_tree_for_good(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
-) -> None:
-    _extraction_fails_with(monkeypatch, error)
-    with pytest.raises(TreeRefusedError, match="unsafe") as caught:
-        extract_tarball(_write(tmp_path, _archive(GOOD)), tmp_path / "out" / "head", GOOD_TREE)
-    assert "SENTINEL" not in str(caught.value)
-
-
-def test_the_list_of_error_codes_that_blame_the_commit_is_exactly_this_one(
+def test_an_error_while_the_verdict_is_worked_out_blames_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    archive, blamed = _write(tmp_path, _archive(GOOD)), set[str]()
-    for code, name in errno.errorcode.items():
-        _extraction_fails_with(monkeypatch, OSError(code, "SENTINEL"))
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise KeyError("SENTINEL")
+
+    monkeypatch.setattr(gzip, "open", fail)
+    with pytest.raises(GitHubError) as caught:
+        extract_tarball(_write(tmp_path, _archive(GOOD)), tmp_path / "out" / "head", {})
+    assert type(caught.value) is GitHubError
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+# ---- a disk that fails at one step of writing
+
+
+def _add_script(tar: tarfile.TarFile) -> None:
+    info = tarfile.TarInfo("org-repo-abc/run.sh")
+    info.size, info.mode = 1, 0o755
+    tar.addfile(info, io.BytesIO(b"1"))
+
+
+Fault = Callable[[pytest.MonkeyPatch], None]
+WRITTEN = [
+    *GOOD,
+    _add_script,
+    _special("org-repo-abc/link", tarfile.SYMTYPE, "a.txt"),
+    _special("org-repo-abc/sub-link", tarfile.SYMTYPE, "sub"),
+    _dir("org-repo-abc/vendored"),
+]
+WRITTEN_TREE = {
+    **GOOD_TREE,
+    "run.sh": _entry(b"1", "100755"),
+    "link": _entry(b"a.txt", "120000"),
+    "sub-link": _entry(b"sub", "120000"),
+    "vendored": TreeEntry("160000", None),
+}
+
+
+def _fails(function: str, code: int, *, name: str, once: bool = False) -> Fault:
+    """``function`` raises ``code`` for the entry ``name`` of the tree, the first time or always."""
+
+    def apply(patch: pytest.MonkeyPatch) -> None:
+        module, attribute = function.split(".")
+        target = {"os": os, "tarfile": tarfile}[module]
+        real, failed = getattr(target, attribute), list[str]()
+
+        def call(*args: object, **kwargs: object) -> object:
+            if any(str(arg).endswith("/" + name) for arg in args) and not (once and failed):
+                failed.append(name)
+                raise OSError(code, "SENTINEL", name)
+            return real(*args, **kwargs)
+
+        patch.setattr(target, attribute, call)
+
+    return apply
+
+
+class _LosesTheLastByte(io.FileIO):
+    def write(self, data: Buffer, /) -> int:
+        view = memoryview(data)
+        super().write(view[:-1])
+        return len(view)
+
+
+def _short_write(patch: pytest.MonkeyPatch) -> None:
+    def opened(name: str, mode: str = "rb") -> io.FileIO:
+        return _LosesTheLastByte(name, mode) if mode == "wb" else io.FileIO(name, mode)
+
+    patch.setattr(tarfile, "bltn_open", opened)
+
+
+def _does_nothing(function: str) -> Fault:
+    def nothing(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    return lambda patch: patch.setattr(os, function, nothing)
+
+
+def _everything_is_0777(patch: pytest.MonkeyPatch) -> None:
+    real = os.chmod
+
+    def chmod(path: str, _mode: int, **_kwargs: object) -> None:
+        real(path, 0o777)
+
+    patch.setattr(os, "chmod", chmod)
+
+
+DISK_FAULTS: dict[str, Fault] = {
+    "file-EIO-once": _fails("tarfile.bltn_open", errno.EIO, name="a.txt", once=True),
+    "file-ENOSPC": _fails("tarfile.bltn_open", errno.ENOSPC, name="a.txt"),
+    "file-EISDIR": _fails("tarfile.bltn_open", errno.EISDIR, name="a.txt"),
+    "short-write": _short_write,
+    "chmod-EIO-once": _fails("os.chmod", errno.EIO, name="run.sh", once=True),
+    "chmod-EPERM": _fails("os.chmod", errno.EPERM, name="run.sh"),
+    "chmod-does-nothing": _does_nothing("chmod"),
+    "chmod-everything-0777": _everything_is_0777,
+    "link-EIO-once": _fails("os.symlink", errno.EIO, name="link", once=True),
+    "link-ENOSPC": _fails("os.symlink", errno.ENOSPC, name="link"),
+    "link-ENOTSUP": _fails("os.symlink", errno.ENOTSUP, name="link"),
+    "link-to-a-folder-EPERM": _fails("os.symlink", errno.EPERM, name="sub-link"),
+    "link-does-nothing": _does_nothing("symlink"),
+    "folder-EIO-once": _fails("os.mkdir", errno.EIO, name="sub", once=True),
+    "folder-ENOSPC": _fails("os.mkdir", errno.ENOSPC, name="vendored"),
+    "folder-EEXIST": _fails("os.mkdir", errno.EEXIST, name="vendored"),
+    "read-back-EIO": _fails("os.readlink", errno.EIO, name="link"),
+}
+
+
+@pytest.mark.parametrize("fault", DISK_FAULTS.values(), ids=DISK_FAULTS)
+def test_a_disk_fault_at_any_step_can_be_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: Fault
+) -> None:
+    archive, out = _write(tmp_path, _archive(WRITTEN)), tmp_path / "out" / "head"
+    with monkeypatch.context() as patch:
+        fault(patch)
         with pytest.raises(GitHubError) as caught:
-            extract_tarball(archive, tmp_path / "out" / "head", GOOD_TREE)
-        if isinstance(caught.value, TreeRefusedError):
-            blamed.add(name)
-    assert blamed == {"ENAMETOOLONG", "EILSEQ", "ELOOP", "EEXIST", "ENOTDIR", "EISDIR"}
+            extract_tarball(archive, out, WRITTEN_TREE)
+    assert type(caught.value) is GitHubError
+    assert "SENTINEL" not in str(caught.value)
+    assert list(out.parent.iterdir()) == []
+    assert extract_tarball(archive, out, WRITTEN_TREE) == out
+
+
+REAL_DIFFERENCES: dict[str, dict[str, TreeEntry | None]] = {
+    "file-missing": {"more.txt": _entry(b"1")},
+    "file-extra": {"a.txt": None},
+    "file-with-other-content": {"a.txt": _entry(b"other")},
+    "executable-bit-lost": {"a.txt": _entry(b"hello", "100755")},
+    "executable-bit-gained": {"run.sh": _entry(b"1")},
+    "link-missing": {"more": _entry(b"a.txt", "120000")},
+    "link-extra": {"link": None},
+    "link-with-other-target": {"link": _entry(b"sub/b.txt", "120000")},
+    "link-where-a-file-is-listed": {"link": _entry(b"a.txt")},
+    "file-where-a-link-is-listed": {"a.txt": _entry(b"hello", "120000")},
+    "submodule-missing": {"more": TreeEntry("160000", None)},
+    "empty-folder-extra": {"vendored": None},
+    "submodule-with-content": {"sub": TreeEntry("160000", None), "sub/b.txt": None},
+    "file-where-a-submodule-is-listed": {"a.txt": TreeEntry("160000", None)},
+    "same-name-in-other-case": {"a.txt": None, "A.txt": _entry(b"hello")},
+}
+
+
+@pytest.mark.parametrize("change", REAL_DIFFERENCES.values(), ids=REAL_DIFFERENCES)
+def test_a_difference_in_the_archive_is_refused_before_anything_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: Mapping[str, TreeEntry | None]
+) -> None:
+    _extraction_fails_with(monkeypatch, AssertionError("something was written"))
+    merged = {**WRITTEN_TREE, **change}
+    listed = {path: entry for path, entry in merged.items() if entry is not None}
+    out = tmp_path / "out" / "head"
+    with pytest.raises(TreeRefusedError, match="does not match its commit"):
+        extract_tarball(_write(tmp_path, _archive(WRITTEN)), out, listed)
+    assert list(out.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("path", ["a.txt", "run.sh", "link", "vendored", "sub/b.txt"])
+def test_a_tree_on_disk_that_differs_from_the_listing_is_never_returned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    extract = tarfile.TarFile.extractall
+
+    def spoiled(self: tarfile.TarFile, to: Path, **kwargs: Any) -> None:
+        extract(self, to, **kwargs)
+        there = to / "org-repo-abc" / path
+        shutil.rmtree(there) if there.is_dir() else there.unlink()
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", spoiled)
+    out = tmp_path / "out" / "head"
+    with pytest.raises(GitHubError, match="on disk") as caught:
+        extract_tarball(_write(tmp_path, _archive(WRITTEN)), out, WRITTEN_TREE)
+    assert type(caught.value) is GitHubError
+    assert list(out.parent.iterdir()) == []
 
 
 def test_a_symlink_inside_the_tree_is_allowed(tmp_path: Path) -> None:
@@ -917,9 +1080,6 @@ def test_a_commit_with_an_entry_that_cannot_be_compared_is_refused(
         ([_file("r/link", b"a.txt")], [_blob("link", b"a.txt", "120000")]),
         ([_special("r/link", tarfile.SYMTYPE, "a.txt")], [_blob("link", b"b.txt", "120000")]),
         ([_special("r/link", tarfile.SYMTYPE, "a.txt")], [_blob("link", b"a.txt")]),
-        ([_special("r/link", tarfile.SYMTYPE, "")], [_blob("link", b"", "120000")]),
-        ([_special("r/link", tarfile.SYMTYPE, "a.txt/")], [_blob("link", b"a.txt/", "120000")]),
-        ([_special("r/link", tarfile.SYMTYPE, "a.txt/.")], [_blob("link", b"a.txt/.", "120000")]),
         ([_dir("r/dep"), _file("r/dep/x", b"1")], [_item("dep", "160000", "e" * 40)]),
         ([_file("r/dep", b"1")], [_item("dep", "160000", "e" * 40)]),
     ],
@@ -930,9 +1090,6 @@ def test_a_commit_with_an_entry_that_cannot_be_compared_is_refused(
         "symlink-as-file",
         "symlink-retargeted",
         "file-as-symlink",
-        "symlink-to-nothing",
-        "symlink-slash-on-a-file",
-        "symlink-dot-on-a-file",
         "submodule-with-content",
         "submodule-as-file",
     ],
@@ -980,7 +1137,7 @@ def test_a_symlink_target_that_extraction_would_repoint_is_refused(
         _blob("link", b"d/../a.txt", "120000"),
     ]
     rig = _Download(pem, _archive(members), _listing(items))
-    assert "does not match" in _refused(rig, tmp_path, TreeRefusedError)
+    assert "extraction would change" in _refused(rig, tmp_path, TreeRefusedError)
 
 
 @pytest.mark.xfail(
