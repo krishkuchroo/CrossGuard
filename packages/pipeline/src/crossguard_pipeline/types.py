@@ -361,6 +361,9 @@ class PatchVerification:
     checks: tuple[Check, ...] = ()
     proof: ProofTest | None = None
     proof_holds: bool | None = None
+    unverified_suggestion: bool = False
+    """No deterministic check was available for it. It is shown to people as an
+    unverified suggestion and never released to an agent, whatever ``accepted`` says."""
 
 
 @dataclass(frozen=True)

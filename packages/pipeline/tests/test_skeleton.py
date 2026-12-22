@@ -51,8 +51,8 @@ def test_other_payloads_are_refused(payload: object) -> None:
         PullRequestRef.from_pull_request_event(payload)
 
 
-def test_real_stages_are_scan_manifest_checks_and_triage() -> None:
-    assert REAL_STAGES == ("scan", "manifest_checks", "triage")
+def test_real_stages() -> None:
+    assert REAL_STAGES == ("create_check_run", "scan", "manifest_checks", "triage", "gate")
     assert set(REAL_STAGES) <= set(STAGE_ORDER)
 
 

@@ -24,7 +24,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from uuid import UUID
 
@@ -36,10 +37,12 @@ from crossguard_contracts import (
     DecisionRecord,
     Eligibility,
     Finding,
+    FindingClass,
     FindingKind,
     GateMode,
     Novelty,
     Resolution,
+    Surface,
     match_any,
     seal_event,
 )
@@ -48,11 +51,17 @@ from ..conformance.protected import changed_paths
 from ..gating import (
     ROWS,
     GateInputs,
+    HeldFindings,
+    IgnoredInput,
+    IgnoredReason,
+    Row,
     RowOutcome,
+    assign_patches,
     emit_decision,
     error_outcome,
     error_record,
     finding_record,
+    ignored_body,
     resolve_row,
     run_record_draft,
 )
@@ -181,13 +190,27 @@ def _outcome(finding: Finding, inputs: GateInputs) -> RowOutcome:
         return error_outcome(error)
 
 
-def _draft(finding: Finding, outcome: RowOutcome) -> tuple[DecisionRecord, RowOutcome]:
-    """The finding's record and the row it names: ``gate.error`` when it cannot be built."""
-    try:
-        return finding_record(finding, outcome), outcome
-    except Exception as error:
-        failed = error_outcome(error)
-        return error_record(finding, failed), failed
+def _ignored_verdicts(
+    corroborated: CorroborationResult, held: HeldFindings, *, eligible: bool
+) -> Counter[tuple[IgnoredInput, IgnoredReason]]:
+    """Verdicts that count for nothing: all of them in an ineligible run."""
+    ignored: Counter[tuple[IgnoredInput, IgnoredReason]] = Counter()
+    for entry in corroborated.verdicts:
+        refusal = held.refusal(entry.verdict.finding_id) if eligible else IgnoredReason.INELIGIBLE
+        if refusal is not None:
+            ignored[IgnoredInput.VERDICT, refusal] += 1
+    return ignored
+
+
+def _emit_ignored(
+    audit: RunAudit, ignored: Mapping[tuple[IgnoredInput, IgnoredReason], int]
+) -> None:
+    """One event for each kind of input and reason, in enum order."""
+    for kind in IgnoredInput:
+        for reason in IgnoredReason:
+            count = ignored.get((kind, reason), 0)
+            if count:
+                audit.emit(Surface.OPERATIONAL, ignored_body(kind, reason, count))
 
 
 def _resolved(finding: Finding, outcome: RowOutcome) -> Finding:
@@ -218,16 +241,20 @@ def gate(
     With ``audit`` each decision's event goes on the run's chain. Without it the
     records are the same, but their ``audit_event_id`` names no stored event.
 
+    A patch or a proof goes on a record and changes no resolution. A verdict, a
+    patch or a proof about a finding the gate does not resolve is left out, and
+    one event says how many were.
+
     An exception while resolving one finding makes that finding blocking. An
     exception of the audit sink is not caught.
     """
-    del patches
     if audit is None:
         audit = RunAudit(ctx, _UnstoredEvents(), component=COMPONENT)
     findings = triaged.findings + corroborated.net_new_findings
     reason = _not_obtained_reason(eligibility, verified, corroborated)
     if triaged.analysis_called_for and reason is not None:
         findings = (*findings, _analysis_not_obtained(ctx, reason))
+    held = HeldFindings.of(findings)
     inputs = GateInputs(
         manifest=ctx.manifest,
         eligible=eligibility.eligible,
@@ -239,18 +266,43 @@ def gate(
         net_new=_grouped((n.finding.finding_id, n) for n in corroborated.net_new),
         approval_path_touched=_approval_path_touched(ctx),
     )
+    assigned = assign_patches(
+        patches,
+        held=held,
+        secret_files=frozenset(
+            f.file
+            for f in findings
+            if f.finding_class is FindingClass.SECRET and f.file is not None
+        ),
+        manifest=ctx.manifest,
+    )
 
     outcomes = [_outcome(f, inputs) if _is_new(f) else None for f in findings]
 
+    verdicts_left_out = _ignored_verdicts(corroborated, held, eligible=eligibility.eligible)
+    _emit_ignored(audit, {**verdicts_left_out, **assigned.ignored})
+
     decisions: list[DecisionRecord] = []
     resolved: list[Finding] = []
+    rows: list[Row] = []
     for finding, outcome in zip(findings, outcomes, strict=True):
         if outcome is None:
             resolved.append(finding)
             continue
-        draft, final = _draft(finding, outcome)
+        try:
+            draft = finding_record(
+                finding,
+                outcome,
+                patch=assigned.patches.get(finding.finding_id),
+                proven=finding.finding_id in assigned.proven,
+                envelopes=verified.envelopes,
+            )
+        except Exception as error:
+            outcome = error_outcome(error)
+            draft = error_record(finding, outcome)
         decisions.append(emit_decision(audit, draft, {}))
-        resolved.append(_resolved(finding, final))
+        resolved.append(_resolved(finding, outcome))
+        rows.append(outcome.row)
 
     would_conclude = conclude(tuple(resolved))
     shadow = ctx.gate_mode is GateMode.SHADOW
@@ -258,7 +310,7 @@ def gate(
     decisions.append(
         emit_decision(
             audit,
-            run_record_draft(ctx.pr.run_id, would_conclude),
+            run_record_draft(ctx.pr.run_id, would_conclude, rows),
             {
                 "would_conclude": would_conclude.value,
                 "published_conclusion": published.value,

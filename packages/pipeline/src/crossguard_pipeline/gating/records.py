@@ -8,7 +8,8 @@ contract, before its event is emitted; it then takes the id the sink minted.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from uuid import UUID
 
@@ -17,16 +18,21 @@ from pydantic import JsonValue, TypeAdapter, ValidationError
 from crossguard_contracts import (
     Check,
     Conclusion,
+    CorroborationCheck,
     DecisionRecord,
     Evidence,
     Finding,
+    FindingVerdict,
     Identifier,
+    Resolution,
     Subject,
     SubjectKind,
     Surface,
+    VerdictEnvelope,
 )
 
 from ..run_audit import RunAudit
+from .patches import AssignedPatch, IgnoredInput, IgnoredReason
 from .table import ROWS, Row, RowOutcome
 
 CONCLUSION_RULE_ID = "gate.conclusion"
@@ -82,14 +88,63 @@ def error_outcome(error: Exception) -> RowOutcome:
 
 
 def _evidence(finding: Finding) -> list[Evidence]:
+    """The finding's own location, without a quote.
+
+    The only text that could fill ``quote`` is a model's. It belongs to the place
+    the model cited, not to this one, and it can hold a key that another tool
+    flagged on the same line. It stays in the run record's verdict envelopes.
+    """
     if finding.file is None or finding.lines is None:
         return []
     return [Evidence(file=finding.file, lines=finding.lines)]
 
 
-def finding_record(finding: Finding, outcome: RowOutcome) -> DecisionRecord:
-    """The record of one finding, still without its event id."""
+def _is_verdict(candidate: FindingVerdict, verdict: FindingVerdict) -> bool:
+    return (
+        candidate.finding_id == verdict.finding_id
+        and candidate.disposition == verdict.disposition
+        and candidate.reason_code == verdict.reason_code
+    )
+
+
+def _model_call(
+    outcome: RowOutcome, envelopes: Sequence[VerdictEnvelope]
+) -> tuple[str | None, str | None]:
+    """Model id and prompt version behind a row, from what code wrote around the output.
+
+    With a verdict: those of the first call that gave it. A net-new claim names
+    no call, so it has them only when every call of the run used the same pair.
+    """
+    if outcome.verdict is not None:
+        for envelope in envelopes:
+            if any(_is_verdict(v, outcome.verdict) for v in envelope.verdict.verdicts):
+                return envelope.model_id, envelope.prompt_version
+    elif outcome.row in (Row.NET_NEW_BLOCKING, Row.NET_NEW_ADVISORY):
+        calls = {(e.model_id, e.prompt_version) for e in envelopes}
+        if len(calls) == 1:
+            return calls.pop()
+    return None, None
+
+
+def finding_record(
+    finding: Finding,
+    outcome: RowOutcome,
+    *,
+    patch: AssignedPatch | None = None,
+    proven: bool = False,
+    envelopes: Sequence[VerdictEnvelope] = (),
+) -> DecisionRecord:
+    """The record of one finding, still without its event id.
+
+    A proof that holds is added to the checks here, after the row was decided,
+    so it is never one of the checks a dismissal reads.
+    """
     rule = ROWS[outcome.row]
+    checks = list(outcome.checks)
+    if proven:
+        checks.append(Check(name=CorroborationCheck.C4_SANDBOX_PROOF.value, passed=True))
+    model_id, prompt_version = _model_call(outcome, envelopes)
+    verified = patch is not None and patch.release is not None
     return DecisionRecord(
         decision=rule.resolution,
         rule_id=outcome.row.value,
@@ -97,36 +152,60 @@ def finding_record(finding: Finding, outcome: RowOutcome) -> DecisionRecord:
             kind=SubjectKind.FINDING, id=subject_id(SubjectKind.FINDING, finding.finding_id)
         ),
         evidence=_evidence(finding),
-        checks=list(outcome.checks),
+        checks=checks,
         would_change_if=rule.would_change_if,
+        model_id=model_id,
+        prompt_version=prompt_version,
+        accepted_patch=patch.proposal if patch is not None and verified else None,
+        patch_release=patch.release if patch is not None else None,
+        suggested_patch=patch.proposal if patch is not None and not verified else None,
         audit_event_id=_NOT_EMITTED,
     )
 
 
 def error_record(finding: Finding, outcome: RowOutcome) -> DecisionRecord:
     """The record for a finding whose own record could not be built: its id, row and checks."""
-    rule = ROWS[outcome.row]
-    return DecisionRecord(
-        decision=rule.resolution,
-        rule_id=outcome.row.value,
-        subject=Subject(
-            kind=SubjectKind.FINDING, id=subject_id(SubjectKind.FINDING, finding.finding_id)
-        ),
-        checks=list(outcome.checks),
-        would_change_if=rule.would_change_if,
-        audit_event_id=_NOT_EMITTED,
+    return finding_record(finding.model_copy(update={"file": None, "lines": None}), outcome)
+
+
+def _row_checks(rows: Sequence[Row]) -> list[Check]:
+    """One check for each row that occurred, worst resolution first, then in table order."""
+    if not rows:
+        return [Check(name="no-new-findings", passed=True)]
+    worst_first = (
+        Resolution.BLOCKING,
+        Resolution.NEEDS_PERSON,
+        Resolution.ADVISORY,
+        Resolution.OK,
     )
+    counts = Counter(rows)
+    return [
+        Check(name=row.value, passed=resolution is Resolution.OK, detail=str(counts[row]))
+        for resolution in worst_first
+        for row in Row
+        if row in counts and ROWS[row].resolution is resolution
+    ]
 
 
-def run_record_draft(run_id: str, conclusion: Conclusion) -> DecisionRecord:
-    """The record of the run's conclusion, still without its event id."""
+def run_record_draft(run_id: str, conclusion: Conclusion, rows: Sequence[Row]) -> DecisionRecord:
+    """The record of the run's conclusion, still without its event id.
+
+    ``rows`` holds the row of every new finding. ``detail`` of a check is how many
+    findings fell in its row.
+    """
     return DecisionRecord(
         decision=conclusion,
         rule_id=CONCLUSION_RULE_ID,
         subject=Subject(kind=SubjectKind.RUN, id=subject_id(SubjectKind.RUN, run_id)),
+        checks=_row_checks(rows),
         would_change_if=_RUN_WOULD_CHANGE_IF[conclusion],
         audit_event_id=_NOT_EMITTED,
     )
+
+
+def ignored_body(kind: IgnoredInput, reason: IgnoredReason, count: int) -> dict[str, JsonValue]:
+    """The event body for inputs the gate left out. It names no id: the input chose that."""
+    return {"stage": "gate", "ignored": kind.value, "reason": reason.value, "count": count}
 
 
 def decision_body(record: DecisionRecord) -> dict[str, JsonValue]:
