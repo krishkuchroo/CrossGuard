@@ -30,9 +30,11 @@ Nothing is written to the clone: no checkout, no worktree, no index, no ref.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 from collections.abc import Generator, Mapping, Sequence
@@ -95,6 +97,10 @@ _NOT_A_COMMIT: Final = "git cat-file says the {role} id is not a commit"
 _NO_MERGE_BASE: Final = "git merge-base found no common ancestor of the base and the head"
 _MERGE_BASE_FAILED: Final = "git merge-base failed: if the clone is shallow, deepen it"
 _BAD_ANSWER: Final = "git {sub} gave an answer this driver cannot read"
+_DIFFERS: Final = (
+    "a file written by git checkout-index is not the blob git ls-tree names for its path: "
+    "the tree cannot be used"
+)
 _BUILD_FAILED: Final = (
     "the review context could not be built: a file or directory of the driver "
     "could not be made or read"
@@ -304,8 +310,8 @@ def _default_branch_commit(
     return found
 
 
-def _private_repository(ws: _Workspace, repo_dir: str) -> int:
-    """Make the private bare repository over the clone's objects; return the id length.
+def _private_repository(ws: _Workspace, repo_dir: str) -> str:
+    """Make the private bare repository over the clone's objects; return its hash's name.
 
     The repository has no template, so no hook and no ``info/attributes``, and
     its only link to the clone is one line in ``objects/info/alternates``.
@@ -325,13 +331,12 @@ def _private_repository(ws: _Workspace, repo_dir: str) -> int:
         raise CloneError(_BAD_OBJECT_DIR)
     name = _one_line(_ask_clone(ws, repo_dir, "rev-parse", "--show-object-format"))
     object_format = name.decode("ascii", errors="replace")
-    hex_len = _OBJECT_FORMATS.get(object_format)
-    if hex_len is None:
+    if object_format not in _OBJECT_FORMATS:
         raise CloneError(_BAD_OBJECT_FORMAT)
     init = ["init", "-q", "--bare", "--template=", f"--object-format={object_format}"]
     _run_git(ws, "init", [*init, str(ws.git_dir)])
     (ws.git_dir / "objects" / "info" / "alternates").write_bytes(objects + b"\n")
-    return hex_len
+    return object_format
 
 
 def _require_commit(ws: _Workspace, object_id: str, hex_len: int, role: str) -> str:
@@ -358,14 +363,109 @@ def _merge_base(ws: _Workspace, base: str, head: str, hex_len: int) -> str:
     return first
 
 
-def _write_tree(ws: _Workspace, commit: str, empty_tree: str) -> Path:
+_DIR_FLAGS: Final = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_FILE_FLAGS: Final = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+_CHUNK: Final = 1 << 20
+_FILE_MODES: Final = (b"100644", b"100755")
+_LINK_MODE: Final = b"120000"
+_SUBMODULE_MODE: Final = b"160000"
+
+
+def _blob_header(size: int) -> bytes:
+    """What git hashes in front of a blob of ``size`` bytes."""
+    return b"blob %d\x00" % size
+
+
+def _file_is_blob(parent: int, name: bytes, object_format: str, object_id: bytes) -> bool:
+    fd = os.open(name, _FILE_FLAGS, dir_fd=parent)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return False
+        digest = hashlib.new(object_format, _blob_header(info.st_size))
+        read = 0
+        while chunk := os.read(fd, _CHUNK):
+            digest.update(chunk)
+            read += len(chunk)
+        return read == info.st_size and digest.hexdigest().encode("ascii") == object_id
+    finally:
+        os.close(fd)
+
+
+def _entry_is_as_stored(
+    root: int, path: bytes, mode: bytes, object_format: str, object_id: bytes
+) -> bool:
+    """Whether the entry at ``path`` under the open directory ``root`` is what git stores.
+
+    The path is reached one component at a time on its raw bytes, and no
+    component may be a symbolic link, as ``scanning.fs`` does for text paths.
+    That module's validation refuses names this comparison must still handle,
+    such as one that is not UTF-8.
+    """
+    parts = path.split(b"/")
+    if any(part in (b"", b".", b"..") for part in parts):
+        return False
+    parent = os.dup(root)
+    try:
+        for part in parts[:-1]:
+            below = os.open(part, _DIR_FLAGS, dir_fd=parent)
+            os.close(parent)
+            parent = below
+        name = parts[-1]
+        if mode in _FILE_MODES:
+            return _file_is_blob(parent, name, object_format, object_id)
+        if mode == _LINK_MODE:
+            target = os.readlink(name, dir_fd=parent)
+            digest = hashlib.new(object_format, _blob_header(len(target)) + target)
+            return digest.hexdigest().encode("ascii") == object_id
+        if mode == _SUBMODULE_MODE:
+            return stat.S_ISDIR(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode)
+        return False
+    except OSError:
+        return False
+    finally:
+        os.close(parent)
+
+
+def _require_tree_as_stored(ws: _Workspace, commit: str, dest: Path, object_format: str) -> None:
+    """Compare the written tree of ``commit`` with git's own list of it.
+
+    For every entry of ``ls-tree -r``: a file's bytes (modes 100644 and
+    100755) and a symbolic link's target (120000) must hash to the entry's id,
+    as ``blob <size>``, a NUL and the bytes, with the repository's hash, computed
+    here. A submodule entry (160000) must be the directory git makes for it. A
+    missing or different entry, and a mode not named here, raise ``CloneError``.
+
+    The check depends only on git's object ids. It therefore also catches an
+    attribute source nobody thought of, a name the file system refuses and two
+    names the file system folds into one: whatever made the bytes on disk
+    differ from the blob, the pull request cannot make the two hashes agree.
+    """
+    entries = _private(ws, "ls-tree", "-r", "-z", "--full-tree", commit).split(b"\x00")
+    if entries.pop() != b"":
+        raise CloneError(_BAD_ANSWER.format(sub="ls-tree"))
+    root = os.open(dest, _DIR_FLAGS)
+    try:
+        for entry in entries:
+            described, tab, path = entry.partition(b"\t")
+            fields = described.split(b" ")
+            if not tab or len(fields) != 3:
+                raise CloneError(_BAD_ANSWER.format(sub="ls-tree"))
+            mode, _, object_id = fields
+            if not _entry_is_as_stored(root, path, mode, object_format, object_id):
+                raise CloneError(_DIFFERS)
+    finally:
+        os.close(root)
+
+
+def _write_tree(ws: _Workspace, commit: str, empty_tree: str, object_format: str) -> Path:
     """Write the tree of ``commit`` into a directory of its own and return it.
 
     ``read-tree`` fills a private index and ``checkout-index`` writes it out
     under a prefix; the clone's index and work tree are not involved. The
     attribute source is the empty tree, so no ``.gitattributes`` of the tree
     being written changes a line ending, an encoding or an ``$Id$``, and none
-    names a filter.
+    names a filter. What was written is then compared with what git stores.
     """
     dest = ws.trees / commit
     dest.mkdir()
@@ -379,11 +479,18 @@ def _write_tree(ws: _Workspace, commit: str, empty_tree: str) -> Path:
     _run_git(
         ws, "checkout-index", [*common, "checkout-index", "-a", f"--prefix={dest}/"], index=index
     )
+    _require_tree_as_stored(ws, commit, dest, object_format)
     return dest
 
 
 _Status = Literal["added", "modified", "removed", "renamed"]
-_STATUSES: Final[Mapping[bytes, _Status]] = {b"A": "added", b"M": "modified", b"D": "removed"}
+_STATUSES: Final[Mapping[bytes, _Status]] = {
+    b"A": "added",
+    b"M": "modified",
+    b"T": "modified",
+    b"D": "removed",
+}
+_RENAME_RE: Final = re.compile(rb"R[0-9]{1,3}")
 
 
 def _decode_path(raw: bytes) -> str:
@@ -393,23 +500,35 @@ def _decode_path(raw: bytes) -> str:
 
 
 def parse_changed_files(data: bytes) -> tuple[ChangedFile, ...]:
-    """The changed files in the output of ``diff-tree -r -z --name-status``.
+    """The changed files in the output of ``diff-tree -r -z -M --name-status``.
 
-    Raises ``CloneError`` for a status this function does not know and for a
-    list that ends in the middle of an entry: an entry left out would be a
-    file no stage looks at.
+    ``A`` is added, ``M`` and ``T`` (a file that became a link, or the other
+    way round) are modified, ``D`` is removed, and ``R`` with its score is
+    renamed, with the old name in ``previous_path``. Raises ``CloneError`` for
+    any other status and for a list that ends in the middle of an entry: an
+    entry left out would be a file no stage looks at.
     """
     fields = data.split(b"\x00")
     if fields.pop() != b"":
         raise CloneError(_BAD_ANSWER.format(sub="diff-tree"))
+    rest = iter(fields)
     changed: list[ChangedFile] = []
-    position = 0
-    while position < len(fields):
-        status = _STATUSES.get(fields[position])
-        if status is None or position + 1 >= len(fields) or not fields[position + 1]:
+    for code in rest:
+        if _RENAME_RE.fullmatch(code):
+            old, new = next(rest, b""), next(rest, b"")
+            if not old or not new:
+                raise CloneError(_BAD_ANSWER.format(sub="diff-tree"))
+            changed.append(
+                ChangedFile(
+                    path=_decode_path(new), status="renamed", previous_path=_decode_path(old)
+                )
+            )
+            continue
+        status = _STATUSES.get(code)
+        path = next(rest, b"")
+        if status is None or not path:
             raise CloneError(_BAD_ANSWER.format(sub="diff-tree"))
-        changed.append(ChangedFile(path=_decode_path(fields[position + 1]), status=status))
-        position += 2
+        changed.append(ChangedFile(path=_decode_path(path), status=status))
     return tuple(changed)
 
 
@@ -429,7 +548,8 @@ def parse_messages(data: bytes) -> tuple[str, ...]:
 def _build(
     ws: _Workspace, repo_dir: str, pr: PullRequestRef, default_branch: str | None
 ) -> ReviewContext:
-    hex_len = _private_repository(ws, repo_dir)
+    object_format = _private_repository(ws, repo_dir)
+    hex_len = _OBJECT_FORMATS[object_format]
     default_id = _default_branch_commit(ws, repo_dir, default_branch, hex_len)
     head = _require_commit(ws, pr.head_sha, hex_len, "head")
     base = _require_commit(ws, pr.base_sha, hex_len, "base")
@@ -444,7 +564,7 @@ def _build(
     trees: dict[str, Path] = {}
     for commit in (head, merge_base, default):
         if commit not in trees:
-            trees[commit] = _write_tree(ws, commit, empty_tree)
+            trees[commit] = _write_tree(ws, commit, empty_tree, object_format)
 
     changed = parse_changed_files(
         _private(
