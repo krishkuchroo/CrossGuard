@@ -12,13 +12,19 @@ from pathlib import Path
 from typing import Any, ClassVar, cast
 
 import pytest
+from temporalio.runtime import OpenTelemetryConfig, Runtime
 
 from crossguard_api.config import ConfigError
 from crossguard_api.db import SqliteDatabase
 from crossguard_worker import codec
 from crossguard_worker import submitter as submitter_module
 from crossguard_worker.messages import QUEUE_NAMES, StageCall
-from crossguard_worker.serving import SizedExecutor, worker_options
+from crossguard_worker.serving import (
+    SizedExecutor,
+    connect_client,
+    metrics_telemetry,
+    worker_options,
+)
 from crossguard_worker.submitter import build_temporal_submitter
 from crossguard_worker.testing import seeded_review
 from crossguard_worker.workflow import PRReviewWorkflow
@@ -61,7 +67,7 @@ def test_the_github_queue_worker_matches_its_pool_and_holds_a_live_attempt_looku
     seeded = seeded_review(tmp_path, marker="marker-77aa10")
     sentinel = object()
 
-    async def connect(address: str, namespace: str) -> object:
+    async def connect(address: str, namespace: str, *_: object) -> object:
         assert (address, namespace) == ("127.0.0.1:7233", "default")
         return sentinel
 
@@ -102,7 +108,7 @@ def test_a_server_that_cannot_be_reached_is_a_config_error_naming_the_address(
 ) -> None:
     seeded = seeded_review(tmp_path, marker="marker-77aa10")
 
-    async def refuse(address: str, namespace: str) -> object:
+    async def refuse(address: str, namespace: str, *_: object) -> object:
         raise OSError(f"connection refused {address} {namespace} secret-detail")
 
     monkeypatch.setattr(submitter_module, "connect_client", refuse)
@@ -118,3 +124,35 @@ def test_a_server_that_cannot_be_reached_is_a_config_error_naming_the_address(
     assert "secret-detail" not in str(caught.value)
     assert caught.value.__cause__ is None
     assert RecordingWorker.built == []
+
+
+def test_a_collector_address_gives_the_client_a_runtime_and_a_fault_there_does_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # recording fakes: no metric is exported and no server is met
+    given: list[object] = []
+
+    async def connect(address: str, *, namespace: str, runtime: object) -> object:
+        given.append(runtime)
+        return address, namespace
+
+    monkeypatch.setattr("temporalio.client.Client.connect", connect)
+    asyncio.run(connect_client("127.0.0.1:7233", "default"))
+    asyncio.run(connect_client("127.0.0.1:7233", "default", "http://127.0.0.1:4318", "abc"))
+    assert given[0] is None
+    assert isinstance(given[1], Runtime)
+
+    def fail(**_: object) -> None:
+        raise RuntimeError("no runtime")
+
+    monkeypatch.setattr("crossguard_worker.serving.Runtime", fail)
+    asyncio.run(connect_client("127.0.0.1:7233", "default", "http://127.0.0.1:4318"))
+    assert given[2] is None
+
+
+def test_temporals_metrics_go_to_the_grpc_port_and_name_their_process() -> None:
+    config = metrics_telemetry("https://collector:4318/x", "abc")
+    assert isinstance(config.metrics, OpenTelemetryConfig)
+    assert config.metrics.url == "https://collector:4317"
+    assert config.metrics.durations_as_seconds is True
+    assert config.global_tags == {"service.instance.id": "abc"}

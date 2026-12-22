@@ -1,0 +1,12 @@
+# Read by Grafana's own provisioning; the compose file for the local Grafana mounts this file and
+# the dashboards. With Grafana Cloud, import the JSON files by hand. Never loaded by a Grafana yet.
+apiVersion: 1
+providers:
+  - name: crossguard
+    folder: CrossGuard
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 60
+    options:
+      path: /otel-lgtm/grafana/conf/provisioning/dashboards/crossguard

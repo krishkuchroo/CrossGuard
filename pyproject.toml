@@ -22,6 +22,7 @@ crossguard-harness = { workspace = true }
 crossguard-action = { workspace = true }
 crossguard-sandbox = { workspace = true }
 crossguard-worker = { workspace = true }
+crossguard-ops = { workspace = true }
 crossguard-eval = { workspace = true }
 crossguard-preflight = { workspace = true }
 
@@ -52,6 +53,7 @@ known-first-party = [
     "crossguard_contracts",
     "crossguard_eval",
     "crossguard_harness",
+    "crossguard_ops",
     "crossguard_pipeline",
     "crossguard_preflight",
     "crossguard_sandbox",

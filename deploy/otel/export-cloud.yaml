@@ -1,0 +1,24 @@
+# Export to Grafana Cloud; the second --config file next to base.yaml.
+# The token is read from one file, by this one extension; no other container has it. The file
+# holds the base64 text of "instance:token". Never tried against Grafana Cloud.
+
+extensions:
+  bearertokenauth/grafana:
+    scheme: Basic
+    filename: /run/secrets/grafana_otlp_auth
+
+exporters:
+  otlp_http/grafana:
+    # https is needed: the authenticator refuses a plain connection. The exporter appends
+    # /v1/traces and /v1/metrics.
+    endpoint: ${env:GRAFANA_OTLP_ENDPOINT}
+    auth:
+      authenticator: bearertokenauth/grafana
+
+service:
+  extensions: [bearertokenauth/grafana]
+  pipelines:
+    traces:
+      exporters: [otlp_http/grafana]
+    metrics:
+      exporters: [otlp_http/grafana]

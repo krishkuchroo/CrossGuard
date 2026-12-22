@@ -10,6 +10,7 @@ dependencies = [
     "crossguard-audit",
     "crossguard-api",
     "crossguard-sandbox",
+    "crossguard-ops",
     "temporalio>=1.38",
     "pydantic>=2.11",
     "crossguard-preflight",

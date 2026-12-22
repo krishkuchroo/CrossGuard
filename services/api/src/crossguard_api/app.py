@@ -15,11 +15,14 @@ import re
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
-from typing import cast
+from datetime import UTC, datetime
+from typing import Final, cast
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from crossguard_ops import names
+from crossguard_ops.telemetry import ReviewIds, Telemetry, build_telemetry
 from crossguard_pipeline import ServiceAllowlist
 
 from .events import Ignored, Trigger, route_event
@@ -29,6 +32,7 @@ from .state import StateStore
 _LOG = logging.getLogger("crossguard_api")
 
 _DELIVERY_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_KNOWN_EVENTS: Final = frozenset({"pull_request", "check_run", "issue_comment", "ping"})
 
 
 @dataclass(frozen=True)
@@ -39,6 +43,18 @@ class AppDeps:
     state: StateStore
     submit: Callable[[Trigger], str]
     lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None = None
+    telemetry: Telemetry = field(
+        default_factory=lambda: build_telemetry("crossguard-api", None), repr=False
+    )
+
+
+@dataclass
+class _Delivery:
+    """What the telemetry says of one delivery: words from closed lists and our own run id."""
+
+    event: str = "unknown"
+    outcome: str = "failed"
+    run_id: str | None = None
 
 
 def _reply(status_code: int, body: dict[str, str]) -> JSONResponse:
@@ -90,6 +106,30 @@ def create_app(deps: AppDeps) -> FastAPI:
         return {"status": "ok"}
 
     async def github_webhook(request: Request) -> JSONResponse:
+        """The answer of ``receive``, with its metric and, when accepted, its span."""
+        arrived = datetime.now(UTC)
+        seen = _Delivery()
+        try:
+            reply = await receive(request, seen)
+            if 400 <= reply.status_code < 500:
+                seen.outcome = "refused"
+            return reply
+        finally:
+            deps.telemetry.add(
+                names.WEBHOOKS,
+                1,
+                {"crossguard.event": seen.event, "crossguard.webhook.outcome": seen.outcome},
+            )
+            ids = None if seen.run_id is None else ReviewIds.from_run_id(seen.run_id)
+            if ids is not None:
+                deps.telemetry.write(
+                    ids,
+                    names.WEBHOOK_SPAN,
+                    started=arrived,
+                    attributes={"crossguard.event": seen.event},
+                )
+
+    async def receive(request: Request, seen: _Delivery) -> JSONResponse:
         body = await _read_body(request, deps.max_payload_bytes)
         if isinstance(body, JSONResponse):
             return body
@@ -99,6 +139,8 @@ def create_app(deps: AppDeps) -> FastAPI:
             return _error(401, "bad_signature")
         delivery_id = request.headers.get("x-github-delivery")
         event = request.headers.get("x-github-event")
+        if event:
+            seen.event = event if event in _KNOWN_EVENTS else "other"
         if (
             delivery_id is None
             or event is None
@@ -115,6 +157,7 @@ def create_app(deps: AppDeps) -> FastAPI:
         document = cast("dict[str, object]", payload)
         if not deps.state.record_delivery(delivery_id):
             _LOG.info("webhook duplicate delivery=%s", delivery_id)
+            seen.outcome = "duplicate"
             return _reply(200, {"status": "duplicate"})
         installation_id = _id_of(document, "installation")
         repository_id = _id_of(document, "repository")
@@ -125,6 +168,7 @@ def create_app(deps: AppDeps) -> FastAPI:
             or repository_id not in deps.allowlist.repository_ids
         ):
             _LOG.info("webhook ignored delivery=%s reason=not_allowlisted", delivery_id)
+            seen.outcome = "ignored"
             return _reply(200, {"status": "ignored", "reason": "not_allowlisted"})
         routed = route_event(event, document)
         if isinstance(routed, Ignored):
@@ -134,6 +178,7 @@ def create_app(deps: AppDeps) -> FastAPI:
                 repository_id,
                 routed.reason,
             )
+            seen.outcome = "ignored"
             return _reply(200, {"status": "ignored", "reason": routed.reason})
         try:
             run_id = await asyncio.to_thread(deps.submit, routed)
@@ -148,6 +193,7 @@ def create_app(deps: AppDeps) -> FastAPI:
         _LOG.info(
             "webhook accepted delivery=%s repository=%d run=%s", delivery_id, repository_id, run_id
         )
+        seen.outcome, seen.run_id = "accepted", run_id
         return _reply(202, {"status": "accepted", "run_id": run_id})
 
     app.add_api_route("/healthz", healthz, methods=["GET"], include_in_schema=False)

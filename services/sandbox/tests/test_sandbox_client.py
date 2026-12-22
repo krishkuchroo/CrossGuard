@@ -8,6 +8,7 @@ import json
 import logging
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import httpx
 import pytest
@@ -85,7 +86,7 @@ def sandbox(
     *,
     test_paths: tuple[str, ...] = ("tests",),
     test_command: list[str] | None = None,
-    traceparent: str | None = None,
+    traceparent: str | Callable[[], str | None] | None = None,
 ) -> LauncherSandbox:
     return LauncherSandbox(
         "http://launcher:8090/",
@@ -351,3 +352,17 @@ def test_parse_result_wants_exactly_one_line() -> None:
     assert parse_result(line(runner_result()) + "\n") is not None
     assert parse_result("") is None
     assert parse_result(f"text {RESULT_PREFIX}{{}}\n") is None
+
+
+def test_a_traceparent_callable_is_asked_at_each_run_and_a_faulty_one_costs_nothing(
+    request_for: PatchSandboxRequest,
+) -> None:
+    values = ["00-" + "ab" * 16 + "-" + digit * 16 + "-01" for digit in "12"]
+    launcher = Launcher()
+    client = sandbox(launcher, traceparent=iter(values).__next__)
+    sent: list[object] = []
+    for _ in range(3):  # the third time the callable raises
+        assert client.run(request_for).patch_applied is True
+        job = cast("dict[str, object]", launcher.run_body["job"])
+        sent.append(job["traceparent"])
+    assert sent == [*values, None]

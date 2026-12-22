@@ -47,6 +47,8 @@ from crossguard_api.config import ConfigError
 from crossguard_api.events import Trigger
 from crossguard_api.github_port import ServiceGitHub
 from crossguard_api.state import AttemptStatus, StateStore
+from crossguard_ops.review import review_ended
+from crossguard_ops.telemetry import Telemetry, build_telemetry
 from crossguard_pipeline import PullRequestLocator
 
 from . import codec
@@ -163,7 +165,11 @@ class TemporalSubmitter:
         *,
         loop: LoopThread,
         closers: Sequence[Callable[[], None]] = (),
+        telemetry: Telemetry | None = None,
     ) -> None:
+        self._telemetry = (
+            build_telemetry("crossguard-api", None) if telemetry is None else telemetry
+        )
         self._closers = tuple(closers)
         self._client = client
         self._github = github
@@ -188,10 +194,11 @@ class TemporalSubmitter:
                     self._loop.call(self._client.cancel(row.run_id))
                 # ended at once, so a stage of the old attempt that starts later finds it no
                 # longer in flight and touches nothing; its ``finish`` is idempotent
-                self._state.end_attempt(row.run_id, AttemptStatus.SUPERSEDED)
+                self._end(row.run_id, AttemptStatus.SUPERSEDED)
             self._state.begin_attempt(
                 pr.run_id, pr.repo, pr.pr_number, pr.head_sha, pr.attempt, pr.entry
             )
+            self._telemetry.review_begun(pr.run_id)
             try:
                 review = ReviewWorkflowInput(
                     run_id=pr.run_id,
@@ -212,9 +219,19 @@ class TemporalSubmitter:
                 )
             except Exception as exc:
                 _LOG.error("start failed run=%s error=%s", pr.run_id, type(exc).__name__)
-                self._state.end_attempt(pr.run_id, AttemptStatus.FAILED)
+                self._end(pr.run_id, AttemptStatus.FAILED)
                 raise
         return pr.run_id
+
+    def _end(self, run_id: str, status: AttemptStatus) -> bool:
+        """End an attempt here, where no ``finish`` will write its root span.
+
+        Its workflow may still send requests to GitHub, so their count is not final.
+        """
+        ended = self._state.end_attempt(run_id, status)
+        if ended:
+            review_ended(self._telemetry, self._state, run_id, status.value, requests_final=False)
+        return ended
 
     # ------------------------------------------------------------ queries
 
@@ -233,7 +250,7 @@ class TemporalSubmitter:
         with self._lock:
             for row in self._state.in_flight(repo, pr_number):
                 running = self._loop.call(self._client.is_running(row.run_id))
-                if not running and self._state.end_attempt(row.run_id, AttemptStatus.FAILED):
+                if not running and self._end(row.run_id, AttemptStatus.FAILED):
                     settled += 1
         return settled
 
@@ -264,6 +281,7 @@ def build_temporal_submitter(
     db: Database,
     *,
     client: WorkflowClient | None = None,
+    telemetry: Telemetry | None = None,
 ) -> TemporalSubmitter:
     """The submitter ``crossguard serve`` uses for ``driver = "temporal"``.
 
@@ -274,11 +292,15 @@ def build_temporal_submitter(
     """
     store = SqlContentStore(db)
     store.ensure_schema()
+    if telemetry is None:
+        telemetry = build_telemetry("crossguard-api", None)
     loop = LoopThread()
     if client is not None:
-        return TemporalSubmitter(client, github, state, store, loop=loop)
+        return TemporalSubmitter(client, github, state, store, loop=loop, telemetry=telemetry)
     try:
-        started = loop.call(_start_worker(config, github, state, sink, store), timeout=60.0)
+        started = loop.call(
+            _start_worker(config, github, state, sink, store, telemetry), timeout=60.0
+        )
     except Exception:
         loop.stop()
         raise ConfigError(
@@ -293,7 +315,13 @@ def build_temporal_submitter(
         loop.call(worker.shutdown(), timeout=60.0)
 
     return TemporalSubmitter(
-        TemporalWorkflowClient(sdk_client), github, state, store, loop=loop, closers=(stop_worker,)
+        TemporalWorkflowClient(sdk_client),
+        github,
+        state,
+        store,
+        loop=loop,
+        closers=(stop_worker,),
+        telemetry=telemetry,
     )
 
 
@@ -303,8 +331,14 @@ async def _start_worker(
     state: StateStore,
     sink: StageLedger,
     store: ContentStore,
+    telemetry: Telemetry,
 ) -> tuple[Worker, Client]:
-    client = await connect_client(config.temporal_address, config.temporal_namespace)
+    client = await connect_client(
+        config.temporal_address,
+        config.temporal_namespace,
+        config.otlp_endpoint,
+        telemetry.instance_id,
+    )
     deps = deps_for_queue(
         "github",
         store=store,
@@ -314,6 +348,7 @@ async def _start_worker(
         state=state,
         service=config,
         attempts=state,
+        telemetry=telemetry,
     )
     options = worker_options(
         ReviewActivities(deps).for_queue("github"), config.max_concurrent_runs + 2

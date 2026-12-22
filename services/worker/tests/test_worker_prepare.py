@@ -372,7 +372,7 @@ def test_a_stop_that_a_later_stage_swallows_is_not_its_result(
     env = environment()
     scan = stages.scan
 
-    def swallow(*args: object) -> object:
+    def swallow(*args: object, **kwargs: object) -> object:
         try:
             stop_here(env, SHUTDOWN)
         except Exception:

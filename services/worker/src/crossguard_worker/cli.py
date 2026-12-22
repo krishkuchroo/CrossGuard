@@ -22,6 +22,7 @@ import argparse
 import asyncio
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from crossguard_api.config import ConfigError
 from crossguard_api.logs import quiet_http_loggers
@@ -37,6 +38,9 @@ from .config import (
     worker_config_path,
 )
 from .serving import connect_client, worker_options
+
+if TYPE_CHECKING:
+    from crossguard_ops.telemetry import Telemetry
 
 __all__ = ["add_arguments", "connect_client", "run"]
 
@@ -91,6 +95,16 @@ class _Unreachable(Exception):
 
 
 async def _serve(config: WorkerConfig) -> None:
+    from crossguard_ops.telemetry import build_telemetry
+
+    telemetry = build_telemetry("crossguard-worker", config.otlp_endpoint)
+    try:
+        await _run_workers(config, telemetry)
+    finally:
+        telemetry.shutdown()
+
+
+async def _run_workers(config: WorkerConfig, telemetry: Telemetry) -> None:
     from temporalio.worker import Worker
 
     from .activities import ReviewActivities
@@ -98,12 +112,14 @@ async def _serve(config: WorkerConfig) -> None:
     from .messages import QUEUE_NAMES
 
     try:
-        client = await connect_client(config.temporal_address, config.namespace)
+        client = await connect_client(
+            config.temporal_address, config.namespace, config.otlp_endpoint, telemetry.instance_id
+        )
     except Exception:
         raise _Unreachable(f"cannot reach Temporal at {config.temporal_address}") from None
     workers: list[Worker] = []
     for queue in config.queues:
-        deps = build_queue_deps(config, queue)
+        deps = build_queue_deps(config, queue, telemetry=telemetry)
         options = worker_options(
             ReviewActivities(deps).for_queue(queue), config.max_concurrent_activities
         )

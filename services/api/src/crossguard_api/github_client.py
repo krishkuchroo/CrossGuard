@@ -26,6 +26,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from crossguard_contracts import Conclusion
+from crossguard_ops.names import TARBALL_DOWNLOAD
 from crossguard_pipeline import (
     ChangedFile,
     EligibilityFacts,
@@ -42,7 +43,10 @@ from .github_port import (
     IssueComment,
     OpenPullRequest,
     Refusal,
+    RequestObserver,
     ReviewRefusedError,
+    ignore_request,
+    observed,
 )
 from .tarball import (
     EXECUTABLE,
@@ -215,6 +219,7 @@ class GitHubAppClient:
         *,
         app_id: int,
         sleep: Callable[[float], None] = time.sleep,
+        observe: RequestObserver = ignore_request,
     ) -> None:
         if http.follow_redirects:
             raise ValueError("the GitHub client must be built without redirect following")
@@ -222,6 +227,7 @@ class GitHubAppClient:
         self._http = http
         self._app_id = app_id
         self._sleep = sleep
+        self._observe = observe
         self._api_base = str(http.base_url).rstrip("/")
         self._lock = threading.Lock()
         self._installations: dict[str, int] = {}
@@ -283,15 +289,21 @@ class GitHubAppClient:
         attempts = GET_ATTEMPTS if method == "GET" else 1
         for attempt in range(1, attempts + 1):
             try:
-                reply = self._once(
-                    method,
-                    target,
-                    token,
-                    params=params,
-                    body=body,
-                    accept=accept,
-                    max_bytes=max_bytes,
-                )
+                with observed(self._observe, method, template) as sent:
+                    try:
+                        reply = self._once(
+                            method,
+                            target,
+                            token,
+                            params=params,
+                            body=body,
+                            accept=accept,
+                            max_bytes=max_bytes,
+                        )
+                    except _TooLarge:
+                        sent.status = 200  # only the body of a success is ever too large
+                        raise
+                    sent.status = reply.status
             except _TooLarge:
                 raise ReviewRefusedError(
                     f"{method} {template}: reply too large", Refusal.ANSWER_TOO_LARGE
@@ -739,7 +751,11 @@ class GitHubAppClient:
         total = 0
         try:
             # a fresh request: only the client's non-secret default headers, no Authorization
-            with self._http.stream("GET", url, headers={"Accept": "application/octet-stream"}) as r:
+            with (
+                observed(self._observe, "GET", TARBALL_DOWNLOAD) as sent,
+                self._http.stream("GET", url, headers={"Accept": "application/octet-stream"}) as r,
+            ):
+                sent.status = r.status_code
                 if r.status_code != 200:
                     raise GitHubError(f"GET {template}: download answered status {r.status_code}")
                 for chunk in r.iter_bytes():

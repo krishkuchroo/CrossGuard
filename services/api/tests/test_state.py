@@ -52,6 +52,13 @@ def test_record_delivery_is_true_once(store: StateStore) -> None:
     assert store.record_delivery("d-2") is True
 
 
+def test_begun_at_is_known_for_a_begun_attempt_only(store: StateStore) -> None:
+    before = datetime.now(UTC)
+    begun = store.begun_at(_begin(store, HEAD_A, 1))
+    assert begun is not None and before <= begun <= datetime.now(UTC)
+    assert store.begun_at("pr:unknown") is None
+
+
 def test_attempt_numbers_follow_the_head_sha(store: StateStore) -> None:
     assert store.next_attempt(REPO, 7, HEAD_A) == 1
     _begin(store, HEAD_A, 1)

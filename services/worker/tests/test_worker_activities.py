@@ -553,7 +553,7 @@ def test_a_cancellation_inside_a_stage_is_not_turned_into_an_application_error(
     seeded = seeded_review(tmp_path, marker=MARKER)
     refs = advance(seeded, "prepare")
 
-    def cancelled(*args: object) -> None:
+    def cancelled(*args: object, **kwargs: object) -> None:
         del args
         raise cancellation
 

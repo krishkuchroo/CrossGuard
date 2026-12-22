@@ -141,7 +141,7 @@ def test_the_worker_checks_itself_before_it_connects(
         done.append("checked")
         return (Check("part", lambda: finding),)
 
-    async def connect(address: str, namespace: str) -> object:
+    async def connect(address: str, namespace: str, *_: object) -> object:
         done.append("connected")
         return object()
 

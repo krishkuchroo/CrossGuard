@@ -18,6 +18,7 @@ from crossguard_api.ports import PortsFactory
 from crossguard_api.state import MemoryStateStore
 from crossguard_api.testing import FakeServiceGitHub
 from crossguard_audit import LedgerAuditSink, MemoryChainStore
+from crossguard_ops.telemetry import Telemetry
 from crossguard_pipeline import PullRequestRef
 
 from . import codec
@@ -77,7 +78,13 @@ def service_config(tmp_path: Path) -> ServiceConfig:
     )
 
 
-def seeded_review(tmp_path: Path, *, marker: str, manifest_text: str | None = None) -> SeededReview:
+def seeded_review(
+    tmp_path: Path,
+    *,
+    marker: str,
+    manifest_text: str | None = None,
+    telemetry: Telemetry | None = None,
+) -> SeededReview:
     """A pull request whose body, head file, commit message and comment each hold ``marker``."""
     pr = PullRequestRef(
         repo=REPO,
@@ -121,10 +128,18 @@ def seeded_review(tmp_path: Path, *, marker: str, manifest_text: str | None = No
                 github=github,
                 state=state,
                 service=config,
+                telemetry=telemetry,
             )
         ),
         "scan": ReviewActivities(
-            deps_for_queue("scan", store=store, audit=sink, checkouts_root=root, attempts=state)
+            deps_for_queue(
+                "scan",
+                store=store,
+                audit=sink,
+                checkouts_root=root,
+                attempts=state,
+                telemetry=telemetry,
+            )
         ),
         "llm": ReviewActivities(
             deps_for_queue(
@@ -134,6 +149,7 @@ def seeded_review(tmp_path: Path, *, marker: str, manifest_text: str | None = No
                 checkouts_root=root,
                 llm=ports.llm(),
                 attempts=state,
+                telemetry=telemetry,
             )
         ),
         "sandbox": ReviewActivities(
@@ -144,6 +160,7 @@ def seeded_review(tmp_path: Path, *, marker: str, manifest_text: str | None = No
                 checkouts_root=root,
                 sandbox=ports.sandbox(),
                 attempts=state,
+                telemetry=telemetry,
             )
         ),
     }

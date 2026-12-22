@@ -62,6 +62,10 @@ class StateStore(Protocol):
         """``True`` only for the first end of an attempt that was begun."""
         ...
 
+    def begun_at(self, run_id: str) -> datetime | None:
+        """When the attempt was begun, or ``None`` for an unknown one."""
+        ...
+
     def in_flight(self, repo: str, pr_number: int) -> tuple[AttemptRow, ...]:
         """Attempts of one pull request that have begun and not ended, oldest first."""
         ...
@@ -144,6 +148,10 @@ class MemoryStateStore:
             self._attempts[run_id] = replace(row, status=status)
             return True
 
+    def begun_at(self, run_id: str) -> datetime | None:
+        with self._lock:
+            return self._begun_at.get(run_id)
+
     def in_flight(self, repo: str, pr_number: int) -> tuple[AttemptRow, ...]:
         with self._lock:
             return tuple(
@@ -215,6 +223,8 @@ _INSERT_ATTEMPT: Final[LiteralString] = (
 _END_ATTEMPT: Final[LiteralString] = (
     "UPDATE attempts SET status = ? WHERE run_id = ? AND status IS NULL"
 )
+
+_BEGUN_AT: Final[LiteralString] = "SELECT begun_at FROM attempts WHERE run_id = ?"
 
 _IN_FLIGHT: Final[LiteralString] = (
     "SELECT run_id, repo, pr_number, head_sha, attempt, entry FROM attempts "
@@ -299,6 +309,15 @@ class SqlStateStore:
     def end_attempt(self, run_id: str, status: AttemptStatus) -> bool:
         with self._db.transaction() as tx:
             return tx.execute(_END_ATTEMPT, (str(status), run_id)) == 1
+
+    def begun_at(self, run_id: str) -> datetime | None:
+        with self._db.transaction() as tx:
+            row = tx.fetchone(_BEGUN_AT, (run_id,))
+        if row is None:
+            return None
+        if not isinstance(row[0], str):
+            raise TypeError("unexpected column type in the attempts table")
+        return datetime.fromisoformat(row[0])
 
     def in_flight(self, repo: str, pr_number: int) -> tuple[AttemptRow, ...]:
         with self._db.transaction() as tx:

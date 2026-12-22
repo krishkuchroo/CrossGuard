@@ -113,7 +113,8 @@ def loaded_after_importing(module: str) -> set[str]:
     code = (
         "import sys\n"
         f"import {module}\n"
-        "names = ('crossguard_pipeline', 'crossguard_api', 'httpx', 'psycopg')\n"
+        "names = ('crossguard_pipeline', 'crossguard_api', 'httpx', 'psycopg', 'opentelemetry', "
+        "'crossguard_ops')\n"
         "print(','.join(n for n in names if n in sys.modules))\n"
     )
     done = subprocess.run(
@@ -122,13 +123,14 @@ def loaded_after_importing(module: str) -> set[str]:
     return {name for name in done.stdout.strip().split(",") if name}
 
 
-def test_importing_the_workflow_loads_no_pipeline_http_or_database_module() -> None:
+def test_importing_the_workflow_loads_no_pipeline_http_database_or_telemetry_module() -> None:
     assert loaded_after_importing("crossguard_worker.workflow") == set()
 
 
-def test_importing_the_activities_does_load_the_pipeline() -> None:
+def test_importing_the_activities_does_load_the_pipeline_and_the_telemetry() -> None:
     # positive control for the subprocess check above
-    assert "crossguard_pipeline" in loaded_after_importing("crossguard_worker.activities")
+    loaded = loaded_after_importing("crossguard_worker.activities")
+    assert {"crossguard_pipeline", "opentelemetry", "crossguard_ops"} <= loaded
 
 
 # ---------------------------------------------------------------- the SDK's sandbox

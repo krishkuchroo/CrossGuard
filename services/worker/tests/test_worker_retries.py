@@ -101,11 +101,11 @@ def break_stage(monkeypatch: pytest.MonkeyPatch, stage: str, times: int) -> list
     calls: list[int] = []
     real = getattr(stages, STAGE_FUNCTIONS[stage])
 
-    def broken(*args: object) -> object:
+    def broken(*args: object, **kwargs: object) -> object:
         calls.append(len(calls) + 1)
         if len(calls) <= times:
             raise FAULTS[ACTIVITY_QUEUES[stage]]()
-        return real(*args)
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(stages, STAGE_FUNCTIONS[stage], broken)
     return calls
@@ -270,8 +270,8 @@ def test_a_stored_context_that_was_damaged_ends_in_one_failed_check(
 ) -> None:
     real = cast("Callable[..., object]", stages.scan)
 
-    def scan_then_damage(*args: object) -> object:
-        result = real(*args)
+    def scan_then_damage(*args: object, **kwargs: object) -> object:
+        result = real(*args, **kwargs)
         for digest, (kind, body) in list(seeded.blobs.items()):
             if kind == "context":
                 seeded.blobs[digest] = (kind, body + " ")
@@ -301,8 +301,8 @@ def test_a_fault_that_another_try_cannot_change_is_not_tried_again(
 ) -> None:
     real = cast("Callable[..., object]", stages.triage)
 
-    def triage_then_damage(*args: object) -> object:
-        result = real(*args)
+    def triage_then_damage(*args: object, **kwargs: object) -> object:
+        result = real(*args, **kwargs)
         for digest, (kind, body) in list(seeded.blobs.items()):
             if kind == "eligibility":
                 seeded.blobs[digest] = (kind, body + " ")
