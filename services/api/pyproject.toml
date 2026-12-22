@@ -8,6 +8,7 @@ dependencies = [
     "crossguard-contracts",
     "crossguard-pipeline",
     "crossguard-audit",
+    "crossguard-ops",
     "fastapi",
     "uvicorn",
     "httpx",

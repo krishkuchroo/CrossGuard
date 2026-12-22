@@ -1,4 +1,5 @@
-"""What a review's telemetry says beyond its stages: the root span and the review metrics."""
+"""What a review's telemetry says beyond single spans: the root span, the review metrics, and the
+stages of the in-process driver, which are read off its audit events."""
 
 from __future__ import annotations
 
@@ -8,11 +9,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Protocol
 
-from crossguard_contracts import GateMode, RunRecord
-from crossguard_pipeline import GateResult, ScanResult, TriageResult
+from crossguard_contracts import AuditEventDraft, GateMode, RunRecord
+from crossguard_pipeline import STAGE_ORDER, GateResult, ScanResult, TriageResult
 
 from . import names
-from .telemetry import ReviewIds, Telemetry
+from .telemetry import ReviewIds, SpanHandle, Telemetry
 
 
 class AttemptStore(Protocol):
@@ -137,3 +138,81 @@ def review_ended(
             telemetry.record(names.REVIEW_GITHUB_REQUESTS, tally.requests, {})
 
     telemetry.guarded(work, None)
+
+
+_ORDER = tuple(names.MARK_STAGES[mark] for mark in STAGE_ORDER)
+
+
+class StageMarks:
+    """The stage spans of the in-process driver.
+
+    ``run_review`` is one call, but it emits an audit event at the end of every stage. The first
+    stage's span opens when this is built; each such event ends the open span and opens the next.
+    The gate emits several, and the one that names the published conclusion is its end.
+    Built, used and closed in one thread.
+    """
+
+    def __init__(self, telemetry: Telemetry, ids: ReviewIds) -> None:
+        self._telemetry = telemetry
+        self._ids = ids
+        self._published: object = None
+        self._open: SpanHandle | None = self._start(_ORDER[0])
+
+    def _start(self, stage: str) -> SpanHandle:
+        handle = self._telemetry.open_stage(self._ids, stage, driver="inprocess")
+        if stage == "conclude" and self._published is not None:
+            handle.set("harness.gate.conclusion", self._published)
+        return handle
+
+    def place(self, draft: AuditEventDraft) -> AuditEventDraft:
+        """``draft`` with the ids of the open span; ``draft`` itself when anything goes wrong."""
+
+        def work() -> AuditEventDraft:
+            place = self._telemetry.place(self._ids)
+            return draft.model_copy(
+                update={
+                    "trace_id": place.trace_id,
+                    "span_id": place.span_id,
+                    "parent_span_id": place.parent_span_id,
+                }
+            )
+
+        return self._telemetry.guarded(work, draft)
+
+    def passed(self, draft: AuditEventDraft) -> None:
+        """The event was stored: end its stage and open the next one."""
+
+        def work() -> None:
+            stage = names.MARK_STAGES.get(str(draft.body.get("stage")))
+            handle = self._open
+            if stage is None or handle is None:
+                return
+            if stage == "gate" and "published_conclusion" not in draft.body:
+                return  # the gate also emits one event per finding; its last one concludes the run
+            if handle.stage != stage:
+                self._telemetry.rename_stage(handle, stage)
+            if stage == "gate":
+                self._published = draft.body.get("published_conclusion")
+                handle.set("harness.gate.conclusion", self._published)
+                handle.set("crossguard.gate.would_conclude", draft.body.get("would_conclude"))
+            self.close()
+            following = _ORDER[_ORDER.index(stage) + 1 :]
+            if following:
+                self._open = self._start(following[0])
+
+        self._telemetry.guarded(work, None)
+
+    def fail(self, outcome: str, error_type: str) -> None:
+        """The review stopped in the open stage. Being superseded or refused is no error."""
+        if self._open is None:
+            return
+        if outcome in ("superseded", "refused"):
+            self._open.outcome(outcome)
+        else:
+            self._open.failed(outcome, error_type)
+
+    def close(self) -> None:
+        """End the open span, if any. The thread is used again, so this must be called."""
+        handle, self._open = self._open, None
+        if handle is not None:
+            self._telemetry.close(handle)

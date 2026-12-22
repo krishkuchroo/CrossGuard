@@ -7,12 +7,47 @@ status code. It never carries a response body, a header, a URL with a query or a
 from __future__ import annotations
 
 import html
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Final, Literal, Protocol
 
+import httpx
+
 from crossguard_pipeline import ChangedFile, GitHubPort
+
+RequestObserver = Callable[[str, str, str], None]
+"""Told of every HTTP request that was sent: method, endpoint template, and ``2xx`` to ``5xx`` or
+``transport``. It never sees an address, a header or a token."""
+
+
+def ignore_request(method: str, endpoint: str, outcome: str) -> None:
+    del method, endpoint, outcome
+
+
+@dataclass
+class SentRequest:
+    status: int | None = None
+
+
+@contextmanager
+def observed(observe: RequestObserver, method: str, endpoint: str) -> Generator[SentRequest]:
+    """Tell ``observe`` of the one request made inside, by the status the caller puts on it.
+
+    Without a status the outcome is ``transport``. An address that is not one sends nothing.
+    """
+    sent = SentRequest()
+    try:
+        yield sent
+    except httpx.InvalidURL:
+        sent = None
+        raise
+    finally:
+        if sent is not None:
+            known = sent.status is not None
+            observe(method, endpoint, f"{(sent.status or 0) // 100}xx" if known else "transport")
 
 
 class GitHubError(Exception):

@@ -30,9 +30,16 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal, Protocol
-from uuid import uuid4
 
 from crossguard_contracts import AuditEvent, AuditEventDraft, Conclusion, Provider, Surface
+from crossguard_ops.review import StageMarks, review_ended
+from crossguard_ops.telemetry import (
+    ReviewIds,
+    Telemetry,
+    build_telemetry,
+    root_span_id_of,
+    trace_id_of,
+)
 from crossguard_pipeline import (
     CHECK_RUN_NAME,
     EligibilityFacts,
@@ -194,15 +201,26 @@ class AttemptGitHub:
 
 
 class AttemptAudit:
-    """Checks the attempt's flag and deadline, then emits."""
+    """Checks the attempt's flag and deadline, then emits.
 
-    def __init__(self, inner: AuditLedger, control: _Control) -> None:
+    With ``marks``, the event takes the ids of the open stage span in place of the pipeline's
+    random ones, and then ends that span.
+    """
+
+    def __init__(
+        self, inner: AuditLedger, control: _Control, marks: StageMarks | None = None
+    ) -> None:
         self._inner = inner
         self._control = control
+        self._marks = marks
 
     def emit(self, draft: AuditEventDraft) -> AuditEvent:
         self._control.check()
-        return self._inner.emit(draft)
+        if self._marks is None:
+            return self._inner.emit(draft)
+        event = self._inner.emit(self._marks.place(draft))
+        self._marks.passed(draft)
+        return event
 
 
 class _AttemptLLM:
@@ -244,7 +262,11 @@ class AttemptRunner:
         ports: PortsFactory | None = None,
         build: BuildContext = build_context,
         clock: Callable[[], float] = time.monotonic,
+        telemetry: Telemetry | None = None,
     ) -> None:
+        self._telemetry = (
+            build_telemetry("crossguard-api", None) if telemetry is None else telemetry
+        )
         self._config = config
         self._github = github
         self._state = state
@@ -294,6 +316,7 @@ class AttemptRunner:
             self._state.begin_attempt(
                 pr.run_id, pr.repo, pr.pr_number, pr.head_sha, pr.attempt, pr.entry
             )
+            self._telemetry.review_begun(pr.run_id)
             self._attempts[pr.run_id] = attempt
             attempt.future = self._executor.submit(self._work, attempt)
         return pr.run_id
@@ -304,8 +327,10 @@ class AttemptRunner:
                 held.control.cancel.set()
         for row in self._state.in_flight(repo, pr_number):
             existing = self._attempts.get(row.run_id)
-            if existing is None or not existing.held:
-                self._state.end_attempt(row.run_id, AttemptStatus.SUPERSEDED)
+            if (existing is None or not existing.held) and self._state.end_attempt(
+                row.run_id, AttemptStatus.SUPERSEDED
+            ):
+                self._ended(row.run_id, AttemptStatus.SUPERSEDED, requests_final=False)
 
     def settle_orphans(self, repo: str, pr_number: int) -> int:
         """End stored attempts this runner does not hold (a dead process's) as ``failed``."""
@@ -316,7 +341,14 @@ class AttemptRunner:
                 held = existing is not None and existing.held
                 if not held and self._state.end_attempt(row.run_id, AttemptStatus.FAILED):
                     settled += 1
+                    self._ended(row.run_id, AttemptStatus.FAILED, requests_final=False)
         return settled
+
+    def _ended(self, run_id: str, status: AttemptStatus, *, requests_final: bool) -> None:
+        """The root span and the metrics of an attempt that the caller has just ended."""
+        review_ended(
+            self._telemetry, self._state, run_id, status.value, requests_final=requests_final
+        )
 
     def shutdown(self, *, supersede_running: bool) -> None:
         """Stop accepting work and wait for the workers; optionally flag every live attempt."""
@@ -331,23 +363,31 @@ class AttemptRunner:
 
     def _work(self, attempt: _Attempt) -> AttemptStatus:
         status = AttemptStatus.FAILED
+        pr = attempt.pr
+        marks = StageMarks(
+            self._telemetry, ReviewIds(pr.run_id, pr.repo, pr.pr_number, pr.head_sha)
+        )
         try:
-            status = self._execute(attempt)
+            status = self._execute(attempt, marks)
         except Exception as exc:
+            marks.fail("failed", type(exc).__name__)
             _LOG.error("attempt crashed run=%s error=%s", attempt.run_id, type(exc).__name__)
         finally:
+            marks.close()
             self._finish(attempt, status)
         return status
 
-    def _execute(self, attempt: _Attempt) -> AttemptStatus:
+    def _execute(self, attempt: _Attempt, marks: StageMarks) -> AttemptStatus:
         pr = attempt.pr
         control = attempt.control
         if control.cancel.is_set():
+            marks.fail("superseded", AttemptSuperseded.__name__)
             return AttemptStatus.SUPERSEDED
         control.start()
         try:
             attempt.check_run_id = self._github.create_check_run(pr, CHECK_RUN_NAME)
         except Exception as exc:
+            marks.fail("failed", type(exc).__name__)
             _LOG.error(
                 "check run not created run=%s repository=%d error=%s",
                 attempt.run_id,
@@ -364,7 +404,7 @@ class AttemptRunner:
                     llm=_AttemptLLM(self._ports.llm(), control),
                     github=github,
                     sandbox=_AttemptSandbox(self._ports.sandbox(), control),
-                    audit=AttemptAudit(self._audit, control),
+                    audit=AttemptAudit(self._audit, control, marks),
                 ),
             )
             if not attempt.concluded:
@@ -373,12 +413,17 @@ class AttemptRunner:
                 return AttemptStatus.FAILED
             self._state.save_run_record(outcome.record)
         except AttemptSuperseded:
+            marks.fail("superseded", AttemptSuperseded.__name__)
             self._publish_abort(attempt, "cancelled", "a newer attempt replaced this one")
             return AttemptStatus.SUPERSEDED
         except AttemptTimedOut:
+            marks.fail("stopped", AttemptTimedOut.__name__)
             self._publish_abort(attempt, "timed_out", "the run exceeded its time limit")
             return AttemptStatus.TIMED_OUT
         except Exception as exc:
+            marks.fail(
+                "refused" if isinstance(exc, ReviewRefusedError) else "failed", type(exc).__name__
+            )
             _LOG.error(
                 "attempt failed run=%s repository=%d error=%s",
                 attempt.run_id,
@@ -435,8 +480,8 @@ class AttemptRunner:
                 AuditEventDraft(
                     ts=datetime.now(UTC),
                     surface=Surface.OPERATIONAL,
-                    trace_id=uuid4().hex,
-                    span_id=uuid4().hex[:16],
+                    trace_id=trace_id_of(run_id),
+                    span_id=root_span_id_of(run_id),
                     run_id=run_id,
                     repo=pr.repo,
                     pr_number=pr.pr_number,
@@ -453,7 +498,8 @@ class AttemptRunner:
         except Exception as exc:
             _LOG.error("chain not finished run=%s error=%s", run_id, type(exc).__name__)
         try:
-            self._state.end_attempt(run_id, status)
+            if self._state.end_attempt(run_id, status):
+                self._ended(run_id, status, requests_final=True)
         except Exception as exc:
             _LOG.error("attempt not ended run=%s error=%s", run_id, type(exc).__name__)
         with self._lock:

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import ast
+import io
 import json
+import re
 import secrets
+import tarfile
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -15,6 +20,8 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+import crossguard_api.github_auth as auth_module
+import crossguard_api.github_client as client_module
 from crossguard_api.github_auth import AppAuth
 from crossguard_api.github_client import GitHubAppClient, build_http_client
 from crossguard_api.github_port import (
@@ -23,7 +30,9 @@ from crossguard_api.github_port import (
     Refusal,
     ReviewRefusedError,
 )
+from crossguard_api.tarball import git_blob_id
 from crossguard_contracts import Conclusion
+from crossguard_ops import names
 from crossguard_pipeline import EntryPoint, PullRequestLocator, PullRequestRef
 
 API = "https://api.github.com"
@@ -112,9 +121,14 @@ class Rig:
         self.token = _token()
         self.sleeps: list[float] = []
         http = build_http_client(API, transport=httpx.MockTransport(self.server.handle))
-        self.auth = AppAuth(APP_ID, pem, http, clock=lambda: self.now)
+        self.observed: list[tuple[str, str, str]] = []
+        self.auth = AppAuth(APP_ID, pem, http, clock=lambda: self.now, observe=self.observe)
         self.client = GitHubAppClient(
-            self.auth, http, app_id=APP_ID, sleep=lambda s: self.sleeps.append(s)
+            self.auth,
+            http,
+            app_id=APP_ID,
+            sleep=lambda s: self.sleeps.append(s),
+            observe=self.observe,
         )
         self.server.on("GET", f"/repos/{REPO}/installation", _json({"id": INSTALLATION}))
         self.server.on(
@@ -124,6 +138,9 @@ class Rig:
                 201, json={"token": self.token, "expires_at": _iso(self.now + 3600)}
             ),
         )
+
+    def observe(self, method: str, endpoint: str, outcome: str) -> None:
+        self.observed.append((method, endpoint, outcome))
 
 
 @pytest.fixture
@@ -647,3 +664,71 @@ def test_nothing_secret_reaches_str_or_repr(rig: Rig, pem: bytes) -> None:
         for secret in secrets_:
             assert secret not in text
     assert str(APP_ID) in repr(rig.auth)
+
+
+# ---------------------------------------------------------------- the request observer
+
+
+def test_every_request_is_observed_once_by_template_and_nothing_else(
+    rig: Rig, tmp_path: Path
+) -> None:
+    text = b"hello"
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        entry = tarfile.TarInfo("repo-abc/a.txt")
+        entry.size = len(text)
+        tar.addfile(entry, io.BytesIO(text))
+    blob = {
+        "path": "a.txt",
+        "mode": "100644",
+        "type": "blob",
+        "sha": git_blob_id([text], len(text)),
+    }
+    listing = {"sha": SHA_A, "tree": [blob], "truncated": False}
+    rig.server.on("GET", f"/repos/{REPO}/git/trees/{SHA_A}", _status(502), _json(listing))
+    rig.server.on(
+        "GET",
+        f"/repos/{REPO}/tarball/{SHA_A}",
+        _json({}, 302, {"Location": "https://codeload.example.invalid/tar/xyz?sig=abc"}),
+    )
+    rig.server.on("GET", "/tar/xyz", lambda _r: httpx.Response(200, content=buffer.getvalue()))
+    rig.client.download_tree(REPO, SHA_A, tmp_path / "work" / "head")
+    assert rig.observed == [
+        ("GET", "/repos/{repo}/installation", "2xx"),
+        ("POST", "/app/installations/{id}/access_tokens", "2xx"),
+        ("GET", "/repos/{repo}/git/trees/{sha}", "5xx"),
+        ("GET", "/repos/{repo}/git/trees/{sha}", "2xx"),
+        ("GET", "/repos/{repo}/tarball/{ref}", "3xx"),
+        ("GET", "tarball download", "2xx"),
+    ]
+    assert len(rig.observed) == len(rig.server.requests)
+    told = json.dumps(rig.observed)
+    sent = "".join(f"{r.url} {dict(r.headers)}" for r in rig.server.requests)
+    for private in (rig.token, REPO, "codeload", "sig=abc"):
+        assert private not in told
+        assert private in sent  # control: the requests do hold it
+
+
+def test_failed_requests_are_observed_too(rig: Rig) -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    rig.server.on("GET", f"/repos/{REPO}", refuse)
+    with pytest.raises(GitHubError):
+        rig.client.default_branch(REPO)
+    assert [outcome for _, _, outcome in rig.observed][2:] == ["transport"] * 3
+    assert len(rig.observed) == len(rig.server.requests)
+
+
+def test_the_listed_endpoints_are_the_templates_in_the_sources() -> None:
+    found: set[str] = set()
+    for module in (client_module, auth_module):
+        tree = ast.parse(Path(str(module.__file__)).read_text(encoding="utf-8"))
+        found |= {
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and re.match(r"^/(repos|app)/.*\{", node.value)
+        }
+    assert set(names.GITHUB_ENDPOINTS) == found | {names.TARBALL_DOWNLOAD}

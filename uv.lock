@@ -334,6 +334,7 @@ source = { editable = "services/api" }
 dependencies = [
     { name = "crossguard-audit" },
     { name = "crossguard-contracts" },
+    { name = "crossguard-ops" },
     { name = "crossguard-pipeline" },
     { name = "crossguard-preflight" },
     { name = "fastapi" },
@@ -348,6 +349,7 @@ dependencies = [
 requires-dist = [
     { name = "crossguard-audit", editable = "packages/audit" },
     { name = "crossguard-contracts", editable = "packages/contracts" },
+    { name = "crossguard-ops", editable = "services/ops" },
     { name = "crossguard-pipeline", editable = "packages/pipeline" },
     { name = "crossguard-preflight", editable = "services/preflight" },
     { name = "fastapi" },

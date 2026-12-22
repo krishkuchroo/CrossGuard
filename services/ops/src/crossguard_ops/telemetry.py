@@ -24,6 +24,7 @@ import re
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -60,6 +61,7 @@ _RUN_ID: Final = re.compile(
     r"pr:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+):([0-9]{1,18}):([0-9a-f]{40}):([0-9]+)"
 )
 _MAX_PROBLEMS: Final = 100
+_MAX_TALLIES: Final = 2048
 _SCOPE: Final = "crossguard"
 _STOP_SIGNAL: Final = "CancelledError"
 """Compared by name: this package does not depend on temporalio."""
@@ -252,6 +254,8 @@ class Telemetry:
                     name, unit=metric.unit, explicit_bucket_boundaries_advisory=list(metric.bounds)
                 )
         self._problems: list[str] = []
+        self._tally_lock = threading.Lock()
+        self._tallies: OrderedDict[str, Tally] = OrderedDict()
 
     # ------------------------------------------------------------ the guard
 
@@ -553,10 +557,56 @@ class Telemetry:
 
     # ------------------------------------------------------------ GitHub requests of a review
 
+    # Counted in this process only, and one API process is assumed. A request that no stage made
+    # (the lookup before an attempt begins, the reconciler) is in the metric under ``outside`` and
+    # in no review's count.
+
+    def review_begun(self, run_id: str) -> None:
+        """Count the requests of this review from its beginning, so that the count is complete."""
+        self.guarded(lambda: self._keep_tally(run_id, Tally(0, True)), None)
+
+    def github_request(self, method: str, endpoint: str, outcome: str) -> None:
+        """One HTTP request was sent. ``endpoint`` is a template, never an address."""
+
+        def work() -> None:
+            handle = _CURRENT.get()
+            stage = None if handle is None else handle.stage
+            self.add(
+                names.GITHUB_REQUESTS,
+                1,
+                {
+                    "http.request.method": method,
+                    "crossguard.github.endpoint": endpoint,
+                    "crossguard.github.outcome": outcome,
+                    "crossguard.step": names.OUTSIDE if stage is None else stage,
+                },
+            )
+            if handle is None or handle.ids is None:
+                return
+            run_id = handle.ids.run_id
+            with self._tally_lock:
+                old = self._tallies.get(run_id, Tally(0, False))
+                self._keep_locked(run_id, Tally(old.requests + 1, old.complete))
+
+        self.guarded(work, None)
+
     def take_tally(self, run_id: str) -> Tally:
-        """The GitHub requests of a review. Not counted yet."""
-        del run_id
-        return Tally(0, False)
+        """The requests of a review, which are then forgotten; not complete for an unknown one."""
+
+        def work() -> Tally:
+            with self._tally_lock:
+                return self._tallies.pop(run_id, Tally(0, False))
+
+        return self.guarded(work, Tally(0, False))
+
+    def _keep_tally(self, run_id: str, tally: Tally) -> None:
+        with self._tally_lock:
+            self._keep_locked(run_id, tally)
+
+    def _keep_locked(self, run_id: str, tally: Tally) -> None:
+        self._tallies[run_id] = tally
+        while len(self._tallies) > _MAX_TALLIES:
+            self._tallies.popitem(last=False)
 
     # ------------------------------------------------------------ the end
 

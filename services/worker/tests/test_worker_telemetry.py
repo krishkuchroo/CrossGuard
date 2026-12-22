@@ -18,7 +18,15 @@ from crossguard_ops import names
 from crossguard_ops.telemetry import Telemetry, build_telemetry, root_span_id_of, trace_id_of
 from crossguard_ops.testing import Recorded, recording_telemetry
 from crossguard_worker.messages import REVIEW_ORDER, StageCall, StageResult
-from crossguard_worker.testing import SeededReview, call_stage, run_by_hand, seeded_review
+from crossguard_worker.refs import MemoryContentStore
+from crossguard_worker.submitter import LoopThread, TemporalSubmitter
+from crossguard_worker.testing import (
+    FakeWorkflowClient,
+    SeededReview,
+    call_stage,
+    run_by_hand,
+    seeded_review,
+)
 
 MARKER = "marker-5fe2d0"
 
@@ -152,3 +160,61 @@ def test_a_telemetry_that_always_raises_changes_nothing(tmp_path: Path) -> None:
     with_fault = results(seeded_review(tmp_path / "a", marker=MARKER, telemetry=telemetry))
     assert with_fault == results(seeded_review(tmp_path / "b", marker=MARKER))
     assert "RuntimeError" in telemetry.problems  # control: the fault was met
+
+
+def test_the_submitter_writes_the_root_of_an_attempt_that_it_ends(tmp_path: Path) -> None:
+    seen = recording_telemetry()
+    seeded = seeded_review(tmp_path, marker=MARKER, telemetry=seen.telemetry)
+    loop = LoopThread()
+    client = FakeWorkflowClient()
+    submitter = TemporalSubmitter(
+        client,
+        seeded.github,
+        seeded.state,
+        MemoryContentStore({}),
+        loop=loop,
+        telemetry=seen.telemetry,
+    )
+    try:
+        second = submitter.submit(seeded.pr)
+        client.fail_start = True
+        with pytest.raises(ConnectionError):
+            submitter.submit(seeded.pr)
+    finally:
+        loop.stop()
+    third = f"{second[:-1]}3"
+    roots = {values["run_id"]: values for values in attributes(seen)}
+    assert {key: values["crossguard.status"] for key, values in roots.items()} == {
+        seeded.run_id: "superseded",
+        second: "superseded",
+        third: "failed",
+    }
+    # their workflows may still send requests, so no count is final
+    assert not any(v["crossguard.github.requests_complete"] for v in roots.values())
+    assert names.REVIEW_GITHUB_REQUESTS not in [name for name, _, _ in seen.metrics()]
+
+
+def test_the_requests_of_a_review_are_counted_in_its_steps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = recording_telemetry()
+    seeded = seeded_review(tmp_path, marker=MARKER, telemetry=seen.telemetry)
+    inner = seeded.github.default_branch
+
+    def counted(repo: str) -> str:
+        seen.telemetry.github_request("GET", "/repos/{repo}", "2xx")
+        return inner(repo)
+
+    monkeypatch.setattr(seeded.github, "default_branch", counted)
+    seen.telemetry.review_begun(seeded.run_id)
+    run_by_hand(seeded)
+    seen.telemetry.github_request("GET", "/repos/{repo}", "2xx")
+    root = next(values for values in attributes(seen) if "crossguard.status" in values)
+    requests = root["crossguard.github.requests"]
+    assert requests > 0 and root["crossguard.github.requests_complete"] is True
+    steps = {
+        labels["crossguard.step"]: value
+        for name, labels, value in seen.metrics()
+        if name == names.GITHUB_REQUESTS
+    }
+    assert steps == {"prepare": requests, "outside": 1}

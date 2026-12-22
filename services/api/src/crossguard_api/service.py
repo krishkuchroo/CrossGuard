@@ -20,7 +20,7 @@ import asyncio
 import logging
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -35,6 +35,7 @@ from crossguard_audit import (
     SqliteChainStore,
     ledger_head_from_stored,
 )
+from crossguard_ops.telemetry import Telemetry, build_telemetry
 
 from .app import AppDeps, create_app
 from .config import ConfigError, ServiceConfig, ServiceSecrets, check_driver
@@ -61,6 +62,9 @@ class Service:
     sink: LedgerAuditSink
     chains: ChainStore
     runner: Submitter
+    telemetry: Telemetry = field(
+        default_factory=lambda: build_telemetry("crossguard-api", None), repr=False
+    )
 
 
 def _read_dsn(path: Path, field_name: str) -> str:
@@ -110,6 +114,7 @@ def build_service(
     github: ServiceGitHub | None = None,
     ports: PortsFactory | None = None,
     temporal_client: WorkflowClient | None = None,
+    telemetry: Telemetry | None = None,
 ) -> Service:
     """Build every part from the configuration.
 
@@ -117,6 +122,8 @@ def build_service(
     ``temporal`` driver use it and start no worker. ``ports`` is for the ``inprocess`` driver.
     """
     check_driver(config)
+    if telemetry is None:
+        telemetry = build_telemetry("crossguard-api", None)
     db = _make_database(config)
     state = _make_state(db)
     chains = _make_chains(config)
@@ -124,7 +131,10 @@ def build_service(
     if github is None:
         http = build_http_client(config.github_api_url)
         github = GitHubAppClient(
-            AppAuth(config.app_id, secrets.private_key_pem, http), http, app_id=config.app_id
+            AppAuth(config.app_id, secrets.private_key_pem, http, observe=telemetry.github_request),
+            http,
+            app_id=config.app_id,
+            observe=telemetry.github_request,
         )
     # the work directory holds untrusted trees and scanner output that may contain credential
     # literals: owner-only, whatever the umask
@@ -141,10 +151,12 @@ def build_service(
                 'driver = "temporal" needs the crossguard-worker package; install it '
                 'or set driver = "inprocess"'
             ) from None
-        runner = build_temporal_submitter(config, github, state, sink, db, client=temporal_client)
+        runner = build_temporal_submitter(
+            config, github, state, sink, db, client=temporal_client, telemetry=telemetry
+        )
     else:
-        runner = AttemptRunner(config, github, state, sink, ports=ports)
-    return Service(config, github, state, sink, chains, runner)
+        runner = AttemptRunner(config, github, state, sink, ports=ports, telemetry=telemetry)
+    return Service(config, github, state, sink, chains, runner, telemetry)
 
 
 def anchor_once(service: Service) -> bool:
@@ -201,6 +213,7 @@ def service_lifespan(service: Service) -> Callable[[FastAPI], AbstractAsyncConte
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await asyncio.to_thread(service.runner.shutdown, supersede_running=True)
+            await asyncio.to_thread(service.telemetry.shutdown)
 
     return lifespan
 
@@ -216,5 +229,6 @@ def create_service_app(service: Service, secrets: ServiceSecrets) -> FastAPI:
             state=service.state,
             submit=service.runner.submit,
             lifespan=service_lifespan(service),
+            telemetry=service.telemetry,
         )
     )

@@ -16,7 +16,7 @@ from typing import cast
 import httpx
 import jwt
 
-from .github_port import GitHubError
+from .github_port import GitHubError, RequestObserver, ignore_request, observed
 
 _JWT_BACKDATE_SECONDS = 60
 _JWT_LIFETIME_SECONDS = 540
@@ -33,11 +33,13 @@ class AppAuth:
         http: httpx.Client,
         *,
         clock: Callable[[], float] = time.time,
+        observe: RequestObserver = ignore_request,
     ) -> None:
         self._app_id = app_id
         self._key = private_key_pem
         self._http = http
         self._clock = clock
+        self._observe = observe
         self._lock = threading.Lock()
         self._tokens: dict[int, tuple[str, float]] = {}
 
@@ -74,7 +76,9 @@ class AppAuth:
         path = f"/app/installations/{installation_id}/access_tokens"
         headers = {"Authorization": f"Bearer {self.app_jwt()}"}
         try:
-            response = self._http.post(path, headers=headers)
+            with observed(self._observe, "POST", _TOKEN_TEMPLATE) as sent:
+                response = self._http.post(path, headers=headers)
+                sent.status = response.status_code
             body = response.content
         except (httpx.HTTPError, httpx.InvalidURL):
             raise GitHubError(f"POST {_TOKEN_TEMPLATE}: transport error") from None

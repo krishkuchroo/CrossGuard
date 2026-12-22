@@ -8,7 +8,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from crossguard_ops import names
-from crossguard_ops.telemetry import ReviewIds, root_span_id_of, trace_id_of
+from crossguard_ops.review import review_ended
+from crossguard_ops.telemetry import ReviewIds, Tally, root_span_id_of, trace_id_of
 from crossguard_ops.testing import recording_telemetry
 
 SHA = "a" * 40
@@ -112,3 +113,45 @@ def test_only_the_stop_signal_passes_the_guard() -> None:
     assert telemetry.problems == ("RuntimeError",)
     with pytest.raises(CancelledError):
         telemetry.guarded(lambda: fail(CancelledError()), None)
+
+
+# ---------------------------------------------------------------- GitHub requests
+
+
+class Store:
+    def begun_at(self, run_id: str) -> datetime | None:
+        del run_id
+        return datetime.now(UTC) - timedelta(seconds=5)
+
+    def run_record(self, run_id: str) -> str | None:
+        raise OSError(MARKER)
+
+
+@pytest.mark.parametrize("begun_here", [True, False])
+def test_only_a_complete_count_reaches_the_histogram(begun_here: bool) -> None:
+    seen = recording_telemetry()
+    telemetry = seen.telemetry
+    if begun_here:
+        telemetry.review_begun(RUN_ID)
+    with telemetry.stage(IDS, "prepare", driver="temporal"):
+        telemetry.github_request("GET", "/repos/{repo}", "2xx")
+        telemetry.github_request("GET", "/repos/{repo}", "transport")
+    review_ended(telemetry, Store(), RUN_ID, "completed", requests_final=True)
+    root = dict(seen.spans()[-1].attributes or {})
+    assert root["crossguard.github.requests"] == 2
+    assert root["crossguard.github.requests_complete"] is begun_here
+    assert root["harness.gate.conclusion"] == "none"  # its record could not be read
+    counted = [value for name, _, value in seen.metrics() if name == names.REVIEW_GITHUB_REQUESTS]
+    assert counted == ([{"count": 1, "sum": 2}] if begun_here else [])
+    assert telemetry.problems == ("OSError",)
+    assert MARKER not in seen.text()
+
+
+def test_the_counts_are_bounded_and_a_dropped_one_is_not_complete() -> None:
+    telemetry = recording_telemetry().telemetry
+    telemetry.review_begun("first")
+    for number in range(2048):
+        telemetry.review_begun(str(number))
+    assert telemetry.take_tally("first") == Tally(0, False)
+    assert telemetry.take_tally("0") == Tally(0, True)
+    assert telemetry.take_tally("0") == Tally(0, False)
