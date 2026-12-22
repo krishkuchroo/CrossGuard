@@ -17,7 +17,13 @@ GitHub API and the service's allowlist, and it is trusted over a result that
 claims an analysis was obtained; the changed paths are the diff's own file
 list, and more of them can only make an outcome stricter.
 
-Approvals and waivers (``ctx.commands``) are not applied.
+Approvals and waivers are the comments in ``ctx.commands``. Between the two
+passes ``gating.commands`` says which of them count: only one whose author the
+default-branch manifest names as an approver, on a finding the table resolved
+as that kind of command may resolve. Such a finding becomes advisory under
+``gate.waived`` or ``gate.approved``, with the table's row kept as the first
+check and the command on its record. Every other command is one operational
+event with a closed reason and changes nothing.
 """
 
 from __future__ import annotations
@@ -25,8 +31,8 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Iterable, Mapping
-from dataclasses import replace
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from uuid import UUID
 
 from crossguard_contracts import (
@@ -42,7 +48,10 @@ from crossguard_contracts import (
     GateMode,
     Novelty,
     Resolution,
+    ReviewCommand,
+    ReviewCommandKind,
     Surface,
+    VerdictEnvelope,
     match_any,
     seal_event,
 )
@@ -52,8 +61,11 @@ from ..gating import (
     ROWS,
     GateInputs,
     HeldFindings,
+    IgnoredCommand,
     IgnoredInput,
+    IgnoredInputReason,
     IgnoredReason,
+    PatchAssignment,
     Row,
     RowOutcome,
     assign_patches,
@@ -62,8 +74,13 @@ from ..gating import (
     error_record,
     finding_record,
     ignored_body,
+    ignored_command_body,
+    may_resolve,
+    resolve_commands,
     resolve_row,
     run_record_draft,
+    waived_outcome,
+    waiver_of,
 )
 from ..run_audit import RunAudit
 from ..scanning.findings import build_findings, digest_text, fingerprint, policy_pending
@@ -192,25 +209,157 @@ def _outcome(finding: Finding, inputs: GateInputs) -> RowOutcome:
 
 def _ignored_verdicts(
     corroborated: CorroborationResult, held: HeldFindings, *, eligible: bool
-) -> Counter[tuple[IgnoredInput, IgnoredReason]]:
+) -> Counter[tuple[IgnoredInput, IgnoredInputReason]]:
     """Verdicts that count for nothing: all of them in an ineligible run."""
-    ignored: Counter[tuple[IgnoredInput, IgnoredReason]] = Counter()
+    ignored: Counter[tuple[IgnoredInput, IgnoredInputReason]] = Counter()
     for entry in corroborated.verdicts:
-        refusal = held.refusal(entry.verdict.finding_id) if eligible else IgnoredReason.INELIGIBLE
+        refusal = (
+            held.refusal(entry.verdict.finding_id) if eligible else IgnoredInputReason.INELIGIBLE
+        )
         if refusal is not None:
             ignored[IgnoredInput.VERDICT, refusal] += 1
     return ignored
 
 
 def _emit_ignored(
-    audit: RunAudit, ignored: Mapping[tuple[IgnoredInput, IgnoredReason], int]
+    audit: RunAudit, ignored: Mapping[tuple[IgnoredInput, IgnoredInputReason], int]
 ) -> None:
     """One event for each kind of input and reason, in enum order."""
     for kind in IgnoredInput:
-        for reason in IgnoredReason:
+        for reason in IgnoredInputReason:
             count = ignored.get((kind, reason), 0)
             if count:
                 audit.emit(Surface.OPERATIONAL, ignored_body(kind, reason, count))
+
+
+@dataclass(frozen=True)
+class _Decided:
+    """A new finding's row and the record that row gives it, not yet emitted."""
+
+    outcome: RowOutcome
+    draft: DecisionRecord
+    bare: bool = False
+    """The finding's own record could not be built; ``draft`` names no location."""
+
+
+@dataclass(frozen=True)
+class _RecordParts:
+    """What goes on a finding's record next to its row."""
+
+    assigned: PatchAssignment
+    envelopes: tuple[VerdictEnvelope, ...]
+
+
+def _decide(finding: Finding, inputs: GateInputs, parts: _RecordParts) -> _Decided:
+    """The finding's row and its record. A record that cannot be built is ``gate.error``."""
+    outcome = _outcome(finding, inputs)
+    try:
+        draft = finding_record(
+            finding,
+            outcome,
+            patch=parts.assigned.patches.get(finding.finding_id),
+            proven=finding.finding_id in parts.assigned.proven,
+            envelopes=parts.envelopes,
+        )
+    except Exception as error:
+        outcome = error_outcome(error)
+        return _Decided(outcome, error_record(finding, outcome), bare=True)
+    return _Decided(outcome, draft)
+
+
+def _approvers(ctx: ReviewContext) -> frozenset[int]:
+    """Who may approve or waive in this run.
+
+    Anchor: the ids are ``gate.waiver_approvers`` of ``ctx.manifest``, the
+    default branch's manifest. The pull request's own ``security-arch.yaml`` is
+    not read here. With no manifest nobody may.
+    """
+    if ctx.manifest is None:
+        return frozenset()
+    return frozenset(ctx.manifest.gate.waiver_approvers)
+
+
+def _second_refusal(
+    command: ReviewCommand, finding: Finding, outcome: RowOutcome
+) -> IgnoredReason | None:
+    """The gate's own look at a command ``resolve_commands`` accepted.
+
+    A secret is refused by its class whatever that function returned, and the
+    finding's row must still be one the command's kind resolves.
+    """
+    if finding.finding_class is FindingClass.SECRET:
+        if command.kind is ReviewCommandKind.WAIVE:
+            return IgnoredReason.SECRET_NOT_WAIVABLE
+        return IgnoredReason.WRONG_RESOLUTION
+    if not may_resolve(command.kind, ROWS[outcome.row].resolution):
+        return IgnoredReason.WRONG_RESOLUTION
+    return None
+
+
+def _waived(
+    finding: Finding, entry: _Decided, command: ReviewCommand, parts: _RecordParts
+) -> _Decided:
+    """The finding's entry once an accepted command resolved it."""
+    outcome = waived_outcome(entry.outcome, command)
+    try:
+        if entry.bare:
+            draft = error_record(finding, outcome, waiver=waiver_of(command))
+        else:
+            draft = finding_record(
+                finding,
+                outcome,
+                patch=parts.assigned.patches.get(finding.finding_id),
+                proven=finding.finding_id in parts.assigned.proven,
+                envelopes=parts.envelopes,
+                waiver=waiver_of(command),
+            )
+    except Exception as error:
+        failed = error_outcome(error)
+        return _Decided(failed, error_record(finding, failed), bare=True)
+    return _Decided(outcome, draft, bare=entry.bare)
+
+
+def _apply_commands(
+    ctx: ReviewContext,
+    findings: Sequence[Finding],
+    decided: list[_Decided | None],
+    parts: _RecordParts,
+) -> tuple[IgnoredCommand, ...]:
+    """Replace the entry of every finding an accepted command resolves.
+
+    Returns the commands that changed nothing, in input order, followed by any
+    this stage refused itself.
+    """
+    resolutions = {
+        finding.finding_id: ROWS[entry.outcome.row].resolution
+        for finding, entry in zip(findings, decided, strict=True)
+        if entry is not None
+    }
+    commands = resolve_commands(
+        ctx.commands, approvers=_approvers(ctx), findings=findings, resolutions=resolutions
+    )
+    ignored = list(commands.ignored)
+    applied: set[str] = set()
+    for index, finding in enumerate(findings):
+        entry = decided[index]
+        command = commands.accepted.get(finding.finding_id)
+        if entry is None or command is None:
+            continue
+        applied.add(finding.finding_id)
+        refusal = _second_refusal(command, finding, entry.outcome)
+        if refusal is None:
+            decided[index] = _waived(finding, entry, command, parts)
+        else:
+            ignored.append(IgnoredCommand(command, refusal, finding_held=True))
+    held = {finding.finding_id for finding in findings}
+    for finding_id, command in commands.accepted.items():
+        if finding_id not in applied:
+            ignored.append(
+                IgnoredCommand(
+                    command, IgnoredReason.WRONG_RESOLUTION, finding_held=finding_id in held
+                )
+            )
+    return tuple(ignored)
 
 
 def _resolved(finding: Finding, outcome: RowOutcome) -> Finding:
@@ -245,6 +394,10 @@ def gate(
     patch or a proof about a finding the gate does not resolve is left out, and
     one event says how many were.
 
+    A command in ``ctx.commands`` that counts turns its finding advisory and
+    goes on that finding's record; one that does not count is one operational
+    event, emitted before the first decision event.
+
     An exception while resolving one finding makes that finding blocking. An
     exception of the audit sink is not caught.
     """
@@ -277,32 +430,25 @@ def gate(
         manifest=ctx.manifest,
     )
 
-    outcomes = [_outcome(f, inputs) if _is_new(f) else None for f in findings]
+    parts = _RecordParts(assigned=assigned, envelopes=verified.envelopes)
+    decided = [_decide(f, inputs, parts) if _is_new(f) else None for f in findings]
+    ignored_commands = _apply_commands(ctx, findings, decided, parts)
 
     verdicts_left_out = _ignored_verdicts(corroborated, held, eligible=eligibility.eligible)
     _emit_ignored(audit, {**verdicts_left_out, **assigned.ignored})
+    for item in ignored_commands:
+        audit.emit(Surface.OPERATIONAL, ignored_command_body(item))
 
     decisions: list[DecisionRecord] = []
     resolved: list[Finding] = []
     rows: list[Row] = []
-    for finding, outcome in zip(findings, outcomes, strict=True):
-        if outcome is None:
+    for finding, entry in zip(findings, decided, strict=True):
+        if entry is None:
             resolved.append(finding)
             continue
-        try:
-            draft = finding_record(
-                finding,
-                outcome,
-                patch=assigned.patches.get(finding.finding_id),
-                proven=finding.finding_id in assigned.proven,
-                envelopes=verified.envelopes,
-            )
-        except Exception as error:
-            outcome = error_outcome(error)
-            draft = error_record(finding, outcome)
-        decisions.append(emit_decision(audit, draft, {}))
-        resolved.append(_resolved(finding, outcome))
-        rows.append(outcome.row)
+        decisions.append(emit_decision(audit, entry.draft, {}))
+        resolved.append(_resolved(finding, entry.outcome))
+        rows.append(entry.outcome.row)
 
     would_conclude = conclude(tuple(resolved))
     shadow = ctx.gate_mode is GateMode.SHADOW

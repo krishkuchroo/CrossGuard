@@ -242,11 +242,15 @@ def test_rows_resolve_as_the_spec_says() -> None:
         "sast-low-open",
         "net-new-advisory",
         "analysis-not-obtained",
+        "waived",
+        "approved",
     }
     assert by_resolution[Resolution.OK] == {"manifest-tightened", "suppressed-path", "dismissed"}
     reasons = {row: rule.reason for row, rule in ROWS.items()}
     assert reasons.pop(Row.SUPPRESSED_PATH) is ResolutionReason.SUPPRESSED_PATH
     assert reasons.pop(Row.DISMISSED) is ResolutionReason.DISMISSED
+    assert reasons.pop(Row.WAIVED) is ResolutionReason.WAIVED
+    assert reasons.pop(Row.APPROVED) is ResolutionReason.APPROVED
     assert set(reasons.values()) == {ResolutionReason.OPEN}
 
 

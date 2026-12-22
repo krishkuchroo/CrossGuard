@@ -25,14 +25,18 @@ from crossguard_contracts import (
     FindingVerdict,
     Identifier,
     Resolution,
+    ReviewCommand,
+    ReviewCommandKind,
     Subject,
     SubjectKind,
     Surface,
     VerdictEnvelope,
+    Waiver,
 )
 
 from ..run_audit import RunAudit
-from .patches import AssignedPatch, IgnoredInput, IgnoredReason
+from .commands import IgnoredCommand
+from .patches import AssignedPatch, IgnoredInput, IgnoredInputReason
 from .table import ROWS, Row, RowOutcome
 
 CONCLUSION_RULE_ID = "gate.conclusion"
@@ -119,7 +123,7 @@ def _model_call(
         for envelope in envelopes:
             if any(_is_verdict(v, outcome.verdict) for v in envelope.verdict.verdicts):
                 return envelope.model_id, envelope.prompt_version
-    elif outcome.row in (Row.NET_NEW_BLOCKING, Row.NET_NEW_ADVISORY):
+    elif (outcome.table_row or outcome.row) in (Row.NET_NEW_BLOCKING, Row.NET_NEW_ADVISORY):
         calls = {(e.model_id, e.prompt_version) for e in envelopes}
         if len(calls) == 1:
             return calls.pop()
@@ -133,11 +137,14 @@ def finding_record(
     patch: AssignedPatch | None = None,
     proven: bool = False,
     envelopes: Sequence[VerdictEnvelope] = (),
+    waiver: Waiver | None = None,
 ) -> DecisionRecord:
     """The record of one finding, still without its event id.
 
     A proof that holds is added to the checks here, after the row was decided,
-    so it is never one of the checks a dismissal reads.
+    so it is never one of the checks a dismissal reads. ``waiver`` is the
+    accepted command behind ``Row.WAIVED`` or ``Row.APPROVED``; its reason is a
+    person's text and is stored here and nowhere else.
     """
     rule = ROWS[outcome.row]
     checks = list(outcome.checks)
@@ -159,13 +166,40 @@ def finding_record(
         accepted_patch=patch.proposal if patch is not None and verified else None,
         patch_release=patch.release if patch is not None else None,
         suggested_patch=patch.proposal if patch is not None and not verified else None,
+        waiver=waiver,
         audit_event_id=_NOT_EMITTED,
     )
 
 
-def error_record(finding: Finding, outcome: RowOutcome) -> DecisionRecord:
+def error_record(
+    finding: Finding, outcome: RowOutcome, *, waiver: Waiver | None = None
+) -> DecisionRecord:
     """The record for a finding whose own record could not be built: its id, row and checks."""
-    return finding_record(finding.model_copy(update={"file": None, "lines": None}), outcome)
+    bare = finding.model_copy(update={"file": None, "lines": None})
+    return finding_record(bare, outcome, waiver=waiver)
+
+
+def waiver_of(command: ReviewCommand) -> Waiver:
+    """The accepted command as a decision record carries it."""
+    return Waiver(
+        kind=command.kind,
+        approver_id=command.approver_id,
+        reason=command.reason,
+        comment_id=command.comment_id,
+    )
+
+
+def waived_outcome(outcome: RowOutcome, command: ReviewCommand) -> RowOutcome:
+    """The outcome of a finding an accepted command resolved.
+
+    The row the table gave it stays on the record as the first check, not
+    passed, followed by that row's own checks.
+    """
+    row = Row.WAIVED if command.kind is ReviewCommandKind.WAIVE else Row.APPROVED
+    kept = Check(name=outcome.row.value, passed=False)
+    return RowOutcome(
+        row, checks=(kept, *outcome.checks), verdict=outcome.verdict, table_row=outcome.row
+    )
 
 
 def _row_checks(rows: Sequence[Row]) -> list[Check]:
@@ -203,9 +237,32 @@ def run_record_draft(run_id: str, conclusion: Conclusion, rows: Sequence[Row]) -
     )
 
 
-def ignored_body(kind: IgnoredInput, reason: IgnoredReason, count: int) -> dict[str, JsonValue]:
+def ignored_body(
+    kind: IgnoredInput, reason: IgnoredInputReason, count: int
+) -> dict[str, JsonValue]:
     """The event body for inputs the gate left out. It names no id: the input chose that."""
     return {"stage": "gate", "ignored": kind.value, "reason": reason.value, "count": count}
+
+
+def ignored_command_body(item: IgnoredCommand) -> dict[str, JsonValue]:
+    """The event body for a command that did not count.
+
+    It holds the comment's kind, its author's id, its own id and the closed
+    reason. The finding id the comment typed is added only when the run has a
+    finding with that id; the reason text never is.
+    """
+    command = item.command
+    body: dict[str, JsonValue] = {
+        "stage": "gate",
+        "ignored": "command",
+        "kind": command.kind.value,
+        "approver_id": command.approver_id,
+        "comment_id": command.comment_id,
+        "reason": item.reason.value,
+    }
+    if item.finding_held:
+        body["finding_id"] = command.finding_id
+    return body
 
 
 def decision_body(record: DecisionRecord) -> dict[str, JsonValue]:
@@ -230,6 +287,9 @@ def emit_decision(
 ) -> DecisionRecord:
     """Emit the record's event and return the record with that event's id.
 
+    For a record with an accepted command the body also names the command by
+    kind, author id and comment id, without its reason text.
+
     A failure of the sink goes to the caller: a decision without a stored event
     is not reported as decided.
     """
@@ -238,5 +298,11 @@ def emit_decision(
         "decision_record": decision_body(record),
         **extra,
     }
+    if record.waiver is not None:
+        body["command"] = {
+            "kind": record.waiver.kind.value,
+            "approver_id": record.waiver.approver_id,
+            "comment_id": record.waiver.comment_id,
+        }
     event = audit.emit(Surface.DECISION, body)
     return record.model_copy(update={"audit_event_id": event.event_id})

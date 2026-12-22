@@ -65,6 +65,10 @@ class Row(StrEnum):
     """The table names no row for this kind, class and source."""
     ERROR = "gate.error"
     """Resolving the finding, or building its record, raised."""
+    WAIVED = "gate.waived"
+    """An approver waived a blocking finding. ``resolve_row`` never returns it."""
+    APPROVED = "gate.approved"
+    """An approver approved a finding that needs a person. ``resolve_row`` never returns it."""
 
 
 @dataclass(frozen=True)
@@ -168,9 +172,26 @@ ROWS: Mapping[Row, RowRule] = MappingProxyType(
             Resolution.BLOCKING,
             "the gate resolved it without an internal error, or an approver waived it",
         ),
+        Row.WAIVED: RowRule(
+            Resolution.ADVISORY,
+            ResolutionReason.WAIVED,
+            "the waiver comment were no longer on the pull request at the next run, or its "
+            "author were no longer an approver in the default-branch manifest",
+        ),
+        Row.APPROVED: RowRule(
+            Resolution.ADVISORY,
+            ResolutionReason.APPROVED,
+            "the approval comment were no longer on the pull request at the next run, or its "
+            "author were no longer an approver in the default-branch manifest",
+        ),
     }
 )
-"""Every row's resolution, reason and ``would_change_if``."""
+"""Every row's resolution, reason and ``would_change_if``.
+
+``Row.WAIVED`` and ``Row.APPROVED`` are not rows of the table: the gate puts
+them in place of a finding's row when an approver's command counts for it
+(``gating.commands``), and keeps the row itself as the first check.
+"""
 
 
 @dataclass(frozen=True)
@@ -181,6 +202,8 @@ class RowOutcome:
     checks: tuple[Check, ...] = ()
     verdict: FindingVerdict | None = None
     """The verdict the row was decided on, if any."""
+    table_row: Row | None = None
+    """The row the table gave the finding, when an accepted command replaced it."""
 
 
 @dataclass(frozen=True)

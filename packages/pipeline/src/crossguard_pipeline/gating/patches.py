@@ -51,7 +51,7 @@ class IgnoredInput(StrEnum):
     PROOF = "proof"
 
 
-class IgnoredReason(StrEnum):
+class IgnoredInputReason(StrEnum):
     """Why the gate left an input out."""
 
     UNKNOWN_FINDING = "unknown_finding"
@@ -82,13 +82,13 @@ class HeldFindings:
                 secret.add(finding.finding_id)
         return cls(new=frozenset(new), pre_existing=frozenset(old), secret=frozenset(secret))
 
-    def refusal(self, finding_id: str) -> IgnoredReason | None:
+    def refusal(self, finding_id: str) -> IgnoredInputReason | None:
         """Why an input about this id does not count; ``None`` for a new finding's id."""
         if finding_id in self.new:
             return None
         if finding_id in self.pre_existing:
-            return IgnoredReason.NOT_NEW
-        return IgnoredReason.UNKNOWN_FINDING
+            return IgnoredInputReason.NOT_NEW
+        return IgnoredInputReason.UNKNOWN_FINDING
 
 
 def _file_line_name(rest: str) -> str | None:
@@ -192,23 +192,23 @@ class PatchAssignment:
     """At most one patch for each new finding's id."""
     proven: frozenset[str]
     """Ids of new findings whose own proof holds."""
-    ignored: Mapping[tuple[IgnoredInput, IgnoredReason], int]
+    ignored: Mapping[tuple[IgnoredInput, IgnoredInputReason], int]
 
 
 def _withheld(
     proposal: PatchProposal, held: HeldFindings, secret_files: frozenset[str]
-) -> IgnoredReason | None:
+) -> IgnoredInputReason | None:
     """Why a proposal goes on no record at all.
 
     A diff repeats the lines around its change, so one that names a secret
     finding or touches a file holding one could print the value.
     """
     if not held.secret.isdisjoint(proposal.target_finding_ids):
-        return IgnoredReason.NAMES_SECRET_FINDING
+        return IgnoredInputReason.NAMES_SECRET_FINDING
     if held.secret:
         paths = patch_paths(proposal.unified_diff)
         if paths is None or not secret_files.isdisjoint(paths):
-            return IgnoredReason.TOUCHES_FILE_WITH_SECRET_FINDING
+            return IgnoredInputReason.TOUCHES_FILE_WITH_SECRET_FINDING
     return None
 
 
@@ -228,7 +228,7 @@ def assign_patches(
     accepted: dict[str, AssignedPatch] = {}
     suggested: dict[str, AssignedPatch] = {}
     proven: set[str] = set()
-    ignored: Counter[tuple[IgnoredInput, IgnoredReason]] = Counter()
+    ignored: Counter[tuple[IgnoredInput, IgnoredInputReason]] = Counter()
     for patch in patches:
         if patch.proof is not None:
             target = patch.proof.target_finding_id
