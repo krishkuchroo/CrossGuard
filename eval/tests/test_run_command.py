@@ -26,6 +26,7 @@ from crossguard_contracts import (
 from crossguard_eval import cli
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cli import main
+from crossguard_eval.cve.lock import load_lock
 from crossguard_eval.fetching import EvalContext
 from crossguard_eval.git import GitClient
 from crossguard_eval.locking import hold_lock
@@ -228,40 +229,57 @@ def test_what_cannot_be_run_is_refused_in_one_line(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_a_run_of_e2_uses_no_network(
+def test_a_run_of_e2_uses_no_network_and_stands_in_the_report_after_e1(
     e2_context: EvalContext,
+    e1_cases: MakeE1Cases,
     run: Run,
     results: Path,
     remotes: Path,
-    make_record: MakeRecord,
-    make_scripted: MakeScripted,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The client still expects the same remotes, but nothing is there.
     remotes.rename(remotes.with_name("moved"))
-    # The first argument of every git command, and one entry for each review.
-    seen: list[str] = []
+    commands: list[str] = []
     run_git = GitClient.run
 
     def recorded(self: GitClient, args: Sequence[str], **options: Any) -> bytes:
         assert not options.get("network")
         assert "fetch" not in args
-        seen.append(args[0])
+        commands.append(args[0])
         return run_git(self, args, **options)
 
-    def answer(pull_request: PullRequestMaterial) -> Review:
-        seen.append("review")
-        return Review(make_record(pull_request))
-
     monkeypatch.setattr(GitClient, "run", recorded)
-    assert run("e2", "--system", "scripted", scripted=make_scripted(answer)) == 0
-    assert seen.count("review") == 5
-    # The trees are read again for each case.
-    assert "ls-tree" in seen[seen.index("review") :]
+    assert run("e2", "--system", "silent-control") == 0
+    assert "ls-tree" in commands
+    [stored] = read_report(results).runs
+    assert (stored.name, stored.suite) == ("e2-silent-control", "cve")
+    assert stored.benchmark_version == load_lock(e2_context.pins_dir).commit
     assert rows_of(results)[Measure.CASES_COMPLETED].value == 5
+    measured = [row for row in stored.rows if row.level is not None]
+    # Clean says too little about a change to call a finding on it wrong.
+    assert {row.measure for row in measured} == {
+        Measure.DETECTED_IN_FILE,
+        Measure.DETECTED_AT_PLACE,
+        Measure.DETECTIONS_LOST,
+        Measure.CLEAN_FLAGGED,
+        Measure.FINDINGS_LET_THROUGH,
+    }
+    sizes = {row.measure: row.n for row in measured if row.level is Level.RAW}
+    assert sizes == {
+        Measure.DETECTED_IN_FILE: 3,
+        Measure.DETECTED_AT_PLACE: 3,
+        Measure.CLEAN_FLAGGED: 2,
+    }
+
+    use_cases(monkeypatch, e1_cases(((1, "cmdi", True, 78),)))
+    assert run("e1", "--system", "silent-control") == 0
+    names = ["e1-silent-control", "e2-silent-control"]
+    assert [each.name for each in read_report(results).runs] == names
+    text = (results / DAY / "report.md").read_text("utf-8")
+    assert re.findall(r"^## `(.*)`$", text, re.MULTILINE) == names
 
 
-def test_a_cache_without_the_whole_trees_is_refused_before_the_first_review(
+def test_a_cache_with_the_changed_files_only_is_good_for_all_but_a_run(
     e2_context: EvalContext,
     store_changes_only: StoreChangesOnly,
     run: Run,
@@ -273,7 +291,13 @@ def test_a_cache_without_the_whole_trees_is_refused_before_the_first_review(
         raise AssertionError("a case was reviewed")
 
     store_changes_only(e2_context)
-    capsys.readouterr()
+    for command, last_line in (("count", "packages.flask-thing: 2"), ("adapt", "5")):
+        capsys.readouterr()
+        arguments = [command, "cve", "--cache-dir", str(e2_context.layout.root)]
+        assert main(arguments, git=e2_context.git, pins_dir=e2_context.pins_dir) == 0
+        assert capsys.readouterr().out.splitlines()[-1] == last_line
+
+    # Refused before the first review, with the command that helps.
     assert run("e2", "--system", "scripted", scripted=make_scripted(answer)) == 1
     captured = capsys.readouterr()
     assert captured.out == ""

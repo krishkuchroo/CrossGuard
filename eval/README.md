@@ -2,7 +2,7 @@
 
 `crossguard-eval` fetches third-party test suites at pinned commits, checks each download
 against its pin, counts the cases again, and writes some of them in CrossGuard's golden case
-format. It can lay out the cases of one suite as pull requests, ask a system to review them one by
+format. It can lay out the cases of two suites as pull requests, ask a system to review them one by
 one, and write a report.
 
 The system that is to be measured is not connected yet, so there is no result or score here.
@@ -47,11 +47,11 @@ that are the projects behind the CVE cases. A command that is killed can leave a
 ## Runs
 
 `uv run crossguard-eval run e1 --system silent-control` reviews the cases of a fetched
-`owasp-benchmark-python`. It needs a `fetch` and no `adapt`. `--case ID` runs one case only and can
-be given more than once.
+`owasp-benchmark-python`, and `run e2` those of a fetched `cve`. A run needs a `fetch` and no
+`adapt`. `--case ID` runs one case only and can be given more than once.
 
-- **Experiments.** `e1` can be run. `e2`, `e4`, `e7` and `e8` are not built. `e3`, `e5` and `e6` are
-  refused, because the golden case format cannot hold the cases of their suites.
+- **Experiments.** `e1` and `e2` can be run. `e4`, `e7` and `e8` are not built. `e3`, `e5` and `e6`
+  are refused, because the golden case format cannot hold the cases of their suites.
 - **Systems.** The default is `crossguard`. It is not connected: its model step and its merge gate
   are not built, so `run` refuses it. `silent-control` finds nothing in any pull request. Its
   numbers check the evaluation code and say nothing about CrossGuard.
@@ -137,6 +137,25 @@ adds, and has a CWE of the same family as the one under test. Two such findings 
 
 Only completed cases are counted. A case whose tags, expected finding and added file do not agree is
 refused before the first review.
+
+### What E2 measures
+
+A case is a pull request that takes the fix of a CVE back, or one that applies it, with the whole
+project before and after. Levels, families, intervals and the counting of completed cases are those
+of E1.
+
+- **Detected in the file.** A reverted fix is detected when a new finding is in the file of an
+  expected finding and has a CWE of its family. The expected findings of a case are places of one
+  vulnerability: one match is enough, and two count once.
+- **Detected at the place.** The same, and the finding also overlaps the lines of that expected
+  finding, widened by 3 on both sides.
+- **Lost.** After the raw level, the share of the reverted fixes that the scanners detected in the
+  file and that are not detected any more.
+- **Clean changes flagged.** The share of the fixes with a new finding of a scanner or of the model,
+  whatever its CWE.
+- **No precision and no false positive rate.** "Clean" means that no later advisory of the set is
+  about the same files. A finding on such a change can be right, so the change is only called
+  flagged.
 
 ## Suites and pins
 
@@ -237,7 +256,6 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 - A connection to CrossGuard itself. A strict expected-fail test in `tests/test_registry.py` records
   it.
-- Runs of `cve`, and their scoring.
 - Adapters for `redcode-exec`, `baxbench` and `agentdojo`. The golden case format describes a pull
   request, and their cases are not pull requests. `adapt` refuses them and names the missing
   fields. Three strict expected-fail tests in `tests/test_contract_gaps.py` record the gap.

@@ -54,6 +54,10 @@ class Measure(StrEnum):
     FALSE_POSITIVE_REDUCTION = "false_positive_reduction"
     TRUE_POSITIVES_LOST = "true_positives_lost"
     UNJUDGED_FINDINGS = "unjudged_findings"
+    DETECTED_IN_FILE = "detected_in_file"
+    DETECTED_AT_PLACE = "detected_at_place"
+    DETECTIONS_LOST = "detections_lost"
+    CLEAN_FLAGGED = "clean_flagged"
     FINDINGS_LET_THROUGH = "findings_let_through"
 
 

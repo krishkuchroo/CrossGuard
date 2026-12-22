@@ -7,15 +7,19 @@ from statistics import median
 
 from ..store import OutcomeKind, RunDescription, StoredRun
 from .e1 import e1_case, e1_rows
+from .e2 import e2_case, e2_rows
 from .families import load_families
 from .rows import Measure, Row, RowMaker, Unit
 
 
 def check_labels(description: RunDescription) -> None:
     """Refuse a run with a case that could not be scored, before anything is reviewed."""
-    if description.experiment == "e1":
-        for stored in description.cases:
-            e1_case(stored)
+    for stored in description.cases:
+        match description.experiment:
+            case "e1":
+                e1_case(stored)
+            case "e2":
+                e2_case(stored)
 
 
 def run_rows(run: StoredRun) -> list[Row]:
@@ -37,6 +41,9 @@ def run_rows(run: StoredRun) -> list[Row]:
             Measure.SECONDS_LONGEST, max(seconds, default=0.0), len(seconds), Unit.SECONDS
         ),
     ]
-    if description.experiment == "e1":
-        rows += e1_rows(run, maker, load_families())
+    match description.experiment:
+        case "e1":
+            rows += e1_rows(run, maker, load_families())
+        case "e2":
+            rows += e2_rows(run, maker, load_families())
     return rows

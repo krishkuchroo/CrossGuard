@@ -144,6 +144,13 @@ def test_every_member_has_its_words() -> None:
         assert all("|" not in text and "\n" not in text for text in words.values())
 
 
+def test_a_clean_change_is_never_called_a_false_positive() -> None:
+    assert MEASURE_TITLES[Measure.CLEAN_FLAGGED] == "clean changes flagged"
+    others = {Measure.FALSE_POSITIVE_RATE, Measure.FALSE_POSITIVE_REDUCTION, Measure.SCORE}
+    of_e2 = [title for measure, title in MEASURE_TITLES.items() if measure not in others]
+    assert [title for title in of_e2 if "false" in title or "wrong" in title] == []
+
+
 def test_a_finished_run_without_a_remark(run_answers: RunAnswers) -> None:
     run = run_answers("completed", "completed", "completed")
     text = shown(run)

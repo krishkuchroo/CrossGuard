@@ -40,6 +40,10 @@ MEASURE_TITLES: Final[Mapping[Measure, str]] = {
     Measure.FALSE_POSITIVE_REDUCTION: "false positives of the scanners removed",
     Measure.TRUE_POSITIVES_LOST: "true positives of the scanners lost",
     Measure.UNJUDGED_FINDINGS: "new findings that the benchmark does not judge",
+    Measure.DETECTED_IN_FILE: "reverted fixes detected in the file",
+    Measure.DETECTED_AT_PLACE: "reverted fixes detected at the place",
+    Measure.DETECTIONS_LOST: "detections of the scanners lost",
+    Measure.CLEAN_FLAGGED: "clean changes flagged",
     Measure.FINDINGS_LET_THROUGH: "findings let through and not dismissed",
 }
 MISSING_WORDS: Final[Mapping[Missing, str]] = {
