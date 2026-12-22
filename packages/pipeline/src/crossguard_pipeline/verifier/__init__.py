@@ -7,7 +7,15 @@ delimited blocks; ``material`` chooses what a model is shown; ``validate``
 turns an answer into a strict ``Verdict`` or nothing.
 """
 
-from .material import CONTEXT_LINES, Material, build_material, merge_ranges, usable_path
+from .material import (
+    AUTHOR_TEXT_MAX_BYTES,
+    CONTEXT_LINES,
+    Material,
+    build_material,
+    manifest_slice,
+    merge_ranges,
+    usable_path,
+)
 from .options import (
     DEFAULT_CALL_TIMEOUT_S,
     DEFAULT_OLLAMA_MAX_BYTES,
@@ -43,6 +51,7 @@ from .prompt import (
 from .validate import parse_verdict
 
 __all__ = [
+    "AUTHOR_TEXT_MAX_BYTES",
     "CONTEXT_LINES",
     "DEFAULT_CALL_TIMEOUT_S",
     "DEFAULT_OLLAMA_MAX_BYTES",
@@ -70,6 +79,7 @@ __all__ = [
     "build_material",
     "input_digest",
     "json_line",
+    "manifest_slice",
     "merge_ranges",
     "occurs_in_data",
     "parse_verdict",

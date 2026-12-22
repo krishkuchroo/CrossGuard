@@ -340,6 +340,9 @@ class NotSentReason(StrEnum):
     UNREADABLE_FILE = "unreadable_file"
     """No text could be read: an invalid path, a symlink, a missing file, a file
     over the size limit or one that is not text, or lines the file does not have."""
+    NOT_TEXT = "not_text"
+    """A changed file that is not Python and not UTF-8 text, such as an image.
+    Only ever about a file's lines. It does not count as missing analysis."""
     FILE_OVER_LIMIT = "file_over_limit"
     """The file's lines do not fit one request, and no file is ever cut."""
     DELIMITER_COLLISION = "delimiter_collision"

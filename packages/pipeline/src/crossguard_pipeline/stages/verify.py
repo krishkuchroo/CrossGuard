@@ -11,7 +11,7 @@ no exception text is built from it.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from crossguard_contracts import (
     AnalysisNotObtainedReason,
@@ -35,6 +35,8 @@ from ..verifier.prompt import (
     DELIMITER_RE,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
+    FileLines,
+    FindingEntry,
     InputParts,
     input_digest,
     occurs_in_data,
@@ -54,6 +56,38 @@ def _draw_delimiter(parts: InputParts, source: Callable[[], str]) -> str | None:
         if DELIMITER_RE.fullmatch(drawn) and not occurs_in_data(parts, drawn):
             return drawn
     return None
+
+
+_NEVER_MISSING = frozenset(
+    {NotSentReason.SECRET_FILE, NotSentReason.SECRET_PATH, NotSentReason.UNREADABLE_FILE}
+)
+
+
+def _is_missing(entry: NotSent) -> bool:
+    """Whether the entry means that analysis which was called for is missing.
+
+    A finding that could not be shown, because its file holds a secret, lies
+    on a secret path or cannot be read, is not missing analysis: the gate has
+    no verdict for it and leaves it open. Lines of a changed production file
+    that were not shown are missing analysis whatever the reason, so a pull
+    request cannot take a change out of a model's sight and still have the
+    run count as obtained. The one exception is a file that is neither Python
+    nor text. Every other reason is missing analysis.
+    """
+    if entry.finding_id is None:
+        return entry.reason is not NotSentReason.NOT_TEXT
+    return entry.reason not in _NEVER_MISSING
+
+
+def _unsent(
+    findings: Sequence[FindingEntry], files: Sequence[FileLines], reason: NotSentReason
+) -> list[NotSent]:
+    """One entry for each finding, and one for each file that has no finding here."""
+    asked = {entry.file for entry in findings}
+    return [
+        *(NotSent(entry.finding_id, reason, entry.file) for entry in findings),
+        *(NotSent(None, reason, file.path) for file in files if file.path not in asked),
+    ]
 
 
 def _envelope(
@@ -116,8 +150,9 @@ def verify(
         waits += 1
         opts.sleep(seconds)
 
-    def failed() -> VerifyResult:
+    def failed(*envelopes: VerdictEnvelope) -> VerifyResult:
         return VerifyResult(
+            envelopes=envelopes,
             obtained=False,
             not_obtained_reason=AnalysisNotObtainedReason.PROVIDER_FAILED,
             not_sent=tuple(not_sent),
@@ -130,10 +165,7 @@ def verify(
     parts = InputParts(fixed=material.fixed, findings=material.findings, files=material.files)
     delimiter = _draw_delimiter(parts, opts.delimiter_source)
     if delimiter is None:
-        not_sent.extend(
-            NotSent(entry.finding_id, NotSentReason.DELIMITER_COLLISION, entry.file)
-            for entry in parts.findings
-        )
+        not_sent.extend(_unsent(parts.findings, parts.files, NotSentReason.DELIMITER_COLLISION))
         return failed()
     request = LLMRequest(
         purpose="verdict",
@@ -161,8 +193,11 @@ def verify(
     verdict = parse_verdict(response.raw_output)
     if verdict is None:
         return failed()
+    envelope = _envelope(parts, request, response, verdict)
+    if any(_is_missing(entry) for entry in not_sent):
+        return failed(envelope)
     return VerifyResult(
-        envelopes=(_envelope(parts, request, response, verdict),),
+        envelopes=(envelope,),
         obtained=True,
         not_obtained_reason=None,
         not_sent=tuple(not_sent),

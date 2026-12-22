@@ -2,13 +2,16 @@
 
 Code chooses the input. The findings are the ones triage escalated; the lines
 are read from the head checkout with ``read_regular`` (no symlink is followed,
-the size is capped); the limits and the patterns come from the default
-branch's manifest, which the pull request cannot write.
+the size is capped); which lines changed is computed here from the two file
+versions; the limits, the surfaces, the patterns and the manifest slice come
+from the default branch's manifest, which the pull request cannot write.
 
 Two kinds of file are never read here: a file that holds a secret finding, new
 or pre-existing, and a file whose path, or whose old name when it was renamed,
 matches the manifest's ``secret_paths``. Findings in such a file are listed as
 not sent, and the gate, which gets no verdict for them, leaves them open.
+
+Only lines of the head commit are shown. The text of a removed line is not.
 """
 
 from __future__ import annotations
@@ -18,15 +21,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from crossguard_contracts import Finding, FindingClass, Manifest, match_any
+from crossguard_contracts import Finding, FindingClass, Manifest, SurfaceClass, match_any
 
+from ..analysis.linediff import line_changes
 from ..analysis.pysource import is_python_file, split_lines
+from ..conformance import MANIFEST_PATH
 from ..scanning.fs import read_regular, validate_repo_path
 from ..types import ChangedFile, NotSent, NotSentReason, ReviewContext, TriageResult
-from .prompt import FileLines, FindingEntry, FixedParts
+from .prompt import AuthorText, FileLines, FindingEntry, FixedParts, fixed_bytes, json_line
 
 CONTEXT_LINES: Final = 10
 """Lines shown on each side of a finding and of a changed line."""
+
+AUTHOR_TEXT_MAX_BYTES: Final = 8_000
+"""The most bytes the blocks of the pull request's body and commit messages
+may take in a request. Over it they are left out whole, never cut."""
 
 _SNIFF_BYTES: Final = 256
 
@@ -77,16 +86,26 @@ class _Reader:
         return self._seen[key]
 
 
-def _text_lines(path: str, data: bytes) -> tuple[str, ...] | None:
-    """The file's lines as the tools count them; ``None`` when it is not UTF-8 text."""
+@dataclass(frozen=True)
+class _Head:
+    """One head file as read: its bytes and, when it is UTF-8 text, its lines
+    as the tools count them."""
+
+    data: bytes
+    python: bool
+    lines: tuple[str, ...] | None
+
+
+def _head(path: str, data: bytes) -> _Head:
+    python = is_python_file(path, data[:_SNIFF_BYTES])
     if b"\x00" in data:
-        return None
+        return _Head(data, python, None)
     try:
         data.decode("utf-8")
     except UnicodeDecodeError:
-        return None
-    python = is_python_file(path, data[:_SNIFF_BYTES])
-    return tuple(line.decode("utf-8") for line in split_lines(data, python=python))
+        return _Head(data, python, None)
+    lines = tuple(line.decode("utf-8") for line in split_lines(data, python=python))
+    return _Head(data, python, lines)
 
 
 def _window(start: int, end: int, count: int) -> tuple[int, int] | None:
@@ -118,6 +137,55 @@ def _old_names(changed_files: Sequence[ChangedFile]) -> dict[str, tuple[str | No
     return {path: tuple(old) for path, old in names.items()}
 
 
+def manifest_slice(manifest: Manifest | None) -> str:
+    """The part of the manifest a model is shown, as one line of JSON.
+
+    Sensitive paths, the route rules, the public routes and the architecture
+    rules, and nothing else. Anchor: the default branch's manifest. Without a
+    manifest the slice is empty, and also when the manifest's own file matches
+    its ``secret_paths``: no line of such a file goes to a model.
+    """
+    if manifest is None or match_any(manifest.secret_paths, MANIFEST_PATH):
+        return json_line({})
+    return json_line(
+        {
+            "sensitive_paths": list(manifest.sensitive_paths),
+            "routes": {
+                "rules": [
+                    {"id": rule.id, "pattern": rule.pattern, "requires": rule.requires}
+                    for rule in manifest.routes.rules
+                ],
+                "public": list(manifest.routes.public),
+            },
+            "rules": [
+                {"id": rule.id, "description": rule.description, "enforce": rule.enforce.value}
+                for rule in manifest.rules
+            ],
+        }
+    )
+
+
+def _fixed_parts(ctx: ReviewContext, *, include_author_text: bool) -> FixedParts:
+    """The manifest slice and, when asked for and within the limit, the author's text.
+
+    Text that is over ``AUTHOR_TEXT_MAX_BYTES``, or that is not Unicode a
+    request can carry, is left out whole.
+    """
+    without = FixedParts(manifest_slice=manifest_slice(ctx.manifest))
+    if not include_author_text:
+        return without
+    left_out = FixedParts(manifest_slice=without.manifest_slice, author_text_left_out=True)
+    included = FixedParts(
+        manifest_slice=without.manifest_slice,
+        author_text=AuthorText(body=ctx.pr.body, commit_messages=ctx.commit_messages),
+    )
+    try:
+        size = fixed_bytes(included) - fixed_bytes(without)
+    except UnicodeEncodeError:
+        return left_out
+    return included if size <= AUTHOR_TEXT_MAX_BYTES else left_out
+
+
 class _Builder:
     def __init__(self, ctx: ReviewContext, triaged: TriageResult) -> None:
         self._ctx = ctx
@@ -129,7 +197,7 @@ class _Builder:
             if finding.finding_class is FindingClass.SECRET and finding.file is not None
         )
         self._old_names = _old_names(ctx.changed_files)
-        self._lines: dict[str, tuple[str, ...] | None] = {}
+        self._heads: dict[str, _Head | None] = {}
         self._ranges: dict[str, list[tuple[int, int]]] = {}
         self._entries: list[FindingEntry] = []
         self._not_sent: list[NotSent] = []
@@ -155,11 +223,11 @@ class _Builder:
             return NotSentReason.SECRET_PATH
         return None
 
-    def _head_lines(self, path: str) -> tuple[str, ...] | None:
-        if path not in self._lines:
+    def _head(self, path: str) -> _Head | None:
+        if path not in self._heads:
             data = self._reader.read(self._ctx.head_dir, path)
-            self._lines[path] = None if data is None else _text_lines(path, data)
-        return self._lines[path]
+            self._heads[path] = None if data is None else _head(path, data)
+        return self._heads[path]
 
     def _leave_out(self, finding: Finding, reason: NotSentReason) -> None:
         file = finding.file if usable_path(finding.file) else None
@@ -172,7 +240,8 @@ class _Builder:
         refusal = self._refusal(file)
         if refusal is not None:
             return self._leave_out(finding, refusal)
-        text = self._head_lines(file)
+        head = self._head(file)
+        text = None if head is None else head.lines
         window = None if text is None else _window(lines.start, lines.end, len(text))
         if window is None:
             return self._leave_out(finding, NotSentReason.UNREADABLE_FILE)
@@ -199,19 +268,64 @@ class _Builder:
                 seen.add(finding.finding_id)
                 self._add_finding(finding)
 
+    def _add_change(self, entry: ChangedFile) -> None:
+        """The changed head lines of one changed file on a production surface.
+
+        Anchor: the surface is the default branch manifest's, and which lines
+        changed is computed from the merge base's and the head's bytes. A
+        file that cannot be compared counts as changed throughout. A file
+        whose lines cannot be shown is listed, never skipped in silence.
+        """
+        path = entry.path
+        if not usable_path(path):
+            self._not_sent.append(NotSent(None, NotSentReason.UNREADABLE_FILE, None))
+            return
+        if self._manifest.surface_for(path) is not SurfaceClass.PRODUCTION:
+            return
+        refusal = self._refusal(path)
+        if refusal is not None:
+            self._not_sent.append(NotSent(None, refusal, path))
+            return
+        head = self._head(path)
+        if head is None or head.lines is None:
+            binary = head is not None and not head.python
+            reason = NotSentReason.NOT_TEXT if binary else NotSentReason.UNREADABLE_FILE
+            self._not_sent.append(NotSent(None, reason, path))
+            return
+        base: bytes | None = None
+        if entry.status != "added":
+            base = self._reader.read(self._ctx.merge_base_dir, entry.previous_path or path)
+        changes = line_changes(base, head.data, python=head.python)
+        count = len(head.lines)
+        if changes.whole_file:
+            windows = [(1, count)] if count else []
+        else:
+            touched = sorted(changes.changed | changes.deletions)
+            windows = [w for w in (_window(n, n, count) for n in touched) if w is not None]
+        if windows:
+            self._ranges.setdefault(path, []).extend(windows)
+
+    def add_changes(self) -> None:
+        """Every changed file once; a removed file has no head lines."""
+        seen: set[str] = set()
+        for entry in self._ctx.changed_files:
+            if entry.status != "removed" and entry.path not in seen:
+                seen.add(entry.path)
+                self._add_change(entry)
+
     def _files(self) -> tuple[FileLines, ...]:
         files: list[FileLines] = []
         for path in sorted(self._ranges):
-            text = self._lines[path]
-            assert text is not None
+            head = self._heads[path]
+            text = () if head is None or head.lines is None else head.lines
             ranges = merge_ranges(self._ranges[path])
             texts = tuple(line for start, end in ranges for line in text[start - 1 : end])
             files.append(FileLines(path=path, ranges=ranges, texts=texts))
         return tuple(files)
 
-    def result(self) -> Material:
+    def result(self, fixed: FixedParts) -> Material:
         return Material(
-            fixed=FixedParts(),
+            fixed=fixed,
             findings=tuple(self._entries),
             files=self._files(),
             not_sent=tuple(self._not_sent),
@@ -223,10 +337,11 @@ def build_material(
 ) -> Material:
     """Everything one run would show a model, and what it leaves out.
 
-    ``include_author_text`` false leaves the pull request's body and the
-    commit messages out.
+    The escalated findings with their head lines, the changed lines of changed
+    files on production surfaces, the manifest slice, and the pull request's
+    body and commit messages unless ``include_author_text`` is false.
     """
-    del include_author_text
     builder = _Builder(ctx, triaged)
     builder.add_findings(triaged)
-    return builder.result()
+    builder.add_changes()
+    return builder.result(_fixed_parts(ctx, include_author_text=include_author_text))
