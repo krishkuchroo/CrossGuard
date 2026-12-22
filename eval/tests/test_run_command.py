@@ -429,7 +429,7 @@ def test_a_refused_record_gives_status_1_and_leaves_the_case_open(
     assert run("e1", "--system", "scripted", scripted=make_scripted(answer)) == 1
     captured = capsys.readouterr()
     assert captured.err.startswith(f"crossguard-eval: {TWO}: the record names repository zzz")
-    assert captured.err.endswith("; the case stays open\n")
+    assert captured.err.endswith("; this review is not stored\n")
     assert captured.err[:-1].isprintable()
     assert len(captured.err) < 700
     assert captured.out.splitlines()[-1] == str(results / DAY / "report.md")

@@ -66,7 +66,7 @@ the command itself.
   the results hold the labels. Whoever connects a system has to keep it away from both.
 - **What a system answers is checked before it is stored.** Its record has to name the pull request
   and the attempt it was given, and the provider, model and prompt version that the system declares.
-  Otherwise the run ends with status 1, nothing of the review is stored, and the case stays open.
+  Otherwise the run ends with status 1, and nothing of the review is stored.
   So a fallback to another model inside a system does not get into a run. An exception of the
   system, or an answer that cannot be written as JSON and read back, is stored as a failure of its
   case, and the run goes on.

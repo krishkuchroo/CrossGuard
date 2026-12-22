@@ -329,7 +329,7 @@ def _run_locked(
             f"{same} goes on with this run"
         )
     except RecordRefused as error:
-        stopped = f"{error}; the case stays open"
+        stopped = f"{error}; this review is not stored"
     # The report of the date on which the run was started, which can be an earlier one.
     print(write_report(results_dir, run.description.started_on))
     if stopped is not None:
