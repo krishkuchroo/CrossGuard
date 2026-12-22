@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from typing import NoReturn
 
@@ -13,6 +14,7 @@ from crossguard_eval.cache import (
     CacheLayout,
     replace_dir,
     resolve_cache_root,
+    resolve_results_dir,
     staging_dir,
     write_atomic,
 )
@@ -54,6 +56,41 @@ def test_without_option_variable_and_source_tree_there_is_no_root(
     monkeypatch.setattr(cache, "__file__", str(tmp_path / "lib/site/crossguard_eval/cache.py"))
     with pytest.raises(CacheError, match="CROSSGUARD_EVAL_CACHE"):
         resolve_cache_root(None, {})
+
+
+def test_the_results_directory_comes_from_the_option_or_the_source_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert resolve_results_dir(Path("/from/option")) == Path("/from/option")
+    source_tree = Path(cache.__file__).resolve().parents[2]
+    assert resolve_results_dir(None) == source_tree / "results"
+    monkeypatch.chdir(tmp_path)
+    assert resolve_results_dir(Path("somewhere")) == Path.cwd() / "somewhere"
+    monkeypatch.setattr(cache, "__file__", str(tmp_path / "lib/site/crossguard_eval/cache.py"))
+    with pytest.raises(CacheError, match="--results-dir"):
+        resolve_results_dir(None)
+
+
+def test_write_atomic_flushes_the_file_then_renames_it_then_flushes_the_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    steps: list[str] = []
+    fsync, replace = os.fsync, Path.replace
+
+    def record_fsync(handle: int) -> None:
+        is_dir = stat.S_ISDIR(os.fstat(handle).st_mode)
+        # A file that was not handed to the system yet would be flushed empty.
+        steps.append("directory" if is_dir else f"file of {os.fstat(handle).st_size} bytes")
+        fsync(handle)
+
+    def record_replace(self: Path, target: Path) -> Path:
+        steps.append("rename")
+        return replace(self, target)
+
+    monkeypatch.setattr(os, "fsync", record_fsync)
+    monkeypatch.setattr(Path, "replace", record_replace)
+    write_atomic(tmp_path / "file.json", b"new")
+    assert steps == ["file of 3 bytes", "rename", "directory"]
 
 
 def test_write_atomic_replaces_the_file(tmp_path: Path) -> None:

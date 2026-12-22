@@ -38,6 +38,7 @@ ALLOWED_MODULES = {
     "shutil",
     "sys",
     "tempfile",
+    "time",
     "typing",
     "warnings",
 }
