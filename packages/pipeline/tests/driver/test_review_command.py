@@ -592,14 +592,15 @@ def test_a_repository_name_with_control_characters_is_printed_on_one_line(
 def test_the_banner_names_the_real_and_the_stub_stages(
     clone: Clone, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert len(REAL_STAGES) == 7 and len(STUB_STAGES) == 5
+    assert len(REAL_STAGES) == 8 and len(STUB_STAGES) == 4
 
     assert _run(_args("--event", str(PULL_REQUEST_OPENED))) == 0
     without = capsys.readouterr().out
     first, second = without.splitlines()[:2]
     assert f"real stages: {', '.join(REAL_STAGES)}" in first
     assert f"stub stages: {', '.join(STUB_STAGES)}" in first
-    assert "no model is called" in first and "no patch is run" in first
+    assert "a model is called only through the caller's provider" in first
+    assert "no patch is run" in first
     assert "no checkout was given" in second
     assert "nothing to read" in second
     assert _last_line(without) == "conclusion: failure", "no manifest is a blocking finding"

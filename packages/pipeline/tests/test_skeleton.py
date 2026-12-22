@@ -58,12 +58,12 @@ def test_real_stages() -> None:
         "scan",
         "manifest_checks",
         "triage",
+        "verify",
         "gate",
         "conclude_check_run",
     )
     assert set(REAL_STAGES) <= set(STAGE_ORDER)
     assert STUB_STAGES == (
-        "verify",
         "corroborate",
         "request_proof",
         "propose_patch",
@@ -89,7 +89,7 @@ def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:
     assert "- Decided by row `gate.manifest-missing`, findings: 1" in check_run.summary
     assert github.in_progress == []
     assert outcome.conclusion is Conclusion.FAILURE
-    assert llm.requests == [], "no stage makes a model call yet"
+    assert llm.requests == [], "no trigger fired, so no model call is made"
 
     assert len(audit.events) == 13, "one per stage, and one decision each for finding and run"
     assert audit.chain_is_intact()

@@ -18,9 +18,11 @@ Without it no checkout exists: the scan and the tree checks have nothing to
 read, and the manifest is the file given with ``--manifest`` or missing, which
 is a blocking finding.
 
-The stages that run for real are ``stages.REAL_STAGES``; ``stages.STUB_STAGES``
-(the model stages and the patch stages) return empty results, so no model is
-called and no patch is run, whatever ports the caller passes. The banner says
+The stages that run for real are ``stages.REAL_STAGES``. ``verify`` is one of
+them: a model is called only through the provider among the caller's ports,
+and only for an eligible pull request with a trigger fired.
+``stages.STUB_STAGES`` (corroboration and the patch stages) return empty
+results, so no patch is run, whatever ports the caller passes. The banner says
 so on every run.
 
 A completed run exits 0 whatever it concludes. Everything that stops a run
@@ -219,7 +221,7 @@ def _banner(*, from_clone: bool) -> tuple[str, str]:
     stages = (
         f"CrossGuard review: real stages: {', '.join(REAL_STAGES)}; "
         f"stub stages: {', '.join(STUB_STAGES)}; "
-        "no model is called and no patch is run"
+        "a model is called only through the caller's provider and no patch is run"
     )
     if from_clone:
         trees = (

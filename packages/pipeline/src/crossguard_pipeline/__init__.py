@@ -4,8 +4,10 @@
 ``crossguard review`` subcommand over it: ``--event`` needs a webhook file,
 ``--pr`` needs a caller whose GitHub port knows the pull request, and
 ``--repo-dir`` reads the pull request's commits from a local clone through
-``local_clone``. ``REAL_STAGES`` names the stages that do their work; the model
-stages and the patch stages are still stubs that return empty results.
+``local_clone``. ``REAL_STAGES`` names the stages that do their work. ``verify``
+is one of them: it makes a model call through the provider the caller passes,
+and ``VerifyOptions`` is what a driver may set for it. Corroboration and the
+patch stages are still stubs that return empty results.
 
 The scan plumbing later stages reuse (config, tool runner seam, scanner runs,
 fingerprints, severities, recordings) is importable from here; the stage
@@ -99,6 +101,7 @@ from .types import (
     VerifyResult,
     WebhookError,
 )
+from .verifier.options import VerifyOptions
 
 __all__ = [
     "CHECK_RUN_NAME",
@@ -155,6 +158,7 @@ __all__ = [
     "ToolRunner",
     "TriageResult",
     "Unresolved",
+    "VerifyOptions",
     "VerifyResult",
     "WebhookError",
     "anchor_state",
