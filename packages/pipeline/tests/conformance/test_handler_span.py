@@ -283,6 +283,79 @@ def test_a_decorator_hook_covers_the_whole_function(
     assert _novelties(tmp_path / "outside", base, outside) == {(PREFIX + rule, "pre_existing")}
 
 
+BEFORE = "def before():\n    return 0\n\n\n"
+AFTER = "\n\ndef after():\n    return 2\n"
+BLOCKS = {
+    "middleware": (
+        "@app.middleware('http')\ndef hook(request, call_next):\n    x = 1\n"
+        "    return call_next(request)\n",
+        PREFIX + "middleware-may-answer-request",
+    ),
+    "exception-handler": (
+        "@app.exception_handler(403)\ndef hook(request, exc):\n    x = 1\n    raise exc\n",
+        PREFIX + "exception-handler-may-answer-request",
+    ),
+    "decorated-handler": (
+        "@app.get('/admin/x')\n@print\ndef x(user=Depends(require_admin)):\n    y = user\n"
+        "    print(y)\n",
+        DECORATED,
+    ),
+    "refused-loop": (
+        "def show():\n    for r in app.routes:\n        r.dependencies = []\n    print(1)\n",
+        INTERNALS,
+    ),
+    "refused-loop-of-the-module": (
+        "for r in app.routes:\n    r.dependencies = []\n    print(1)\n",
+        INTERNALS,
+    ),
+}
+
+
+def _around_block(block: str, *, before: str = BEFORE, after: str = AFTER) -> dict[str, str]:
+    imports = "from fastapi import Depends\nfrom zzapp.auth.deps import require_admin\n\n\n"
+    return {**BASE, "zzapp/main.py": f"{MAIN}{imports}{before}{block}{after}"}
+
+
+@pytest.mark.parametrize(("block", "rule"), list(BLOCKS.values()), ids=list(BLOCKS))
+def test_a_last_line_removed_from_a_judged_block_is_new(
+    tmp_path: Path, block: str, rule: str
+) -> None:
+    shorter = "".join(block.splitlines(keepends=True)[:-1])
+    for name, after in (("followed", "Z = 1\n" + AFTER), ("at-the-end", "Z = 1\n")):
+        base, head = _around_block(block, after=after), _around_block(shorter, after=after)
+        assert _novelties(tmp_path / name, base, head) == {(rule, "new")}
+
+
+@pytest.mark.parametrize(("block", "rule"), list(BLOCKS.values()), ids=list(BLOCKS))
+def test_a_neighbour_added_or_removed_leaves_a_judged_block_as_it_was(
+    tmp_path: Path, block: str, rule: str
+) -> None:
+    close = {"before": BEFORE.rstrip("\n") + "\n", "after": AFTER.lstrip("\n")}
+    changes = [("before", BEFORE), ("after", AFTER), *close.items()]
+    for i, (side, neighbour) in enumerate(changes):
+        both = _around_block(block, **{side: neighbour})
+        alone = _around_block(block, **{side: ""})
+        root = tmp_path / str(i)
+        assert _novelties(root / "removed", both, alone) == {(rule, "pre_existing")}, side
+        assert _novelties(root / "added", alone, both) == {(rule, "pre_existing")}, side
+
+
+def test_one_of_two_equal_blocks_changed_into_the_other_is_new(tmp_path: Path) -> None:
+    block, rule = BLOCKS["middleware"]
+    shorter = "".join(block.splitlines(keepends=True)[:-1])
+    base = _around_block(block + "\n\n" + shorter)
+    head = _around_block(shorter + "\n\n" + shorter)
+    assert (rule, "new") in _novelties(tmp_path, base, head)
+
+
+def test_a_judged_block_that_is_moved_is_new(tmp_path: Path) -> None:
+    block, rule = BLOCKS["middleware"]
+    others = "".join(f"\n\ndef other{i}():\n    return {i}\n" for i in range(5))
+    base = _around_block(block, after=others + AFTER)
+    head = _around_block("", after=others + "\n\n" + block + AFTER)
+    assert _novelties(tmp_path, base, head) == {(rule, "new")}
+
+
 def test_a_decorator_hook_covers_the_whole_class(tmp_path: Path) -> None:
     text = MAIN + "\n\n@app.exception_handler(403)\nclass Refuse:\n    y = 1\n    x = 1\n"
     base = {**BASE, "zzapp/main.py": text}

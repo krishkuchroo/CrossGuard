@@ -60,8 +60,11 @@ Novelty (D-17) mirrors ``scanning.differential.mark_novelty``. The check runs
 over the whole head tree and the whole merge-base tree with the same manifest.
 Per fingerprint, the head occurrences above the base count are new, taking
 first those whose span the diff touches, then the highest start line. Any
-violation whose span the diff touches, or whose file was added, is new. With
-no merge-base checkout every violation is new.
+violation whose span the diff touches, or whose file was added, is new. For a
+span that is a whole definition or ``for``, its text decides whether a line was
+removed from it: it is touched when the merge-base file does not hold that text,
+and a neighbour that is removed does not touch it. With no merge-base checkout
+every violation is new.
 
 Nothing read from a checkout reaches a ``Finding`` except a validated path in
 ``file`` and a handler's qualified name in ``enclosing_function`` (only when
@@ -91,13 +94,19 @@ from crossguard_contracts import (
     match_path,
 )
 
-from ..analysis.linediff import line_changes
-from ..analysis.pysource import safe_qualname
+from ..analysis.linediff import LineChanges, line_changes
+from ..analysis.pysource import safe_qualname, split_lines
 from ..scanning.findings import PendingFinding
 from ..scanning.fs import validate_repo_path
 from ..types import ChangedFile, ReviewContext
 from .anchors import anchor_state, reference_root
-from .fastapi_routes import Route, RouteTable, UnresolvableRoute, extract_route_table
+from .fastapi_routes import (
+    Route,
+    RouteTable,
+    UnresolvableRoute,
+    block_spans,
+    extract_route_table,
+)
 from .policy import manifest_check_pending
 from .pytree import PythonTree, Symbol, resolve_qualified_name
 
@@ -561,16 +570,56 @@ def _pending(v: RouteViolation, novelty: Novelty) -> PendingFinding:
     )
 
 
+def _changed_blocks(
+    head_tree: PythonTree, path: str, base_tree: PythonTree, previous: str
+) -> dict[tuple[int, int], bool]:
+    """The spans of the head file's blocks (``block_spans``), and for each whether
+    the base file does not hold its text as a block, or holds it fewer times."""
+
+    def blocks(tree: PythonTree, rel: str) -> dict[tuple[int, int], tuple[bytes, ...]]:
+        module, source = tree.module(rel), tree.source(rel)
+        if module is None or source is None:
+            return {}
+        lines = split_lines(source, python=True)
+        return {(a, b): tuple(lines[a - 1 : b]) for a, b in block_spans(module)}
+
+    before = Counter(blocks(base_tree, previous).values())
+    after = blocks(head_tree, path)
+    counts = Counter(after.values())
+    return {span: counts[text] > before[text] for span, text in after.items()}
+
+
+def _touching(
+    changes: LineChanges, blocks: Mapping[tuple[int, int], bool]
+) -> Callable[[int, int], bool]:
+    """Whether the diff touches a span, for a block by its text as well.
+
+    ``line_changes`` puts a deletion at the next line that is left. For the last
+    lines of a block that is a line behind it, and for a neighbour in front it is
+    the block's own first line. So for a block a deletion point says nothing, and
+    its text does."""
+    added = LineChanges(changes.changed, frozenset(), changes.whole_file)
+
+    def touches(start: int, end: int) -> bool:
+        block = blocks.get((start, end))
+        if block is None:
+            return changes.touches_range(start, end)
+        return block or added.touches_range(start, end)
+
+    return touches
+
+
 def span_touched(
     changed: Sequence[ChangedFile], tables: RouteTables
 ) -> Callable[[str, tuple[int, int]], bool]:
     """Whether the diff touches ``span`` of the head file ``path``.
 
     Changed lines come from ``line_changes`` over the merge-base bytes (at the
-    previous path for a rename) and the head bytes. An added file is touched
-    throughout, and so is a changed file whose head bytes cannot be read, or
-    any changed file when there is no head tree (toward new). A file that is
-    not among ``changed`` is never touched.
+    previous path for a rename) and the head bytes, changed definitions and
+    loops from ``_changed_blocks``. An added file is touched throughout, and so
+    is a changed file when either side cannot be read, or any changed file when
+    there is no head tree (toward new). A file that is not among ``changed`` is
+    never touched.
     """
     by_path = {cf.path: cf for cf in changed if validate_repo_path(cf.path)}
     cache: dict[str, Callable[[int, int], bool]] = {}
@@ -600,9 +649,15 @@ def span_touched(
                 if tables.base_tree is not None and validate_repo_path(previous)
                 else None
             )
-            result = (
-                _always if head is None else line_changes(base, head, python=True).touches_range
-            )
+            if head is None or base is None or tables.base_tree is None:
+                result = _always
+            else:
+                changes = line_changes(base, head, python=True)
+                if changes.whole_file:  # over the line guard: no block is read
+                    result = _always
+                else:
+                    blocks = _changed_blocks(tables.head_tree, path, tables.base_tree, previous)
+                    result = _touching(changes, blocks)
         cache[path] = result
         return result
 

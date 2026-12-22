@@ -658,6 +658,16 @@ def _lines(node: ast.AST) -> tuple[int, int]:
     return start, end if isinstance(end, int) and end >= start else start
 
 
+def block_spans(module: ast.Module) -> Iterable[tuple[int, int]]:
+    """The span of every definition and every ``for`` of a module: the blocks a
+    route or a construct can have as its ``span``."""
+    for node in ast.walk(module):
+        if isinstance(node, (*_FUNCTIONS, ast.ClassDef)):
+            yield _definition_span(node)
+        elif isinstance(node, ast.For | ast.AsyncFor):
+            yield _lines(node)
+
+
 def _definition_span(
     node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
 ) -> tuple[int, int]:
