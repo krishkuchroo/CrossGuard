@@ -3,8 +3,9 @@
 The launcher builds and runs images through the Docker command line, which is a privileged
 capability and a stated trade-off. ``--check-config`` loads and validates the configuration and
 the token file, prints paths and limits (never the token) and exits 0, or exits 2 naming the fix.
-Without it the launcher binds ``listen_host:listen_port`` (default 127.0.0.1:8090) and serves
-until stopped.
+Without it the launcher first checks what it needs (``preflight``): a failed check is printed with
+its fix and ends the command with 1; no option skips that. Then it binds
+``listen_host:listen_port`` (default 127.0.0.1:8090) and serves until stopped.
 
 Heavy imports (uvicorn, the Docker runtime, the app) happen inside ``run`` so that listing
 ``crossguard --help`` does not pay for them.
@@ -66,6 +67,12 @@ def run(args: argparse.Namespace) -> int:
         for line in _summary(config, path):
             print(line)
         return 0
+    from crossguard_preflight.core import at_start
+
+    from .preflight import launcher_checks
+
+    if not at_start("crossguard sandbox-launcher", launcher_checks(config)):
+        return 1
     import uvicorn
 
     from .launcher import LauncherDeps, Slots, create_launcher_app

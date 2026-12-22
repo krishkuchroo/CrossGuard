@@ -12,13 +12,19 @@ import sqlite3
 from collections.abc import Callable, Generator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
-from typing import LiteralString, Protocol
+from typing import Final, LiteralString, Protocol
 
 import psycopg
 from psycopg.rows import TupleRow
 
 Param = str | int | None
 Row = tuple[object, ...]
+
+
+LOCK_SCHEMA: Final[LiteralString] = "SELECT pg_advisory_xact_lock(7305421968)"
+"""Two sessions that run ``CREATE TABLE IF NOT EXISTS`` at once can fail on a catalogue index.
+The audit store takes the same lock with a statement of its own; a test compares the two. The key
+is any fixed number. Never run against a server."""
 
 
 class StateUnavailableError(Exception):
@@ -37,6 +43,10 @@ class Tx(Protocol):
     def fetchone(self, sql: LiteralString, params: Sequence[Param] = ()) -> Row | None: ...
 
     def fetchall(self, sql: LiteralString, params: Sequence[Param] = ()) -> list[Row]: ...
+
+    def lock_schema(self) -> None:
+        """Wait until no other process is creating tables. The lock ends with the transaction."""
+        ...
 
 
 class Database(Protocol):
@@ -62,6 +72,9 @@ class _SqliteTx:
     def fetchall(self, sql: LiteralString, params: Sequence[Param] = ()) -> list[Row]:
         rows: list[Row] = self._conn.execute(sql, tuple(params)).fetchall()
         return rows
+
+    def lock_schema(self) -> None:
+        """Nothing to do: ``BEGIN IMMEDIATE`` already lets one writer in at a time."""
 
 
 class SqliteDatabase:
@@ -113,6 +126,9 @@ class _PostgresTx:
     def fetchall(self, sql: LiteralString, params: Sequence[Param] = ()) -> list[Row]:
         rows: list[Row] = self._conn.execute(_pg(sql), tuple(params)).fetchall()
         return rows
+
+    def lock_schema(self) -> None:
+        self._conn.execute(LOCK_SCHEMA)
 
 
 class PostgresDatabase:

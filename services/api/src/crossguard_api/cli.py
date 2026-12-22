@@ -2,7 +2,9 @@
 
 ``--check-config`` loads and validates the configuration and the secret files, prints ids and
 paths (never file contents) and exits 0, or exits 2 naming the fix. Without it the service
-binds ``listen_host:listen_port`` (default 127.0.0.1:8080) and serves until stopped.
+first checks what it needs (``preflight``): a failed check is printed with its fix and ends the
+command with 1; no option skips that. Then it binds ``listen_host:listen_port`` (default
+127.0.0.1:8080) and serves until stopped.
 
 Heavy imports (uvicorn, the service wiring) happen inside ``run`` so that listing
 ``crossguard --help`` does not pay for them.
@@ -73,6 +75,12 @@ def run(args: argparse.Namespace) -> int:
             for line in _summary(config, path):
                 print(line)
             return 0
+        from crossguard_preflight.core import at_start
+
+        from .preflight import api_checks
+
+        if not at_start("crossguard serve", api_checks(config, secrets)):
+            return 1
         from .service import build_service, create_service_app
 
         # before the service is built: with the Temporal driver that starts a worker which

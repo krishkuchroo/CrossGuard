@@ -17,6 +17,7 @@ members = [
     "crossguard-eval",
     "crossguard-harness",
     "crossguard-pipeline",
+    "crossguard-preflight",
     "crossguard-sandbox",
     "crossguard-testkit",
     "crossguard-worker",
@@ -202,6 +203,7 @@ dependencies = [
     { name = "crossguard-audit" },
     { name = "crossguard-contracts" },
     { name = "crossguard-pipeline" },
+    { name = "crossguard-preflight" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "psycopg", extra = ["binary"] },
@@ -215,6 +217,7 @@ requires-dist = [
     { name = "crossguard-audit", editable = "packages/audit" },
     { name = "crossguard-contracts", editable = "packages/contracts" },
     { name = "crossguard-pipeline", editable = "packages/pipeline" },
+    { name = "crossguard-preflight", editable = "services/preflight" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
@@ -251,6 +254,7 @@ dependencies = [
     { name = "crossguard-contracts" },
     { name = "crossguard-harness" },
     { name = "crossguard-pipeline" },
+    { name = "crossguard-preflight" },
     { name = "crossguard-sandbox" },
     { name = "crossguard-testkit" },
     { name = "crossguard-worker" },
@@ -264,6 +268,7 @@ requires-dist = [
     { name = "crossguard-contracts", editable = "packages/contracts" },
     { name = "crossguard-harness", editable = "harness" },
     { name = "crossguard-pipeline", editable = "packages/pipeline" },
+    { name = "crossguard-preflight", editable = "services/preflight" },
     { name = "crossguard-sandbox", editable = "services/sandbox" },
     { name = "crossguard-testkit", editable = "packages/testkit" },
     { name = "crossguard-worker", editable = "services/worker" },
@@ -328,12 +333,18 @@ requires-dist = [
 ]
 
 [[package]]
+name = "crossguard-preflight"
+version = "0.1.0"
+source = { editable = "services/preflight" }
+
+[[package]]
 name = "crossguard-sandbox"
 version = "0.1.0"
 source = { editable = "services/sandbox" }
 dependencies = [
     { name = "crossguard-contracts" },
     { name = "crossguard-pipeline" },
+    { name = "crossguard-preflight" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "pydantic" },
@@ -344,6 +355,7 @@ dependencies = [
 requires-dist = [
     { name = "crossguard-contracts", editable = "packages/contracts" },
     { name = "crossguard-pipeline", editable = "packages/pipeline" },
+    { name = "crossguard-preflight", editable = "services/preflight" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "pydantic", specifier = ">=2.11" },
@@ -374,6 +386,7 @@ dependencies = [
     { name = "crossguard-audit" },
     { name = "crossguard-contracts" },
     { name = "crossguard-pipeline" },
+    { name = "crossguard-preflight" },
     { name = "crossguard-sandbox" },
     { name = "pydantic" },
     { name = "temporalio" },
@@ -385,6 +398,7 @@ requires-dist = [
     { name = "crossguard-audit", editable = "packages/audit" },
     { name = "crossguard-contracts", editable = "packages/contracts" },
     { name = "crossguard-pipeline", editable = "packages/pipeline" },
+    { name = "crossguard-preflight", editable = "services/preflight" },
     { name = "crossguard-sandbox", editable = "services/sandbox" },
     { name = "pydantic", specifier = ">=2.11" },
     { name = "temporalio", specifier = ">=1.38" },

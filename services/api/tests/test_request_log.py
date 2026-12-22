@@ -46,27 +46,31 @@ def send(*args, **kwargs):
 """
 
 _SERVE = """
-import uvicorn, crossguard_api.service as service
+import uvicorn, crossguard_api.preflight, crossguard_api.service as service
+crossguard_api.preflight.api_checks = lambda *args: ()
 service.build_service = service.create_service_app = lambda *args: None
 uvicorn.run = send
 """
 
 # with the Temporal driver, building the service starts a worker that downloads trees
 _SERVE_STARTING = """
-import uvicorn, crossguard_api.service as service
+import uvicorn, crossguard_api.preflight, crossguard_api.service as service
+crossguard_api.preflight.api_checks = lambda *args: ()
 logging.basicConfig(level=logging.INFO)
 service.build_service = send
 service.create_service_app = uvicorn.run = lambda *args, **kwargs: None
 """
 
 _LAUNCHER = """
-import uvicorn
+import uvicorn, crossguard_sandbox.preflight
+crossguard_sandbox.preflight.launcher_checks = lambda *args: ()
 uvicorn.run = send
 """
 
 # this command sets up no logging of its own, so a host that logs at INFO is stood in for
 _WORKER = """
-import crossguard_worker.cli as worker
+import crossguard_worker.cli as worker, crossguard_worker.preflight
+crossguard_worker.preflight.start_checks = lambda *args: ()
 logging.basicConfig(level=logging.INFO)
 async def connect_client(*args):
     send()

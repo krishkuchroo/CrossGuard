@@ -26,6 +26,7 @@ from ._sql import (
     ADVANCE_CHAIN,
     INSERT_CHAIN,
     INSERT_EVENT,
+    LOCK_SCHEMA,
     MARK_FINISHED,
     SCHEMA_STATEMENTS,
     SELECT_CHAIN,
@@ -96,6 +97,7 @@ class PostgresChainStore:
 
     def ensure_schema(self) -> None:
         with self._open() as conn:
+            conn.execute(LOCK_SCHEMA)
             for statement in SCHEMA_STATEMENTS:
                 conn.execute(statement)
 

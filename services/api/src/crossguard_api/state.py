@@ -266,6 +266,7 @@ class SqlStateStore:
 
     def ensure_schema(self) -> None:
         with self._db.transaction() as tx:
+            tx.lock_schema()
             for statement in _SCHEMA:
                 tx.execute(statement)
 
