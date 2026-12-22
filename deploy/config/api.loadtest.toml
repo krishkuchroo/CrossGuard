@@ -1,0 +1,47 @@
+# The API's configuration in the load test (docker-compose.loadtest.yml). No secret is in it:
+# secrets are named by path. GitHub is the fake one, and only its invented repositories are allowed.
+
+app_id = 123456
+private_key_file = "/run/secrets/github_app_private_key"
+webhook_secret_file = "/run/secrets/github_webhook_secret"
+
+github_api_url = "http://fake-github:8480"
+
+state_dsn_file = "/run/secrets/postgres_dsn"
+audit_dsn_file = "/run/secrets/postgres_dsn"
+workdir = "/var/lib/crossguard/checkouts/work"
+
+# Once at the start and then not again: it must not begin a review that a webhook is about to.
+reconcile_interval_seconds = 86400
+
+driver = "temporal"
+temporal_address = "temporal:7233"
+
+listen_host = "0.0.0.0"
+listen_port = 8080
+
+otlp_endpoint = "http://otel-collector:4318"
+
+[allowlist]
+installation_ids = [9001]
+user_ids = [8001]
+
+[[allowlist.repositories]]
+id = 7001
+full_name = "crossguard-loadtest/repo-1"
+
+[[allowlist.repositories]]
+id = 7002
+full_name = "crossguard-loadtest/repo-2"
+
+[[allowlist.repositories]]
+id = 7003
+full_name = "crossguard-loadtest/repo-3"
+
+[[allowlist.repositories]]
+id = 7004
+full_name = "crossguard-loadtest/repo-4"
+
+[[allowlist.repositories]]
+id = 7005
+full_name = "crossguard-loadtest/repo-5"

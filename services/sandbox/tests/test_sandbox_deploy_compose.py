@@ -7,6 +7,7 @@ an override file or the output of ``docker compose config``. Nothing here starts
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -19,17 +20,22 @@ import yaml
 from pydantic import BaseModel
 
 from crossguard_api.config import ServiceConfig, check_driver
+from crossguard_loadtest.synthetic import AUTHOR_ID, INSTALLATION_ID, World
 from crossguard_sandbox.config import LauncherConfig
 from crossguard_worker.config import WorkerConfig, check_worker_config
 
 DEPLOY: Final = Path(__file__).resolve().parents[3] / "deploy"
 BASE: Final = DEPLOY / "docker-compose.yml"
 OFFLINE: Final = DEPLOY / "docker-compose.offline.yml"
+LOADTEST: Final = DEPLOY / "docker-compose.loadtest.yml"
 SOCKET: Final = "/var/run/docker.sock"
 API_CONFIG_TARGET: Final = "/etc/crossguard/api.toml"
+RESULTS_TARGET: Final = "/results"
+
+Table = dict[str, tuple[set[str], set[str]]]
 
 # service -> (networks it may join, secrets it may hold)
-SERVICES: Final[dict[str, tuple[set[str], set[str]]]] = {
+SERVICES: Final[Table] = {
     "api": (
         {"backend", "outside"},
         {"github_app_private_key", "github_webhook_secret", "postgres_dsn"},
@@ -44,6 +50,17 @@ SERVICES: Final[dict[str, tuple[set[str], set[str]]]] = {
     "otel-collector": ({"backend", "outside"}, {"grafana_otlp_auth"}),
     "smee": ({"outside"}, {"smee_url"}),
     "lgtm": ({"backend", "ui"}, set()),
+}
+# The load test's file only: with these rows a service gets no more than in its own row, and the
+# services that would need a way out or a real credential may have neither.
+LOADTEST_SERVICES: Final[Table] = {
+    **SERVICES,
+    "api": ({"backend"}, SERVICES["api"][1]),
+    "worker-scan": ({"backend"}, {"postgres_dsn"}),
+    "worker-llm": ({"backend"}, {"postgres_dsn"}),
+    "otel-collector": ({"backend"}, set()),
+    "fake-github": ({"backend"}, set()),
+    "loadtest": ({"backend"}, {"github_webhook_secret"}),
 }
 # A service this table does not know gets the internal network, no secret and no port.
 UNKNOWN: Final[tuple[set[str], set[str]]] = ({"backend"}, set())
@@ -147,7 +164,7 @@ def mount(entry: Any) -> tuple[str, str]:
     return source, target
 
 
-def _mount_problem(service: str, source: str, target: str) -> str | None:
+def _mount_problem(service: str, source: str, target: str, table: Table) -> str | None:
     if "docker.sock" in source or "docker.sock" in target:
         if service == "sandbox-launcher" and source == target == SOCKET:
             return None
@@ -156,6 +173,8 @@ def _mount_problem(service: str, source: str, target: str) -> str | None:
         return None
     if service == "api" and target == API_CONFIG_TARGET:
         return None
+    if service == "loadtest" and service in table and target == RESULTS_TARGET:
+        return None  # the directory the user names for the report
     inside = source.startswith(("./", f"{DEPLOY}/")) and ".." not in source.split("/")
     return None if inside else f"mounts {source}, which is not in deploy/"
 
@@ -187,8 +206,8 @@ def _setting_problems(service: str, spec: dict[str, Any]) -> list[str]:
     ]
 
 
-def service_problems(service: str, spec: dict[str, Any]) -> list[str]:
-    networks, secrets = SERVICES.get(service, UNKNOWN)
+def service_problems(service: str, spec: dict[str, Any], table: Table = SERVICES) -> list[str]:
+    networks, secrets = table.get(service, UNKNOWN)
     problems = [f"{key} is not allowed" for key in REFUSED_KEYS if spec.get(key)]
     if spec.get("group_add") and service != "sandbox-launcher":
         problems.append("group_add is not allowed")
@@ -215,7 +234,7 @@ def service_problems(service: str, spec: dict[str, Any]) -> list[str]:
                 problems.append(f"{name} looks like a credential")
 
     mounts = [mount(entry) for entry in listed(spec, "volumes")]
-    problems += [p for p in (_mount_problem(service, *m) for m in mounts) if p]
+    problems += [p for p in (_mount_problem(service, *m, table) for m in mounts) if p]
     if "image" in spec and not build and DIGEST.fullmatch(str(spec["image"])) is None:
         problems.append("the image has no digest")
     if whole and not spec.get("mem_limit"):
@@ -223,11 +242,11 @@ def service_problems(service: str, spec: dict[str, Any]) -> list[str]:
     return problems + _setting_problems(service, spec)
 
 
-def compose_problems(doc: dict[str, Any]) -> list[str]:
+def compose_problems(doc: dict[str, Any], table: Table = SERVICES) -> list[str]:
     problems = [
         f"{service}: {problem}"
         for service, spec in block(doc, "services").items()
-        for problem in service_problems(service, spec)
+        for problem in service_problems(service, spec, table)
     ]
     for name, network in block(doc, "networks").items():
         if name in INTERNAL_NETWORKS and network.get("internal") is not True:
@@ -289,7 +308,52 @@ def test_the_checkouts_are_writable_for_the_api_and_the_scan_worker_only(base_te
 
 @pytest.mark.parametrize("path", sorted(DEPLOY.glob("docker-compose*.yml")), ids=lambda p: p.name)
 def test_every_compose_file_passes(path: Path) -> None:
-    assert compose_problems(load(path.read_text())) == []
+    table = LOADTEST_SERVICES if path == LOADTEST else SERVICES
+    assert compose_problems(load(path.read_text()), table) == []
+
+
+def test_the_rows_of_the_load_test_are_for_its_own_file_only() -> None:
+    problems = compose_problems(load(LOADTEST.read_text()))
+    assert "loadtest: must not hold github_webhook_secret" in problems
+    assert any("which is not in deploy/" in problem for problem in problems)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("  fake-github:\n", '  fake-github:\n    ports: ["127.0.0.1:8480:8480"]\n'),
+        ("networks: !override [backend]", "networks: !override [backend, outside]"),
+        ("networks: [backend]", "networks: [backend, ui]"),
+        ("secrets: [github_webhook_secret]", "secrets: [github_app_private_key]"),
+        ("secrets: !override [postgres_dsn]", "secrets: [postgres_dsn, claude_code_oauth_token]"),
+        (":/results", ":/host"),
+    ],
+)
+def test_a_loosened_load_test_is_refused(old: str, new: str) -> None:
+    text = LOADTEST.read_text()
+    assert old in text
+    assert compose_problems(load(text.replace(old, new)), LOADTEST_SERVICES) != []
+
+
+def test_the_load_test_shares_no_volume_and_no_secret_file_with_the_deployment() -> None:
+    doc = load(LOADTEST.read_text())
+    assert doc["name"] != load(BASE.read_text())["name"]
+    base_secrets = set(block(load(BASE.read_text()), "secrets"))
+    given = block(doc, "secrets")
+    # the offline file takes the Grafana credential away
+    assert set(given) == base_secrets - {"grafana_otlp_auth"}
+    files = {name: str(s["file"]) for name, s in given.items() if s}
+    assert set(given) - set(files) == {"claude_code_oauth_token", "smee_url"}
+    assert all(f.startswith("${CROSSGUARD_LOADTEST_SECRETS_DIR:?") for f in files.values())
+
+
+def test_the_load_test_image_is_a_target_of_its_own() -> None:
+    services = block(load(LOADTEST.read_text()), "services")
+    targets = {name: s["build"]["target"] for name, s in services.items() if "build" in s}
+    assert targets == dict.fromkeys(("worker-llm", "fake-github", "loadtest"), "loadtest")
+    text = (DEPLOY / "images" / "Dockerfile").read_text()
+    assert "\nFROM base AS loadtest\n" in text
+    assert text.count("crossguard-loadtest") == 1  # in no other target
 
 
 def test_the_memory_limits_fit(base_text: str) -> None:
@@ -318,6 +382,42 @@ def test_the_merged_files_parse_and_pass(files: tuple[Path, ...]) -> None:
     assert ("outside" in names(collector["networks"])) is not offline
     assert ("grafana_otlp_auth" in names(collector.get("secrets"))) is not offline
     assert ("grafana_otlp_auth" in doc["secrets"]) is not offline
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(shutil.which("docker") is None, reason="needs the docker command line")
+def test_the_merged_load_test_has_no_way_out_and_no_real_secret(tmp_path: Path) -> None:
+    """Only parses, as above. The directories are named but not made."""
+    keys = tmp_path / "keys"
+    argv = ["docker", "compose", "--env-file", str(DEPLOY / ".env.example"), "--profile", "run"]
+    for path in (BASE, OFFLINE, LOADTEST):
+        argv += ["-f", str(path)]
+    env = {
+        **os.environ,
+        "CROSSGUARD_LOADTEST_SECRETS_DIR": str(keys),
+        "CROSSGUARD_LOADTEST_OUT": str(tmp_path / "out"),
+    }
+
+    def config(environment: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        words = [*argv, "config", "--format", "json"]
+        return subprocess.run(words, capture_output=True, text=True, timeout=60, env=environment)
+
+    done = config(env)
+    assert done.returncode == 0, done.stderr
+    doc: dict[str, Any] = json.loads(done.stdout)
+    services = block(doc, "services")
+    assert compose_problems(doc, LOADTEST_SERVICES) == []
+    assert set(services) == set(LOADTEST_SERVICES) - {"smee", "egress-proxy"}
+    assert not any("outside" in names(s["networks"]) for s in services.values())
+    assert {name for name, s in services.items() if s.get("ports")} == {"temporal", "lgtm"}
+    assert not any("claude_code_oauth_token" in names(s.get("secrets")) for s in services.values())
+    files = [str(secret["file"]) for secret in block(doc, "secrets").values()]
+    assert files
+    assert all(Path(file).parent == keys for file in files)
+    assert not services["worker-llm"].get("environment")
+    assert 0 < memory_mb(doc) <= MAX_MEMORY_MB
+    for name in ("CROSSGUARD_LOADTEST_SECRETS_DIR", "CROSSGUARD_LOADTEST_OUT"):
+        assert config({key: value for key, value in env.items() if key != name}).returncode != 0
 
 
 POSTGRES_IMAGE: Final = (
@@ -406,8 +506,30 @@ def test_the_container_configurations_load() -> None:
     assert DIGEST.fullmatch(launcher.base_image)
 
 
+def test_the_load_test_allows_the_repositories_the_fake_makes_by_default() -> None:
+    api = ServiceConfig.model_validate(config_file("api.loadtest.toml", ServiceConfig))
+    check_driver(api)
+    world = World()
+    made = {(r.id, r.full_name) for r in world.by_name.values()}
+    assert {(r.id, r.full_name) for r in api.allowlist.repositories} == made
+    assert api.allowlist.installation_ids == {INSTALLATION_ID}
+    assert api.allowlist.user_ids == {AUTHOR_ID}
+    assert api.app_id == world.app_id
+    fake = block(load(LOADTEST.read_text()), "services")["fake-github"]
+    assert api.github_api_url == f"http://fake-github:{fake['command'][6]}"
+    # in all else it is the ordinary configuration, but the reconciler asks once only
+    ordinary = ServiceConfig.model_validate(config_file("api.toml", ServiceConfig))
+    own = {"allowlist", "github_api_url", "reconcile_interval_seconds"}
+    assert api.model_dump(exclude=own) == ordinary.model_dump(exclude=own)
+    assert api.reconcile_interval_seconds == 86400
+
+
 def test_a_configuration_names_only_secrets_its_service_holds() -> None:
-    owners = {"api.toml": "api", "sandbox-launcher.toml": "sandbox-launcher"}
+    owners = {
+        "api.toml": "api",
+        "api.loadtest.toml": "api",
+        "sandbox-launcher.toml": "sandbox-launcher",
+    }
     for queue in ("scan", "llm", "sandbox"):
         owners[f"worker-{queue}.toml"] = f"worker-{queue}"
     assert set(owners) == {path.name for path in (DEPLOY / "config").iterdir()}
