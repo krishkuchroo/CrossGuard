@@ -14,6 +14,7 @@ pull request's ``osv-scanner.toml`` is never read or passed.
 
 Each run sends package names and versions to ``api.osv.dev``; without the
 network the tool exits 127 and the run is a tool_error, never a clean result.
+It is the only scanner given the proxy variables of ``ScanConfig.osv_proxy``.
 
 Two runs per side: SARIF for the stored raw output and the result pointers,
 JSON (``--all-packages``) for the per-file evidence, the advisory groups and
@@ -126,9 +127,17 @@ def prepare_osv_config(dirs: RunDirs, default_branch_dir: Path | None) -> Path:
 
 
 def osv_calls(
-    dirs: RunDirs, *, side: Side, config_path: Path, timeout_s: float
+    dirs: RunDirs,
+    *,
+    side: Side,
+    config_path: Path,
+    timeout_s: float,
+    proxy: Mapping[str, str] | None = None,
 ) -> tuple[ToolCall, ToolCall]:
-    """The SARIF run and the ``--all-packages`` JSON run over ``tree``."""
+    """The SARIF run and the ``--all-packages`` JSON run over ``tree``.
+
+    ``proxy`` is ``ScanConfig.osv_proxy``: the closed list of proxy variables.
+    """
     common = (
         "osv-scanner",
         "scan",
@@ -143,7 +152,7 @@ def osv_calls(
     )
     out_sarif = dirs.out / f"{side}-osv.sarif.json"
     out_json = dirs.out / f"{side}-osv.json"
-    env = tool_env(dirs.home, dirs.tmp)
+    env = tool_env(dirs.home, dirs.tmp, proxy)
     sarif = ToolCall(
         argv=(*common, "--format", "sarif", "--output-file", str(out_sarif), "tree"),
         cwd=dirs.ws,
