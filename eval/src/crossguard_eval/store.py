@@ -360,12 +360,8 @@ def _entries(directory: Path, run: Path) -> Iterator[Path]:
     return (entry for entry in entries if not entry.name.startswith("."))
 
 
-def open_run(directory: Path) -> StoredRun:
-    """Read a run directory and check that its files belong together.
-
-    A file that does not fit is an error that names it. It is never skipped, because a skipped
-    outcome would look like an open case.
-    """
+def _description_of(directory: Path) -> RunDescription:
+    """The ``run.json`` of a run directory, when it fits the directory."""
     run_file = directory / _RUN_FILE
     where = _shown_path(run_file, directory)
     description = parse_json(_DESCRIPTION, _read(run_file, directory), where)
@@ -374,6 +370,16 @@ def open_run(directory: Path) -> StoredRun:
         or _run_number(directory.name, _stem(description)) is None
     ):
         raise DataError(f"{where} is that of another run: it does not fit its directory")
+    return description
+
+
+def open_run(directory: Path) -> StoredRun:
+    """Read a run directory and check that its files belong together.
+
+    A file that does not fit is an error that names it. It is never skipped, because a skipped
+    outcome would look like an open case.
+    """
+    description = _description_of(directory)
     selected = {stored.case.case_id: stored for stored in description.cases}
 
     # The outcomes first: another process may be adding to this run, and it records an attempt
@@ -428,3 +434,54 @@ def runs_of(results_dir: Path, day: date) -> list[StoredRun]:
         return description.experiment, description.system.name, number
 
     return sorted(runs, key=place)
+
+
+def same_run(one: RunDescription, other: RunDescription) -> bool:
+    """Whether the outcomes of one belong with those of the other.
+
+    The digest covers the labels, the diffs and the changed files of the cases. Another version of
+    this tool does not make another run: what it changed about the cases shows in the digest.
+    """
+
+    def compared(run: RunDescription) -> tuple[object, ...]:
+        return (
+            run.experiment,
+            run.suite,
+            run.benchmark_version,
+            run.system,
+            run.suite_cases,
+            run.cases_sha256,
+        )
+
+    return compared(one) == compared(other)
+
+
+def _is_date(name: str) -> bool:
+    try:
+        # Also other forms are read as a date, and a run directory never has one of them.
+        return date.fromisoformat(name).isoformat() == name
+    except ValueError:
+        return False
+
+
+def find_run(results_dir: Path, wanted: RunDescription) -> StoredRun | None:
+    """The newest run of any date that is the same as the wanted one, or None.
+
+    A ``run.json`` on the way that cannot be read ends the search with an error that names it. The
+    run could be the one that is looked for, and passing over it would ask all its cases again.
+    """
+    if not results_dir.is_dir():
+        return None
+    stem = _stem(wanted)
+    days = [path for path in results_dir.iterdir() if _is_date(path.name) and path.is_dir()]
+    for day in sorted(days, key=lambda path: path.name, reverse=True):
+        numbered = [
+            (number, path)
+            for path in day.iterdir()
+            if (number := _run_number(path.name, stem)) is not None and path.is_dir()
+        ]
+        for _, directory in sorted(numbered, reverse=True):
+            # The name is not enough: the second run of "a" is called like the first of "a-2".
+            if same_run(_description_of(directory), wanted):
+                return open_run(directory)
+    return None

@@ -477,11 +477,17 @@ def make_scripted() -> MakeScripted:
         answer: Callable[[PullRequestMaterial], Review],
         *,
         name: str = "scripted",
+        version: str = "0.0.1",
+        rule_revision: str = "rules-1",
         model: ModelIdentity | None = None,
         has_gate: bool = True,
     ) -> System:
         identity = SystemIdentity(
-            name=name, version="0.0.1", rule_revision="rules-1", model=model, has_gate=has_gate
+            name=name,
+            version=version,
+            rule_revision=rule_revision,
+            model=model,
+            has_gate=has_gate,
         )
         return ScriptedSystem(identity, answer)
 

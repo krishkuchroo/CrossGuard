@@ -44,8 +44,13 @@ ALLOWED_MODULES = {
     "typing",
     "warnings",
 }
-# These start a process, limit it and end it.
-ONLY_IN_GIT = {"resource", "signal", "subprocess", "threading"}
+# What one file may import on top of that: ``git.py`` starts a process, limits it and ends it, and
+# ``locking.py`` keeps two processes apart.
+ONLY_IN = {
+    "git.py": {"resource", "signal", "subprocess", "threading"},
+    "locking.py": {"fcntl"},
+}
+SPECIAL_MODULES = {module for modules in ONLY_IN.values() for module in modules}
 # The functions of ``os`` that start a program or copy this process.
 PROCESS_FUNCTION = re.compile(
     r"os\.(system|popen|startfile|exec\w+|spawn\w+|posix_spawn\w*|fork\w*)"
@@ -64,7 +69,7 @@ def imported_names(node: ast.AST) -> list[str]:
 
 def broken_rules(source: str, file_name: str) -> list[str]:
     found: list[str] = []
-    allowed = ALLOWED_MODULES | ONLY_IN_GIT if file_name == "git.py" else ALLOWED_MODULES
+    allowed = ALLOWED_MODULES | ONLY_IN.get(file_name, set())
     for node in ast.walk(ast.parse(source)):
         for name in imported_names(node):
             modules = {name, name.split(".")[0], ".".join(name.split(".")[:2])}
@@ -79,7 +84,11 @@ def broken_rules(source: str, file_name: str) -> list[str]:
                 if isinstance(node, ast.Import) and alias.asname is not None:
                     # The rules below go by the name of the module.
                     found.append(f"{file_name} calls {alias.name} by another name")
-                if isinstance(node, ast.ImportFrom) and node.level and alias.name in ONLY_IN_GIT:
+                if (
+                    isinstance(node, ast.ImportFrom)
+                    and node.level
+                    and alias.name in SPECIAL_MODULES
+                ):
                     found.append(f"{file_name} takes {alias.name} from another of our modules")
         if isinstance(node, ast.Attribute) and PROCESS_FUNCTION.fullmatch(ast.unparse(node)):
             found.append(f"{file_name}:{node.lineno} uses {ast.unparse(node)}")
@@ -151,10 +160,20 @@ def test_only_parse_python_parses_source() -> None:
         "from os import popen",
         "import ast as a\na.parse('1')",
         "import signal",
+        "import fcntl",
+        "from .locking import fcntl",
     ],
 )
 def test_each_rule_finds_what_it_forbids(source: str) -> None:
     assert len(broken_rules(source, "some_module.py")) == 1
+
+
+def test_what_one_file_may_import_no_other_may() -> None:
+    for owner, modules in ONLY_IN.items():
+        for module in modules:
+            for file_name in ONLY_IN:
+                broken = broken_rules(f"import {module}", file_name)
+                assert len(broken) == (0 if file_name == owner else 1)
 
 
 @pytest.mark.parametrize(

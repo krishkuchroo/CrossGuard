@@ -112,7 +112,9 @@ def test_every_open_case_is_asked_once_in_the_order_of_the_ids(
         assert each.review.record.run.pr_number == planned.number
         assert each.review.usage == usage
 
-    run_cases(stored, cases, system, lines.append)
+    # Also not when it is asked for: nobody can repeat a case until it comes out right.
+    for again in ([], [ONE, TWO, THREE]):
+        run_cases(stored, cases, system, lines.append, again=again)
     assert len(asked) == len(lines) == 3
 
 

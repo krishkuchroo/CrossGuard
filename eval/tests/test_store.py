@@ -38,9 +38,11 @@ from crossguard_eval.store import (
     cases_digest,
     create_run,
     describe_run,
+    find_run,
     open_run,
     outcome_kind,
     runs_of,
+    same_run,
 )
 from crossguard_eval.system import (
     ChangedFile,
@@ -618,3 +620,142 @@ def test_a_directory_that_is_no_run_is_refused_by_name(run: StoredRun) -> None:
     (run.directory.parent / "notes").mkdir()
     with pytest.raises(DataError, match=r"^2026-01-02/notes/run\.json cannot be read"):
         runs_of(run.directory.parents[1], DAY)
+
+
+# --- which run is continued ----------------------------------------------------------------------
+
+
+def test_every_part_of_the_identity_tells_two_runs_apart(description: RunDescription) -> None:
+    with_model = description.model_copy(
+        update={"system": IDENTITY.model_copy(update={"model": MODEL})}
+    )
+    system = with_model.system
+    others: dict[str, Any] = {
+        "name": "other",
+        "version": "2",
+        "rule_revision": "2",
+        "model": None,
+        "has_gate": False,
+    }
+    other_models: dict[str, Any] = {
+        "provider": Provider.ANTHROPIC_API,
+        "model_id": "other",
+        "prompt_version": "other",
+    }
+    # From the models, so that a field they gain cannot be forgotten here.
+    assert others.keys() == SystemIdentity.model_fields.keys()
+    assert other_models.keys() == ModelIdentity.model_fields.keys()
+    identities = [system.model_copy(update={name: value}) for name, value in others.items()]
+    identities += [
+        system.model_copy(update={"model": MODEL.model_copy(update={name: value})})
+        for name, value in other_models.items()
+    ]
+    assert same_run(with_model, with_model.model_copy())
+    for identity in identities:
+        assert not same_run(with_model, with_model.model_copy(update={"system": identity}))
+
+
+def test_every_other_part_that_counts_tells_two_runs_apart(description: RunDescription) -> None:
+    counts: dict[str, Any] = {
+        "experiment": "e2",
+        "suite": "other",
+        "benchmark_version": "b" * 40,
+        "suite_cases": 4,
+        "cases_sha256": "0" * 64,
+    }
+    for name, value in counts.items():
+        assert not same_run(description, description.model_copy(update={name: value}))
+    does_not_count = {"tool_version": "9.9.9", "started_on": date(2026, 1, 9)}
+    assert same_run(description, description.model_copy(update=does_not_count))
+    # The cases themselves are compared by their digest.
+    assert (
+        counts.keys() | does_not_count.keys() | {"system", "cases", "format"}
+        == RunDescription.model_fields.keys()
+    )
+
+
+def test_the_newest_equal_run_is_found(tmp_path: Path, description: RunDescription) -> None:
+    assert find_run(tmp_path / "nowhere", description) is None
+    assert find_run(tmp_path, description) is None
+    # The later date is made first, so the order on disk does not help.
+    later = description.model_copy(update={"started_on": date(2026, 1, 10)})
+    third = create_run(tmp_path, later)
+    runs = [create_run(tmp_path, description) for _ in range(11)]
+    assert runs[-1].directory.name == "e1-scripted-11"
+    assert find_run(tmp_path, description) == third
+    third.directory.rename(tmp_path / "aside")
+    assert find_run(tmp_path, later) == runs[10]
+    runs[10].directory.rename(tmp_path / "aside-too")
+    # 10 comes after 9.
+    assert find_run(tmp_path, description) == runs[9]
+
+
+def test_a_found_run_knows_its_outcomes_and_attempts(
+    run: StoredRun, description: RunDescription
+) -> None:
+    run.start_attempt(ONE)
+    run.store(failed(ONE))
+    run.start_attempt(TWO)
+    found = find_run(run.directory.parents[1], description)
+    assert found == run
+    assert found is not run
+
+
+def test_names_of_one_form_are_told_apart_by_what_the_run_says(
+    tmp_path: Path, description: RunDescription
+) -> None:
+    system = IDENTITY.model_copy(update={"name": "scripted-2"})
+    other = description.model_copy(update={"system": system})
+    first = create_run(tmp_path, description)
+    second = create_run(tmp_path, description)
+    of_other = create_run(tmp_path, other)
+    names = [run.directory.name for run in (first, second, of_other)]
+    assert names == ["e1-scripted", "e1-scripted-2", "e1-scripted-2-2"]
+    assert find_run(tmp_path, description) == second
+    assert find_run(tmp_path, other) == of_other
+
+    # The other way round: the first run of the longer name has the place of a second run.
+    results = tmp_path / "again"
+    of_other = create_run(results, other)
+    assert of_other.directory.name == "e1-scripted-2"
+    assert find_run(results, description) is None
+    first = create_run(results, description)
+    assert find_run(results, description) == first
+    assert find_run(results, other) == of_other
+
+
+@pytest.mark.parametrize("damage", ["empty", "no-json", "other-format", "missing", "moved"])
+def test_a_run_json_that_cannot_be_read_ends_the_search(
+    damage: str, tmp_path: Path, description: RunDescription
+) -> None:
+    equal = create_run(tmp_path, description)
+    newer = create_run(tmp_path, description)
+    path = newer.directory / "run.json"
+    match damage:
+        case "empty":
+            path.write_bytes(b"")
+        case "no-json":
+            path.write_bytes(b"{")
+        case "other-format":
+            path.write_text(path.read_text().replace('"format": 1', '"format": 2', 1))
+        case "missing":
+            path.unlink()
+        case _:
+            path.write_text(path.read_text().replace('"2026-01-02"', '"2026-01-03"', 1))
+    with pytest.raises(DataError, match=r"^2026-01-02/e1-scripted-2/run\.json"):
+        find_run(tmp_path, description)
+    newer.directory.rename(tmp_path / "aside")
+    assert find_run(tmp_path, description) == equal
+
+
+def test_what_is_no_run_of_this_name_is_passed_over(
+    run: StoredRun, description: RunDescription
+) -> None:
+    day, results = run.directory.parent, run.directory.parents[1]
+    for name in ("notes", ".e1-scripted-3", "e1-other", "e2-scripted", "e1-scripted-x", "e1"):
+        (day / name).mkdir()
+    (day / "e1-scripted-9").write_text("a file")
+    for name in ("notes", "2026-13-01", "20260103", "2026-W10-1", ".2026-01-04"):
+        (results / name / "e1-scripted").mkdir(parents=True)
+    (results / "2026-01-05").write_text("a file")
+    assert find_run(results, description) == run

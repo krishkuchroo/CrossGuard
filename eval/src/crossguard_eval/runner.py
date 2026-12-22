@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, date, datetime
 
 from .errors import EvalError
@@ -13,6 +13,7 @@ from .records import RecordRefused, check_record
 from .store import (
     NotStorable,
     Outcome,
+    OutcomeKind,
     StoredFailure,
     StoredReview,
     StoredRun,
@@ -99,9 +100,17 @@ def _review(planned: PlannedCase, run: StoredRun, system: System) -> Outcome:
 
 
 def run_cases(
-    run: StoredRun, cases: ExperimentCases, system: System, say: Callable[[str], None]
+    run: StoredRun,
+    cases: ExperimentCases,
+    system: System,
+    say: Callable[[str], None],
+    *,
+    again: Collection[str] = (),
 ) -> None:
-    """Review the cases without an outcome one after the other, in the order of their ids.
+    """Review the open cases one after the other, in the order of their ids.
+
+    ``again`` names failed and incomplete cases that are tried once more. A completed case is never
+    asked again.
 
     An exception of the system and an answer that cannot be stored are the outcome of their case,
     and the loop goes on. A pause, a record that is refused, a signal and an error of our own end it
@@ -111,8 +120,8 @@ def run_cases(
     selected = run.description.cases
     for position, stored in enumerate(selected, start=1):
         case_id = stored.case.case_id
-        if case_id in run.outcomes:
+        kind = run.kind(case_id)
+        if kind is OutcomeKind.COMPLETED or (kind is not None and case_id not in again):
             continue
         outcome = _review(planned[case_id], run, system)
-        kind = run.kind(case_id)
-        say(f"[{position}/{len(selected)}] {case_id}  {kind}  {outcome.seconds:.1f} s")
+        say(f"[{position}/{len(selected)}] {case_id}  {run.kind(case_id)}  {outcome.seconds:.1f} s")

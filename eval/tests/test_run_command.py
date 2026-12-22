@@ -11,22 +11,36 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import pytest
 
-from crossguard_contracts import Finding, Resolution, ResolutionReason, RunRecord
+from crossguard_contracts import (
+    AnalysisNotObtainedReason,
+    Finding,
+    Provider,
+    Resolution,
+    ResolutionReason,
+    RunRecord,
+)
 from crossguard_eval import cli
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cli import main
 from crossguard_eval.fetching import EvalContext
 from crossguard_eval.git import GitClient
+from crossguard_eval.locking import hold_lock
 from crossguard_eval.material import ExperimentCases
 from crossguard_eval.pinfile import load_pin
 from crossguard_eval.report import MEASURE_TITLES, Report
 from crossguard_eval.scoring.rows import Level, Measure, Missing, Row, Unit
 from crossguard_eval.suites import SUITES
-from crossguard_eval.system import PullRequestMaterial, Review, System, SystemPaused
+from crossguard_eval.system import (
+    ModelIdentity,
+    PullRequestMaterial,
+    Review,
+    System,
+    SystemPaused,
+)
 
 type MakeE1Cases = Callable[[Sequence[tuple[int, str, bool, int]]], ExperimentCases]
 type MakeFinding = Callable[..., Finding]
@@ -90,6 +104,15 @@ def use_cases(monkeypatch: pytest.MonkeyPatch, cases: ExperimentCases) -> None:
     monkeypatch.setattr(cli, "load_experiment", load)
 
 
+def files_below(directory: Path) -> dict[str, bytes]:
+    """Every file by its path, with its bytes."""
+    return {
+        str(path.relative_to(directory)): path.read_bytes()
+        for path in directory.rglob("*")
+        if path.is_file()
+    }
+
+
 def read_report(results: Path) -> Report:
     return Report.model_validate_json((results / DAY / "report.json").read_bytes())
 
@@ -122,13 +145,16 @@ def test_a_fetched_suite_becomes_outcomes_and_a_report(
     assert run("e1", "--system", "silent-control") == 0
     captured = capsys.readouterr()
     assert captured.err == ""
-    first, second, last = captured.out.splitlines()
+    start, first, second, last = captured.out.splitlines()
+    assert start == f"starts {DAY}/e1-silent-control: 2 cases to review"
     assert re.fullmatch(rf"\[1/2\] {ONE}  completed  \d+\.\d s", first)
     assert re.fullmatch(rf"\[2/2\] {TWO}  completed  \d+\.\d s", second)
     assert last == str(results / DAY / "report.md")
 
     files = {str(p.relative_to(results)) for p in results.rglob("*") if p.is_file()}
     assert files == {
+        ".lock-e1-silent-control",
+        ".lock-report",
         f"{DAY}/report.json",
         f"{DAY}/report.md",
         f"{DAY}/e1-silent-control/run.json",
@@ -169,13 +195,12 @@ def test_a_fetched_suite_becomes_outcomes_and_a_report(
 
 
 @pytest.mark.usefixtures("three_cases")
-def test_the_same_command_starts_another_run(run: Run, results: Path) -> None:
+def test_new_starts_another_run(run: Run, results: Path) -> None:
     names = ["e1-silent-control", "e1-silent-control-2"]
     assert run("e1", "--system", "silent-control") == 0
-    outcomes = results / DAY / names[0] / "outcomes"
-    before = {path.name: path.read_bytes() for path in outcomes.iterdir()}
-    assert run("e1", "--system", "silent-control") == 0
-    assert {path.name: path.read_bytes() for path in outcomes.iterdir()} == before
+    before = files_below(results / DAY / names[0])
+    assert run("e1", "--system", "silent-control", "--new") == 0
+    assert files_below(results / DAY / names[0]) == before
     assert [each.name for each in read_report(results).runs] == names
     text = (results / DAY / "report.md").read_text("utf-8")
     assert re.findall(r"^## `(.*)`$", text, re.MULTILINE) == names
@@ -241,7 +266,9 @@ def test_a_failed_case_gives_status_1_and_its_time_does_not_count(
     monkeypatch.setattr(time, "monotonic", lambda: next(clock))
     assert run("e1", "--system", "scripted", scripted=make_scripted(answer)) == 1
     captured = capsys.readouterr()
-    assert captured.err == "crossguard-eval: 1 of 3 cases not completed\n"
+    assert captured.err == (
+        "crossguard-eval: 1 of 3 cases not completed; --retry-failed runs them again\n"
+    )
     assert captured.out.endswith("report.md\n")
     rows = rows_of(results)
     assert rows[Measure.CASES_FAILED].value == 1
@@ -257,9 +284,9 @@ HOSTILE = "zzz\n\x1b[2J" + "x" * 10_000
 @pytest.mark.parametrize(
     ("pause", "line"),
     [
-        (SystemPaused("usage limit"), r"the system paused \(usage limit\): its case stays open.*"),
-        (SystemPaused(), r"the system paused: its case stays open.*"),
-        (SystemPaused(HOSTILE), r"the system paused \(zzz\S*x\.\.\.\): its case stays open.*"),
+        (SystemPaused("usage limit"), r"the system paused \(usage limit\)"),
+        (SystemPaused(), "the system paused"),
+        (SystemPaused(HOSTILE), r"the system paused \(zzz\S*x\.\.\.\)"),
     ],
     ids=["message", "no-message", "hostile"],
 )
@@ -279,7 +306,8 @@ def test_a_pause_gives_status_1_and_leaves_the_case_open(
 
     assert run("e1", "--system", "scripted", scripted=make_scripted(answer)) == 1
     captured = capsys.readouterr()
-    assert re.fullmatch(f"crossguard-eval: {line}\n", captured.err)
+    goes_on = "its case stays open; the same command goes on with this run"
+    assert re.fullmatch(f"crossguard-eval: {line}: {goes_on}\n", captured.err)
     assert captured.err[:-1].isprintable()
     assert len(captured.err) < 600
     assert captured.out.splitlines()[-1] == str(results / DAY / "report.md")
@@ -413,3 +441,334 @@ def test_there_can_be_more_findings_than_cases(
         assert (row.value, row.k, row.n) == (5, None, 2)
         [cells] = [cells for cells in lines if cells[:2] == [MEASURE_TITLES[measure], "gate"]]
         assert cells[3:6] == ["5", "n = 2", "none (a count)"]
+
+
+# --- continuing a run ----------------------------------------------------------------------------
+
+
+class Reviewer:
+    """Counts what it is asked, and does what a test says with a case. By default it completes."""
+
+    def __init__(self, make_record: MakeRecord) -> None:
+        self.asked: list[tuple[str, int]] = []
+        self.does: dict[str, BaseException] = {}
+        self._make_record = make_record
+
+    def __call__(self, pull_request: PullRequestMaterial) -> Review:
+        number = pull_request.changed_files[0].path[-4]
+        self.asked.append((number, pull_request.attempt))
+        if number in self.does:
+            raise self.does[number]
+        return Review(self._make_record(pull_request))
+
+
+@pytest.fixture
+def reviewer(make_record: MakeRecord) -> Reviewer:
+    return Reviewer(make_record)
+
+
+@pytest.fixture
+def scripted(run: Run, reviewer: Reviewer, make_scripted: MakeScripted) -> Run:
+    """The command ``run e1 --system scripted`` with the reviewer behind it."""
+
+    def scripted(*options: str, **identity: Any) -> int:
+        system = make_scripted(reviewer, **identity)
+        return run("e1", "--system", "scripted", *options, scripted=system)
+
+    return scripted
+
+
+def set_date(monkeypatch: pytest.MonkeyPatch, day: str) -> None:
+    monkeypatch.setattr(cli, "utc_today", lambda: date.fromisoformat(day))
+
+
+def run_names(results: Path) -> list[str]:
+    return sorted(str(path.parent.relative_to(results)) for path in results.glob("*/*/run.json"))
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_the_same_command_goes_on_with_a_run_on_another_date(
+    scripted: Run,
+    reviewer: Reviewer,
+    results: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reviewer.does["2"] = SystemPaused("usage limit")
+    assert scripted() == 1
+    assert reviewer.asked == [("1", 1), ("2", 1)]
+    reviewer.does.clear()
+    reviewer.asked.clear()
+    capsys.readouterr()
+
+    set_date(monkeypatch, "2026-01-03")
+    assert scripted() == 0
+    assert reviewer.asked == [("2", 2), ("3", 1)]
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    first, *_, last = captured.out.splitlines()
+    assert first == f"continues {DAY}/e1-scripted: 2 of 3 cases to review"
+    # The run and its report stay with the date on which it was started.
+    assert last == str(results / DAY / "report.md")
+    assert run_names(results) == [f"{DAY}/e1-scripted"]
+    assert not (results / "2026-01-03").exists()
+    assert rows_of(results)[Measure.CASES_COMPLETED].value == 3
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_a_finished_run_is_not_run_again(
+    scripted: Run, reviewer: Reviewer, results: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert scripted() == 0
+    before = files_below(results / DAY / "e1-scripted")
+    (results / DAY / "report.md").unlink()
+    reviewer.asked.clear()
+    capsys.readouterr()
+    for options in ([], ["--retry-failed"]):
+        assert scripted(*options) == 0
+        assert capsys.readouterr() == (
+            f"{DAY}/e1-scripted is finished; --new starts another run\n"
+            f"{results / DAY / 'report.md'}\n",
+            "",
+        )
+    assert reviewer.asked == []
+    assert files_below(results / DAY / "e1-scripted") == before
+    assert (results / DAY / "report.md").is_file()
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_a_finished_run_with_a_failure_names_both_options(
+    scripted: Run, reviewer: Reviewer, results: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reviewer.does["2"] = RuntimeError("cut off")
+    assert scripted() == 1
+    reviewer.asked.clear()
+    capsys.readouterr()
+    assert scripted() == 1
+    assert reviewer.asked == []
+    captured = capsys.readouterr()
+    assert captured.out.startswith(f"{DAY}/e1-scripted is finished; --new starts another run\n")
+    assert captured.err == (
+        "crossguard-eval: 1 of 3 cases not completed; --retry-failed runs them again\n"
+    )
+
+
+MODEL = ModelIdentity(provider=Provider.OLLAMA, model_id="example-1", prompt_version="prompt-1")
+
+
+@pytest.mark.usefixtures("three_cases")
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"version": "0.0.2"},
+        {"rule_revision": "rules-2"},
+        {"model": None},
+        {"model": MODEL.model_copy(update={"provider": Provider.ANTHROPIC_API})},
+        {"model": MODEL.model_copy(update={"model_id": "example-2"})},
+        {"model": MODEL.model_copy(update={"prompt_version": "prompt-2"})},
+        {"has_gate": False},
+    ],
+    ids=["version", "rules", "no-model", "provider", "model", "prompt", "gate"],
+)
+def test_a_run_of_another_system_is_never_touched(
+    identity: dict[str, Any], scripted: Run, reviewer: Reviewer, results: Path
+) -> None:
+    reviewer.does["2"] = SystemPaused()
+    assert scripted(model=MODEL) == 1
+    before = files_below(results / DAY / "e1-scripted")
+    reviewer.does.clear()
+    reviewer.asked.clear()
+    assert scripted(**({"model": MODEL} | identity)) == 0
+    assert reviewer.asked == [("1", 1), ("2", 1), ("3", 1)]
+    assert run_names(results) == [f"{DAY}/e1-scripted", f"{DAY}/e1-scripted-2"]
+    assert files_below(results / DAY / "e1-scripted") == before
+    # The first system still finds its own run.
+    reviewer.asked.clear()
+    assert scripted(model=MODEL) == 0
+    assert reviewer.asked == [("2", 2), ("3", 1)]
+
+
+@pytest.mark.parametrize("change", ["benchmark", "label", "diff", "selection"])
+def test_a_run_over_other_cases_is_never_touched(
+    change: str,
+    scripted: Run,
+    reviewer: Reviewer,
+    results: Path,
+    e1_cases: MakeE1Cases,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [(1, "cmdi", True, 78), (2, "hash", False, 328), (3, "hash", True, 328)]
+    cases = e1_cases(rows)
+    use_cases(monkeypatch, cases)
+    reviewer.does["2"] = SystemPaused()
+    assert scripted() == 1
+    before = files_below(results / DAY / "e1-scripted")
+    reviewer.does.clear()
+    reviewer.asked.clear()
+
+    options: list[str] = []
+    match change:
+        case "benchmark":
+            use_cases(monkeypatch, replace(cases, benchmark_version="b" * 40))
+        case "label":
+            use_cases(monkeypatch, e1_cases([rows[0], (2, "hash", True, 328), rows[2]]))
+        case "diff":
+            first, *others = cases.cases
+            changed = replace(first, diff=first.diff + b"\n")
+            use_cases(monkeypatch, replace(cases, cases=(changed, *others)))
+        case _:
+            options = ["--case", ONE, "--case", TWO]
+    assert scripted(*options) == 0
+    assert reviewer.asked == [("1", 1), ("2", 1), ("3", 1)][: 2 if options else 3]
+    assert run_names(results) == [f"{DAY}/e1-scripted", f"{DAY}/e1-scripted-2"]
+    assert files_below(results / DAY / "e1-scripted") == before
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_a_new_run_that_paused_is_finished_by_the_command_without_new(
+    scripted: Run, reviewer: Reviewer, results: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    reviewer.does["3"] = SystemPaused()
+    assert scripted() == 1
+    older = files_below(results / DAY / "e1-scripted")
+    reviewer.does = {"2": SystemPaused("usage limit")}
+    reviewer.asked.clear()
+    capsys.readouterr()
+    assert scripted("--new") == 1
+    assert capsys.readouterr().err == (
+        "crossguard-eval: the system paused (usage limit): its case stays open; "
+        "the same command without --new goes on with this run\n"
+    )
+    assert reviewer.asked == [("1", 1), ("2", 1)]
+
+    reviewer.does.clear()
+    reviewer.asked.clear()
+    assert scripted() == 0
+    assert reviewer.asked == [("2", 2), ("3", 1)]
+    assert run_names(results) == [f"{DAY}/e1-scripted", f"{DAY}/e1-scripted-2"]
+    assert files_below(results / DAY / "e1-scripted") == older
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_failed_incomplete_and_open_cases_are_tried_again(
+    scripted: Run,
+    reviewer: Reviewer,
+    results: Path,
+    make_record: MakeRecord,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    reviewer.does = {"1": RuntimeError("cut off"), "3": SystemPaused()}
+    assert scripted() == 1
+    outcome = results / DAY / "e1-scripted" / "outcomes" / f"{ONE}.json"
+    failed = outcome.read_bytes()
+
+    # A pause while a failed case is tried again leaves its old outcome.
+    reviewer.does = {"1": SystemPaused()}
+    reviewer.asked.clear()
+    capsys.readouterr()
+    assert scripted("--retry-failed") == 1
+    captured = capsys.readouterr()
+    assert captured.out.startswith(f"continues {DAY}/e1-scripted: 2 of 3 cases to review\n")
+    assert captured.err.endswith("; the same command goes on with this run\n")
+    assert reviewer.asked == [("1", 2)]
+    assert outcome.read_bytes() == failed
+
+    reviewer.does.clear()
+    reviewer.asked.clear()
+    assert scripted("--retry-failed") == 0
+    # The completed case is not asked again.
+    assert reviewer.asked == [("1", 3), ("3", 2)]
+    assert json.loads(outcome.read_bytes())["attempt"] == 3
+    assert run_names(results) == [f"{DAY}/e1-scripted"]
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_an_incomplete_case_is_tried_again(
+    run: Run, results: Path, make_record: MakeRecord, make_scripted: MakeScripted
+) -> None:
+    attempts: list[int] = []
+
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        attempts.append(pull_request.attempt)
+        reason = AnalysisNotObtainedReason.PROVIDER_FAILED
+        if pull_request.attempt == 1 and pull_request.changed_files[0].path.endswith("2.py"):
+            return Review(make_record(pull_request, reason=reason))
+        return Review(make_record(pull_request))
+
+    system = make_scripted(answer, model=MODEL)
+    assert run("e1", "--system", "scripted", scripted=system) == 1
+    assert rows_of(results)[Measure.CASES_INCOMPLETE].value == 1
+    attempts.clear()
+    assert run("e1", "--system", "scripted", "--retry-failed", scripted=system) == 0
+    assert attempts == [2]
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_there_has_to_be_a_run_to_try_again(
+    scripted: Run, reviewer: Reviewer, results: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert scripted("--retry-failed") == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert re.fullmatch(r"crossguard-eval: there is no earlier run .*\n", captured.err)
+    assert (reviewer.asked, run_names(results)) == ([], [])
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_a_damaged_run_stops_the_search_but_not_a_new_run(
+    scripted: Run,
+    reviewer: Reviewer,
+    results: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert scripted() == 0
+    (results / DAY / "e1-scripted" / "run.json").write_bytes(b"")
+    set_date(monkeypatch, "2026-01-03")
+    reviewer.asked.clear()
+    capsys.readouterr()
+    assert scripted() == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith(f"crossguard-eval: {DAY}/e1-scripted/run.json: ")
+    assert (captured.out, reviewer.asked) == ("", [])
+    assert scripted("--new") == 0
+    assert len(reviewer.asked) == 3
+    # The new run is newer than the damaged one, so the search ends before it.
+    assert scripted() == 0
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_the_same_run_twice_at_a_time_is_refused(
+    scripted: Run, reviewer: Reviewer, results: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with hold_lock(results / ".lock-e1-scripted"):
+        for options in ([], ["--new"], ["--retry-failed"]):
+            assert scripted(*options) == 1
+            captured = capsys.readouterr()
+            assert captured.out == ""
+            assert captured.err == (
+                "crossguard-eval: another process is running e1 with scripted "
+                "in this results directory\n"
+            )
+    assert (reviewer.asked, run_names(results)) == ([], [])
+    with hold_lock(results / ".lock-e2-scripted"), hold_lock(results / ".lock-e1-other"):
+        assert scripted() == 0
+
+
+@pytest.mark.usefixtures("three_cases")
+def test_two_runs_can_go_side_by_side(
+    run: Run, results: Path, make_record: MakeRecord, make_scripted: MakeScripted
+) -> None:
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        if pull_request.changed_files[0].path.endswith("2.py"):
+            # Another run starts and ends while this one is at its second case.
+            assert run("e1", "--system", "silent-control") == 0
+            names = [each.name for each in read_report(results).runs]
+            assert names == ["e1-scripted", "e1-silent-control"]
+        return Review(make_record(pull_request))
+
+    assert run("e1", "--system", "scripted", scripted=make_scripted(answer)) == 0
+    first, second = read_report(results).runs
+    for each in (first, second):
+        [completed] = [row for row in each.rows if row.measure is Measure.CASES_COMPLETED]
+        assert (completed.k, completed.n) == (3, 3)

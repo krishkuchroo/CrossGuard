@@ -18,7 +18,7 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 | `uv run crossguard-eval fetch all` | the same for every suite; goes on when one is refused | yes |
 | `uv run crossguard-eval count <suite>` | counts a fetched suite again and compares it with its pin and its fetch record | no |
 | `uv run crossguard-eval adapt <suite>` | writes the golden cases of a fetched suite and prints how many | no |
-| `uv run crossguard-eval run <experiment> --system <name>` | reviews the cases of an experiment one by one and writes the report of the date | no |
+| `uv run crossguard-eval run <experiment> --system <name>` | reviews the open cases of an experiment one by one and writes the report of the date | no |
 
 Two commands are for maintainers. They change the pin files of this package:
 
@@ -59,8 +59,12 @@ be given more than once.
   files. It is not told the case id, the label or what is expected.
 - **What a system can still reach.** It runs as the same user on the same machine, and the cache and
   the results hold the labels. Whoever connects a system has to keep it away from both.
-- **Every `run` starts a new run.** A run that was cut off keeps its finished cases, but it is not
-  continued.
+- **What a system answers is checked before it is stored.** Its record has to name the pull request
+  and the attempt it was given, and the provider, model and prompt version that the system declares.
+  Otherwise the run ends with status 1, nothing of the review is stored, and the case stays open.
+  So a fallback to another model inside a system does not get into a run. An exception of the
+  system, or an answer that cannot be written as JSON and read back, is stored as a failure of its
+  case, and the run goes on.
 
 Results go to `eval/results`, or to the directory given with `--results-dir`:
 
@@ -72,6 +76,32 @@ Results go to `eval/results`, or to the directory given with `--results-dir`:
 | `report.json`, `report.md` | the rows of all runs of the date, and the same rows for people |
 
 A second run of an experiment and system on one date gets `-2`, the next `-3`. The date is in UTC.
+
+### Continuing a run
+
+A run can be stopped at any moment. The same command goes on with it, also on another date; its
+first line says which run that is. The run and its report stay with the date on which it was started.
+
+- **Which run.** The newest one with the same experiment, benchmark version, system (version, rule
+  revision, provider, model, prompt version, gate) and cases (labels, diffs, changed files). If one
+  of these differs, a new run starts, and the old one stays as it is. A run is never continued with
+  another model or provider.
+- **Cases.** A case with an outcome is not asked again. The case that was cut off is started again
+  with the next attempt number. When every case has an outcome, only the report is written again.
+- **`--new`** starts another run in any case. To go on with that one, leave the option out: with it
+  every case would be asked again.
+- **`--retry-failed`** runs the failed, incomplete and open cases of that run again, as new attempts.
+  An old outcome stays until the new one replaces it. A completed case cannot be run again within a
+  run, so nobody can repeat one until it comes out right.
+- **A system that pauses**, for example at a usage limit, ends the run with status 1. The message
+  names the command that goes on.
+- **One process at a time** for an experiment and a system. A second one is refused at once. Runs of
+  different experiments or systems can go side by side. The files `.lock-…` in the results directory
+  are for this; they can stay there.
+- **A stored file that cannot be read** is an error that names it. It is never skipped, because its
+  case would be asked again. Restore the file, or move the whole run directory out of the results
+  directory. `--new` starts a run without looking at the others, but the report of a date needs all
+  runs of that date.
 
 A report shows how many cases were completed, how long they took, and what was measured. Each number
 stands with the cases it is over, the model, the prompt version, the commit of the benchmark and the
@@ -198,7 +228,7 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 - A connection to CrossGuard itself. A strict expected-fail test in `tests/test_registry.py` records
   it.
-- Continuing a run that was cut off. Runs of `cve`, and their scoring.
+- Runs of `cve`, and their scoring.
 - Adapters for `redcode-exec`, `baxbench` and `agentdojo`. The golden case format describes a pull
   request, and their cases are not pull requests. `adapt` refuses them and names the missing
   fields. Three strict expected-fail tests in `tests/test_contract_gaps.py` record the gap.

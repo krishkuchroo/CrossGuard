@@ -69,6 +69,7 @@ def write_pin_file(pins_dir: Path, measured: dict[str, Any] | None) -> None:
         ["run", "owasp-benchmark-python"],
         ["run", "e1", "--system", "nonsense"],
         ["run", "e1", "--case"],
+        ["run", "e1", "--new", "--retry-failed"],
     ],
 )
 def test_wrong_usage_gives_status_2(

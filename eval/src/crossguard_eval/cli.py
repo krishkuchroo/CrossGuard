@@ -6,7 +6,8 @@ directory. What ``run`` writes goes to the results directory.
 Exit statuses: 0 done, 1 refused (one line on standard error says why), 2 usage error, 129 the
 terminal was closed (SIGHUP), 130 interrupted from the keyboard (SIGINT, one line too), 143 asked to
 end (SIGTERM). ``fetch all`` goes on after a refusal, has one such line per refused suite, and then
-also ends with 1. ``run`` ends with 0 only when every selected case is completed.
+also ends with 1. ``run`` goes on with the newest run of the same kind, and ends with 0 only when
+every selected case is completed.
 """
 
 from __future__ import annotations
@@ -28,15 +29,17 @@ from .errors import EvalError
 from .experiments import EXPERIMENTS, load_experiment, require_runnable
 from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite, pin_suite
 from .git import GitClient, exit_on_signals
+from .locking import AlreadyRunning, hold_lock
+from .material import ExperimentCases
 from .pinfile import LicenceRef, SuitePin, default_pins_dir, flat_counts, load_pin
 from .records import RecordRefused
 from .registry import DEFAULT_SYSTEM, SYSTEMS, MakeSystem, make_system
 from .report import write_report
 from .runner import run_cases, select_cases, text_of, utc_today
 from .scoring.measures import check_labels
-from .store import create_run, describe_run
+from .store import OutcomeKind, RunDescription, create_run, describe_run, find_run
 from .suites import SUITES
-from .system import SystemPaused
+from .system import System, SystemPaused
 from .untrusted import shown
 
 EXIT_OK: Final = 0
@@ -47,6 +50,7 @@ EXIT_INTERRUPTED: Final = 130
 # In the order of their rank: what matters most is fetched and listed first.
 SUITE_ORDER: Final = ("owasp-benchmark-python", "cve", "redcode-exec", "baxbench", "agentdojo")
 ALL: Final = "all"
+_TRIED_AGAIN: Final = frozenset({OutcomeKind.FAILED, OutcomeKind.INCOMPLETE})
 
 
 def _suite_to_pin(name: str) -> str:
@@ -81,6 +85,17 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
         dest="case_ids",
         metavar="ID",
         help="run this case only; can be given more than once",
+    )
+    which = command.add_mutually_exclusive_group()
+    which.add_argument(
+        "--new",
+        action="store_true",
+        help="start another run instead of going on with the newest one of the same kind",
+    )
+    which.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="run the failed and incomplete cases of the newest run of the same kind again",
     )
     command.add_argument(
         "--results-dir",
@@ -124,7 +139,7 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
         _add_cache_option(command)
         if name == "pin":
             command.add_argument("--commit", required=True, metavar="SHA", help="40 hex characters")
-    text = "review the cases of an experiment one by one and write the report of the date"
+    text = "review the open cases of an experiment one by one and write the report of the date"
     _add_run(commands.add_parser("run", help=text, description=text), systems)
     text = "choose the CVE cases by rule and record them in the lock (network, maintainers)"
     command = commands.add_parser("cve-select", help=text, description=text)
@@ -234,21 +249,65 @@ def _run_experiment(
     selected = select_cases(cases, args.case_ids)
     description = describe_run(cases, selected, system.identity, utc_today())
     check_labels(description)
-    run = create_run(results_dir, description)
+    try:
+        # From before the search until the report is written, so that no two processes find the
+        # same open cases.
+        with hold_lock(results_dir / f".lock-{name}-{description.system.name}"):
+            return _run_locked(results_dir, description, cases, system, args)
+    except AlreadyRunning:
+        return _refused(
+            f"another process is running {name} with {description.system.name} "
+            "in this results directory"
+        )
+
+
+def _run_locked(
+    results_dir: Path,
+    description: RunDescription,
+    cases: ExperimentCases,
+    system: System,
+    args: argparse.Namespace,
+) -> int:
+    """Continue the newest equal run or start one, and say which."""
+    found = None if args.new else find_run(results_dir, description)
+    if found is None and args.retry_failed:
+        raise EvalError(
+            "there is no earlier run to try again: none has this system, benchmark and cases"
+        )
+    run = create_run(results_dir, description) if found is None else found
+    ids = [stored.case.case_id for stored in run.description.cases]
+    again = {each for each in ids if args.retry_failed and run.kind(each) in _TRIED_AGAIN}
+    left = [each for each in ids if run.kind(each) is None or each in again]
+    where = f"{run.directory.parent.name}/{run.directory.name}"
+    if found is None:
+        _say(f"starts {where}: {len(ids)} cases to review")
+    elif left:
+        _say(f"continues {where}: {len(left)} of {len(ids)} cases to review")
+    else:
+        _say(f"{where} is finished; --new starts another run")
+
     stopped: str | None = None
     try:
-        run_cases(run, cases, system, _say)
+        run_cases(run, cases, system, _say, again=again)
     except SystemPaused as error:
         reason = text_of(error)
-        stopped = f"the system paused{f' ({reason})' if reason else ''}: its case stays open"
+        # --new does not search, so it would start with the first case again.
+        same = "the same command without --new" if args.new else "the same command"
+        stopped = (
+            f"the system paused{f' ({reason})' if reason else ''}: its case stays open; "
+            f"{same} goes on with this run"
+        )
     except RecordRefused as error:
         stopped = f"{error}; the case stays open"
-    print(write_report(results_dir, description.started_on))
+    # The report of the date on which the run was started, which can be an earlier one.
+    print(write_report(results_dir, run.description.started_on))
     if stopped is not None:
         return _refused(stopped)
-    left = len(selected) - len(run.completed())
-    if left:
-        return _refused(f"{left} of {len(selected)} cases not completed")
+    missing = len(ids) - len(run.completed())
+    if missing:
+        return _refused(
+            f"{missing} of {len(ids)} cases not completed; --retry-failed runs them again"
+        )
     return EXIT_OK
 
 

@@ -14,6 +14,7 @@ from typing import Final, Literal
 
 from .cache import write_atomic
 from .export import Sha256
+from .locking import hold_lock
 from .material import ExperimentName
 from .models import StoredModel
 from .pinfile import CommitId
@@ -256,9 +257,11 @@ def render_markdown(report: Report) -> str:
 
 def write_report(results_dir: Path, day: Day) -> Path:
     """Write the report of a date again, over what is stored now; gives the path for people."""
-    report = build_report(day, runs_of(results_dir, day))
     directory = results_dir / day.isoformat()
-    write_atomic(directory / "report.json", report.model_dump_json(indent=2).encode() + b"\n")
     path = directory / "report.md"
-    write_atomic(path, render_markdown(report).encode())
+    # Before the runs are read: of two runs that end together, the later writer has seen both.
+    with hold_lock(results_dir / ".lock-report", wait=True):
+        report = build_report(day, runs_of(results_dir, day))
+        write_atomic(directory / "report.json", report.model_dump_json(indent=2).encode() + b"\n")
+        write_atomic(path, render_markdown(report).encode())
     return path
