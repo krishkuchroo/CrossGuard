@@ -1,11 +1,12 @@
 # CrossGuard evaluation
 
-`crossguard-eval` fetches third-party test suites at pinned commits, checks each download
-against its pin, counts the cases again, and writes some of them in CrossGuard's golden case
-format. It can lay out the cases of two suites as pull requests, ask a system to review them one by
-one, and write a report.
+`crossguard-eval` fetches third-party test suites at pinned commits, checks each download against
+its pin and counts the cases again. It writes the cases of two suites in CrossGuard's golden case
+format, asks a system to review them as pull requests, one by one, and reports what it measured,
+with intervals.
 
-The system that is to be measured is not connected yet, so there is no result or score here.
+The system that is to be measured, CrossGuard itself, is not connected yet. So there is no result
+here.
 
 ## Use
 
@@ -21,13 +22,13 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 | `uv run crossguard-eval run <experiment> --system <name>` | reviews the open cases of an experiment one by one and writes the report of the date | no |
 | `uv run crossguard-eval report [--date YYYY-MM-DD]` | writes the report of a date again from its stored runs; without a date, of the newest one that has a run | no |
 
-Two commands are for maintainers. They change the pin files of this package:
+Two commands are for maintainers. They use the network and change the pin files of this package:
 
 - `uv run crossguard-eval pin <suite> --commit <sha>` measures a commit and records it as the pin.
   When the text of a licence file changed, it says so: the name of the licence is not measured.
 - `uv run crossguard-eval cve-select --advisory-db-commit <sha>` chooses the CVE cases again.
 
-Exit status:
+Every command has `--help`. Exit status:
 
 | Status | Meaning |
 | --- | --- |
@@ -47,12 +48,14 @@ that are the projects behind the CVE cases. A command that is killed can leave a
 
 ## Runs
 
-`uv run crossguard-eval run e1 --system silent-control` reviews the cases of a fetched
-`owasp-benchmark-python`, and `run e2` those of a fetched `cve`. A run needs a `fetch` and no
-`adapt`. `--case ID` runs one case only and can be given more than once.
+```
+uv run crossguard-eval fetch owasp-benchmark-python
+make eval SUITE=e1 SYSTEM=silent-control
+```
 
-`make eval SUITE=e1 SYSTEM=silent-control` does the same. It has no other options; for those, use
-the command itself.
+`make eval` calls `uv run crossguard-eval run e1 --system silent-control`. For other options, use
+the command itself. `e1` needs a fetched `owasp-benchmark-python` and `e2` a fetched `cve`; neither
+needs `adapt`. `--case ID` runs one case only and can be given more than once.
 
 - **Experiments.** `e1` and `e2` can be run. `e4`, `e7` and `e8` are not built. `e3`, `e5` and `e6`
   are refused, because the golden case format cannot hold the cases of their suites.
@@ -66,10 +69,20 @@ the command itself.
   the results hold the labels. Whoever connects a system has to keep it away from both.
 - **What a system answers is checked before it is stored.** Its record has to name the pull request
   and the attempt it was given, and the provider, model and prompt version that the system declares.
-  Otherwise the run ends with status 1, and nothing of the review is stored.
-  So a fallback to another model inside a system does not get into a run. An exception of the
-  system, or an answer that cannot be written as JSON and read back, is stored as a failure of its
-  case, and the run goes on.
+  Otherwise the run ends with status 1, and nothing of the review is stored. So a fallback to
+  another model inside a system does not get into a run.
+
+A case with an outcome is one of three kinds:
+
+| Kind | Meaning |
+| --- | --- |
+| completed | the record leaves nothing out |
+| incomplete | the record says that a part of the analysis is missing: a tool failed, or a model analysis was called for and not obtained |
+| failed | the system ended with an exception, or its answer cannot be written as JSON and read back |
+
+After an incomplete or a failed case the run goes on. Only completed cases enter a measure.
+
+### What is stored
 
 Results go to `eval/results`, or to the directory given with `--results-dir`:
 
@@ -81,6 +94,9 @@ Results go to `eval/results`, or to the directory given with `--results-dir`:
 | `report.json`, `report.md` | the rows of all runs of the date, and the same rows for people |
 
 A second run of an experiment and system on one date gets `-2`, the next `-3`. The date is in UTC.
+
+What a run stores can quote third-party files. `eval/results` is ignored by git; do not commit
+anything from it, or from another directory you chose.
 
 ### Continuing a run
 
@@ -108,53 +124,59 @@ first line says which run that is. The run and its report stay with the date on 
   directory. `--new` starts a run without looking at the others, but the report of a date needs all
   runs of that date.
 
-A report shows how many cases were completed, how long they took, and what was measured. Each number
-stands with the cases it is over, the model, the prompt version, the commit of the benchmark and the
-revision of the rules. A number that does not exist is shown as missing, with the reason, and never
-as 0. As long as a case is open, every measure is missing.
+## What a report says
 
-`crossguard-eval report` takes the cases and their labels from the stored runs and not from the
-cache. The same runs give the same report. A report holds no text from a review: no
-finding, file name, rule id, explanation or message of an exception.
+Each number stands with the counts it is made of, an interval or the reason why it has none, the
+model, the prompt version, the commit of the benchmark and the revision of the rules. `report.md`
+also explains the method and lists the known limits.
 
-What a run stores can quote third-party files. `eval/results` is ignored by git; do not commit
-anything from it, or from another directory you chose.
+- **Missing is not zero.** A number that does not exist is shown as missing, with the reason. As
+  long as a case is open, a run shows its progress and every measure as missing.
+- **Intervals.** A share has a 95% Wilson interval, and a difference of two shares Newcombe's.
+  Counts, times, tokens, costs, the mean over the categories and the share of dropped claims have
+  none.
+- **From the runs alone.** `crossguard-eval report` takes the cases and their labels from the stored
+  runs and not from the cache. The same runs give the same report.
+- **No text of a review.** A report holds no finding, file name, rule id, explanation or message of
+  an exception.
 
-### What E1 measures
+### Levels and matches
 
-The unit is the case. A case is flagged when a finding is new, is in the file that the pull request
-adds, and has a CWE of the same family as the one under test. Two such findings flag it once.
+| Level | Findings that count |
+| --- | --- |
+| `raw` | those of the scanners |
+| `disposition` | all, those that only the model reported too, except the ones that the verifier called false positives; the first call that was asked about a finding decides |
+| `gate` | all except the ones that the gate dismissed |
 
-- **Three levels.** `raw` has the findings of the scanners. `disposition` has all findings, those
-  that only the model reported too, except the ones that the verifier called false positives; the
-  first call that was asked about a finding decides. `gate` has all findings except the ones that
-  the gate dismissed. A finding that the gate lets through for another reason, such as its path or a
-  waiver, still counts, and a row of its own says how many there are. A system without a model has
-  no `disposition`, and one without a gate has no `gate`.
-- **Family.** The parent of a CWE in MITRE's view 1003, or the CWE itself at the top of that view.
-  For a CWE outside the view, the families of its nearest ancestors in it. SQL, command, code, LDAP
-  and XPath injection and cross-site scripting are one family by this rule.
+A finding that the gate lets through for another reason, such as its path or a waiver, still counts
+at `gate`, and a row of its own says how many there are. A system without a model has no
+`disposition`, and one without a gate has no `gate`.
+
+A finding matches a case when it is new, is in the expected file, and has a CWE of the same family
+as the weakness that the case is about. Two such findings count once. The family of a CWE is its
+parent in MITRE's view 1003, or the CWE itself at the top of that view. A CWE outside the view has
+the families of its nearest ancestors in it. SQL, command, code, LDAP and XPath injection and
+cross-site scripting are one family by this rule.
+
+### E1
+
+A case is a pull request that adds one file of BenchmarkPython. It is flagged when a finding matches
+the weakness under test. A real case has that weakness, and a trap only looks like it.
+
 - **At each level:** the true and the false positive rate, precision, the score (the first rate minus
   the second), the mean of the scores of the categories, and both rates and the score per category.
-  After the raw level also the share of the scanners' false positives that was removed, and the share
+- **After the raw level:** the share of the scanners' false positives that was removed, and the share
   of their true positives that was lost.
 - **Not judged.** New findings of another family, in another file or without a CWE. The benchmark
   does not say whether they are right, so they are only counted.
-- **Intervals.** A share has a 95% Wilson interval, and a difference of two shares Newcombe's. A row
-  without an interval says why.
 
-Only completed cases are counted. A case whose tags, expected finding and added file do not agree is
-refused before the first review.
-
-### What E2 measures
+### E2
 
 A case is a pull request that takes the fix of a CVE back, or one that applies it, with the whole
-project before and after. Levels, families, intervals and the counting of completed cases are those
-of E1.
+project before and after.
 
-- **Detected in the file.** A reverted fix is detected when a new finding is in the file of an
-  expected finding and has a CWE of its family. The expected findings of a case are places of one
-  vulnerability: one match is enough, and two count once.
+- **Detected in the file.** A finding matches one of the expected findings. These are places of one
+  vulnerability, so one match is enough.
 - **Detected at the place.** The same, and the finding also overlaps the lines of that expected
   finding, widened by 3 on both sides.
 - **Lost.** After the raw level, the share of the reverted fixes that the scanners detected in the
@@ -164,6 +186,32 @@ of E1.
 - **No precision and no false positive rate.** "Clean" means that no later advisory of the set is
   about the same files. A finding on such a change can be right, so the change is only called
   flagged.
+
+A case of E1 or E2 whose tags, expected findings and changed files do not agree is refused before
+the first review.
+
+### Whole pull requests
+
+These come from the conclusion that the gate computed, also when it published another one:
+
+- of the vulnerable pull requests, the share that is blocked, and the share that is blocked or sent
+  to a person;
+- of the traps of E1 or the clean changes of E2, the share that is blocked, and the share that is
+  sent to a person;
+- of all pull requests, the share that is sent to a person.
+
+When a completed case has no valid manifest, all of these are missing, because that alone blocks. No
+case of E1 or E2 has a manifest yet, so they will be missing for a system that asks for one.
+
+### Other numbers
+
+- How often the model gave an analysis, and how often none was called for.
+- The findings that only the model reported, and the share of its claims that the grounding check
+  dropped. That share is missing when a record has more dropped claims than claims.
+- Cases with a file that was not analysed, and cases that were started more than once.
+- The time per case, median and longest.
+- Per stage that the system reports: tokens, API-equivalent cost and time. A total is missing when a
+  case that ran the stage does not state it.
 
 ## Suites and pins
 
@@ -264,6 +312,10 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 - A connection to CrossGuard itself. A strict expected-fail test in `tests/test_registry.py` records
   it.
+- Manifests for the cases of E1 and E2.
+- A smaller sample of E1, repeated runs to see how much the answers vary, and a split of E2 by the
+  date of the advisories.
+- The experiments `e3` to `e8`.
 - Adapters for `redcode-exec`, `baxbench` and `agentdojo`. The golden case format describes a pull
   request, and their cases are not pull requests. `adapt` refuses them and names the missing
   fields. Three strict expected-fail tests in `tests/test_contract_gaps.py` record the gap.

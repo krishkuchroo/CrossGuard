@@ -1,7 +1,7 @@
 [project]
 name = "crossguard-eval"
 version = "0.1.0"
-description = "CrossGuard evaluation: fetch third-party suites at pinned commits and adapt them to golden cases"
+description = "CrossGuard evaluation: fetch third-party suites at pinned commits, run a system over their cases and report with intervals"
 requires-python = ">=3.12"
 license = "Apache-2.0"
 dependencies = [
