@@ -6,7 +6,10 @@ an override file or the output of ``docker compose config``. Nothing here starts
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any, Final, cast
@@ -21,6 +24,7 @@ from crossguard_worker.config import WorkerConfig, check_worker_config
 
 DEPLOY: Final = Path(__file__).resolve().parents[3] / "deploy"
 BASE: Final = DEPLOY / "docker-compose.yml"
+OFFLINE: Final = DEPLOY / "docker-compose.offline.yml"
 SOCKET: Final = "/var/run/docker.sock"
 API_CONFIG_TARGET: Final = "/etc/crossguard/api.toml"
 
@@ -53,7 +57,7 @@ MAY_OMIT: Final[dict[str, set[str]]] = {
     # starts as root to read the password file and to change the owner of its data
     "postgres": {"user", "cap_drop"},
     # several servers in one image that write all over its file system
-    "lgtm": {"read_only", "cap_drop", "tmpfs"},
+    "lgtm": {"read_only", "cap_drop"},
 }
 
 # Any of these takes away a wall, or brings in settings this file cannot see.
@@ -172,7 +176,7 @@ def _setting_problems(service: str, spec: dict[str, Any]) -> list[str]:
         "read_only": spec.get("read_only") is True,
         "cap_drop": spec.get("cap_drop") == ["ALL"],
         "security_opt": spec.get("security_opt") == ["no-new-privileges:true"],
-        "tmpfs": "/tmp" in tmpfs,
+        "tmpfs": "/tmp" in tmpfs or spec.get("read_only") is not True,
     }
     # an override of a service names neither an image nor a build, and may leave settings out
     whole = "image" in spec or "build" in spec
@@ -283,8 +287,37 @@ def test_the_checkouts_are_writable_for_the_api_and_the_scan_worker_only(base_te
     }
 
 
+@pytest.mark.parametrize("path", sorted(DEPLOY.glob("docker-compose*.yml")), ids=lambda p: p.name)
+def test_every_compose_file_passes(path: Path) -> None:
+    assert compose_problems(load(path.read_text())) == []
+
+
 def test_the_memory_limits_fit(base_text: str) -> None:
-    assert 0 < memory_mb(load(base_text)) <= MAX_MEMORY_MB
+    base = memory_mb(load(base_text))
+    offline = memory_mb(load(OFFLINE.read_text()))  # a new service only, so the two add up
+    assert 0 < base < base + offline <= MAX_MEMORY_MB
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(shutil.which("docker") is None, reason="needs the docker command line")
+@pytest.mark.parametrize("files", [(BASE,), (BASE, OFFLINE)], ids=["base", "offline"])
+def test_the_merged_files_parse_and_pass(files: tuple[Path, ...]) -> None:
+    """Only parses: ``docker compose config`` needs no daemon and starts nothing."""
+    chosen = [part for path in files for part in ("-f", str(path))]
+    argv = ["docker", "compose", "--env-file", str(DEPLOY / ".env.example"), *chosen]
+    done = subprocess.run(
+        [*argv, "config", "--format", "json"], capture_output=True, text=True, timeout=60
+    )
+    assert done.returncode == 0, done.stderr
+    doc: dict[str, Any] = json.loads(done.stdout)
+    assert compose_problems(doc) == []
+    assert 0 < memory_mb(doc) <= MAX_MEMORY_MB
+    offline = OFFLINE in files
+    assert set(doc["services"]) == set(SERVICES) - (set() if offline else {"lgtm"})
+    collector = doc["services"]["otel-collector"]
+    assert ("outside" in names(collector["networks"])) is not offline
+    assert ("grafana_otlp_auth" in names(collector.get("secrets"))) is not offline
+    assert ("grafana_otlp_auth" in doc["secrets"]) is not offline
 
 
 POSTGRES_IMAGE: Final = (

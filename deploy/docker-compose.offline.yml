@@ -1,0 +1,30 @@
+# Local dashboards instead of Grafana Cloud: no Grafana account, and no telemetry leaves this
+# machine. Used on top of the base file:
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.offline.yml up
+# Webhooks still arrive through smee, and scans and model calls still use the internet.
+
+services:
+  otel-collector:
+    networks: !override [backend]
+    secrets: !reset []
+    volumes:
+      # same target as in the base file, so it replaces that mount
+      - ./otel/export-local.yaml:/etc/otelcol/export.yaml:ro
+
+  # Grafana with its stores in one image. It writes all over its own file system, so the root
+  # file system stays writable and the default capabilities stay. Its data is gone on a restart.
+  lgtm:
+    image: grafana/otel-lgtm:0.44.0@sha256:9fe7517699e00adb1573b52f5c6217813b1360090629e1f115e2d9f5721a53a2
+    restart: unless-stopped
+    user: "${CROSSGUARD_UID:-1000}:0"
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/data:mode=1777,size=256m"]
+    networks: [backend, ui]
+    ports: ["127.0.0.1:3000:3000"]
+    volumes:
+      - ./grafana/provisioning/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/crossguard.yaml:ro
+      - ./grafana/dashboards:/otel-lgtm/grafana/conf/provisioning/dashboards/crossguard:ro
+    mem_limit: 1280m
+
+secrets:
+  grafana_otlp_auth: !reset null
