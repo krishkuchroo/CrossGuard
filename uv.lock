@@ -429,11 +429,17 @@ name = "crossguard-eval"
 version = "0.1.0"
 source = { editable = "eval" }
 dependencies = [
+    { name = "crossguard-audit" },
     { name = "crossguard-contracts" },
+    { name = "crossguard-pipeline" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "crossguard-contracts", editable = "packages/contracts" }]
+requires-dist = [
+    { name = "crossguard-audit", editable = "packages/audit" },
+    { name = "crossguard-contracts", editable = "packages/contracts" },
+    { name = "crossguard-pipeline", editable = "packages/pipeline" },
+]
 
 [[package]]
 name = "crossguard-harness"

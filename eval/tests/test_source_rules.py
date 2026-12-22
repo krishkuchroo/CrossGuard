@@ -46,10 +46,13 @@ ALLOWED_MODULES = {
     "warnings",
 }
 # What one file may import on top of that: ``git.py`` starts a process, limits it and ends it, and
-# ``locking.py`` keeps two processes apart.
+# ``locking.py`` keeps two processes apart. The two port files are written against the pipeline; the
+# rest of the package knows a system by its interface only.
 ONLY_IN = {
     "git.py": {"resource", "signal", "subprocess", "threading"},
+    "local_ports.py": {"crossguard_audit", "crossguard_pipeline"},
     "locking.py": {"fcntl"},
+    "model_port.py": {"crossguard_pipeline"},
 }
 SPECIAL_MODULES = {module for modules in ONLY_IN.values() for module in modules}
 # The functions of ``os`` that start a program or copy this process.
@@ -163,6 +166,9 @@ def test_only_parse_python_parses_source() -> None:
         "import signal",
         "import fcntl",
         "from .locking import fcntl",
+        "import crossguard_pipeline",
+        "from crossguard_pipeline.ports import LLMError",
+        "from crossguard_audit import LedgerAuditSink",
     ],
 )
 def test_each_rule_finds_what_it_forbids(source: str) -> None:
@@ -170,17 +176,18 @@ def test_each_rule_finds_what_it_forbids(source: str) -> None:
 
 
 def test_what_one_file_may_import_no_other_may() -> None:
-    for owner, modules in ONLY_IN.items():
-        for module in modules:
-            for file_name in ONLY_IN:
-                broken = broken_rules(f"import {module}", file_name)
-                assert len(broken) == (0 if file_name == owner else 1)
+    for module in SPECIAL_MODULES:
+        for file_name, modules in ONLY_IN.items():
+            broken = broken_rules(f"import {module}", file_name)
+            assert len(broken) == (0 if module in modules else 1)
 
 
 @pytest.mark.parametrize(
     ("source", "file_name"),
     [
         ("import subprocess", "git.py"),
+        ("from crossguard_pipeline.ports import LLMError", "model_port.py"),
+        ("from crossguard_audit import LedgerAuditSink", "local_ports.py"),
         ("from importlib import resources, metadata", "some_module.py"),
         ("from importlib.resources import files", "some_module.py"),
         ("import re\nre.compile('x')", "some_module.py"),
