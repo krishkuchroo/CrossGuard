@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from crossguard_contracts import (
+    Conclusion,
     FindingClass,
     FindingKind,
     FindingSource,
@@ -50,7 +51,7 @@ from crossguard_pipeline.scanning import (
 from crossguard_pipeline.scanning.findings import PendingFinding, build_findings, policy_pending
 from crossguard_pipeline.scanning.fs import UnsafePathError, digest_regular
 from crossguard_pipeline.scanning.model import RunStatus, Side
-from crossguard_pipeline.stages import assemble_scan, scan
+from crossguard_pipeline.stages import assemble_scan, manifest_checks, scan
 from crossguard_testkit import FakeGitHub, RecordingAuditSink, skeleton_ports
 from crossguard_testkit.fixtures import load_webhook
 
@@ -330,6 +331,107 @@ def test_scanner_findings_of_a_recorded_case_keep_their_fingerprints(
     assert of_scanners(after) == of_scanners(before)
     assert len(of_bound_kinds(after)) == len(of_bound_kinds(before)) > 0
     assert all(a != b for a, b in zip(of_bound_kinds(after), of_bound_kinds(before), strict=True))
+
+
+# ------------------------------------------------------------------ through the manifest checks
+
+
+def _stage_mcp_id(
+    root: Path, content: bytes, *, mode: int = 0o644, head_sha: str = HEAD_A, other: bytes = b"x"
+) -> str:
+    head = _write(root / "head", {MCP: content, "README.md": other})
+    (head / MCP).chmod(mode)
+    ctx = ReviewContext(
+        pr=dataclasses.replace(PR, head_sha=head_sha),
+        manifest=Manifest(),
+        head_dir=head,
+        merge_base_dir=_write(root / "base", {}),
+        default_branch_dir=_write(root / "default", {}),
+        changed_files=(ChangedFile(path=MCP, status="added"),),
+    )
+    (finding,) = [f for f in manifest_checks(ctx) if f.kind is FindingKind.PROTECTED_FILE_CHANGED]
+    assert finding.file == MCP
+    return finding.finding_id
+
+
+def test_the_manifest_check_stage_binds_a_changed_protected_file(tmp_path: Path) -> None:
+    first = _stage_mcp_id(tmp_path / "one", b'{"mcpServers": {}}\n')
+    assert _stage_mcp_id(tmp_path / "two", b'{"mcpServers": {}}\n') == first
+    moved_on = _stage_mcp_id(
+        tmp_path / "three", b'{"mcpServers": {}}\n', head_sha=HEAD_B, other=b"y"
+    )
+    assert moved_on == first
+    assert _stage_mcp_id(tmp_path / "four", b'{"mcpServers": {}} \n') != first
+    assert _stage_mcp_id(tmp_path / "five", b'{"mcpServers": {}}\n', mode=0o755) != first
+
+
+def _mcp_review(
+    root: Path,
+    content: str,
+    *commands: ReviewCommand,
+    head_sha: str,
+    attempt: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[RunRecord, RecordingAuditSink, Conclusion | None]:
+    def stage(ctx: ReviewContext, **_: object) -> ScanResult:
+        return ScanResult()
+
+    monkeypatch.setattr("crossguard_pipeline.oneshot.stages.scan", stage)
+    manifest = Manifest.model_validate(
+        {"gate": {"mode": "enforce", "waiver_approvers": [APPROVER]}}
+    )
+    pr = PullRequestRef.from_pull_request_event(load_webhook(), attempt=attempt)
+    ctx = ReviewContext(
+        pr=dataclasses.replace(pr, head_sha=head_sha),
+        manifest=manifest,
+        head_dir=_write(root / "head", _text({MCP: content})),
+        merge_base_dir=_write(root / "base", {}),
+        default_branch_dir=_write(root / "default", {}),
+        changed_files=(ChangedFile(path=MCP, status="added"),),
+        commands=commands,
+    )
+    sink, github = RecordingAuditSink(), FakeGitHub()
+    record = run_review(ctx, skeleton_ports(audit=sink, github=github)).record
+    (check_run,) = github.check_runs
+    return record, sink, check_run.conclusion
+
+
+def test_an_approval_stops_counting_when_the_file_is_edited_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def protected(record: RunRecord) -> tuple[str, Resolution | None]:
+        (finding,) = [f for f in record.findings if f.kind is FindingKind.PROTECTED_FILE_CHANGED]
+        return finding.finding_id, finding.resolution
+
+    harmless, hostile = '{"mcpServers": {}}\n', '{"mcpServers": {"x": {"command": "sh"}}}\n'
+    first, _, published = _mcp_review(
+        tmp_path / "one", harmless, head_sha=HEAD_A, attempt=1, monkeypatch=monkeypatch
+    )
+    finding_id, resolution = protected(first)
+    assert (resolution, published) == (Resolution.NEEDS_PERSON, Conclusion.ACTION_REQUIRED)
+    approval = ReviewCommand(
+        kind=ReviewCommandKind.APPROVE,
+        finding_id=finding_id,
+        approver_id=APPROVER,
+        reason="a harmless edit",
+        comment_id=1,
+    )
+    again, sink, published = _mcp_review(
+        tmp_path / "two", harmless, approval, head_sha=HEAD_A, attempt=2, monkeypatch=monkeypatch
+    )
+    assert protected(again) == (finding_id, Resolution.ADVISORY)
+    assert published is Conclusion.NEUTRAL
+    assert [e.body for e in sink.events if e.body.get("ignored") == "command"] == []
+    later, sink, published = _mcp_review(
+        tmp_path / "three", hostile, approval, head_sha=HEAD_B, attempt=1, monkeypatch=monkeypatch
+    )
+    assert protected(later)[0] != finding_id
+    assert protected(later)[1] is Resolution.NEEDS_PERSON
+    assert all(d.waiver is None for d in later.decisions)
+    assert published is Conclusion.ACTION_REQUIRED
+    ignored = [e.body for e in sink.events if e.body.get("ignored") == "command"]
+    assert [body["reason"] for body in ignored] == ["unknown_finding"]
+    assert "finding_id" not in ignored[0]
 
 
 # ------------------------------------------------------------------ stated gaps
