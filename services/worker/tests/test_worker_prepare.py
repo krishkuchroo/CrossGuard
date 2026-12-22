@@ -396,12 +396,12 @@ def swallowing(env: ActivityEnvironment, original: Callable[..., object]) -> Cal
     """``original``, but its first call swallows a stop signal, as ``except Exception`` does."""
     waiting = [True]
 
-    def stopped(*args: object) -> object:
+    def stopped(*args: object, **kwargs: object) -> object:
         if waiting:
             waiting.clear()
             with contextlib.suppress(Exception):
                 stop_here(env, SHUTDOWN)
-        return original(*args)
+        return original(*args, **kwargs)
 
     return stopped
 

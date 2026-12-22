@@ -131,6 +131,7 @@ NON_RETRYABLE_TYPES: tuple[str, ...] = (
     "ContentMissing",
     "DescriptorError",
     "CodecError",
+    "DecisionConflict",
     "PortNotAvailable",
     "ReviewRefusedError",
     "StageInputError",

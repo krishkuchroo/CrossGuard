@@ -44,6 +44,7 @@ from crossguard_ops.telemetry import (
 from crossguard_pipeline import (
     CHECK_RUN_NAME,
     EligibilityFacts,
+    LedgerHeadSource,
     LLMProvider,
     LLMRequest,
     LLMResponse,
@@ -222,6 +223,11 @@ class AttemptAudit:
         event = self._inner.emit(self._marks.place(draft))
         self._marks.passed(draft)
         return event
+
+    def ledger_head(self) -> str | None:
+        """The inner sink's ledger head; ``None`` when that sink keeps no ledger."""
+        self._control.check()
+        return self._inner.ledger_head() if isinstance(self._inner, LedgerHeadSource) else None
 
 
 class _AttemptLLM:

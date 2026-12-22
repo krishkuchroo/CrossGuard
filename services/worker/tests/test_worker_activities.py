@@ -84,17 +84,20 @@ def application_error(call: object, *args: object) -> ApplicationError:
 
 
 @pytest.mark.parametrize("stage", ["scan", "gate", "conclude"])
-def test_a_stage_called_twice_stores_one_digest_and_emits_one_event(
+def test_a_stage_called_twice_stores_one_digest_and_emits_its_events_once(
     tmp_path: Path, stage: str
 ) -> None:
     seeded = seeded_review(tmp_path, marker=MARKER)
     refs = advance(seeded, REVIEW_ORDER[REVIEW_ORDER.index(stage) - 1])
     _, first = call_stage(seeded, stage, refs)
+    stored = seeded.sink.stored(seeded.run_id)
     _, second = call_stage(seeded, stage, refs)
     assert first.ref is not None
     assert first.ref == second.ref
     emitted = "conclude_check_run" if stage == "conclude" else stage
-    assert stage_events(seeded.sink, seeded.run_id, emitted) == 1
+    count = stage_events(seeded.sink, seeded.run_id, emitted)
+    assert count >= 1 if stage == "gate" else count == 1  # the gate emits one per decision
+    assert seeded.sink.stored(seeded.run_id) == stored
     assert seeded.sink.chain_is_intact()
     if stage == "conclude":
         assert seeded.github.calls.count("conclude_check_run") == 1

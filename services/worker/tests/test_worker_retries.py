@@ -212,7 +212,7 @@ def test_a_passing_fault_repeats_that_stage_and_no_other(
     assert result.status == "completed"
     assert ran == {name: 1 for name in (*REVIEW_ORDER, "finish")} | {stage: faults + 1}
     assert conclusion_of(seeded) == conclusion_of(healthy)
-    assert events(seeded) == events(healthy)  # one event for each stage, also for this one
+    assert events(seeded) == events(healthy)  # as if no try had failed
 
 
 @pytest.mark.parametrize("nth", range(1, len(REVIEW_ORDER) + 2))
