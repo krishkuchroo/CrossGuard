@@ -33,6 +33,8 @@ _SUITE_NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]*")
 NonEmpty = Annotated[str, StringConstraints(min_length=1)]
 RepoName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")]
 CommitId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
+# The commit of a suite. An experiment over the cases of two suites has both.
+BenchmarkVersion = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}(\+[0-9a-f]{40})?$")]
 
 
 class _Model(BaseModel):

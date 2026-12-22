@@ -223,7 +223,8 @@ def test_new_starts_another_run(run: Run, results: Path) -> None:
         ("e1", "its model step is not built"),
         ("e2", "its model step is not built"),
         ("e3", str(SUITES["baxbench"].gap)),
-        ("e4", "e4 is not built"),
+        ("e4", "e4 needs --selection"),
+        ("e7", "e7 is not built"),
     ],
 )
 def test_what_cannot_be_run_is_refused_in_one_line(

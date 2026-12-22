@@ -38,8 +38,8 @@ def test_a_tree_that_was_changed_after_the_fetch_is_refused(e1_context: EvalCont
         load_experiment(e1_context, "e1")
 
 
-def test_e1_and_e2_can_be_run() -> None:
-    assert [require_runnable(name) for name in ("e1", "e2")] == ["e1", "e2"]
+def test_what_can_be_run() -> None:
+    assert [require_runnable(name) for name in ("e1", "e2", "e4")] == ["e1", "e2", "e4"]
     assert [f"e{number}" for number in range(1, 9)] == list(EXPERIMENTS)
 
 
@@ -52,7 +52,7 @@ def test_a_suite_with_a_contract_gap_is_refused_with_its_text(name: str, suite: 
     assert str(caught.value) == SUITES[suite].gap
 
 
-@pytest.mark.parametrize("name", ["e4", "e7", "e8"])
+@pytest.mark.parametrize("name", ["e7", "e8"])
 def test_what_is_not_built_is_refused_by_name(name: str) -> None:
     with pytest.raises(NotBuilt, match=f"^{name} is not built"):
         require_runnable(name)
