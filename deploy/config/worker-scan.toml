@@ -1,0 +1,10 @@
+# The scan worker's configuration. No secret is in it: secrets are named by path.
+
+temporal_address = "temporal:7233"
+queues = ["scan"]
+# the API's workdir
+checkouts_root = "/var/lib/crossguard/checkouts/work"
+state_dsn_file = "/run/secrets/postgres_dsn"
+audit_dsn_file = "/run/secrets/postgres_dsn"
+max_concurrent_activities = 1
+otlp_endpoint = "http://otel-collector:4318"

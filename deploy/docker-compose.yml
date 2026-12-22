@@ -1,0 +1,280 @@
+# CrossGuard on one machine. Parsed with `docker compose config`, never built or started.
+# Setup, secret files and limits: README.md in this directory.
+# services/sandbox/tests/test_sandbox_deploy_compose.py holds the rules on ports, secrets,
+# networks and mounts, and refuses a file that breaks one.
+
+name: crossguard
+
+# The settings every CrossGuard container shares. The user must own the secret files, because
+# compose changes neither the owner nor the mode of a file secret on Linux.
+x-hard: &hard
+  restart: unless-stopped
+  user: "${CROSSGUARD_UID:-1000}:${CROSSGUARD_GID:-1000}"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=64m"]
+
+services:
+  # Receives webhooks and serves the github queue. The only holder of the GitHub App key.
+  api:
+    <<: *hard
+    image: crossguard-api:local
+    build:
+      context: ..
+      dockerfile: deploy/images/Dockerfile
+      target: api
+    command: [serve, --config, /etc/crossguard/api.toml]
+    networks: [backend, outside]
+    secrets: [github_app_private_key, github_webhook_secret, postgres_dsn]
+    volumes:
+      - checkouts:/var/lib/crossguard/checkouts
+      - ${CROSSGUARD_API_CONFIG:-./config/api.toml}:/etc/crossguard/api.toml:ro
+    ports: ["127.0.0.1:8080:8080"]
+    healthcheck:
+      # the image has no curl
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    depends_on:
+      postgres: { condition: service_healthy }
+      temporal: { condition: service_healthy }
+    mem_limit: 512m
+
+  # The development server with its web interface. It has no login.
+  temporal:
+    image: temporalio/temporal:1.11.0@sha256:6a61f3ebaed5f315cec908d140fc2837d2f81ff8bacd006cbbcb9ad7285ed1fa
+    restart: unless-stopped
+    # no `user`: the image already runs as uid 1000, which owns /home/temporal
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=64m"]
+    command:
+      - server
+      - start-dev
+      - --ip
+      - 0.0.0.0
+      - --port
+      - "7233"
+      - --ui-port
+      - "8233"
+      - --metrics-port
+      - "9233"
+      - --db-filename
+      - /home/temporal/temporal.db
+    networks: [backend, ui]
+    volumes: ["temporal-data:/home/temporal"]
+    ports: ["127.0.0.1:8233:8233"]
+    healthcheck:
+      test: [CMD, temporal, operator, cluster, health, --address, "127.0.0.1:7233"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    mem_limit: 384m
+
+  # Runs the four scanners. It is on `outside` because osv-scanner asks api.osv.dev and the
+  # pipeline passes a scanner no proxy variable. More of them: `--scale worker-scan=N`.
+  worker-scan:
+    <<: *hard
+    image: crossguard-worker-scan:local
+    build:
+      context: ..
+      dockerfile: deploy/images/Dockerfile
+      target: worker-scan
+    command: [worker, --config, /etc/crossguard/worker.toml]
+    tmpfs: ["/tmp:size=512m"]
+    networks: [backend, outside]
+    secrets: [postgres_dsn]
+    volumes:
+      - checkouts:/var/lib/crossguard/checkouts
+      - ./config/worker-scan.toml:/etc/crossguard/worker.toml:ro
+    depends_on:
+      api: { condition: service_healthy }
+    mem_limit: 1792m
+
+  # Asks the model. On internal networks only: its one way out is egress-proxy.
+  worker-llm:
+    <<: *hard
+    image: crossguard-worker-llm:local
+    build:
+      context: ..
+      dockerfile: deploy/images/Dockerfile
+      target: worker-llm
+    command: [worker, --config, /etc/crossguard/worker.toml]
+    environment:
+      HTTPS_PROXY: http://172.30.0.2:8888
+      HTTP_PROXY: http://172.30.0.2:8888
+      NO_PROXY: localhost,127.0.0.1,postgres,temporal,otel-collector
+      # no code reads this yet; the model provider will
+      CLAUDE_CODE_OAUTH_TOKEN_FILE: /run/secrets/claude_code_oauth_token
+    networks: [backend, model]
+    secrets: [postgres_dsn, claude_code_oauth_token]
+    volumes:
+      - checkouts:/var/lib/crossguard/checkouts:ro
+      - ./config/worker-llm.toml:/etc/crossguard/worker.toml:ro
+    depends_on:
+      api: { condition: service_healthy }
+      egress-proxy: { condition: service_started }
+    mem_limit: 768m
+
+  # Sends eligible patches to the launcher. It has no Docker access of its own.
+  worker-sandbox:
+    <<: *hard
+    image: crossguard-worker-sandbox:local
+    build:
+      context: ..
+      dockerfile: deploy/images/Dockerfile
+      target: worker-sandbox
+    command: [worker, --config, /etc/crossguard/worker.toml]
+    networks: [backend, launcher]
+    secrets: [postgres_dsn, sandbox_launcher_token]
+    volumes:
+      - checkouts:/var/lib/crossguard/checkouts:ro
+      - ./config/worker-sandbox.toml:/etc/crossguard/worker.toml:ro
+    depends_on:
+      api: { condition: service_healthy }
+      sandbox-launcher: { condition: service_healthy }
+    mem_limit: 256m
+
+  # The only service with the Docker socket, which is root on this host. It exists so that no
+  # worker needs the socket: it offers a build and a run with fixed limits, behind a token, on
+  # a network that only worker-sandbox shares.
+  sandbox-launcher:
+    <<: *hard
+    image: crossguard-sandbox-launcher:local
+    build:
+      context: ..
+      dockerfile: deploy/images/Dockerfile
+      target: sandbox-launcher
+    command: [sandbox-launcher, --config, /etc/crossguard/sandbox-launcher.toml]
+    group_add: ["${DOCKER_GID:?set DOCKER_GID to the group of the Docker socket, 0 on Docker Desktop}"]
+    networks: [launcher]
+    secrets: [sandbox_launcher_token]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./config/sandbox-launcher.toml:/etc/crossguard/sandbox-launcher.toml:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    mem_limit: 256m
+
+  # A hostname allowlist in front of the model worker. Its address is also in tinyproxy.conf.
+  egress-proxy:
+    image: crossguard-egress-proxy:local
+    build: ./egress-proxy
+    restart: unless-stopped
+    # no `user`: the image runs as nobody
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=64m"]
+    networks:
+      model:
+        ipv4_address: 172.30.0.2
+      outside: {}
+    mem_limit: 64m
+
+  # State, content and the audit ledger. It starts as root to read the password file and to give
+  # its data directory to the postgres user, so it keeps the default capabilities.
+  postgres:
+    image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:size=64m", /var/run/postgresql]
+    environment:
+      POSTGRES_USER: crossguard
+      POSTGRES_DB: crossguard
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    networks: [backend]
+    secrets: [postgres_password]
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck:
+      # over TCP: while the database is being created the server answers on its socket only
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, crossguard, -d, crossguard]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: 256m
+
+  # The only holder of the Grafana credential. No health check: the image has no shell or client.
+  otel-collector:
+    <<: *hard
+    image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    command: ["--config=/etc/otelcol/base.yaml", "--config=/etc/otelcol/export.yaml"]
+    environment:
+      GRAFANA_OTLP_ENDPOINT: ${GRAFANA_OTLP_ENDPOINT:-}
+    networks: [backend, outside]
+    secrets: [grafana_otlp_auth]
+    volumes:
+      - ./otel/base.yaml:/etc/otelcol/base.yaml:ro
+      - ./otel/export-cloud.yaml:/etc/otelcol/export.yaml:ro
+    mem_limit: 256m
+
+  # Brings webhooks from a smee.io channel to the API, which is not reachable from the internet.
+  smee:
+    <<: *hard
+    image: crossguard-smee:local
+    build: ./smee
+    networks: [outside]
+    secrets: [smee_url]
+    depends_on:
+      api: { condition: service_healthy }
+    mem_limit: 128m
+
+networks:
+  backend:
+    internal: true
+  # worker-llm and egress-proxy only. The subnet is also in tinyproxy.conf.
+  model:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+  # worker-sandbox and sandbox-launcher only
+  launcher:
+    internal: true
+  # the way to the internet
+  outside: {}
+  # A port cannot be published from an internal network, so the web interfaces get this one.
+  ui: {}
+
+volumes:
+  checkouts: {}
+  temporal-data: {}
+  postgres-data: {}
+
+# Files outside the repository. A container reads its own under /run/secrets/.
+secrets:
+  github_app_private_key:
+    file: ${CROSSGUARD_SECRETS_DIR:-~/.config/crossguard}/github-app.pem
+  github_webhook_secret:
+    file: ${CROSSGUARD_SECRETS_DIR:-~/.config/crossguard}/github-webhook-secret
+  claude_code_oauth_token:
+    file: ${CROSSGUARD_SECRETS_DIR:-~/.config/crossguard}/claude-code-oauth-token
+  sandbox_launcher_token:
+    file: ${CROSSGUARD_SECRETS_DIR:-~/.config/crossguard}/sandbox-launcher-token
+  postgres_password:
+    file: ${CROSSGUARD_SECRETS_DIR:-~/.config/crossguard}/postgres-password
+  postgres_dsn:
+    file: ${CROSSGUARD_SECRETS_DIR:-~/.config/crossguard}/postgres-dsn
+  grafana_otlp_auth:
+    file: ${CROSSGUARD_SECRETS_DIR:-~/.config/crossguard}/grafana-otlp-auth
+  smee_url:
+    file: ${CROSSGUARD_SECRETS_DIR:-~/.config/crossguard}/smee-url

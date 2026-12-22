@@ -1,0 +1,23 @@
+# The sandbox launcher's configuration. No secret is in it: the token is named by path.
+
+token_file = "/run/secrets/sandbox_launcher_token"
+
+# All addresses of the container. No port is published; only worker-sandbox shares its network.
+listen_host = "0.0.0.0"
+listen_port = 8090
+
+# The base of every image the launcher builds. The launcher does not pull it: see README.md.
+base_image = "python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14"
+
+max_context_bytes = 209715200
+max_concurrent_runs = 1
+docker_path = "docker"
+
+[limits]
+memory_mb = 1024
+cpus = 1.0
+pids = 256
+timeout_seconds = 720
+work_mb = 512
+max_output_bytes = 1048576
+phase_timeout_seconds = 150
