@@ -12,6 +12,7 @@ from ..export import Count
 from ..models import StoredModel
 from ..pinfile import CommitId
 from ..system import Label, SystemIdentity
+from .intervals import newcombe, wilson
 
 Category = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
 
@@ -45,6 +46,15 @@ class Measure(StrEnum):
     CASES_OPEN = "cases_open"
     SECONDS_MEDIAN = "seconds_median"
     SECONDS_LONGEST = "seconds_longest"
+    TRUE_POSITIVE_RATE = "true_positive_rate"
+    FALSE_POSITIVE_RATE = "false_positive_rate"
+    PRECISION = "precision"
+    SCORE = "score"
+    SCORE_CATEGORY_MEAN = "score_category_mean"
+    FALSE_POSITIVE_REDUCTION = "false_positive_reduction"
+    TRUE_POSITIVES_LOST = "true_positives_lost"
+    UNJUDGED_FINDINGS = "unjudged_findings"
+    FINDINGS_LET_THROUGH = "findings_let_through"
 
 
 class Missing(StrEnum):
@@ -82,6 +92,10 @@ class Interval(StoredModel):
     high: float
 
 
+def _fits(k: int | None, n: int | None) -> bool:
+    return k is None or (n is not None and 0 <= k <= n)
+
+
 class Row(StoredModel):
     """One number, or the reason why there is none, and what it was measured with."""
 
@@ -92,7 +106,7 @@ class Row(StoredModel):
     value: int | float | None
     unit: Unit
     # A count of findings has no k, because there can be more findings than cases. Only a
-    # difference has the second pair.
+    # difference has the second pair, and its value is k/n minus against_k/against_n.
     k: int | None
     n: Count | None
     against_k: int | None
@@ -113,6 +127,18 @@ class Row(StoredModel):
             raise ValueError("a value says how many cases or claims it is over")
         if (self.interval is None) == (self.no_interval is None):
             raise ValueError("a row has either an interval or a reason why it has none")
+        if self.no_interval is not NoInterval.NOT_A_SHARE_OF_RAW and not _fits(self.k, self.n):
+            raise ValueError("k lies between 0 and n")
+        if self.unit is Unit.FINDINGS and self.k is not None:
+            raise ValueError("a count of findings is not a part of the cases it is over")
+        compared = self.interval is not None and self.interval.method == "newcombe"
+        if (
+            (self.against_k is not None) != compared
+            or (self.against_n is not None) != compared
+            or (compared and self.unit is not Unit.DIFFERENCE)
+            or not _fits(self.against_k, self.against_n)
+        ):
+            raise ValueError("a second pair is that of a difference with a Newcombe interval")
         return self
 
 
@@ -144,7 +170,7 @@ class RowMaker:
         stage: str | None = None,
     ) -> Row:
         """A count or a measured quantity over ``n`` cases."""
-        if n == 0 or self._always_missing(level) is not None:
+        if self._has_no_value(level, n):
             return self.missing(
                 measure,
                 Missing.NO_SUCH_CASE,
@@ -166,6 +192,79 @@ class RowMaker:
             n=n,
             no_interval=NoInterval.COUNT if counted else NoInterval.MEASUREMENT,
         )
+
+    def share(
+        self,
+        measure: Measure,
+        k: int,
+        n: int,
+        *,
+        level: Level | None = None,
+        category: str | None = None,
+        empty: Missing = Missing.NO_SUCH_CASE,
+    ) -> Row:
+        """The share k of n with its interval. ``empty`` says why there is none when n is 0."""
+        if self._has_no_value(level, n):
+            return self.missing(measure, empty, Unit.SHARE, n=n, level=level, category=category)
+        low, high = wilson(k, n)
+        return self._row(
+            measure,
+            Unit.SHARE,
+            level=level,
+            category=category,
+            value=k / n,
+            k=k,
+            n=n,
+            interval=Interval(method="wilson", low=low, high=high),
+        )
+
+    def difference(
+        self,
+        measure: Measure,
+        k: int,
+        n: int,
+        against_k: int,
+        against_n: int,
+        *,
+        level: Level,
+        category: str | None = None,
+    ) -> Row:
+        """The share k of n minus the share of another group, with its interval."""
+        if self._has_no_value(level, n, against_n):
+            # Without an n: one number would not say which of the two groups it is.
+            return self.missing(
+                measure, Missing.NO_SUCH_CASE, Unit.DIFFERENCE, level=level, category=category
+            )
+        low, high = newcombe(k, n, against_k, against_n)
+        return self._row(
+            measure,
+            Unit.DIFFERENCE,
+            level=level,
+            category=category,
+            value=k / n - against_k / against_n,
+            k=k,
+            n=n,
+            against_k=against_k,
+            against_n=against_n,
+            interval=Interval(method="newcombe", low=low, high=high),
+        )
+
+    def without_interval(
+        self,
+        measure: Measure,
+        value: float,
+        unit: Unit,
+        reason: NoInterval,
+        *,
+        k: int | None,
+        n: int,
+        level: Level,
+        empty: Missing = Missing.NO_SUCH_CASE,
+    ) -> Row:
+        """A value for which there is no interval. With n = 0 the value is not looked at."""
+        if self._has_no_value(level, n):
+            return self.missing(measure, empty, unit, n=n, level=level)
+        return self._row(measure, unit, level=level, value=value, k=k, n=n, no_interval=reason)
 
     def missing(
         self,
@@ -190,6 +289,10 @@ class RowMaker:
             missing=self._always_missing(level) or reason,
         )
 
+    def _has_no_value(self, level: Level | None, *sizes: int) -> bool:
+        """Whether ``missing`` has to make the row, whatever was counted."""
+        return self._always_missing(level) is not None or 0 in sizes
+
     def _always_missing(self, level: Level | None) -> Missing | None:
         if not self.finished:
             # Numbers over the cases that happen to be done are not a result.
@@ -211,6 +314,9 @@ class RowMaker:
         value: int | float | None = None,
         k: int | None = None,
         n: int | None = None,
+        against_k: int | None = None,
+        against_n: int | None = None,
+        interval: Interval | None = None,
         no_interval: NoInterval | None = None,
         missing: Missing | None = None,
     ) -> Row:
@@ -225,9 +331,9 @@ class RowMaker:
             unit=unit,
             k=k,
             n=n,
-            against_k=None,
-            against_n=None,
-            interval=None,
+            against_k=against_k,
+            against_n=against_n,
+            interval=interval,
             no_interval=no_interval,
             missing=missing,
             model_id=_NONE if model is None else model.model_id,

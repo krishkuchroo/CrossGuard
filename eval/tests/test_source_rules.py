@@ -31,6 +31,7 @@ ALLOWED_MODULES = {
     "importlib.metadata",
     "importlib.resources",
     "itertools",
+    "math",
     "os",
     "pathlib",
     "pydantic",

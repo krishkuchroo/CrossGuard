@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from crossguard_contracts import Provider
+from crossguard_eval.scoring.intervals import newcombe, wilson
 from crossguard_eval.scoring.rows import (
     Interval,
     Level,
@@ -60,8 +61,48 @@ def test_a_row_says_everything_about_its_number() -> None:
         with pytest.raises(ValidationError, match=reason):
             changed(row, **values)
     assert changed(row, interval=interval, no_interval=None).interval == interval
-    absent = changed(row, value=None, n=None, missing=Missing.NOT_STATED)
+    absent = changed(row, value=None, k=None, n=None, missing=Missing.NOT_STATED)
     assert Row.model_validate_json(absent.model_dump_json()) == absent
+
+
+def test_a_k_lies_between_0_and_n() -> None:
+    row = maker().share(Measure.PRECISION, 2, 5)
+    for k, n in ((-1, 5), (6, 5), (2, None)):
+        with pytest.raises(ValidationError):
+            changed(row, k=k, n=n)
+    # Fewer were flagged raw than at the level, so what was removed is less than nothing.
+    other = NoInterval.NOT_A_SHARE_OF_RAW
+    assert changed(row, k=-1, interval=None, no_interval=other).k == -1
+    with pytest.raises(ValidationError, match="between 0 and n"):
+        changed(row, k=-1, interval=None, no_interval=NoInterval.MEAN_OF_CATEGORIES)
+
+
+def test_a_count_of_findings_has_no_k() -> None:
+    row = maker().amount(Measure.UNJUDGED_FINDINGS, 5, 2, Unit.FINDINGS)
+    assert (row.value, row.k, row.n) == (5, None, 2)
+    with pytest.raises(ValidationError, match="count of findings"):
+        changed(row, k=1)
+
+
+def test_only_a_difference_has_a_second_pair_and_only_with_its_interval() -> None:
+    row = maker().difference(Measure.SCORE, 1, 2, 1, 4, level=Level.RAW)
+    assert changed(row) == row
+    wrong: list[dict[str, Any]] = [
+        {"against_k": None},
+        {"against_n": None},
+        {"against_k": None, "against_n": None},
+        {"against_k": 5},
+        {"interval": None, "no_interval": NoInterval.MEAN_OF_CATEGORIES},
+        {"interval": Interval(method="wilson", low=0.0, high=1.0)},
+        {"unit": Unit.SHARE},
+    ]
+    for values in wrong:
+        with pytest.raises(ValidationError, match="second pair"):
+            changed(row, **values)
+    share = maker().share(Measure.PRECISION, 1, 2)
+    for values in ({"against_k": 1}, {"against_n": 4}, {"against_k": 1, "against_n": 4}):
+        with pytest.raises(ValidationError, match="second pair"):
+            changed(share, **values)
 
 
 def test_progress_is_a_count() -> None:
@@ -96,6 +137,48 @@ def test_an_amount_over_no_case_is_missing() -> None:
     assert (row.no_interval, row.category) == (NoInterval.NO_VALUE, "cmdi")
 
 
+def test_a_share_brings_its_interval() -> None:
+    row = maker().share(Measure.PRECISION, 1, 3, level=Level.GATE, category="hash")
+    assert (row.value, row.unit, row.k, row.n) == (1 / 3, Unit.SHARE, 1, 3)
+    assert (row.level, row.category, row.missing) == (Level.GATE, "hash", None)
+    low, high = wilson(1, 3)
+    assert row.interval == Interval(method="wilson", low=low, high=high)
+    assert (row.no_interval, row.against_k, row.against_n) == (None, None, None)
+
+
+def test_a_difference_brings_its_interval() -> None:
+    row = maker().difference(Measure.SCORE, 2, 3, 1, 4, level=Level.GATE, category="hash")
+    assert (row.value, row.unit) == (2 / 3 - 1 / 4, Unit.DIFFERENCE)
+    assert (row.k, row.n, row.against_k, row.against_n) == (2, 3, 1, 4)
+    assert (row.level, row.category, row.missing) == (Level.GATE, "hash", None)
+    low, high = newcombe(2, 3, 1, 4)
+    assert row.interval == Interval(method="newcombe", low=low, high=high)
+
+
+def test_a_value_without_an_interval_says_why() -> None:
+    reason = NoInterval.NOT_A_SHARE_OF_RAW
+    row = maker().without_interval(
+        *(Measure.FALSE_POSITIVE_REDUCTION, -0.5, Unit.SHARE, reason), k=-1, n=2, level=Level.GATE
+    )
+    assert (row.value, row.unit, row.k, row.n) == (-0.5, Unit.SHARE, -1, 2)
+    assert (row.interval, row.no_interval, row.level) == (None, reason, Level.GATE)
+
+
+def test_nothing_is_a_share_of_no_case() -> None:
+    rows = maker()
+    absent = [
+        rows.share(Measure.PRECISION, 0, 0),
+        rows.difference(Measure.SCORE, 0, 0, 1, 4, level=Level.RAW),
+        rows.difference(Measure.SCORE, 1, 4, 0, 0, level=Level.RAW),
+    ]
+    for row in absent:
+        assert (row.value, row.k, row.interval) == (None, None, None)
+        assert (row.missing, row.no_interval) == (Missing.NO_SUCH_CASE, NoInterval.NO_VALUE)
+    assert absent[0].n == 0
+    # One n would say how many are in one of the two groups, and not in which.
+    assert absent[1].n is absent[2].n is None
+
+
 type Make = Callable[[RowMaker, Level | None], Row]
 
 
@@ -111,18 +194,55 @@ def missing(rows: RowMaker, level: Level | None) -> Row:
     return rows.missing(Measure.SECONDS_MEDIAN, Missing.NO_CLAIM, Unit.FINDINGS, level=level)
 
 
+def share(rows: RowMaker, level: Level | None) -> Row:
+    return rows.share(Measure.PRECISION, 1, 2, level=level)
+
+
+def share_of_nothing(rows: RowMaker, level: Level | None) -> Row:
+    return rows.share(Measure.PRECISION, 0, 0, level=level, empty=Missing.NOTHING_FLAGGED)
+
+
+def difference(rows: RowMaker, level: Level | None) -> Row:
+    return rows.difference(Measure.SCORE, 1, 2, 1, 4, level=level or Level.RAW)
+
+
+def difference_of_nothing(rows: RowMaker, level: Level | None) -> Row:
+    return rows.difference(Measure.SCORE, 1, 2, 0, 0, level=level or Level.RAW)
+
+
+def mean(rows: RowMaker, level: Level | None, n: int = 2) -> Row:
+    return rows.without_interval(
+        *(Measure.SCORE_CATEGORY_MEAN, 0.5, Unit.DIFFERENCE, NoInterval.MEAN_OF_CATEGORIES),
+        k=None,
+        n=n,
+        level=level or Level.RAW,
+        empty=Missing.NO_SUCH_CATEGORY,
+    )
+
+
+def mean_of_nothing(rows: RowMaker, level: Level | None) -> Row:
+    return mean(rows, level, n=0)
+
+
 @pytest.mark.parametrize(
     ("make", "own"),
     [
         (amount, None),
         (amount_over_nothing, Missing.NO_SUCH_CASE),
         (missing, Missing.NO_CLAIM),
+        (share, None),
+        (share_of_nothing, Missing.NOTHING_FLAGGED),
+        (difference, None),
+        (difference_of_nothing, Missing.NO_SUCH_CASE),
+        (mean, None),
+        (mean_of_nothing, Missing.NO_SUCH_CATEGORY),
     ],
 )
 def test_the_most_general_reason_wins(make: Make, own: Missing | None) -> None:
     def reason(rows: RowMaker, level: Level | None) -> Missing | None:
         row = make(rows, level)
         assert (row.value is None) == (row.missing is not None)
+        assert row.value is not None or (row.k, row.interval) == (None, None)
         return row.missing
 
     for level in (None, *Level):
@@ -150,7 +270,7 @@ def test_every_row_says_what_was_measured() -> None:
     without = ("none", "none", COMMIT, "rules-1")
     rows = maker()
     assert context(rows.progress(Measure.CASES_OPEN, 0, 5)) == with_model
-    for make in (amount, amount_over_nothing, missing):
+    for make in (amount, amount_over_nothing, missing, share, share_of_nothing):
         for level in (None, Level.DISPOSITION, Level.GATE):
             assert context(make(rows, level)) == with_model
             assert context(make(maker(model=None), level)) == without

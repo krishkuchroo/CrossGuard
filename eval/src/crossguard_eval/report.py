@@ -31,6 +31,15 @@ MEASURE_TITLES: Final[Mapping[Measure, str]] = {
     Measure.CASES_OPEN: "cases open",
     Measure.SECONDS_MEDIAN: "time per case, median",
     Measure.SECONDS_LONGEST: "time per case, longest",
+    Measure.TRUE_POSITIVE_RATE: "true positive rate",
+    Measure.FALSE_POSITIVE_RATE: "false positive rate",
+    Measure.PRECISION: "precision",
+    Measure.SCORE: "score: true minus false positive rate",
+    Measure.SCORE_CATEGORY_MEAN: "score, mean over the categories",
+    Measure.FALSE_POSITIVE_REDUCTION: "false positives of the scanners removed",
+    Measure.TRUE_POSITIVES_LOST: "true positives of the scanners lost",
+    Measure.UNJUDGED_FINDINGS: "new findings that the benchmark does not judge",
+    Measure.FINDINGS_LET_THROUGH: "findings let through and not dismissed",
 }
 MISSING_WORDS: Final[Mapping[Missing, str]] = {
     Missing.RUN_NOT_FINISHED: "the run is not finished",
