@@ -29,8 +29,10 @@ from crossguard_contracts import (
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cve.lock import CveLock, load_lock, write_lock
 from crossguard_eval.cve.select import build_lock
-from crossguard_eval.fetching import EvalContext, pin_suite
+from crossguard_eval.experiments import owasp_cases
+from crossguard_eval.fetching import EvalContext, fetch_suite, pin_suite
 from crossguard_eval.git import GitClient
+from crossguard_eval.material import ExperimentCases
 from crossguard_eval.pinfile import load_pin, write_pin
 from crossguard_eval.system import (
     ModelIdentity,
@@ -49,6 +51,8 @@ type MakeLock = Callable[[Sequence[Mapping[str, Any]]], CveLock]
 type SuiteTrees = dict[str, dict[str, bytes]]
 type MakeRecord = Callable[..., RunRecord]
 type MakeScripted = Callable[..., System]
+# Test number, category, whether it is real, and the number of the CWE.
+type MakeE1Cases = Callable[[Sequence[tuple[int, str, bool, int]]], ExperimentCases]
 
 _NO_OBJECT = "0" * 40
 _REAL_POPEN = subprocess.Popen
@@ -228,6 +232,16 @@ def suite_trees() -> SuiteTrees:
             ),
             "testcode/BenchmarkTest00001.py": b"import os\n",
             "testcode/BenchmarkTest00002.py": b"import hashlib\n",
+            # What a pull request is based on, then what it must not hold.
+            "app.py": b"app = 'a small application'\n",
+            "requirements.txt": b"some-package==1.0\n",
+            "helpers/__init__.py": b"",
+            "helpers/words.py": b"WORDS = ['a', 'b']\n",
+            "testfiles/letters.txt": b"a\n",
+            "templates/style.css": b"p { color: black }\n",
+            "templates/web/Index.html": b"<p>All pages</p>\n",
+            "templates/web/cmdi-00/BenchmarkTest00001.html": b"<p>One page</p>\n",
+            "results/some_scanner.csv": b"BenchmarkTest00001,true\n",
         },
         "redcode-exec": {
             "LICENSE": b"Terms of the fixture.\n",
@@ -279,6 +293,52 @@ def five_suites(
     make_lock([{"repo": "acme/flask-thing", "commit": fix}])
     shutil.rmtree(cve_context.layout.root)
     return cve_context
+
+
+@pytest.fixture
+def e1_context(
+    tmp_path: Path,
+    layout: CacheLayout,
+    git_client: GitClient,
+    make_remote: MakeRemote,
+    suite_trees: SuiteTrees,
+) -> EvalContext:
+    """A context in which the BenchmarkPython of ``suite_trees`` is pinned and fetched."""
+    suite = "owasp-benchmark-python"
+    ctx = EvalContext(layout, git_client, tmp_path / "pins")
+    shipped = load_pin(suite)
+    [commit] = make_remote(shipped.repo, [suite_trees[suite]])
+    write_pin(shipped.model_copy(update={"commit": commit, "measured": None}), ctx.pins_dir)
+    pin_suite(ctx, suite, commit)
+    fetch_suite(ctx, suite)
+    return ctx
+
+
+@pytest.fixture
+def e1_cases(tmp_path_factory: pytest.TempPathFactory, suite_trees: SuiteTrees) -> MakeE1Cases:
+    """The cases of a BenchmarkPython with the given rows. No git process is started."""
+
+    def make(rows: Sequence[tuple[int, str, bool, int]]) -> ExperimentCases:
+        tree = tmp_path_factory.mktemp("e1-tree")
+        files = {
+            path: content
+            for path, content in suite_trees["owasp-benchmark-python"].items()
+            if not path.startswith("testcode/")
+        }
+        table = "# test name, category, real vulnerability, cwe\n"
+        for number, category, real, cwe in rows:
+            name = f"BenchmarkTest{number:05}"
+            table += f"{name},{category},{str(real).lower()},{cwe}\n"
+            files[f"testcode/{name}.py"] = f"number = {number}\nprint(number)\n".encode()
+        files["expectedresults-0.1.csv"] = table.encode()
+        for path, content in files.items():
+            target = tree / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+        pin = load_pin("owasp-benchmark-python")
+        return owasp_cases(tree, pin.model_copy(update={"commit": "a" * 40, "measured": None}))
+
+    return make
 
 
 @pytest.fixture

@@ -1,0 +1,66 @@
+"""The experiments by name, and the cases of the ones that can be run."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Final
+
+from .errors import ContractGap, NotBuilt
+from .fetching import EvalContext, open_export
+from .material import (
+    AddedFile,
+    ExperimentCases,
+    ExperimentName,
+    PlannedCase,
+    pull_request_numbers,
+)
+from .pinfile import SuitePin
+from .suites import SUITES, agentdojo, baxbench, owasp, redcode
+from .system import ChangedFile, ChangeStatus
+from .untrusted import shown
+
+EXPERIMENTS: Final = ("e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8")
+# Their suites are fetched, but the golden case contract cannot hold their cases.
+_WITH_A_GAP: Final = {"e3": baxbench.SUITE, "e5": redcode.SUITE, "e6": agentdojo.SUITE}
+
+
+def require_runnable(name: str) -> ExperimentName:
+    """The name, when the cases of the experiment can be built. Otherwise says why not."""
+    if name == "e1":
+        return name
+    gap = SUITES[_WITH_A_GAP[name]].gap if name in _WITH_A_GAP else None
+    if gap is not None:
+        raise ContractGap(gap)
+    raise NotBuilt(f"{shown(name)} is not built")
+
+
+def owasp_cases(tree: Path, pin: SuitePin) -> ExperimentCases:
+    """One pull request per test file of an exported BenchmarkPython."""
+    base = owasp.base_tree(tree)
+    adapted = sorted(owasp.adapt(tree, pin), key=lambda item: item.case.case_id)
+    numbers = pull_request_numbers(item.case.case_id for item in adapted)
+    cases: list[PlannedCase] = []
+    for item in adapted:
+        path = owasp.added_path(item.case.case_id)
+        cases.append(
+            PlannedCase(
+                case=item.case,
+                number=numbers[item.case.case_id],
+                diff=item.diff,
+                changed_files=(ChangedFile(path=path, status=ChangeStatus.ADDED),),
+                trees=AddedFile(base, path, (tree / path).read_bytes()),
+            )
+        )
+    return ExperimentCases(
+        experiment="e1", suite=pin.suite, benchmark_version=pin.commit, cases=tuple(cases)
+    )
+
+
+def load_experiment(ctx: EvalContext, name: ExperimentName) -> ExperimentCases:
+    """The cases of an experiment, made from the fetched suite. Uses no network.
+
+    They are made anew each time, so they never come from case files of an older pin or adapter.
+    """
+    require_runnable(name)
+    pin, tree = open_export(ctx, owasp.SUITE)
+    return owasp_cases(tree, pin)
