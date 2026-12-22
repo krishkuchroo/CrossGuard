@@ -35,6 +35,7 @@ from .ports import (
     AuditSinkPort,
     EligibilityFacts,
     GitHubPort,
+    LedgerHeadSource,
     LLMError,
     LLMErrorKind,
     LLMProvider,
@@ -45,6 +46,7 @@ from .ports import (
     PatchSandboxResult,
     Ports,
 )
+from .run_audit import RunAudit
 from .scanning import (
     GITLEAKS_ALLOWLISTED_PATHS,
     TOOL_PINS,
@@ -115,6 +117,7 @@ __all__ = [
     "LLMProvider",
     "LLMRequest",
     "LLMResponse",
+    "LedgerHeadSource",
     "PatchSandboxPort",
     "PatchSandboxRequest",
     "PatchSandboxResult",
@@ -131,6 +134,7 @@ __all__ = [
     "ReviewOutcome",
     "RouteTable",
     "RouteViolation",
+    "RunAudit",
     "RunResult",
     "ScanConfig",
     "ScanResult",

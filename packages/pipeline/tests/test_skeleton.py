@@ -12,6 +12,7 @@ from crossguard_contracts import (
     FindingKind,
     GateMode,
     IneligibleReason,
+    Novelty,
     Resolution,
     Surface,
 )
@@ -72,9 +73,9 @@ def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:
     assert outcome.conclusion is Conclusion.FAILURE
     assert llm.requests == [], "no stage makes a model call yet"
 
-    assert len(audit.events) == len(STAGE_ORDER)
+    assert len(audit.events) == 13, "one per stage, and one decision each for finding and run"
     assert audit.chain_is_intact()
-    assert [e.seq for e in audit.events] == list(range(len(STAGE_ORDER)))
+    assert [e.seq for e in audit.events] == list(range(13))
     assert audit.head(outcome.record.run_id) == audit.events[-1].hash
 
     record = outcome.record
@@ -84,7 +85,8 @@ def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:
     assert not record.analysis_obtained
     assert record.analysis_not_obtained_reason is AnalysisNotObtainedReason.NOT_CALLED_FOR
     assert STAGE_ORDER.index("request_proof") < STAGE_ORDER.index("propose_patch")
-    assert [e.surface for e in audit.events].count(Surface.DECISION) == 1
+    assert [e.surface for e in audit.events].count(Surface.DECISION) == 2
+    assert record.ledger_head is None, "the in-memory sink keeps no ledger"
 
 
 def test_shadow_mode_publishes_neutral() -> None:
@@ -95,7 +97,7 @@ def test_shadow_mode_publishes_neutral() -> None:
     assert outcome.record.published_conclusion is Conclusion.NEUTRAL
 
 
-def test_stub_gate_fails_closed_on_any_finding() -> None:
+def test_gate_without_an_audit_helper_still_returns_records() -> None:
     unresolved = examples.finding().model_copy(
         update={"resolution": None, "resolution_reason": None}
     )
@@ -111,6 +113,7 @@ def test_stub_gate_fails_closed_on_any_finding() -> None:
     assert result.findings[0].resolution is Resolution.BLOCKING
     assert result.would_conclude is Conclusion.FAILURE
     assert result.published_conclusion is Conclusion.FAILURE
+    assert len(result.decisions) == 2
     assert conclude((unresolved,)) is Conclusion.FAILURE
 
 
@@ -126,6 +129,14 @@ def test_conclusion_is_the_worst_resolution_present() -> None:
         conclude(with_resolution(Resolution.OK) + with_resolution(Resolution.BLOCKING))
         is Conclusion.FAILURE
     )
+    old = examples.finding().model_copy(
+        update={
+            "novelty": Novelty.PRE_EXISTING,
+            "resolution": None,
+            "resolution_reason": None,
+        }
+    )
+    assert conclude((old,)) is Conclusion.SUCCESS, "a pre-existing finding has no say"
 
 
 def test_other_entry_points_resolve_through_the_github_port() -> None:

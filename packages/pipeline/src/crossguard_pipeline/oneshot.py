@@ -7,23 +7,12 @@ the same stage functions and emit the same audit events.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from uuid import uuid4
 
-from pydantic import JsonValue
-
-from crossguard_contracts import (
-    AuditEvent,
-    AuditEventDraft,
-    Conclusion,
-    GateMode,
-    RunAttempt,
-    RunRecord,
-    Surface,
-)
+from crossguard_contracts import Conclusion, RunAttempt, RunRecord
 
 from . import stages
-from .ports import AuditSinkPort, Ports
+from .ports import AuditSinkPort, LedgerHeadSource, Ports
+from .run_audit import RunAudit
 from .types import ReviewContext
 
 COMPONENT = "pipeline.oneshot"
@@ -40,39 +29,17 @@ class ReviewOutcome:
         return self.record.published_conclusion
 
 
-class _RunAudit:
-    """Describes this run's events. The sink numbers, hashes and stores them."""
+def _ledger_head(sink: AuditSinkPort) -> str | None:
+    """The head of the audit ledger, when the run's sink can say it.
 
-    def __init__(self, ctx: ReviewContext, sink: AuditSinkPort) -> None:
-        self._ctx = ctx
-        self._sink = sink
-        self._trace_id = uuid4().hex
-
-    def emit(self, surface: Surface, body: dict[str, JsonValue]) -> AuditEvent:
-        pr = self._ctx.pr
-        return self._sink.emit(
-            AuditEventDraft(
-                ts=datetime.now(UTC),
-                surface=surface,
-                trace_id=self._trace_id,
-                span_id=uuid4().hex[:16],
-                run_id=pr.run_id,
-                repo=pr.repo,
-                pr_number=pr.pr_number,
-                commit_sha=pr.head_sha,
-                component=COMPONENT,
-                body=body,
-                chain_id=pr.run_id,
-            )
-        )
-
-    def stage(self, name: str) -> None:
-        self.emit(Surface.OPERATIONAL, {"stage": name, "status": "completed"})
+    This run's chain is not in it yet: a chain joins the ledger when it is finished.
+    """
+    return sink.ledger_head() if isinstance(sink, LedgerHeadSource) else None
 
 
 def run_review(ctx: ReviewContext, ports: Ports) -> ReviewOutcome:
     """Run every stage of spec 5.4 once and return the run record."""
-    audit = _RunAudit(ctx, ports.audit)
+    audit = RunAudit(ctx, ports.audit, component=COMPONENT)
     done: list[str] = []
 
     def mark(name: str) -> None:
@@ -100,16 +67,7 @@ def run_review(ctx: ReviewContext, ports: Ports) -> ReviewOutcome:
     mark("propose_patch")
     patches = stages.verify_patch(ctx, findings, proposals, proofs, eligibility, ports.sandbox)
     mark("verify_patch")
-    result = stages.gate(ctx, triaged, eligibility, verified, corroborated, patches)
-    audit.emit(
-        Surface.DECISION,
-        {
-            "stage": "gate",
-            "would_conclude": result.would_conclude.value,
-            "published_conclusion": result.published_conclusion.value,
-            "shadow": ctx.gate_mode is GateMode.SHADOW,
-        },
-    )
+    result = stages.gate(ctx, triaged, eligibility, verified, corroborated, patches, audit=audit)
     done.append("gate")
 
     record = RunRecord(
@@ -132,7 +90,7 @@ def run_review(ctx: ReviewContext, ports: Ports) -> ReviewOutcome:
         findings=list(result.findings),
         decisions=list(result.decisions),
         files_not_analysed=list(scanned.files_not_analysed),
-        ledger_head=None,
+        ledger_head=_ledger_head(ports.audit),
     )
     stages.conclude_check_run(handle, record, ports.github)
     mark("conclude_check_run")
