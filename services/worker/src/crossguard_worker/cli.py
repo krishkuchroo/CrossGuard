@@ -2,13 +2,15 @@
 
 Never executed against a Temporal server. ``--check-config`` loads and validates the
 configuration and the secret files it names, prints addresses and paths (never file contents) and
-exits 0, or exits 2 naming the fix. Without it the command connects to ``temporal_address`` and
-runs one worker per queue until interrupted.
+exits 0, or exits 2 naming the fix. Without it the command first checks what its queues need
+(``preflight``) and prints a failed check with its fix; no option skips that. Then it connects to
+``temporal_address`` and runs one worker per queue until interrupted.
 
 ``--queues`` overrides the file's list. The ``github`` queue is refused: it holds the GitHub App
 key and runs inside ``crossguard serve`` with ``driver = "temporal"``.
 
-Exit codes: 0 done (or interrupted), 1 the server cannot be reached, 2 configuration error.
+Exit codes: 0 done (or interrupted), 1 a check failed or the server cannot be reached,
+2 configuration error.
 
 Heavy imports (the SDK's worker, the pipeline) happen inside ``run`` so that listing
 ``crossguard --help`` does not pay for them.
@@ -129,6 +131,12 @@ def run(args: argparse.Namespace) -> int:
         for line in _summary(config, path):
             print(line)
         return 0
+    from crossguard_preflight.core import at_start
+
+    from .preflight import start_checks
+
+    if not at_start("crossguard worker", start_checks(config)):
+        return 1
     quiet_http_loggers()
     try:
         asyncio.run(_serve(config))

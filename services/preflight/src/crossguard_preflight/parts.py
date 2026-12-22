@@ -22,6 +22,8 @@ DOCKER_FIX: Final = (
     "then `docker info` must answer"
 )
 _VERSION: Final = re.compile(r"\d+(?:\.\d+){1,3}")
+OLLAMA_URL_ENV: Final = "CROSSGUARD_OLLAMA_URL"
+OLLAMA_MODEL_ENV: Final = "CROSSGUARD_OLLAMA_MODEL"
 _NO_MODEL: Final = "no local model is configured (no Ollama address given)"
 
 
@@ -113,7 +115,8 @@ def shown_address(url: str) -> str | None:
         return None
     if not parts.hostname:
         return None
-    return parts.hostname if port is None else f"{parts.hostname}:{port}"
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    return host if port is None else f"{host}:{port}"
 
 
 def reachable(name: str, address: str, *, fix: str, probes: Probes = SYSTEM) -> Check:
@@ -155,7 +158,7 @@ def local_model(url: str | None, model: str | None, probes: Probes = SYSTEM) -> 
         if not model:
             return warn(
                 "an Ollama address is given but no model",
-                "name one with --ollama-model or CROSSGUARD_OLLAMA_MODEL",
+                f"name one with --ollama-model or {OLLAMA_MODEL_ENV}",
             )
         where = shown_address(url) or "the given address"
         try:

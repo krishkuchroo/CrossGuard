@@ -170,11 +170,16 @@ class RecordingWorker:
             raise KeyboardInterrupt
 
 
+def no_checks(config: WorkerConfig) -> tuple[()]:
+    return ()
+
+
 @pytest.fixture(autouse=True)
 def reset_recording(monkeypatch: pytest.MonkeyPatch) -> None:
     RecordingWorker.built = []
     RecordingWorker.interrupt = False
     monkeypatch.setattr("temporalio.worker.Worker", RecordingWorker)
+    monkeypatch.setattr("crossguard_worker.preflight.start_checks", no_checks)
 
 
 def test_an_unreachable_server_exits_1_naming_the_address_only(
