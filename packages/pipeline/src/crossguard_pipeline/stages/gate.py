@@ -1,16 +1,101 @@
-"""gate: resolutions and the conclusion. Code decides; the model never does."""
+"""gate: resolutions and the conclusion. Code decides; the model never does.
+
+The gate works in two passes. The first gives every new finding a row of the
+table (``gating.table``). The second builds each finding's decision record,
+emits its audit event and writes the row's resolution on the finding. The run's
+own record comes last.
+
+What it reads of a model's output: the ``disposition`` and ``reason_code``
+enums, the names and results of the checks the corroboration code wrote, and a
+cited rule id, which is only looked up in the default-branch manifest. A
+model's prose, quotes and cited places reach no branch.
+
+What it anchors on, and why the pull request cannot change it: the manifest is
+``ctx.manifest``, read from the default branch; the floors of a dismissal are
+constants of the contract; eligibility is recomputed in every run from the
+GitHub API and the service's allowlist, and it is trusted over a result that
+claims an analysis was obtained; the changed paths are the diff's own file
+list, and more of them can only make an outcome stricter.
+
+Approvals and waivers are the comments in ``ctx.commands``. Between the two
+passes ``gating.commands`` says which of them count: only one whose author the
+default-branch manifest names as an approver, on a finding the table resolved
+as that kind of command may resolve. Such a finding becomes advisory under
+``gate.waived`` or ``gate.approved``, with the table's row kept as the first
+check and the command on its record. Every other command is one operational
+event with a closed reason and changes nothing.
+
+``gate.error`` and ``gate.unknown`` can be waived like every blocking finding
+that is not a secret. The approver sees the row id and the check that names
+what went wrong, and a refusal would leave no way to land the change (D-32).
+A secret cannot be waived under any row.
+
+Shadow mode changes what is published and nothing else: every finding is
+resolved, every command judged and every record written as in an enforcing
+run, ``would_conclude`` is the table's conclusion, and only
+``published_conclusion`` is neutral (D-16).
+"""
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from uuid import UUID
+
 from crossguard_contracts import (
+    AnalysisNotObtainedReason,
+    AuditEvent,
+    AuditEventDraft,
     Conclusion,
+    DecisionRecord,
     Eligibility,
     Finding,
+    FindingClass,
+    FindingKind,
     GateMode,
+    Novelty,
     Resolution,
-    ResolutionReason,
+    ReviewCommand,
+    ReviewCommandKind,
+    Surface,
+    VerdictEnvelope,
+    match_any,
+    seal_event,
 )
 
+from ..conformance.protected import changed_paths
+from ..gating import (
+    MAX_IGNORED_COMMAND_EVENTS,
+    ROWS,
+    GateInputs,
+    HeldFindings,
+    IgnoredCommand,
+    IgnoredInput,
+    IgnoredInputReason,
+    IgnoredReason,
+    PatchAssignment,
+    Row,
+    RowOutcome,
+    assign_patches,
+    emit_decision,
+    error_outcome,
+    error_record,
+    finding_record,
+    ignored_body,
+    ignored_command_body,
+    ignored_commands_left_out_body,
+    may_resolve,
+    resolve_commands,
+    resolve_row,
+    run_record_draft,
+    waived_outcome,
+    waiver_of,
+)
+from ..run_audit import RunAudit
+from ..scanning.findings import build_findings, digest_text, fingerprint, policy_pending
 from ..types import (
     CorroborationResult,
     GateResult,
@@ -20,10 +105,52 @@ from ..types import (
     VerifyResult,
 )
 
+COMPONENT = "pipeline.gate"
+
+
+class _UnstoredEvents:
+    """The sink of a gate call that was given no audit helper. It keeps no event.
+
+    The records still need an event id. A driver that retries the stage
+    compares the results of its calls (the worker's
+    ``test_a_stage_called_twice_stores_one_digest_and_emits_one_event`` holds the
+    gate to that), so an id takes nothing from a clock or a random source: it is
+    a UUIDv7 with a time of zero and, in its other bits, a digest of the chain
+    id, the event's place in the call and its body. The zero time shows that the
+    id names no stored event.
+    """
+
+    def __init__(self) -> None:
+        self._seq = 0
+        self._head: str | None = None
+
+    def emit(self, draft: AuditEventDraft) -> AuditEvent:
+        seed = json.dumps([draft.chain_id, self._seq, draft.body], sort_keys=True)
+        event = seal_event(
+            draft, seq=self._seq, prev_hash=self._head, event_id=_unstored_event_id(seed)
+        )
+        self._seq += 1
+        self._head = event.hash
+        return event
+
+
+def _unstored_event_id(seed: str) -> UUID:
+    bits = int.from_bytes(hashlib.sha256(seed.encode("utf-8")).digest()[:10], "big")
+    high, low = bits >> 68, bits & ((1 << 62) - 1)
+    return UUID(int=(0x7 << 76) | (high << 64) | (0b10 << 62) | low)
+
+
+def _is_new(finding: Finding) -> bool:
+    return finding.novelty is not Novelty.PRE_EXISTING
+
 
 def conclude(findings: tuple[Finding, ...]) -> Conclusion:
-    """The worst resolution present decides (spec 5.2 step 8)."""
-    resolutions = {f.resolution for f in findings}
+    """The worst resolution of a new finding decides (spec 5.2 step 8).
+
+    Pre-existing findings have no say. A new finding without a resolution is a
+    failure.
+    """
+    resolutions = {f.resolution for f in findings if _is_new(f)}
     if Resolution.BLOCKING in resolutions or None in resolutions:
         return Conclusion.FAILURE
     if Resolution.NEEDS_PERSON in resolutions:
@@ -33,6 +160,240 @@ def conclude(findings: tuple[Finding, ...]) -> Conclusion:
     return Conclusion.SUCCESS
 
 
+def _not_obtained_reason(
+    eligibility: Eligibility, verified: VerifyResult, corroborated: CorroborationResult
+) -> AnalysisNotObtainedReason | None:
+    """Why the run has no analysis; ``None`` when it has one.
+
+    Eligibility is trusted over the result: an ineligible run that says it
+    obtained an analysis, or hands over verdicts, has none.
+    """
+    claimed = verified.obtained or bool(corroborated.verdicts)
+    if claimed and not eligibility.eligible:
+        return AnalysisNotObtainedReason.INELIGIBLE
+    return verified.not_obtained_reason
+
+
+def _approval_path_touched(ctx: ReviewContext) -> bool:
+    """Whether a changed path, or the old name of a rename, needs a person's approval.
+
+    Anchor: the patterns are the default-branch manifest's. A path that cannot
+    be matched counts as touched.
+    """
+    if ctx.manifest is None:
+        return False
+    try:
+        patterns = ctx.manifest.human_approval_paths
+        return any(match_any(patterns, path) for path in changed_paths(ctx.changed_files))
+    except Exception:
+        return True
+
+
+def _analysis_not_obtained(ctx: ReviewContext, reason: AnalysisNotObtainedReason) -> Finding:
+    """The finding of a run whose model analysis was called for and not obtained.
+
+    Its id holds the head commit, so an approval of it does not carry over to
+    another commit.
+    """
+    kind = FindingKind.ANALYSIS_NOT_OBTAINED
+    pending = policy_pending(
+        kind, tool="crossguard", rule_id=f"analysis-not-obtained.{reason.value}"
+    )
+    content = json.dumps([kind.value, reason.value, ctx.pr.head_sha])
+    bound = fingerprint(pending.tool, pending.rule_id, "", digest_text(content))
+    (finding,) = build_findings((replace(pending, fingerprint=bound),))
+    return finding
+
+
+def _grouped[T](entries: Iterable[tuple[str, T]]) -> dict[str, tuple[T, ...]]:
+    lists: dict[str, list[T]] = {}
+    for finding_id, entry in entries:
+        lists.setdefault(finding_id, []).append(entry)
+    return {finding_id: tuple(found) for finding_id, found in lists.items()}
+
+
+def _outcome(finding: Finding, inputs: GateInputs) -> RowOutcome:
+    try:
+        return resolve_row(finding, inputs)
+    except Exception as error:
+        return error_outcome(error)
+
+
+def _ignored_verdicts(
+    corroborated: CorroborationResult, held: HeldFindings, *, eligible: bool
+) -> Counter[tuple[IgnoredInput, IgnoredInputReason]]:
+    """Verdicts that count for nothing: all of them in an ineligible run."""
+    ignored: Counter[tuple[IgnoredInput, IgnoredInputReason]] = Counter()
+    for entry in corroborated.verdicts:
+        refusal = (
+            held.refusal(entry.verdict.finding_id) if eligible else IgnoredInputReason.INELIGIBLE
+        )
+        if refusal is not None:
+            ignored[IgnoredInput.VERDICT, refusal] += 1
+    return ignored
+
+
+def _emit_ignored(
+    audit: RunAudit, ignored: Mapping[tuple[IgnoredInput, IgnoredInputReason], int]
+) -> None:
+    """One event for each kind of input and reason, in enum order."""
+    for kind in IgnoredInput:
+        for reason in IgnoredInputReason:
+            count = ignored.get((kind, reason), 0)
+            if count:
+                audit.emit(Surface.OPERATIONAL, ignored_body(kind, reason, count))
+
+
+@dataclass(frozen=True)
+class _Decided:
+    """A new finding's row and the record that row gives it, not yet emitted."""
+
+    outcome: RowOutcome
+    draft: DecisionRecord
+    bare: bool = False
+    """The finding's own record could not be built; ``draft`` names no location."""
+
+
+@dataclass(frozen=True)
+class _RecordParts:
+    """What goes on a finding's record next to its row."""
+
+    assigned: PatchAssignment
+    envelopes: tuple[VerdictEnvelope, ...]
+
+
+def _decide(finding: Finding, inputs: GateInputs, parts: _RecordParts) -> _Decided:
+    """The finding's row and its record. A record that cannot be built is ``gate.error``."""
+    outcome = _outcome(finding, inputs)
+    try:
+        draft = finding_record(
+            finding,
+            outcome,
+            patch=parts.assigned.patches.get(finding.finding_id),
+            proven=finding.finding_id in parts.assigned.proven,
+            envelopes=parts.envelopes,
+        )
+    except Exception as error:
+        outcome = error_outcome(error)
+        return _Decided(outcome, error_record(finding, outcome), bare=True)
+    return _Decided(outcome, draft)
+
+
+def _approvers(ctx: ReviewContext) -> frozenset[int]:
+    """Who may approve or waive in this run.
+
+    Anchor: the ids are ``gate.waiver_approvers`` of ``ctx.manifest``, the
+    default branch's manifest. The pull request's own ``security-arch.yaml`` is
+    not read here. With no manifest nobody may.
+    """
+    if ctx.manifest is None:
+        return frozenset()
+    return frozenset(ctx.manifest.gate.waiver_approvers)
+
+
+def _second_refusal(
+    command: ReviewCommand, finding: Finding, outcome: RowOutcome
+) -> IgnoredReason | None:
+    """The gate's own look at a command ``resolve_commands`` accepted.
+
+    A secret is refused by its class whatever that function returned, and the
+    finding's row must still be one the command's kind resolves.
+    """
+    if finding.finding_class is FindingClass.SECRET:
+        if command.kind is ReviewCommandKind.WAIVE:
+            return IgnoredReason.SECRET_NOT_WAIVABLE
+        return IgnoredReason.WRONG_RESOLUTION
+    if not may_resolve(command.kind, ROWS[outcome.row].resolution):
+        return IgnoredReason.WRONG_RESOLUTION
+    return None
+
+
+def _waived(
+    finding: Finding, entry: _Decided, command: ReviewCommand, parts: _RecordParts
+) -> _Decided:
+    """The finding's entry once an accepted command resolved it."""
+    outcome = waived_outcome(entry.outcome, command)
+    try:
+        if entry.bare:
+            draft = error_record(finding, outcome, waiver=waiver_of(command))
+        else:
+            draft = finding_record(
+                finding,
+                outcome,
+                patch=parts.assigned.patches.get(finding.finding_id),
+                proven=finding.finding_id in parts.assigned.proven,
+                envelopes=parts.envelopes,
+                waiver=waiver_of(command),
+            )
+    except Exception as error:
+        failed = error_outcome(error)
+        return _Decided(failed, error_record(finding, failed), bare=True)
+    return _Decided(outcome, draft, bare=entry.bare)
+
+
+def _apply_commands(
+    ctx: ReviewContext,
+    findings: Sequence[Finding],
+    decided: list[_Decided | None],
+    parts: _RecordParts,
+) -> tuple[IgnoredCommand, ...]:
+    """Replace the entry of every finding an accepted command resolves.
+
+    Returns the commands that changed nothing, in input order, followed by any
+    this stage refused itself.
+    """
+    resolutions = {
+        finding.finding_id: ROWS[entry.outcome.row].resolution
+        for finding, entry in zip(findings, decided, strict=True)
+        if entry is not None
+    }
+    commands = resolve_commands(
+        ctx.commands, approvers=_approvers(ctx), findings=findings, resolutions=resolutions
+    )
+    ignored = list(commands.ignored)
+    applied: set[str] = set()
+    for index, finding in enumerate(findings):
+        entry = decided[index]
+        command = commands.accepted.get(finding.finding_id)
+        if entry is None or command is None:
+            continue
+        applied.add(finding.finding_id)
+        refusal = _second_refusal(command, finding, entry.outcome)
+        if refusal is None:
+            decided[index] = _waived(finding, entry, command, parts)
+        else:
+            ignored.append(IgnoredCommand(command, refusal, finding_held=True))
+    held = {finding.finding_id for finding in findings}
+    for finding_id, command in commands.accepted.items():
+        if finding_id not in applied:
+            ignored.append(
+                IgnoredCommand(
+                    command, IgnoredReason.WRONG_RESOLUTION, finding_held=finding_id in held
+                )
+            )
+    return tuple(ignored)
+
+
+def _emit_ignored_commands(audit: RunAudit, ignored: Sequence[IgnoredCommand]) -> None:
+    """An event each for the first ``MAX_IGNORED_COMMAND_EVENTS``, then one counting the rest.
+
+    The limit bounds what comments can add to the run's chain. It bounds no
+    decision: every command was judged before this is called.
+    """
+    for item in ignored[:MAX_IGNORED_COMMAND_EVENTS]:
+        audit.emit(Surface.OPERATIONAL, ignored_command_body(item))
+    left_out = len(ignored) - MAX_IGNORED_COMMAND_EVENTS
+    if left_out > 0:
+        audit.emit(Surface.OPERATIONAL, ignored_commands_left_out_body(left_out))
+
+
+def _resolved(finding: Finding, outcome: RowOutcome) -> Finding:
+    rule = ROWS[outcome.row]
+    return finding.model_copy(
+        update={"resolution": rule.resolution, "resolution_reason": rule.reason}
+    )
+
+
 def gate(
     ctx: ReviewContext,
     triaged: TriageResult,
@@ -40,31 +401,96 @@ def gate(
     verified: VerifyResult,
     corroborated: CorroborationResult,
     patches: tuple[PatchVerification, ...],
+    *,
+    audit: RunAudit | None = None,
 ) -> GateResult:
-    """Stub: applies no table row. Every finding it is handed becomes blocking.
+    """Resolve every new finding by the table and conclude the run.
 
-    The findings it resolves are ``triaged.findings`` plus
-    ``corroborated.net_new``. The table of spec 5.2 step 8 reads the rest of its
-    inputs from: ``triaged`` (path suppression, triggers fired), ``eligibility``
-    and ``verified`` (was analysis obtained, and if not, why), ``corroborated``
-    (checks per verdict and per net-new finding), ``patches``, and from ``ctx``
-    the manifest, ``changed_files`` and ``commands`` (approvals and waivers).
+    The findings are ``triaged.findings``, ``corroborated.net_new`` and, when a
+    trigger called for model analysis and the run has none, one
+    ``analysis_not_obtained`` finding. Pre-existing ones come back unchanged.
+    ``decisions`` holds one record per new finding, in finding order, and then
+    the run's.
 
-    This stub is the fail-closed placeholder: nothing is dismissed, suppressed,
-    waived or approved, and no decision record is written.
+    With ``audit`` each decision's event goes on the run's chain. Without it the
+    records are the same, but their ``audit_event_id`` names no stored event.
+
+    A patch or a proof goes on a record and changes no resolution. A verdict, a
+    patch or a proof about a finding the gate does not resolve is left out, and
+    one event says how many were.
+
+    A command in ``ctx.commands`` that counts turns its finding advisory and
+    goes on that finding's record; one that does not count is one operational
+    event, emitted before the first decision event.
+
+    An exception while resolving one finding makes that finding blocking. An
+    exception of the audit sink is not caught.
     """
-    del eligibility, verified, patches
+    if audit is None:
+        audit = RunAudit(ctx, _UnstoredEvents(), component=COMPONENT)
     findings = triaged.findings + corroborated.net_new_findings
-    resolved = tuple(
-        f.model_copy(
-            update={"resolution": Resolution.BLOCKING, "resolution_reason": ResolutionReason.OPEN}
-        )
-        for f in findings
+    reason = _not_obtained_reason(eligibility, verified, corroborated)
+    if triaged.analysis_called_for and reason is not None:
+        findings = (*findings, _analysis_not_obtained(ctx, reason))
+    held = HeldFindings.of(findings)
+    inputs = GateInputs(
+        manifest=ctx.manifest,
+        eligible=eligibility.eligible,
+        not_obtained_reason=reason,
+        suppressed=frozenset(triaged.suppressed_by_path),
+        verdicts=_grouped((v.verdict.finding_id, v) for v in corroborated.verdicts)
+        if eligibility.eligible
+        else {},
+        net_new=_grouped((n.finding.finding_id, n) for n in corroborated.net_new),
+        approval_path_touched=_approval_path_touched(ctx),
     )
-    would_conclude = conclude(resolved)
-    published = Conclusion.NEUTRAL if ctx.gate_mode is GateMode.SHADOW else would_conclude
+    assigned = assign_patches(
+        patches,
+        held=held,
+        secret_files=frozenset(
+            f.file
+            for f in findings
+            if f.finding_class is FindingClass.SECRET and f.file is not None
+        ),
+        manifest=ctx.manifest,
+    )
+
+    parts = _RecordParts(assigned=assigned, envelopes=verified.envelopes)
+    decided = [_decide(f, inputs, parts) if _is_new(f) else None for f in findings]
+    ignored_commands = _apply_commands(ctx, findings, decided, parts)
+
+    verdicts_left_out = _ignored_verdicts(corroborated, held, eligible=eligibility.eligible)
+    _emit_ignored(audit, {**verdicts_left_out, **assigned.ignored})
+    _emit_ignored_commands(audit, ignored_commands)
+
+    decisions: list[DecisionRecord] = []
+    resolved: list[Finding] = []
+    rows: list[Row] = []
+    for finding, entry in zip(findings, decided, strict=True):
+        if entry is None:
+            resolved.append(finding)
+            continue
+        decisions.append(emit_decision(audit, entry.draft, {}))
+        resolved.append(_resolved(finding, entry.outcome))
+        rows.append(entry.outcome.row)
+
+    would_conclude = conclude(tuple(resolved))
+    shadow = ctx.gate_mode is GateMode.SHADOW
+    published = Conclusion.NEUTRAL if shadow else would_conclude
+    decisions.append(
+        emit_decision(
+            audit,
+            run_record_draft(ctx.pr.run_id, would_conclude, rows),
+            {
+                "would_conclude": would_conclude.value,
+                "published_conclusion": published.value,
+                "shadow": shadow,
+            },
+        )
+    )
     return GateResult(
-        findings=resolved,
+        findings=tuple(resolved),
         would_conclude=would_conclude,
         published_conclusion=published,
+        decisions=tuple(decisions),
     )

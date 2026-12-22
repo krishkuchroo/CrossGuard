@@ -40,6 +40,7 @@ from ..analysis.pysource import (
     parse_module,
     scope_spans,
 )
+from ..scanning.binding import bind_to_head
 from ..scanning.differential import mark_novelty
 from ..scanning.execute import OVER_SIZE_CAP, run_scanner
 from ..scanning.findings import PendingFinding, build_findings, policy_pending, severity_for
@@ -464,6 +465,11 @@ def assemble_scan(
     occurrences by fingerprint count, chosen from changed lines first, and
     any result whose enclosing scope the diff touches, are new; the rest are
     pre_existing. Both kinds stay in ``findings`` (D-37).
+
+    The ids of the coverage and suppression findings are bound to the head
+    content they are about by ``scanning.binding.bind_to_head``, so an approval
+    or waiver of one stops counting when that content changes. Scanner results
+    keep their fingerprints.
     """
     config = config or ScanConfig()
     entries = classify_changed(ctx)
@@ -511,8 +517,9 @@ def assemble_scan(
             for raw, mark in zip(head.results, novelty, strict=True)
         )
     sast_gaps = _sast_gaps(ctx, entries, runs)
+    bound = bind_to_head(pending, head_dir=ctx.head_dir, head_sha=ctx.pr.head_sha)
     return ScanResult(
-        findings=build_findings(pending),
+        findings=build_findings(bound),
         coverage=build_ledger(
             entries, runs, head_checkout=ctx.head_dir is not None, sast_gaps=sast_gaps
         ),

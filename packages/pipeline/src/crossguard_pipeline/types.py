@@ -41,6 +41,8 @@ class EntryPoint(StrEnum):
     CHECK_RUN_REREQUESTED = "check_run_rerequested"
     ISSUE_COMMENT_COMMAND = "issue_comment_command"
     RECONCILER = "reconciler"
+    ONE_SHOT = "one_shot"
+    """``crossguard review --pr``: whoever ran the command named the pull request."""
 
 
 @dataclass(frozen=True)
@@ -49,8 +51,13 @@ class PullRequestLocator:
 
     A ``pull_request`` event carries the whole pull request, so it builds a
     ``PullRequestRef`` directly. A re-requested check run, an approval or waiver
-    comment, and the reconciler know only where the pull request is; the driver
-    turns the locator into a ``PullRequestRef`` with ``GitHubPort.pull_request``.
+    comment, the reconciler and ``crossguard review --pr`` know only where the
+    pull request is; the driver turns the locator into a ``PullRequestRef`` with
+    ``GitHubPort.pull_request``.
+
+    ``repo_id`` 0 means that the entry point does not know the repository's id.
+    It is no id of a repository, and the port's answer wins, as it does for
+    ``head_sha``.
     """
 
     entry: EntryPoint
@@ -118,6 +125,21 @@ class PullRequestLocator:
             pr_number=pr_number,
             installation_id=installation_id,
             head_sha=head_sha,
+        )
+
+    @classmethod
+    def for_one_shot(cls, *, repo: str, pr_number: int) -> PullRequestLocator:
+        """A pull request named on the command line by repository name and number.
+
+        The command knows neither the repository's id nor an installation, so
+        ``repo_id`` is 0 and ``installation_id`` is ``None``.
+        """
+        return cls(
+            entry=EntryPoint.ONE_SHOT,
+            repo=repo,
+            repo_id=0,
+            pr_number=pr_number,
+            installation_id=None,
         )
 
 
@@ -361,6 +383,9 @@ class PatchVerification:
     checks: tuple[Check, ...] = ()
     proof: ProofTest | None = None
     proof_holds: bool | None = None
+    unverified_suggestion: bool = False
+    """No deterministic check was available for it. It is shown to people as an
+    unverified suggestion and never released to an agent, whatever ``accepted`` says."""
 
 
 @dataclass(frozen=True)

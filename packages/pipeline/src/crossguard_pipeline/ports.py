@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 from crossguard_contracts import (
     AuditEvent,
@@ -133,6 +133,20 @@ class AuditSinkPort(Protocol):
 
         The sink mints ``event_id``, which is what ``DecisionRecord.audit_event_id``
         refers to, and assigns ``seq``, ``prev_hash`` and ``hash``.
+        """
+        ...
+
+
+@runtime_checkable
+class LedgerHeadSource(Protocol):
+    """A sink that also knows the audit ledger, the chain of finished chains."""
+
+    def ledger_head(self) -> str | None:
+        """The head of the ledger chain, or ``None`` while the ledger is empty.
+
+        The ledger is ``crossguard:ledger`` in the audit package. It is a
+        different chain from the run's own, so the hash of one of the run's
+        events is never this value and never goes into ``RunRecord.ledger_head``.
         """
         ...
 

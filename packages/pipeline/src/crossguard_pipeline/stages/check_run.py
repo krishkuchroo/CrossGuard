@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from html import escape
+from collections.abc import Sequence
 
 from crossguard_contracts import RunRecord
 
 from ..ports import GitHubPort
-from ..types import CHECK_RUN_NAME, CheckRunHandle, PullRequestRef
+from ..summary import render_summary
+from ..types import CHECK_RUN_NAME, CheckRunHandle, CoverageEntry, PullRequestRef
 
 
 def create_check_run(pr: PullRequestRef, github: GitHubPort) -> CheckRunHandle:
@@ -16,22 +17,23 @@ def create_check_run(pr: PullRequestRef, github: GitHubPort) -> CheckRunHandle:
     return CheckRunHandle(check_run_id=check_run_id, name=CHECK_RUN_NAME)
 
 
-def conclude_check_run(handle: CheckRunHandle, record: RunRecord, github: GitHubPort) -> None:
-    """Publish the conclusion from the run record.
+def conclude_check_run(
+    handle: CheckRunHandle,
+    record: RunRecord,
+    github: GitHubPort,
+    *,
+    coverage: Sequence[CoverageEntry] = (),
+) -> None:
+    """Publish the conclusion and the summary of the run record.
 
-    Stub summary: counts only. The final summary leads with "Why this result",
-    then findings by resolution, files not analysed, accepted patches and the
-    audit ledger head, all of which the record carries.
+    The conclusion is ``record.published_conclusion`` and nothing else. The
+    summary is ``summary.render_summary``: it leads with "Why this result" and
+    puts every string that is not its own through one function that makes it
+    inert, so the text handed to the port is already escaped.
+
+    ``coverage`` is the scan stage's ledger. With it the summary can tell the
+    files Gitleaks did not scan from the files no SAST tool analysed; a driver
+    that does not pass it gets one line that says so.
     """
-    github.conclude_check_run(handle.check_run_id, record.published_conclusion, _summary(record))
-
-
-def _summary(record: RunRecord) -> str:
-    lines = [
-        "Why this result",
-        f"would_conclude: {record.would_conclude.value}",
-        f"published_conclusion: {record.published_conclusion.value}",
-        f"findings: {len(record.findings)}",
-        f"files not analysed: {len(record.files_not_analysed)}",
-    ]
-    return escape("\n".join(lines))
+    summary = render_summary(record, coverage=coverage)
+    github.conclude_check_run(handle.check_run_id, record.published_conclusion, summary)
