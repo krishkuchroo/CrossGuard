@@ -13,12 +13,32 @@ from typing import Any, NoReturn
 
 import pytest
 
+from crossguard_contracts import (
+    AnalysisNotObtainedReason,
+    Conclusion,
+    DecisionRecord,
+    Eligibility,
+    EscalationTrigger,
+    Finding,
+    GateMode,
+    IneligibleReason,
+    RunAttempt,
+    RunRecord,
+    VerdictEnvelope,
+)
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cve.lock import CveLock, load_lock, write_lock
 from crossguard_eval.cve.select import build_lock
 from crossguard_eval.fetching import EvalContext, pin_suite
 from crossguard_eval.git import GitClient
 from crossguard_eval.pinfile import load_pin, write_pin
+from crossguard_eval.system import (
+    ModelIdentity,
+    PullRequestMaterial,
+    Review,
+    System,
+    SystemIdentity,
+)
 
 # bytes: a regular file; None: delete the path; a pair: a mode and its content. For the mode
 # 160000 (a submodule) the content is the commit id the entry points to.
@@ -27,6 +47,8 @@ type FixtureGit = Callable[..., bytes]
 type MakeRemote = Callable[[str, Sequence[Mapping[str, Content]]], list[str]]
 type MakeLock = Callable[[Sequence[Mapping[str, Any]]], CveLock]
 type SuiteTrees = dict[str, dict[str, bytes]]
+type MakeRecord = Callable[..., RunRecord]
+type MakeScripted = Callable[..., System]
 
 _NO_OBJECT = "0" * 40
 _REAL_POPEN = subprocess.Popen
@@ -257,3 +279,80 @@ def five_suites(
     make_lock([{"repo": "acme/flask-thing", "commit": fix}])
     shutil.rmtree(cve_context.layout.root)
     return cve_context
+
+
+@pytest.fixture
+def make_record() -> MakeRecord:
+    """A valid record for the pull request a system was given, with the parts a test names."""
+
+    def make(
+        pull_request: PullRequestMaterial,
+        *,
+        findings: Sequence[Finding] = (),
+        envelopes: Sequence[VerdictEnvelope] = (),
+        decisions: Sequence[DecisionRecord] = (),
+        conclusion: Conclusion = Conclusion.SUCCESS,
+        reason: AnalysisNotObtainedReason = AnalysisNotObtainedReason.NOT_CALLED_FOR,
+        ungrounded: int = 0,
+    ) -> RunRecord:
+        run = RunAttempt(
+            repo=pull_request.repo,
+            pr_number=pull_request.number,
+            head_sha=pull_request.head_sha,
+            attempt=pull_request.attempt,
+        )
+        obtained = bool(envelopes)
+        called_for = obtained or reason is not AnalysisNotObtainedReason.NOT_CALLED_FOR
+        eligible = obtained or reason is not AnalysisNotObtainedReason.INELIGIBLE
+        return RunRecord(
+            run_id=f"pr:{run.repo}:{run.pr_number}:{run.head_sha}:{run.attempt}",
+            run=run,
+            gate_mode=GateMode.ENFORCE,
+            would_conclude=conclusion,
+            published_conclusion=conclusion,
+            eligibility=Eligibility(
+                eligible=eligible,
+                reasons=[] if eligible else [IneligibleReason.AUTHOR_NOT_ALLOWLISTED],
+            ),
+            triggers_fired=[EscalationTrigger.NEW_SAST_FINDING] if called_for else [],
+            analysis_obtained=obtained,
+            analysis_not_obtained_reason=None if obtained else reason,
+            verdict_envelopes=list(envelopes),
+            ungrounded_count=ungrounded,
+            findings=list(findings),
+            decisions=list(decisions),
+        )
+
+    return make
+
+
+class ScriptedSystem:
+    """Answers what a test tells it to."""
+
+    def __init__(
+        self, identity: SystemIdentity, answer: Callable[[PullRequestMaterial], Review]
+    ) -> None:
+        self.identity = identity
+        self._answer = answer
+
+    def review(self, pull_request: PullRequestMaterial) -> Review:
+        return self._answer(pull_request)
+
+
+@pytest.fixture
+def make_scripted() -> MakeScripted:
+    """A system that gives the answers of a function."""
+
+    def make(
+        answer: Callable[[PullRequestMaterial], Review],
+        *,
+        name: str = "scripted",
+        model: ModelIdentity | None = None,
+        has_gate: bool = True,
+    ) -> System:
+        identity = SystemIdentity(
+            name=name, version="0.0.1", rule_revision="rules-1", model=model, has_gate=has_gate
+        )
+        return ScriptedSystem(identity, answer)
+
+    return make
