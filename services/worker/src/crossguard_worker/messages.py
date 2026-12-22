@@ -60,6 +60,10 @@ REVIEW_ORDER: tuple[str, ...] = (
 STATUSES: tuple[str, ...] = ("completed", "superseded", "failed", "timed_out")
 """The values of ``AttemptStatus``: the closed set of code-written status words."""
 
+REFUSED = "refused"
+"""What ``prepare`` answers, and ``abort`` is sent, for a pull request that cannot be reviewed.
+``ref`` is then the digest of the stored reason. The attempt itself ends ``failed``."""
+
 REF_KEYS: tuple[str, ...] = (
     "trigger",
     "context",
@@ -128,8 +132,8 @@ NON_RETRYABLE_TYPES: tuple[str, ...] = (
     "DescriptorError",
     "CodecError",
     "PortNotAvailable",
+    "ReviewRefusedError",
     "StageInputError",
-    "TreeRefusedError",
 )
 """Exception class names an activity reports as non-retryable."""
 
@@ -173,4 +177,4 @@ class StageResult:
     ref: str | None
     """Digest of the stored output, or ``None``."""
     status: str
-    """One of ``STATUSES``."""
+    """One of ``STATUSES``, or ``REFUSED`` between ``prepare``, the workflow and ``abort``."""

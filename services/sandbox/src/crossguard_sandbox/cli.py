@@ -81,6 +81,9 @@ def run(args: argparse.Namespace) -> int:
         slots=Slots(config.max_concurrent_runs),
     )
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # httpx logs full request URLs at INFO and httpcore logs reply headers at DEBUG
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
     uvicorn.run(
         create_launcher_app(deps),
         host=config.listen_host,

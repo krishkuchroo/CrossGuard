@@ -24,6 +24,7 @@ from . import codec
 from .activities import ReviewActivities, deps_for_queue
 from .messages import (
     ACTIVITY_QUEUES,
+    REFUSED,
     REVIEW_ORDER,
     STAGE_OUTPUT,
     STAGE_REFS,
@@ -189,6 +190,7 @@ def run_by_hand(seeded: SeededReview, *, finish: bool = True) -> list[object]:
             break
         refs[STAGE_OUTPUT[stage]] = result.ref
     if finish:
+        status = "failed" if status == REFUSED else status
         closing = StageResult(seeded.run_id, last, None, status)
         messages += [closing, seeded.activities["github"].finish(closing)]
     return messages

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 import threading
 from pathlib import Path
 
@@ -11,12 +10,7 @@ import pytest
 import crossguard_testkit
 from crossguard_api.config import AllowlistConfig, RepositoryEntry, ServiceConfig
 from crossguard_api.context import MANIFEST_PATH, attempt_dir, build_context
-from crossguard_api.github_port import (
-    Comparison,
-    GitHubError,
-    IssueComment,
-    TreeRefusedError,
-)
+from crossguard_api.github_port import Comparison, GitHubError, IssueComment
 from crossguard_api.testing import FakeServiceGitHub
 from crossguard_contracts import Conclusion, Manifest, ReviewCommandKind
 from crossguard_pipeline import ChangedFile, EntryPoint, PullRequestLocator, PullRequestRef
@@ -179,78 +173,6 @@ def test_a_stale_attempt_directory_is_replaced(tmp_path: Path) -> None:
     context = build_context(_pr(), _seeded(), _config(tmp_path), tmp_path / "work")
     assert context.head_dir is not None
     assert not (context.head_dir / "stale.txt").exists()
-
-
-def test_a_try_that_runs_on_and_the_next_one_leave_each_others_trees_alone(
-    tmp_path: Path,
-) -> None:
-    github, config, workdir = _seeded(), _config(tmp_path), tmp_path / "work"
-    root = attempt_dir(workdir, _pr().run_id)
-    downloads = 0
-    heads_of_the_first: list[Path] = []
-
-    def start_the_next_try(method: str) -> None:
-        nonlocal downloads
-        downloads += method == "download_tree"
-        if downloads == 2:
-            downloads += 1  # only once
-            build_context(_pr(), github, config, workdir)
-            heads_of_the_first.extend(root.glob(".try-*/head/app/a.py"))
-
-    github.hook = start_the_next_try
-    with pytest.raises(GitHubError) as caught:
-        build_context(_pr(), github, config, workdir)
-    assert not isinstance(caught.value, TreeRefusedError)
-    assert len(heads_of_the_first) == 1
-    assert sorted(path.name for path in root.iterdir()) == ["default", "head", "merge_base"]
-    assert (root / "head" / "app" / "a.py").read_text() == "head\n"
-    assert (root / "default" / "nested" / "dir" / "f.txt").read_text() == "x"
-
-
-@pytest.mark.parametrize("slow_in", ["default_branch", "file_at", "compare", "issue_comments"])
-def test_a_try_that_is_slow_before_its_download_never_removes_the_next_ones_trees(
-    tmp_path: Path, slow_in: str
-) -> None:
-    github, config, workdir = _seeded(), _config(tmp_path), tmp_path / "work"
-    head = attempt_dir(workdir, _pr().run_id) / "head" / "app" / "a.py"
-    waiting = True
-    there: list[bool] = []
-
-    def finish_the_next_try_first(method: str) -> None:
-        nonlocal waiting
-        if method == slow_in and waiting:
-            waiting = False
-            build_context(_pr(), github, config, workdir)
-        elif method == "download_tree" and head.parents[1].exists():
-            there.append(head.exists())
-
-    github.hook = finish_the_next_try_first
-    with pytest.raises(GitHubError, match="faster"):
-        build_context(_pr(), github, config, workdir)
-    assert there == [True, True, True]  # at each download of the slow try
-    assert head.read_text() == "head\n"
-
-
-def test_a_failure_before_the_download_leaves_no_directory(tmp_path: Path) -> None:
-    github, workdir = _seeded(), tmp_path / "work"
-    github.fail_on("compare")
-    with pytest.raises(GitHubError):
-        build_context(_pr(), github, _config(tmp_path), workdir)
-    assert not attempt_dir(workdir, _pr().run_id).exists()
-
-
-def test_a_directory_removed_under_a_try_is_not_the_commits_fault(tmp_path: Path) -> None:
-    github, workdir = _seeded(), tmp_path / "work"
-
-    def remove_it(method: str) -> None:
-        if method == "download_tree":
-            shutil.rmtree(attempt_dir(workdir, _pr().run_id))
-            raise TreeRefusedError("files are missing")
-
-    github.hook = remove_it
-    with pytest.raises(GitHubError) as caught:
-        build_context(_pr(), github, _config(tmp_path), workdir)
-    assert not isinstance(caught.value, TreeRefusedError)
 
 
 # ---------------------------------------------------------------- the fake itself

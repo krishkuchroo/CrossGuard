@@ -6,6 +6,7 @@ valid ``Conclusion``, the chain verifies), never about what the stub stages outp
 
 from __future__ import annotations
 
+import html
 import json
 import threading
 from collections.abc import Callable
@@ -15,6 +16,7 @@ import pytest
 
 from crossguard_api.config import ServiceConfig
 from crossguard_api.context import attempt_dir
+from crossguard_api.github_port import Refusal, ReviewRefusedError
 from crossguard_api.ports import UnavailableLLM, UnavailableSandbox
 from crossguard_api.runner import AttemptRunner
 from crossguard_api.state import AttemptStatus, MemoryStateStore
@@ -178,6 +180,24 @@ def test_a_crash_concludes_failure_naming_only_the_exception_type(
     assert github.in_progress == []
     assert not attempt_dir(config.workdir, run_id).exists()
     _assert_chain_finished(sink, run_id)
+
+
+@pytest.mark.parametrize("reason", list(Refusal))
+def test_a_permanent_refusal_concludes_failure_with_its_reason(
+    make_runner: RunnerFactory, github: FakeServiceGitHub, pr: PullRequestRef, reason: Refusal
+) -> None:
+    def refuse(method: str) -> None:
+        if method == "compare":
+            raise ReviewRefusedError("text from elsewhere", reason)
+
+    github.hook = refuse
+    runner = make_runner()
+    assert runner.wait(runner.submit(pr), WAIT) is AttemptStatus.FAILED
+    (check_run,) = github.check_run_list
+    assert check_run.conclusion == Conclusion.FAILURE.value
+    assert check_run.summary is not None
+    assert html.escape(reason.value) in check_run.summary
+    assert "text from elsewhere" not in check_run.summary
 
 
 def test_a_run_past_its_deadline_is_aborted_timed_out(

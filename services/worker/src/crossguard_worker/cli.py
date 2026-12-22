@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 from crossguard_api.config import ConfigError
+from crossguard_api.logs import quiet_http_loggers
 
 from .config import (
     CONFIG_ENV,
@@ -128,6 +129,7 @@ def run(args: argparse.Namespace) -> int:
         for line in _summary(config, path):
             print(line)
         return 0
+    quiet_http_loggers()
     try:
         asyncio.run(_serve(config))
     except _Unreachable as exc:

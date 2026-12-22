@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import shutil
 from pathlib import Path
 
 import pytest
@@ -12,8 +13,6 @@ from temporalio.api.failure.v1 import Failure
 from temporalio.converter import DataConverter
 from temporalio.exceptions import ApplicationError
 
-from crossguard_api.context import attempt_dir
-from crossguard_api.github_port import TreeRefusedError
 from crossguard_api.state import AttemptStatus
 from crossguard_audit import LedgerAuditSink
 from crossguard_contracts import AuditEvent, AuditEventDraft, Conclusion
@@ -33,7 +32,6 @@ from crossguard_worker.messages import (
     StageCall,
     StageResult,
 )
-from crossguard_worker.refs import ContentStore
 from crossguard_worker.testing import (
     HEAD,
     REPO,
@@ -246,8 +244,7 @@ def test_finish_twice_ends_the_attempt_once(tmp_path: Path) -> None:
     seeded = seeded_review(tmp_path, marker=MARKER)
     refs = advance(seeded, "scan")
     assert refs
-    root = attempt_dir(seeded.checkouts_root, seeded.run_id)
-    assert root.exists()
+    assert files_under(seeded.checkouts_root)
     closing = StageResult(seeded.run_id, "scan", None, "failed")
     github = seeded.activities["github"]
     assert github.finish(closing).status == "failed"
@@ -258,7 +255,7 @@ def test_finish_twice_ends_the_attempt_once(tmp_path: Path) -> None:
     assert seeded.sink.ledger_stored() == ledger
     assert seeded.sink.chain_is_intact()
     assert seeded.state.in_flight(seeded.pr.repo, seeded.pr.pr_number) == ()
-    assert not root.exists()
+    assert files_under(seeded.checkouts_root) == set()
     assert seeded.state.end_attempt(seeded.run_id, AttemptStatus.COMPLETED) is False
 
 
@@ -290,16 +287,15 @@ def test_a_stage_after_the_attempt_ended_touches_nothing(tmp_path: Path) -> None
         assert result == StageResult(seeded.run_id, call.stage, None, "superseded")
     assert files_under(seeded.checkouts_root) == files
     assert len(seeded.sink.stored(seeded.run_id)) == events
-    assert not attempt_dir(seeded.checkouts_root, seeded.run_id).exists()
+    assert files == set()
 
 
 def test_the_same_stage_while_in_flight_does_write_files(tmp_path: Path) -> None:
     # positive control for the test above: the check is what stops the writes
     seeded = seeded_review(tmp_path, marker=MARKER)
     refs = advance(seeded, "manifest_checks")
-    root = attempt_dir(seeded.checkouts_root, seeded.run_id)
+    root = seeded.checkouts_root / descriptor_for(seeded, refs).checkout
     assert (root / "artifacts").is_dir()
-    assert refs
 
 
 # ---------------------------------------------------------------- the error boundary
@@ -381,81 +377,6 @@ def test_a_github_failure_stays_retryable_and_leaks_nothing(tmp_path: Path) -> N
     assert "injected failure" not in failure_text(error)
 
 
-def test_a_refused_tree_leaves_one_failed_check_run_and_is_not_retried(tmp_path: Path) -> None:
-    seeded = seeded_review(tmp_path, marker=MARKER)
-
-    def refuse(method: str) -> None:
-        if method == "download_tree":
-            raise TreeRefusedError(MARKER)
-
-    seeded.github.hook = refuse
-    call = StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
-    error = application_error(seeded.activities["github"].prepare, call)
-    assert error.type == "TreeRefusedError"
-    assert error.non_retryable
-    assert MARKER not in failure_text(error)
-    # what the workflow does next must not add a second result
-    seeded.activities["github"].abort(StageResult(seeded.run_id, "prepare", None, "failed"))
-    (run,) = seeded.github.check_run_list
-    assert (run.status, run.conclusion) == ("completed", "failure")
-    assert run.external_id == seeded.run_id
-    assert not attempt_dir(seeded.checkouts_root, seeded.run_id).exists()
-
-
-def test_a_try_that_runs_past_its_time_limit_does_not_spoil_the_next(tmp_path: Path) -> None:
-    seeded = seeded_review(tmp_path, marker=MARKER)
-    github = seeded.activities["github"]
-    call = StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
-    second: list[StageResult] = []
-
-    def start_the_second(method: str) -> None:
-        if method == "download_tree":
-            seeded.github.hook = None
-            second.append(github.prepare(call))
-
-    seeded.github.hook = start_the_second
-    late = application_error(github.prepare, call)
-    assert (late.type, late.non_retryable) == ("GitHubError", False)
-    assert [result.status for result in second] == ["completed"]
-    (run,) = seeded.github.check_run_list
-    assert run.status == "in_progress"
-    root = attempt_dir(seeded.checkouts_root, seeded.run_id)
-    assert (root / "head" / "app" / "main.py").read_text() == f"# {MARKER}\n"
-    assert sorted(path.name for path in root.iterdir()) == ["default", "head", "merge_base"]
-
-
-@pytest.mark.parametrize("refused", [True, False])
-def test_a_try_that_outlives_its_attempt_changes_nothing(tmp_path: Path, refused: bool) -> None:
-    seeded = seeded_review(tmp_path, marker=MARKER)
-
-    def end_the_attempt(method: str) -> None:
-        if method == "download_tree":
-            seeded.github.hook = None
-            seeded.state.end_attempt(seeded.run_id, AttemptStatus.COMPLETED)
-            if refused:
-                raise TreeRefusedError(MARKER)
-
-    seeded.github.hook = end_the_attempt
-    prepare = seeded.activities["github"].prepare
-    call = StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
-    if refused:
-        assert application_error(prepare, call).type == "TreeRefusedError"
-    else:
-        assert prepare(call) == StageResult(seeded.run_id, "prepare", None, "superseded")
-    assert seeded.github.check_run_list == []
-    assert not attempt_dir(seeded.checkouts_root, seeded.run_id).exists()
-
-
-def test_a_download_that_fails_on_the_way_is_retried_without_a_check_run(tmp_path: Path) -> None:
-    seeded = seeded_review(tmp_path, marker=MARKER)
-    seeded.github.fail_on("download_tree")
-    call = StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
-    error = application_error(seeded.activities["github"].prepare, call)
-    assert error.type == "GitHubError"
-    assert not error.non_retryable
-    assert seeded.github.check_run_list == []
-
-
 def test_a_call_for_another_stage_or_without_its_refs_is_refused(tmp_path: Path) -> None:
     seeded = seeded_review(tmp_path, marker=MARKER)
     github = seeded.activities["github"]
@@ -465,39 +386,6 @@ def test_a_call_for_another_stage_or_without_its_refs_is_refused(tmp_path: Path)
     assert application_error(github.check_eligibility, no_refs).type == "StageInputError"
     bad_run = StageCall("not-a-run-id", "check_eligibility", {"context": "0" * 64})
     assert application_error(github.check_eligibility, bad_run).type == "StageInputError"
-
-
-class FailingStore:
-    """A store that cannot keep one kind, to fail ``prepare`` after the Check Run exists."""
-
-    def __init__(self, inner: ContentStore, kind: str) -> None:
-        self._inner = inner
-        self._kind = kind
-
-    def put(self, kind: str, body: str) -> str:
-        if kind == self._kind:
-            raise OSError(f"disk {MARKER}")
-        return self._inner.put(kind, body)
-
-    def get(self, digest: str) -> str:
-        return self._inner.get(digest)
-
-
-def test_prepare_concludes_the_check_run_when_a_later_step_fails(tmp_path: Path) -> None:
-    seeded = seeded_review(tmp_path, marker=MARKER)
-    deps = dataclasses.replace(
-        seeded.activities["github"].deps, store=FailingStore(seeded.store, "context")
-    )
-    call = StageCall(seeded.run_id, "prepare", {"trigger": seeded.trigger_ref})
-    error = application_error(ReviewActivities(deps).prepare, call)
-    assert error.type == "DescriptorError"
-    assert error.non_retryable
-    assert MARKER not in failure_text(error)
-    assert seeded.github.in_progress == []
-    (run,) = seeded.github.check_run_list
-    assert run.conclusion == "failure"
-    assert run.summary is not None
-    assert "prepare" in run.summary
 
 
 # ---------------------------------------------------------------- descriptor paths
@@ -511,18 +399,34 @@ def descriptor_for(seeded: SeededReview, refs: dict[str, str]) -> ContextDescrip
 def test_rebuild_takes_directories_only_from_the_checkouts_root(tmp_path: Path) -> None:
     seeded = seeded_review(tmp_path, marker=MARKER)
     descriptor = descriptor_for(seeded, advance(seeded, "prepare"))
-    root = tmp_path / "elsewhere"
+    root = seeded.checkouts_root
     ctx = rebuild(descriptor, run_id=seeded.run_id, store=seeded.store, checkouts_root=root)
-    # positive control: a valid descriptor yields the attempt's own directory
-    assert ctx.head_dir == attempt_dir(root, seeded.run_id) / "head"
-    assert ctx.merge_base_dir == attempt_dir(root, seeded.run_id) / "merge_base"
-    assert ctx.default_branch_dir == attempt_dir(root, seeded.run_id) / "default"
-    assert ctx.artifact_dir == attempt_dir(root, seeded.run_id) / "artifacts"
+    # positive control: a valid descriptor yields the directory of the try that stored it
+    own = root / descriptor.checkout
+    assert ctx.head_dir == own / "head"
+    assert ctx.merge_base_dir == own / "merge_base"
+    assert ctx.default_branch_dir == own / "default"
+    assert ctx.artifact_dir == own / "artifacts"
 
-    for name in ("../x", "/etc", "head/../../x", ""):
-        bad = dataclasses.replace(descriptor, trees=(name,))
+    bad = [dataclasses.replace(descriptor, trees=(name,)) for name in ("../x", "/etc", "a/..", "")]
+    names = ("", ".", "..", "/etc", "../" + own.name, own.name + "/..", own.name + "\n", "x" * 29)
+    bad += [dataclasses.replace(descriptor, checkout=name) for name in names]
+    of_another_run = root / ("0" * 16 + own.name[16:])
+    shutil.copytree(own, of_another_run)
+    bad.append(dataclasses.replace(descriptor, checkout=of_another_run.name))
+    for descriptor in bad:
         with pytest.raises(DescriptorError):
-            rebuild(bad, run_id=seeded.run_id, store=seeded.store, checkouts_root=root)
+            rebuild(descriptor, run_id=seeded.run_id, store=seeded.store, checkouts_root=root)
+
+
+def test_no_stage_runs_on_a_tree_that_is_missing(tmp_path: Path) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    refs = advance(seeded, "prepare")
+    shutil.rmtree(seeded.checkouts_root / descriptor_for(seeded, refs).checkout / "head")
+    for stage in ("scan", "manifest_checks", "check_eligibility"):
+        call = StageCall(seeded.run_id, stage, {"context": refs["context"]})
+        method = seeded.activities[ACTIVITY_QUEUES[stage]].methods()[stage]
+        assert application_error(method, call).type == "DescriptorError"
 
 
 def test_rebuild_refuses_a_descriptor_of_another_run(tmp_path: Path) -> None:
@@ -539,7 +443,8 @@ def test_an_unparseable_manifest_becomes_no_manifest(tmp_path: Path) -> None:
     seeded = seeded_review(tmp_path, marker=MARKER, manifest_text="not: [a valid manifest")
     descriptor = descriptor_for(seeded, advance(seeded, "prepare"))
     assert descriptor.manifest_ref is not None
-    ctx = rebuild(descriptor, run_id=seeded.run_id, store=seeded.store, checkouts_root=tmp_path)
+    root = seeded.checkouts_root
+    ctx = rebuild(descriptor, run_id=seeded.run_id, store=seeded.store, checkouts_root=root)
     assert ctx.manifest is None
 
 

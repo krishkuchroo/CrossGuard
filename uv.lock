@@ -14,6 +14,7 @@ members = [
     "crossguard-audit",
     "crossguard-cli",
     "crossguard-contracts",
+    "crossguard-eval",
     "crossguard-harness",
     "crossguard-pipeline",
     "crossguard-sandbox",
@@ -282,6 +283,17 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.11" },
     { name = "pyyaml", specifier = ">=6.0" },
 ]
+
+[[package]]
+name = "crossguard-eval"
+version = "0.1.0"
+source = { editable = "eval" }
+dependencies = [
+    { name = "crossguard-contracts" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "crossguard-contracts", editable = "packages/contracts" }]
 
 [[package]]
 name = "crossguard-harness"

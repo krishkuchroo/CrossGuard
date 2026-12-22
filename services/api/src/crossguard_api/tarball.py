@@ -22,15 +22,17 @@ the commit can change, and any difference refuses the whole archive:
 
 Nothing is dropped quietly: a member that extraction refuses (an absolute or escaping link, a hard
 link, a device, a backslash in a name, a very deep path) already refuses the archive before the
-comparison, and so does anything else that goes wrong while extracting. Only the causes named in
-``_may_pass`` count as trouble with the download or this machine. An unknown error is taken as the
-commit's: a refusal that is shown and wrong is better than a review that starts again without end.
+comparison.
+
+A refusal is final, so only what is known to come from the commit is one: what the checks here
+refuse, and the errors named in ``_is_the_commits``. Every other error is a plain ``GitHubError``,
+which a caller may try again: a damaged download, a full disk, a stop signal, and anything nobody
+thought of. In each case there is no tree at the destination, so nothing is scanned.
 """
 
 from __future__ import annotations
 
 import errno
-import gzip
 import hashlib
 import logging
 import os
@@ -38,7 +40,6 @@ import shutil
 import stat
 import tarfile
 import tempfile
-import zlib
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -71,10 +72,18 @@ class TreeEntry:
     blob_id: str | None
 
 
-_EXHAUSTED: Final = frozenset(
-    {errno.ENOSPC, errno.EDQUOT, errno.EIO, errno.ENOMEM, errno.EMFILE, errno.ENFILE}
+_NAMES_THE_DISK_REFUSES: Final = frozenset(
+    {
+        errno.ENAMETOOLONG,
+        errno.EILSEQ,  # a name that is not UTF-8, on macOS
+        errno.ELOOP,  # links that lead to each other
+        # a file and a directory of one name: below a link, or "Docs" beside "docs/" on a disk
+        # that ignores case
+        errno.EEXIST,
+        errno.ENOTDIR,
+        errno.EISDIR,
+    }
 )
-"""A full, failing or exhausted disk or process."""
 
 
 def _unsafe(reason: str) -> TreeRefusedError:
@@ -93,11 +102,22 @@ def _remove_tree(path: Path) -> None:
         shutil.rmtree(path, onexc=make_writable)
 
 
-def _may_pass(error: Exception) -> bool:
-    """Whether the download or this machine went wrong, so that another try can succeed."""
-    if isinstance(error, (tarfile.ReadError, gzip.BadGzipFile, zlib.error, EOFError, MemoryError)):
-        return True
-    return isinstance(error, OSError) and error.errno in _EXHAUSTED
+def _is_the_commits(error: Exception) -> bool:
+    """Whether ``error`` can only come from the names and links in the commit."""
+    if isinstance(error, (tarfile.FilterError, RecursionError)):
+        return True  # the second: a chain of about 1,200 links, on Python 3.12
+    return isinstance(error, OSError) and error.errno in _NAMES_THE_DISK_REFUSES
+
+
+def _check_end(tar: tarfile.TarFile) -> None:
+    """Raise ``ReadError`` unless ``tar``, read to its last member, has its end marker.
+
+    A tar ends with two empty blocks. ``tarfile`` stops at the first, and takes a tar that was
+    cut before it for a shorter one, which would then look like a commit that hides files.
+    """
+    block = bytes(tarfile.BLOCKSIZE)
+    if tar.fileobj.read(len(block)) != block:
+        raise tarfile.ReadError("no end marker")
 
 
 def _check_name(name: str) -> None:
@@ -190,9 +210,8 @@ def extract_tarball(
     path. On any failure neither ``dest`` nor the staging directory next to it remains, unless
     removing them fails too, which is logged.
 
-    Raises a plain ``GitHubError`` when ``_may_pass`` says another try can succeed, and
-    ``TreeRefusedError`` for everything else. A download cut exactly between two members of a
-    complete gzip stream reads as a shorter tree, so it is refused and not tried again.
+    Raises ``TreeRefusedError`` when the commit is known to be the cause (``_is_the_commits`` and
+    the checks here), and a plain ``GitHubError`` for everything else.
     """
     if dest.exists() or dest.is_symlink():
         raise GitHubError("the destination already exists")
@@ -214,6 +233,7 @@ def extract_tarball(
                     if total > max_bytes:
                         raise _unsafe("too many bytes")
                 members.append(member)
+            _check_end(tar)
             tar.extractall(staging, members=members, filter="data")
         entries = list(staging.iterdir())
         if len(entries) != 1 or entries[0].is_symlink() or not entries[0].is_dir():
@@ -224,15 +244,12 @@ def extract_tarball(
     except GitHubError:
         _cleanup(staging, dest)
         raise
-    except tarfile.FilterError as exc:
-        _cleanup(staging, dest)
-        raise _unsafe(type(exc).__name__) from None
     except Exception as exc:
         # raised without the cause: its text can name files
         _cleanup(staging, dest)
-        if _may_pass(exc):
-            raise GitHubError("the archive could not be extracted") from None
-        raise _unsafe("a tree this disk cannot hold") from None
+        if _is_the_commits(exc):
+            raise _unsafe(type(exc).__name__) from None
+        raise GitHubError("the archive could not be extracted") from None
     return dest
 
 

@@ -266,10 +266,17 @@ def _extraction_fails_with(monkeypatch: pytest.MonkeyPatch, error: Exception) ->
         zlib.error("SENTINEL"),
         gzip.BadGzipFile("SENTINEL"),
         tarfile.ReadError("SENTINEL"),
+        # the last ones stand for what nobody thought of; a stop signal is one of them for this
+        # code, and the worker's tests send a real one
+        OSError(errno.ENOENT, "SENTINEL"),  # the directory was removed underneath
+        OSError(errno.EPERM, "SENTINEL"),
+        OSError("SENTINEL"),
+        KeyError("SENTINEL"),
+        type("Unknown", (Exception,), {})("SENTINEL"),
     ],
     ids=lambda e: f"{type(e).__name__}-{getattr(e, 'errno', None)}",
 )
-def test_a_damaged_download_or_an_exhausted_disk_is_not_the_commits_fault(
+def test_an_error_that_is_not_known_to_be_the_commits_can_be_tried_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     _extraction_fails_with(monkeypatch, error)
@@ -277,26 +284,39 @@ def test_a_damaged_download_or_an_exhausted_disk_is_not_the_commits_fault(
         extract_tarball(_write(tmp_path, _archive(GOOD)), tmp_path / "out" / "head", GOOD_TREE)
     assert type(caught.value) is GitHubError
     assert "SENTINEL" not in str(caught.value)
+    assert list((tmp_path / "out").iterdir()) == []
 
 
 @pytest.mark.parametrize(
     "error",
     [
-        OSError(errno.EEXIST, "SENTINEL"),  # "Docs" next to "docs/", case-insensitive disk
-        OSError(errno.EILSEQ, "SENTINEL"),  # a name that is not UTF-8, on macOS
-        OSError(errno.EPERM, "SENTINEL"),
-        RecursionError("SENTINEL"),  # a chain of about 1,200 links, on Python 3.12
-        KeyError("SENTINEL"),
+        *(OSError(code, "SENTINEL") for code in (errno.ENAMETOOLONG, errno.EILSEQ, errno.ELOOP)),
+        *(OSError(code, "SENTINEL") for code in (errno.EEXIST, errno.ENOTDIR, errno.EISDIR)),
+        RecursionError("SENTINEL"),
+        tarfile.AbsoluteLinkError(tarfile.TarInfo("SENTINEL")),
     ],
     ids=lambda e: f"{type(e).__name__}-{getattr(e, 'errno', None)}",
 )
-def test_any_other_extraction_error_refuses_the_tree_for_good(
+def test_the_errors_that_only_a_commit_can_cause_refuse_the_tree_for_good(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     _extraction_fails_with(monkeypatch, error)
     with pytest.raises(TreeRefusedError, match="unsafe") as caught:
         extract_tarball(_write(tmp_path, _archive(GOOD)), tmp_path / "out" / "head", GOOD_TREE)
     assert "SENTINEL" not in str(caught.value)
+
+
+def test_the_list_of_error_codes_that_blame_the_commit_is_exactly_this_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    archive, blamed = _write(tmp_path, _archive(GOOD)), set[str]()
+    for code, name in errno.errorcode.items():
+        _extraction_fails_with(monkeypatch, OSError(code, "SENTINEL"))
+        with pytest.raises(GitHubError) as caught:
+            extract_tarball(archive, tmp_path / "out" / "head", GOOD_TREE)
+        if isinstance(caught.value, TreeRefusedError):
+            blamed.add(name)
+    assert blamed == {"ENAMETOOLONG", "EILSEQ", "ELOOP", "EEXIST", "ENOTDIR", "EISDIR"}
 
 
 def test_a_symlink_inside_the_tree_is_allowed(tmp_path: Path) -> None:
@@ -354,6 +374,25 @@ def test_a_corrupt_archive_and_an_existing_dest_are_refused(tmp_path: Path) -> N
     out.mkdir()
     with pytest.raises(GitHubError, match="already exists"):
         extract_tarball(_write(tmp_path, _archive(GOOD)), out, GOOD_TREE)
+
+
+@pytest.mark.parametrize("cut", ["before a file", "inside a header", "before the end marker"])
+def test_an_archive_that_was_cut_short_is_not_the_commits_fault(tmp_path: Path, cut: str) -> None:
+    whole = gzip.decompress(_archive(GOOD))
+    with tarfile.open(fileobj=io.BytesIO(whole)) as tar:
+        last = tar.getmembers()[-1]
+    end = {
+        "before a file": last.offset,
+        "inside a header": last.offset + 100,
+        "before the end marker": len(whole.rstrip(b"\0")) // 512 * 512 + 512,
+    }[cut]
+    out = tmp_path / "out" / "head"
+    # a complete gzip stream, as when whatever writes the tar into it dies
+    with pytest.raises(GitHubError, match="could not be extracted") as caught:
+        extract_tarball(_write(tmp_path, gzip.compress(whole[:end])), out, GOOD_TREE)
+    assert not isinstance(caught.value, TreeRefusedError)
+    assert list(out.parent.iterdir()) == []
+    assert extract_tarball(_write(tmp_path, gzip.compress(whole)), out, GOOD_TREE) == out
 
 
 def test_a_failure_after_extraction_started_removes_unwritable_directories(tmp_path: Path) -> None:

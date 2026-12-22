@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from crossguard_api.github_port import Refusal
 from crossguard_contracts import Conclusion, Eligibility, EscalationTrigger
 from crossguard_pipeline import (
     ChangedFile,
@@ -21,7 +22,7 @@ from crossguard_pipeline import (
 )
 from crossguard_testkit import examples
 from crossguard_worker.codec import ADAPTERS, CodecError, dump, load
-from crossguard_worker.context import ContextDescriptor
+from crossguard_worker.context import ContextDescriptor, RefusedReview
 from crossguard_worker.messages import REF_KEYS
 
 PR = PullRequestRef(
@@ -48,6 +49,7 @@ def samples() -> dict[str, object]:
             pr=PR,
             check_run_id=77,
             manifest_ref="c" * 64,
+            checkout="0123456789abcdef.0123456789ab",
             trees=("head", "merge_base", "default"),
             merge_base_sha="d" * 40,
             changed_files=(
@@ -101,6 +103,7 @@ def samples() -> dict[str, object]:
             decisions=(examples.decision_record(),),
         ),
         "record": examples.run_record(),
+        "refusal": RefusedReview(PR.run_id, 77, Refusal.TOO_MANY_FILES),
     }
 
 
