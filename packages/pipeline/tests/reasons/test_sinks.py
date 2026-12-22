@@ -384,6 +384,22 @@ DECOYS = {
         '    other.run_raw("select * from t where a = " + x); '
         'cur.execute("select 1", (1,))  # sink\n',
     ),
+    "a built string in another statement, for a test that reports strings": (
+        B608,
+        "def f(cur, db, x):\n"
+        '    q = "select * from t where a = " + x; cur.execute("select 1", (1,))  # sink\n'
+        "    return db.run(q)\n",
+    ),
+    "a built string beside the call, for a test that reports strings": (
+        B608,
+        "def f(cur, x):\n"
+        '    return ("select * from t where a = " + x, cur.execute("select 1", (1,)))  # sink\n',
+    ),
+    "a built string in the header of the call's block, for a test that reports strings": (
+        B608,
+        "def f(cur, q, x):\n"
+        '    if q == "select * from t where a = " + x: cur.execute("select 1", (1,))  # sink\n',
+    ),
     "a built string in a nested call, for a test that reports strings": (
         B608,
         "def f(cur, other, x):\n"

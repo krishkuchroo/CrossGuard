@@ -15,7 +15,10 @@ from ..analysis.pysource import is_python_file, parse_module
 from ..conformance.pytree import PythonTree
 from .constant import constant_input
 from .outcome import ReasonDetail, ReasonOutcome
+from .query import parameterized_query
+from .safe_api import safe_api_variant
 from .sinks import SinkFamily, find_sink, row_for
+from .unreachable import unreachable_branch
 
 
 @dataclass(frozen=True)
@@ -71,7 +74,6 @@ def _check(
     reason: ReasonCode, finding: Finding, source: bytes | None, trees: Trees | None
 ) -> ReasonDetail | None:
     """None when the reason is confirmed, else why it is not."""
-    del trees
     row = row_for(finding)
     if row is None:
         return ReasonDetail.RULE_NOT_IN_TABLE
@@ -90,9 +92,17 @@ def _check(
         return ReasonDetail.CANNOT_CONFIRM
     if sink.family not in families:
         return ReasonDetail.REASON_NOT_FOR_THIS_SINK
+    if reason is ReasonCode.SAFE_API_VARIANT:
+        return safe_api_variant(sink, None if trees is None else trees.head)
     if reason is ReasonCode.CONSTANT_INPUT:
-        return None if constant_input(sink) else ReasonDetail.CANNOT_CONFIRM
-    return ReasonDetail.CANNOT_CONFIRM
+        confirmed = constant_input(sink)
+    elif reason is ReasonCode.PARAMETERIZED_QUERY:
+        confirmed = parameterized_query(sink)
+    elif reason is ReasonCode.UNREACHABLE_BRANCH:
+        confirmed = unreachable_branch(sink)
+    else:
+        confirmed = False
+    return None if confirmed else ReasonDetail.CANNOT_CONFIRM
 
 
 def check_reason(

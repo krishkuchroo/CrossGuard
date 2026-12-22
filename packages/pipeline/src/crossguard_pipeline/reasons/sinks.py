@@ -88,7 +88,8 @@ class SinkRow:
     ``also`` lists dotted names the rule may report besides ``callees``: a
     call at or under one of them is never the sink and makes it ambiguous.
     ``any_call`` is for a test that reports a string, not a call: the string
-    may sit in any call on the lines.
+    may sit in any call on the lines or in none, so the sink must be the only
+    call on the lines and hold every string literal that is on them.
     """
 
     family: SinkFamily
@@ -576,6 +577,28 @@ def _placed(
     )
 
 
+def _on(node: ast.expr | ast.stmt, lines: tuple[int, int]) -> bool:
+    first, last = lines
+    return node.lineno <= last and (node.end_lineno or node.lineno) >= first
+
+
+def _holds_every_string(names: ModuleNames, call: ast.Call, lines: tuple[int, int]) -> bool:
+    """Whether every string literal on ``lines`` is part of ``call``."""
+    inside: set[ast.AST] = set()
+    stack: list[ast.AST] = [call]
+    while stack:
+        node = stack.pop()
+        inside.add(node)
+        stack.extend(ast.iter_child_nodes(node))
+    return not any(
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str | bytes)
+        and node not in inside
+        and _on(node, lines)
+        for node in names.parents
+    )
+
+
 def find_sink(
     module: ast.Module, file: str, lines: tuple[int, int], row: SinkRow
 ) -> Sink | ReasonDetail:
@@ -587,7 +610,8 @@ def find_sink(
     alone finds the call around it. No call the rule may have reported, or one
     that is not a callee of the row by the file's imports, or one whose sink
     argument is not given exactly once: ``sink-not-found``. More than one call
-    the rule may have reported: ``sink-ambiguous``.
+    the rule may have reported: ``sink-ambiguous``; for a rule that reports a
+    string, also a string literal on the lines that is not part of the call.
 
     Anchor: ``lines`` are the scanner finding's own, written by the scan stage,
     and ``row`` is a constant of this package chosen by the finding's tool,
@@ -596,14 +620,7 @@ def find_sink(
     there to be checked, or make the answer ``sink-not-found``.
     """
     names = ModuleNames(module, file)
-    first, last = lines
-    reported = [
-        call
-        for call in names.calls
-        if call.lineno <= last
-        and (call.end_lineno or call.lineno) >= first
-        and names.may_be(call, row)
-    ]
+    reported = [call for call in names.calls if _on(call, lines) and names.may_be(call, row)]
     if not reported:
         return ReasonDetail.SINK_NOT_FOUND
     if len(reported) > 1:
@@ -615,6 +632,8 @@ def find_sink(
     argument = _argument(call, callee)
     if argument is None:
         return ReasonDetail.SINK_NOT_FOUND
+    if row.any_call and not _holds_every_string(names, call, lines):
+        return ReasonDetail.SINK_AMBIGUOUS
     return _placed(names, call, argument, row, callee)
 
 
