@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import date
@@ -37,15 +38,21 @@ from .records import RecordRefused
 from .registry import DEFAULT_SYSTEM, SYSTEMS, MakeSystem, make_system
 from .report import write_report
 from .runner import run_cases, select_cases, text_of, utc_today
+from .scoring.families import load_families
 from .scoring.measures import check_labels
+from .selection import chosen_cases, make_e1_sample, read_e1_sample, write_selection
 from .store import (
+    REPEATED_PART,
+    REPETITIONS,
     OutcomeKind,
     RunDescription,
+    StoredRun,
     create_run,
     day_of,
     describe_run,
     find_run,
     newest_day,
+    open_run,
     run_dirs,
 )
 from .suites import SUITES
@@ -60,6 +67,9 @@ EXIT_INTERRUPTED: Final = 130
 # In the order of their rank: what matters most is fetched and listed first.
 SUITE_ORDER: Final = ("owasp-benchmark-python", "cve", "redcode-exec", "baxbench", "agentdojo")
 ALL: Final = "all"
+# The experiments whose cases can be chosen by a file.
+SAMPLED: Final = ("e1",)
+_RUN_NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
 _TRIED_AGAIN: Final = frozenset({OutcomeKind.FAILED, OutcomeKind.INCOMPLETE})
 
 
@@ -104,13 +114,30 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
         default=DEFAULT_SYSTEM,
         help=f"what is asked to review the cases (default: {DEFAULT_SYSTEM})",
     )
-    command.add_argument(
+    chosen = command.add_mutually_exclusive_group()
+    chosen.add_argument(
         "--case",
         action="append",
         default=[],
         dest="case_ids",
         metavar="ID",
         help="run this case only; can be given more than once",
+    )
+    chosen.add_argument(
+        "--selection",
+        type=Path,
+        metavar="FILE",
+        help="run the cases of a file that the command sample wrote",
+    )
+    command.add_argument(
+        "--part", metavar="NAME", help="run only this part of the selection, such as repeat"
+    )
+    command.add_argument(
+        "--repetition",
+        type=int,
+        choices=range(1, REPETITIONS + 1),
+        default=1,
+        help=f"ask the part {REPEATED_PART} once more, as a run of its own (default: 1)",
     )
     which = command.add_mutually_exclusive_group()
     which.add_argument(
@@ -162,6 +189,17 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
             command.add_argument("--commit", required=True, metavar="SHA", help="40 hex characters")
     text = "review the open cases of an experiment one by one and write the report of the date"
     _add_run(commands.add_parser("run", help=text, description=text), systems)
+    text = "draw the cases for a system with a model from a finished run, by a fixed rule"
+    command = commands.add_parser("sample", help=text, description=text)
+    command.add_argument("experiment", choices=SAMPLED, help="the experiment")
+    command.add_argument(
+        "--run",
+        required=True,
+        dest="source",
+        metavar="DATE/NAME",
+        help="the finished run in the results directory",
+    )
+    _add_results_option(command)
     text = "write the report of a date again from its stored runs"
     command = commands.add_parser("report", help=text, description=text)
     command.add_argument(
@@ -276,8 +314,19 @@ def _run_experiment(
     system = make_system(args.system, systems)
     results_dir = resolve_results_dir(args.results_dir)
     cases = load_experiment(ctx, name)
-    selected = select_cases(cases, args.case_ids)
-    description = describe_run(cases, selected, system.identity, utc_today())
+    case_ids, selection = args.case_ids, None
+    if args.selection is not None:
+        sample = read_e1_sample(args.selection)
+        case_ids, selection = chosen_cases(sample, args.part, cases.benchmark_version)
+    selected = select_cases(cases, case_ids)
+    description = describe_run(
+        cases,
+        selected,
+        system.identity,
+        utc_today(),
+        selection=selection,
+        repetition=args.repetition,
+    )
     check_labels(description)
     try:
         # From before the search until the report is written, so that no two processes find the
@@ -342,6 +391,34 @@ def _run_locked(
     return EXIT_OK
 
 
+def _usage_problem(args: argparse.Namespace) -> str | None:
+    """What the parser cannot see for itself about the options of ``run``."""
+    if args.command != "run":
+        return None
+    if args.selection is not None and args.experiment not in SAMPLED:
+        return f"--selection is for {', '.join(SAMPLED)}"
+    if args.part is not None and args.selection is None:
+        return "--part needs --selection"
+    if args.repetition > 1 and args.part != REPEATED_PART:
+        return f"--repetition above 1 needs --part {REPEATED_PART}"
+    return None
+
+
+def _named_run(results_dir: Path, name: str) -> StoredRun:
+    """The run that DATE/NAME stands for."""
+    day, _, directory = name.partition("/")
+    if day_of(day) is None or _RUN_NAME.fullmatch(directory) is None:
+        raise EvalError(f"not a run in the form DATE/NAME: {shown(name)}")
+    return open_run(results_dir / day / directory)
+
+
+def _sample(results_dir: Path, source: str) -> None:
+    sample = make_e1_sample(_named_run(results_dir, source), load_families())
+    path = write_selection(results_dir, "e1", sample)
+    # Nothing about how many of the cases are real.
+    print(f"{path}  {len(sample.case_ids)} cases  {sample.sha256}")
+
+
 def _report_again(results_dir: Path, wanted: date | None) -> None:
     """Write a report from what is stored. It needs neither the cache nor git."""
     day = newest_day(results_dir) if wanted is None else wanted
@@ -363,6 +440,9 @@ def _run(
         return EXIT_OK
     if args.command == "report":
         _report_again(resolve_results_dir(args.results_dir), args.date)
+        return EXIT_OK
+    if args.command == "sample":
+        _sample(resolve_results_dir(args.results_dir), args.source)
         return EXIT_OK
     layout = CacheLayout(resolve_cache_root(args.cache_dir, os.environ))
     ctx = EvalContext(
@@ -400,7 +480,11 @@ def main(
 ) -> int:
     """Run one command. The keyword arguments are for the tests; no option sets them."""
     known = SYSTEMS if systems is None else systems
-    args = _parser(known).parse_args(argv)
+    parser = _parser(known)
+    args = parser.parse_args(argv)
+    problem = _usage_problem(args)
+    if problem is not None:
+        parser.error(problem)
     try:
         with exit_on_signals():
             return _run(args, git, default_pins_dir() if pins_dir is None else pins_dir, known)

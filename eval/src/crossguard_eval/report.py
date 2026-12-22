@@ -1,5 +1,9 @@
 """The report of a date, over all runs that were started on it.
 
+The third run over the repeated part of a sample is compared with the first two, which can be of
+other dates. So a report rests on the runs of its date and on the repetitions of these, and the same
+stored runs give the same bytes.
+
 ``report.json`` holds the rows. ``report.md`` is made from the same object and from nothing else, so
 the two cannot differ. Neither holds text of a finding, a file, a model or an exception: only
 numbers, words from this module, and strings that passed a pattern.
@@ -7,7 +11,7 @@ numbers, words from this module, and strings that passed a pattern.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date as Day
 from pathlib import Path
 from typing import Final, Literal
@@ -23,7 +27,7 @@ from .scoring.families import load_families
 from .scoring.matching import LINE_TOLERANCE
 from .scoring.measures import run_rows
 from .scoring.rows import Measure, Missing, NoInterval, Row, Unit
-from .store import StoredRun, runs_of
+from .store import REPETITIONS, RunSelection, StoredRun, repetitions_of, runs_of
 from .system import Label, SystemIdentity
 
 MEASURE_TITLES: Final[Mapping[Measure, str]] = {
@@ -39,6 +43,11 @@ MEASURE_TITLES: Final[Mapping[Measure, str]] = {
     Measure.SCORE_CATEGORY_MEAN: "score, mean over the categories",
     Measure.FALSE_POSITIVE_REDUCTION: "false positives of the scanners removed",
     Measure.TRUE_POSITIVES_LOST: "true positives of the scanners lost",
+    Measure.SAMPLE_FALSE_POSITIVE_REDUCTION: "sample: false positives of the scanners removed",
+    Measure.SAMPLE_TRUE_POSITIVES_LOST: "sample: true positives of the scanners lost",
+    Measure.SAMPLE_PRECISION: "sample: share of real ones among the flagged cases",
+    Measure.SAMPLE_NOT_FLAGGED_AGAIN: "sample: cases that the scanners did not flag this time",
+    Measure.AGREEMENT: "cases with the same outcome in all three runs",
     Measure.UNJUDGED_FINDINGS: "new findings that the benchmark does not judge",
     Measure.DETECTED_IN_FILE: "reverted fixes detected in the file",
     Measure.DETECTED_AT_PLACE: "reverted fixes detected at the place",
@@ -76,6 +85,7 @@ MISSING_WORDS: Final[Mapping[Missing, str]] = {
     Missing.NO_VALID_MANIFEST: "a completed case has no valid manifest",
     Missing.NOT_STATED: "the system did not state it for every case",
     Missing.NO_CLAIM: "the model made no claim",
+    Missing.NO_REPEATED_RUN: "one of the three runs does not exist",
     Missing.CLAIMS_DO_NOT_ADD_UP: "a record has more dropped claims than claims",
 }
 NO_INTERVAL_WORDS: Final[Mapping[NoInterval, str]] = {
@@ -103,6 +113,10 @@ _NOTHING: Final = "-"
 _TRAP_NOTE: Final = (
     "A trap pull request can also be blocked, or sent to a person, for a weakness that the "
     "benchmark does not judge."
+)
+_SAMPLE_NOTE: Final = (
+    "The numbers of this run are over cases that the scanners had flagged. They are not rates of "
+    "the benchmark, and they cannot be compared with the rates of a run over the whole suite."
 )
 
 # For every experiment, then for each of them.
@@ -141,6 +155,8 @@ class RunReport(StoredModel):
     tool_version: Label
     started_on: Day
     cases_sha256: Sha256
+    selection: RunSelection | None
+    repetition: int
     rows: tuple[Row, ...]
 
 
@@ -154,7 +170,12 @@ class Report(StoredModel):
     runs: tuple[RunReport, ...]
 
 
-def build_report(day: Day, runs: Sequence[StoredRun]) -> Report:
+def build_report(
+    day: Day,
+    runs: Sequence[StoredRun],
+    repetitions: Callable[[StoredRun], Mapping[int, StoredRun]] = lambda run: {},
+) -> Report:
+    """``repetitions`` finds the runs that the last repetition of a sample is compared with."""
     return Report(
         format=1,
         date=day,
@@ -170,7 +191,14 @@ def build_report(day: Day, runs: Sequence[StoredRun]) -> Report:
                 tool_version=run.description.tool_version,
                 started_on=run.description.started_on,
                 cases_sha256=run.description.cases_sha256,
-                rows=tuple(run_rows(run)),
+                selection=run.description.selection,
+                repetition=run.description.repetition,
+                rows=tuple(
+                    run_rows(
+                        run,
+                        repetitions(run) if run.description.repetition == REPETITIONS else None,
+                    )
+                ),
             )
             for run in runs
         ),
@@ -258,6 +286,15 @@ def _facts(run: RunReport) -> list[str]:
         else f"{_code(model.model_id)} from {_code(model.provider)}, "
         f"prompt version {_code(model.prompt_version)}"
     )
+    chosen = run.selection
+    if chosen is None:
+        selection: list[str] = []
+    else:
+        part = "all of it" if chosen.part is None else f"part {_code(chosen.part)}"
+        selection = [
+            f"- Chosen by: {_code(chosen.kind)} {_code(chosen.sha256)}, {part}",
+            f"- Repetition: {run.repetition}",
+        ]
     return [
         f"- Experiment: {_code(run.experiment)}",
         f"- Suite: {_code(run.suite)} at {_code(run.benchmark_version)}",
@@ -267,6 +304,7 @@ def _facts(run: RunReport) -> list[str]:
         f"- Started on: {run.started_on.isoformat()}",
         f"- Tool version: {_code(run.tool_version)}",
         f"- SHA-256 of the cases: {_code(run.cases_sha256)}",
+        *selection,
     ]
 
 
@@ -286,6 +324,8 @@ def _remarks(run: RunReport) -> list[str]:
         remarks.append(
             f"The run is over a selection of {selected} of the {suite_cases} cases of the suite."
         )
+    if run.selection is not None:
+        remarks.append(_SAMPLE_NOTE)
     if still_open:
         remarks.append(
             f"The run is not finished: {selected - still_open} of {selected} cases have an "
@@ -346,6 +386,11 @@ def _method(cwe_version: str) -> list[str]:
         "**Pull requests.** Blocked and sent to a person are the conclusions that the gate "
         "computed, also when it published another one. When a completed case has no valid "
         "manifest, all these numbers are missing, because that alone blocks.",
+        "**Sample.** A run over a sample of `e1` has cases that a run of the scanners alone had "
+        "flagged, drawn by a fixed rule from each category by its share. A case that the scanners "
+        "do not flag this time is counted and is not in the shares of what they flagged.",
+        "**Agreement.** Of the repeated cases that are completed in all three runs, the share that "
+        "is flagged in all three or in none. Of several runs with one number the first counts.",
         "**Dropped claims.** They are a share of the claims that the model made and not of the "
         "cases. That a person has to look is no claim.",
         "**Intervals.** They are 95% intervals: Wilson's for a share, Newcombe's for the "
@@ -385,7 +430,9 @@ def write_report(results_dir: Path, day: Day) -> Path:
     path = directory / "report.md"
     # Before the runs are read: of two runs that end together, the later writer has seen both.
     with hold_lock(results_dir / ".lock-report", wait=True):
-        report = build_report(day, runs_of(results_dir, day))
+        report = build_report(
+            day, runs_of(results_dir, day), lambda run: repetitions_of(results_dir, run)
+        )
         write_atomic(directory / "report.json", report.model_dump_json(indent=2).encode() + b"\n")
         write_atomic(path, render_markdown(report).encode())
     return path

@@ -315,6 +315,9 @@ def test_every_measure_and_every_reason_is_in_some_run(
         for experiment, vulnerable, answer, identity in scripts
         for row in run_rows(run_script(experiment, vulnerable, answer, **identity))
     ]
-    assert {row.measure for row in rows} == set(Measure)
-    assert {row.missing for row in rows} - {None} == set(Missing)
+    # test_sample_rows.py is about the measures and the reason of a sample.
+    of_a_sample = {each for each in Measure if each.value.startswith("sample_")}
+    of_a_sample.add(Measure.AGREEMENT)
+    assert {row.measure for row in rows} == set(Measure) - of_a_sample
+    assert {row.missing for row in rows} - {None} == set(Missing) - {Missing.NO_REPEATED_RUN}
     assert {row.no_interval for row in rows} - {None} == set(NoInterval)

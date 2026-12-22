@@ -51,6 +51,11 @@ class Measure(StrEnum):
     SCORE_CATEGORY_MEAN = "score_category_mean"
     FALSE_POSITIVE_REDUCTION = "false_positive_reduction"
     TRUE_POSITIVES_LOST = "true_positives_lost"
+    SAMPLE_FALSE_POSITIVE_REDUCTION = "sample_false_positive_reduction"
+    SAMPLE_TRUE_POSITIVES_LOST = "sample_true_positives_lost"
+    SAMPLE_PRECISION = "sample_precision"
+    SAMPLE_NOT_FLAGGED_AGAIN = "sample_not_flagged_again"
+    AGREEMENT = "agreement"
     UNJUDGED_FINDINGS = "unjudged_findings"
     DETECTED_IN_FILE = "detected_in_file"
     DETECTED_AT_PLACE = "detected_at_place"
@@ -91,6 +96,7 @@ class Missing(StrEnum):
     NO_VALID_MANIFEST = "no_valid_manifest"
     NOT_STATED = "not_stated"
     NO_CLAIM = "no_claim"
+    NO_REPEATED_RUN = "no_repeated_run"
     CLAIMS_DO_NOT_ADD_UP = "claims_do_not_add_up"
 
 
@@ -280,12 +286,22 @@ class RowMaker:
         k: int | None,
         n: int,
         level: Level,
+        category: str | None = None,
         empty: Missing = Missing.NO_SUCH_CASE,
     ) -> Row:
         """A value for which there is no interval. With n = 0 the value is not looked at."""
         if self._has_no_value(level, n):
-            return self.missing(measure, empty, unit, n=n, level=level)
-        return self._row(measure, unit, level=level, value=value, k=k, n=n, no_interval=reason)
+            return self.missing(measure, empty, unit, n=n, level=level, category=category)
+        return self._row(
+            measure,
+            unit,
+            level=level,
+            category=category,
+            value=value,
+            k=k,
+            n=n,
+            no_interval=reason,
+        )
 
     def missing(
         self,

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 
-from ..store import OutcomeKind, RunDescription, StoredRun
+from ..store import REPETITIONS, OutcomeKind, RunDescription, StoredRun
 from .e1 import e1_case, e1_rows
 from .e2 import e2_case, e2_rows
 from .families import load_families
 from .other import other_rows
 from .pull_requests import pull_request_rows
+from .repeats import agreement_rows
 from .rows import Measure, Row, RowMaker
+from .sample import sample_rows
 
 
 def check_labels(description: RunDescription) -> None:
@@ -23,8 +26,11 @@ def check_labels(description: RunDescription) -> None:
                 e2_case(stored)
 
 
-def run_rows(run: StoredRun) -> list[Row]:
-    """How far the run is, then what was measured over its completed cases."""
+def run_rows(run: StoredRun, repetitions: Mapping[int, StoredRun] | None = None) -> list[Row]:
+    """How far the run is, then what was measured over its completed cases.
+
+    ``repetitions`` are the runs that the last repetition of a sample is compared with.
+    """
     description = run.description
     selected = len(description.cases)
     kinds = Counter(run.kind(stored.case.case_id) for stored in description.cases)
@@ -37,6 +43,10 @@ def run_rows(run: StoredRun) -> list[Row]:
         maker.progress(Measure.CASES_OPEN, kinds[None], selected),
     ]
     match description.experiment:
+        case "e1" if description.selection is not None:
+            rows += sample_rows(run, maker, load_families())
+            if description.repetition == REPETITIONS:
+                rows += agreement_rows(repetitions or {}, maker, load_families())
         case "e1":
             rows += e1_rows(run, maker, load_families())
         case "e2":

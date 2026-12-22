@@ -20,6 +20,7 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 | `uv run crossguard-eval count <suite>` | counts a fetched suite again and compares it with its pin and its fetch record | no |
 | `uv run crossguard-eval adapt <suite>` | writes the golden cases of a fetched suite and prints how many | no |
 | `uv run crossguard-eval run <experiment> --system <name>` | reviews the open cases of an experiment one by one and writes the report of the date | no |
+| `uv run crossguard-eval sample e1 --run <date>/<name>` | draws the sample of `e1` from a finished run of the scanners | no |
 | `uv run crossguard-eval report [--date YYYY-MM-DD]` | writes the report of a date again from its stored runs; without a date, of the newest one that has a run | no |
 
 Two commands are for maintainers. They use the network and change the pin files of this package:
@@ -75,6 +76,29 @@ needs `adapt`. `--case ID` runs one case only and can be given more than once.
   and the attempt it was given, and the provider, model and prompt version that the system declares.
   Otherwise the run ends with status 1, and nothing of the review is stored. So a fallback to
   another model inside a system does not get into a run.
+
+### A sample of `e1`
+
+A model is asked about a sample and not about the whole suite:
+
+```
+uv run crossguard-eval run e1 --system raw-scanners
+uv run crossguard-eval sample e1 --run 2026-01-02/e1-raw-scanners
+uv run crossguard-eval run e1 --system <name> --selection eval/results/selections/e1.json
+```
+
+- **The rule.** From the cases that the scanners flagged, 300 are drawn, from each category by its
+  share and rounded up; all of them when there are not more than 300. The order comes from a hash of
+  a fixed seed and the case id, so the same run gives the same file. The draw does not look at the
+  labels. The run has to be finished and over the whole suite.
+- **The file** names its run and carries its own digest. It is written once: another content under
+  the same name is refused.
+- **Parts.** `--part repeat` takes the 50 cases that are asked three times, and `--part cheaper`
+  the 100 cases for a second model.
+- **Repetitions.** `--part repeat --repetition 2` and `--repetition 3` are runs of their own. The
+  first repetition is the run over the whole sample. The report then says how often the three agree.
+- **What it can say.** The numbers of a sample are shares of what the scanners flagged and not rates
+  of the benchmark, because a case that the scanners missed cannot be drawn.
 
 A case with an outcome is one of three kinds:
 
