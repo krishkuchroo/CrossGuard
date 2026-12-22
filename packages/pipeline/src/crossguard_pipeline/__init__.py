@@ -6,8 +6,9 @@
 ``--repo-dir`` reads the pull request's commits from a local clone through
 ``local_clone``. ``REAL_STAGES`` names the stages that do their work. ``verify``
 is one of them: it makes a model call through the provider the caller passes,
-and ``VerifyOptions`` is what a driver may set for it. Corroboration and the
-patch stages are still stubs that return empty results.
+and ``VerifyOptions`` is what a driver may set for it. ``corroborate`` is
+another: it writes the grounding check for each verdict. The patch stages are
+still stubs that return empty results.
 
 A driver gets its provider from ``select_provider``, which builds the one a
 mapping names (``ClaudeSubscriptionProvider``, ``OllamaProvider`` or

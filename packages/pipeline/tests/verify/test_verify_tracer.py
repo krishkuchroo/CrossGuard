@@ -269,8 +269,8 @@ def test_a_provider_that_does_not_answer_is_provider_failed_after_one_request(
 def test_verify_is_listed_as_a_real_stage() -> None:
     position = REAL_STAGES.index("verify")
     assert REAL_STAGES[position - 1] == "triage"
-    assert REAL_STAGES[position + 1] == "gate"
-    assert STUB_STAGES == ("corroborate", "request_proof", "propose_patch", "verify_patch")
+    assert REAL_STAGES[position + 1] == "corroborate"
+    assert STUB_STAGES == ("request_proof", "propose_patch", "verify_patch")
     assert set(REAL_STAGES) | set(STUB_STAGES) == set(STAGE_ORDER)
 
 

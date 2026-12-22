@@ -21,9 +21,10 @@ is a blocking finding.
 The stages that run for real are ``stages.REAL_STAGES``. ``verify`` is one of
 them: a model is called only through the provider among the caller's ports,
 and only for an eligible pull request with a trigger fired.
-``stages.STUB_STAGES`` (corroboration and the patch stages) return empty
-results, so no patch is run, whatever ports the caller passes. The banner says
-so on every run.
+``corroborate`` is another: it checks each verdict's citation against the
+head commit and calls no model. ``stages.STUB_STAGES`` (the patch stages)
+return empty results, so no patch is run, whatever ports the caller passes.
+The banner says so on every run.
 
 A completed run exits 0 whatever it concludes. Everything that stops a run
 before it starts is one line on standard error and exit status 2. Text that

@@ -7,15 +7,17 @@ a local clone (``local_clone.py``); the service, the worker and the Action
 call the same stage functions with contexts of their own.
 
 The stages in ``stages.REAL_STAGES`` do their work: the Check Run, the
-eligibility rule, the scan, the manifest checks, triage, verify, the gate with
-its decision records, and the summary. ``verify`` makes its model call through
+eligibility rule, the scan, the manifest checks, triage, verify, corroborate,
+the gate with its decision records, and the summary. ``verify`` makes its model call through
 ``ports.llm``, the provider the caller passes, and only for an eligible pull
 request with a trigger fired; where that call gives no verdict the gate reads
 "no analysis obtained". ``run_review`` builds no provider and names no
 fallback: a second provider is asked only when the caller's ``verify_options``
-hold one. The stages in ``stages.STUB_STAGES`` (``corroborate``,
-``request_proof``, ``propose_patch``, ``verify_patch``) return empty results of
-the right type, so no verdict is corroborated and no patch is run.
+hold one. ``corroborate`` writes the grounding check ``c1`` for each verdict
+that makes a claim and calls no model; its reason check and its stability runs
+are not filled in yet, so a dismissal that needs them stays open at the gate.
+The stages in ``stages.STUB_STAGES`` (``request_proof``, ``propose_patch``,
+``verify_patch``) return empty results of the right type, so no patch is run.
 
 Every stage is recorded as one audit event on the run's chain, and the gate
 adds one decision event per new finding and one for the run.

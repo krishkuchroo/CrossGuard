@@ -6,12 +6,13 @@ ledger, differential), ``manifest_checks`` (step 3: manifest status, protected
 files, the manifest comparison, trust anchors, FastAPI route auth), ``triage``
 (step 4: path suppression and the escalation triggers), ``verify`` (step 5:
 the model call through the provider the caller passes, with delimited input
-and a strict ``Verdict`` back), ``gate`` (step 8: the resolution table,
-approvals and waivers, and the decision records) and ``conclude_check_run``
-(the summary that leads with "Why this result"). The stages still left as
-stubs behind their final interfaces are ``corroborate``, ``request_proof``,
-``propose_patch`` and ``verify_patch``: each returns an empty result of the
-right type.
+and a strict ``Verdict`` back), ``corroborate`` (step 6: the grounding check
+``c1`` on every verdict that makes a claim; its reason check and its stability
+runs are not filled in yet), ``gate`` (step 8: the resolution table, approvals
+and waivers, and the decision records) and ``conclude_check_run`` (the summary
+that leads with "Why this result"). The stages still left as stubs behind
+their final interfaces are ``request_proof``, ``propose_patch`` and
+``verify_patch``: each returns an empty result of the right type.
 
 ``request_proof`` runs before ``propose_patch``: a proof test is asked for
 before, and without sight of, any patch (spec 5.1).
@@ -49,6 +50,7 @@ REAL_STAGES: tuple[str, ...] = (
     "manifest_checks",
     "triage",
     "verify",
+    "corroborate",
     "gate",
     "conclude_check_run",
 )
