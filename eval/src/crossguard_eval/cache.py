@@ -93,7 +93,7 @@ def flush_dir(path: Path) -> None:
 
 
 def write_atomic(path: Path, data: bytes) -> None:
-    """Write a whole file, or leave what was there, also when the power goes."""
+    """Write a whole file, or leave what was there. The file, then its directory, are flushed."""
     path.parent.mkdir(parents=True, exist_ok=True)
     handle, name = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
     temporary = Path(name)
