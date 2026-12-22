@@ -19,8 +19,9 @@ imported or executed. The adapter finds:
   include and app ``dependencies=[...]``, and the same declarations on each
   dependency function's (or class ``__init__``'s) own parameters, breadth
   first to depth 16. A dependency expression that does not resolve to one
-  definition (``resolve_qualified_name``) is not counted and its own
-  dependencies are not followed, so it can never satisfy a rule.
+  definition (``resolve_qualified_name``) is kept as a marker (``UNREAD``) and
+  its own dependencies are not followed, so it can never satisfy a rule; the
+  differential sees by the marker when such a dependency is taken away.
 
 Everything the adapter cannot read is a ``RouteConstruct`` with a closed
 reason, never a route and never dropped: ``add_api_route``, ``add_route``,
@@ -124,20 +125,22 @@ table all the same, so that a change elsewhere that takes a guard from them is
 a new finding, and each is a construct as well: ``unresolved-router`` and
 ``unresolved-include``. An alias of it, or under such a name, is
 ``router-aliased``. A router whose name has a second binding is
-``router-rebound``, and one whose factory may be something else (a second
-binding of ``FastAPI``, a star import beside it) is ``untracked-router``;
-neither is in the table. Every other use of any of these names is judged as for
-a tracked router: only new findings gate, so a use that a pull request adds
-must be a finding of its own also when the router was there before.
+``router-rebound`` and is kept in the table in the same way. One whose factory
+may be something else (a second binding of ``FastAPI``, a star import beside
+it) is ``untracked-router`` and is not in the table. Every other use of any of
+these names is judged as for a tracked router: only new findings gate, so a use
+that a pull request adds must be a finding of its own also when the router was
+there before.
 
 What a name may mean. A use is judged whenever its name may be a router by
 Python's own lookup, outward from the scope of the use; a second binding hides
 nothing. In each scope the name counts when it is a router or an accepted alias
 there, is not followed there, or any import of it there, also in a compound
 statement or a star import, leads to a module-level router, followed or not.
-Where several files have the module path of the import, those that bind the
-name count: the ones whose source root holds the importing file, or all of them
-when there is none. The search ends at a function that binds the name itself. It goes on at module
+Where several files have the module path of the import, each of them counts,
+whatever source root it is under, and a module path of more than
+``MODULE_DEPTH_LIMIT`` parts counts without being looked up. The search ends at
+a function that binds the name itself. It goes on at module
 level from a class body that binds the name, for what stands directly in that
 body, and from a scope that declares it ``global``. A comprehension's loop
 name, and a ``global`` in a nested definition, bind nothing in the scope around
@@ -207,9 +210,6 @@ the file named, under ``tests/conformance``):
 * a guard taken elsewhere from the routes of an app made in one of these ways
   (from their router, an include or a sub-dependency): the routes are
   ``unreachable-router`` already, and not in the table;
-* a use in a file that has a module of the router's module path in its own source
-  root as well (``zzapp/main.py`` beside the ``src/zzapp/main.py`` that runs), if
-  that module binds the router's name to something else;
 * a router reached without naming it: ``request.app``, ``getattr(m, "app")`` on
   its module, ``sys.modules[...]``, ``gc``, ``globals()``,
   ``importlib.import_module('m').app``, ``__import__``, ``exec`` and ``eval`` of
@@ -244,7 +244,7 @@ from enum import StrEnum
 from graphlib import CycleError, TopologicalSorter
 from typing import Final, Literal
 
-from ..analysis.imports import module_parts, package_of
+from ..analysis.imports import package_of
 from ..analysis.pysource import split_lines
 from .pytree import (
     STAR,
@@ -300,6 +300,10 @@ MAX_CHAIN_VISITS: Final = 100_000
 the next one twice, under two prefixes, double both. Past it the walk stops with
 one ``INCLUDE_LIMIT`` construct. A router that is reached again with the same
 prefix and dependencies is not listed again."""
+MODULE_DEPTH_LIMIT: Final = 16
+"""The longest module path that is looked up; a longer one counts as a router."""
+UNREAD: Final = "?"
+"""What the name of a marker for a dependency that is not read starts with."""
 ALIAS_CHAIN_LIMIT: Final = 4
 """The most plain aliases between a name and its router."""
 IMPORT_TARGET_LIMIT: Final = 16
@@ -843,7 +847,7 @@ class _Extractor:
         """``id`` of every ``FastAPI(...)`` call whose ``lifespan`` is read."""
         self._named_routers: dict[_RouterKey, bool] = {}
         """A name of a scope, and whether an import there makes it a known router."""
-        self._by_source_root: dict[str, dict[tuple[str, ...], bool]] = {}
+        self._module_routers: dict[str, bool] = {}
         """A dotted module-level name, and for each source root that has its module
         whether it is a router there (``_router_of_a_module``)."""
         self._inner: dict[int, ast.expr | None] = {}
@@ -976,8 +980,6 @@ class _Extractor:
             if refused is not None:
                 self.construct(refused, scope.file, lines, scope.qualname)
                 self._leave(scope, target.id)
-                if refused is UnresolvableRoute.ROUTER_REBOUND:
-                    continue
             prefix, dependencies, poison = self._router_options(scope, value)
             if poison is not None:
                 self.construct(poison, scope.file, lines, scope.qualname)
@@ -1218,13 +1220,17 @@ class _Extractor:
         if parts is None:
             return None
         hit = self._lookup(scope, parts[0])
-        if hit is None or len(hit[1]) != 1:
+        if hit is None:
             return None
         owner, binding = hit[0], hit[1][0]
         if len(parts) == 1:
+            # Also a router whose name has a second binding: it is not followed,
+            # and its routes and includes are in the table all the same.
             local = self._known((owner.file, owner.key, parts[0]))
             if local is not None:
                 return local
+        if len(hit[1]) != 1:
+            return None
         if binding.kind is BindingKind.IMPORT and binding.target is not None:
             return self._imported_router(".".join([binding.target, *parts[1:]]))
         return None
@@ -1295,19 +1301,21 @@ class _Extractor:
         over = len(targets) + len(stars) > IMPORT_TARGET_LIMIT
         expr: ast.expr = name
         rest = ""
-        for _ in range(self.tree.depth):  # no module path is longer
+        for step in range(self.tree.depth):  # no module path is longer
             parent = self._parents.get(id(expr))
             if not isinstance(parent, ast.Attribute) or parent.value is not expr:
                 return
             expr = parent
             rest = f"{rest}.{parent.attr}"
-            if parent.attr in self._router_names and (
+            if parent.attr not in self._router_names:
+                continue
+            if step >= MODULE_DEPTH_LIMIT:  # not looked up: it counts, once
+                yield expr
+                return
+            if (
                 over
-                or any(self._router_of_a_module(owner.file, target + rest) for target in targets)
-                or any(
-                    self._router_of_a_module(owner.file, f"{star}.{name.id}{rest}")
-                    for star in stars
-                )
+                or any(self._router_of_a_module(target + rest) for target in targets)
+                or any(self._router_of_a_module(f"{star}.{name.id}{rest}") for star in stars)
             ):
                 yield expr
 
@@ -1321,42 +1329,31 @@ class _Extractor:
             stars = imports.get(STAR, set()) if name in self._router_names else set[str]()
             self._named_routers[key] = (
                 len(stars) > IMPORT_TARGET_LIMIT
-                or any(
-                    self._router_of_a_module(owner.file, target) for target in imports.get(name, ())
-                )
-                or any(self._router_of_a_module(owner.file, f"{star}.{name}") for star in stars)
+                or any(self._router_of_a_module(target) for target in imports.get(name, ()))
+                or any(self._router_of_a_module(f"{star}.{name}") for star in stars)
             )
         return self._named_routers[key]
 
-    def _router_of_a_module(self, importer: str, qualname: str) -> bool:
-        """Whether the module-level name ``qualname``, imported in the file
-        ``importer``, is a router, followed or not.
+    def _router_of_a_module(self, qualname: str) -> bool:
+        """Whether the module-level name ``qualname`` of an import may be a
+        router, followed or not.
 
         Files under several source roots can have one module path. Which of them an
-        import finds depends on how the code is started: of the files that bind the
-        name, those count whose source root holds the importing file, or all of
-        them when there is none. A file that does not bind the name (a star import
-        only may) says nothing about what the import finds."""
+        import finds depends on how the code is started, so every one of them
+        counts: the name may be a router when one of them has a router under it."""
         module, _, name = qualname.rpartition(".")
-        if name not in self._router_names or module.count(".") >= self.tree.depth:
+        if name not in self._router_names:
             return False
         parts = module.split(".")
         files = self.tree.modules_for(parts)
         if not files:  # not kept: a file can hold very many such names
             return False
-        if qualname not in self._by_source_root:
-            roots: dict[tuple[str, ...], bool] = {}
-            for rel in files:
-                key = (rel, "", name)
-                router = key in self._unfollowed or self._known(key) is not None
-                if router or name in (self.tree.module_bindings(rel) or {}):
-                    root = module_parts(rel)[: -len(parts)]
-                    roots[root] = router or roots.get(root, False)
-            self._by_source_root[qualname] = roots
-        found = self._by_source_root[qualname]
-        here = tuple(importer.split("/")[:-1])
-        near = [found[here[:n]] for n in {len(root) for root in found} if here[:n] in found]
-        return any(near or found.values())
+        if qualname not in self._module_routers:
+            self._module_routers[qualname] = any(
+                (rel, "", name) in self._unfollowed or self._known((rel, "", name)) is not None
+                for rel in files
+            )
+        return self._module_routers[qualname]
 
     def _inner_scope(self, node: ast.AST) -> ast.expr | None:
         """The nearest comprehension or lambda that ``node`` is evaluated in. The
@@ -1440,10 +1437,7 @@ class _Extractor:
             call = self._depends_call(scope, element)
             if call is None:
                 return None
-            argument = self._depends_argument(call)
-            symbol = None if argument is None else self._symbol(scope, argument)
-            if symbol is not None:
-                found.add(symbol)
+            self._add_target(scope, self._depends_argument(call), found)
         return frozenset(found)
 
     def _parameter_dependencies(
@@ -1501,9 +1495,20 @@ class _Extractor:
         return scope, None
 
     def _add_target(self, scope: _Scope, expr: ast.expr | None, found: set[Symbol]) -> None:
-        symbol = None if expr is None else self._symbol(scope, expr)
-        if symbol is not None:
-            found.add(symbol)
+        """Add what ``expr`` resolves to, or a marker for a dependency that is not
+        read. A marker is no definition, so it meets no rule; it is there so that
+        the differential sees when such a dependency is taken away."""
+        if expr is None:
+            return
+        symbol = self._symbol(scope, expr)
+        if symbol is None:
+            node, parts = expr, list[str]()
+            while isinstance(node, ast.Attribute):
+                parts.append(node.attr)
+                node = node.value
+            parts.append(node.id if isinstance(node, ast.Name) else "")
+            symbol = Symbol(scope.file, UNREAD + ".".join(reversed(parts)))
+        found.add(symbol)
 
     def _own_dependencies(self, symbol: Symbol) -> frozenset[Symbol]:
         cached = self._sub_dependencies.get(symbol)

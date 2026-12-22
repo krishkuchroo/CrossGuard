@@ -919,14 +919,6 @@ NOT_FOLLOWED: dict[str, tuple[dict[str, str], str]] = {
         "X.get('/admin/y')(fn)\n",
     ),
     "bound-by-a-walrus": (_extra(Q + "print(X := FastAPI())\n"), "X.get('/admin/y')(fn)\n"),
-    "beside-another-module-of-that-path": (
-        {
-            **_extra("from svc.main import app\n" + FN),
-            "svc/main.py": GUARD + "app = 1\n",
-            "src/svc/main.py": GUARD + "from fastapi import FastAPI\n\napp = FastAPI()\n",
-        },
-        "app.get('/admin/y')(fn)\n",
-    ),
     "lifespan-parameter-returned-by-a-function": (
         {
             **_app("from zzapp.extra import life\n\n"),
@@ -964,6 +956,16 @@ def test_a_use_through_a_module_level_name_of_a_refused_router_is_new(
     tmp_path: Path, base: dict[str, str]
 ) -> None:
     head = {**base, "zzapp/extra.py": base["zzapp/extra.py"] + "X.get('/admin/y')(fn)\n"}
+    assert _new(_findings(tmp_path, base, head)) == {PREFIX + "route-method-not-decorator"}
+
+
+def test_a_use_beside_another_module_of_that_path_is_new(tmp_path: Path) -> None:
+    base = {
+        **_extra("from svc.main import app\n" + FN),
+        "svc/main.py": GUARD + "app = 1\n",
+        "src/svc/main.py": GUARD + "from fastapi import FastAPI\n\napp = FastAPI()\n",
+    }
+    head = {**base, "zzapp/extra.py": base["zzapp/extra.py"] + "app.get('/admin/y')(fn)\n"}
     assert _new(_findings(tmp_path, base, head)) == {PREFIX + "route-method-not-decorator"}
 
 

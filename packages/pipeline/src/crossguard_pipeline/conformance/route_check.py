@@ -66,7 +66,10 @@ removed from it: it is touched when the merge-base file does not hold that text,
 and a neighbour that is removed does not touch it. With no merge-base checkout
 every violation is new. ``include-limit`` says that the head table is not
 complete, so it is new whenever a Python file changed: what the pull request took
-from the missing part would show nowhere else.
+from the missing part would show nowhere else. A route's violation is also new
+when the route had, at the merge base, a dependency that is written but not read
+(a name with two bindings) and no longer has it: the check cannot say that the
+dependency was not the guard.
 
 Nothing read from a checkout reaches a ``Finding`` except a validated path in
 ``file`` and a handler's qualified name in ``enclosing_function`` (only when
@@ -103,6 +106,7 @@ from ..scanning.fs import validate_repo_path
 from ..types import ChangedFile, ReviewContext
 from .anchors import anchor_state, reference_root
 from .fastapi_routes import (
+    UNREAD,
     Route,
     RouteTable,
     UnresolvableRoute,
@@ -142,6 +146,8 @@ class RouteViolation:
     handler: str | None
     manifest_rule: str | None
     canonical: str
+    unread: frozenset[Symbol] = frozenset()
+    """The dependencies of the route that are written but not read."""
 
 
 @dataclass(frozen=True)
@@ -493,6 +499,7 @@ def _route_violation(route: Route, rule_id: str, manifest_rule: str | None) -> R
         handler=_handler_name(route.handler),
         manifest_rule=manifest_rule,
         canonical=f"{rule_id}|{manifest_rule or ''}|{route.handler}|{route.method}|{route.path}",
+        unread=frozenset(d for d in route.dependencies if d.name.startswith(UNREAD)),
     )
 
 
@@ -751,6 +758,7 @@ def _route_auth_pending(
         requirements=route_requirements(manifest, tree=head_tree, reference=tables.reference_tree),
     )
     base_pending: list[PendingFinding] | None = None
+    base_unread: dict[str, frozenset[Symbol]] = {}
     if tables.base is not None and tables.base_tree is not None:
         base_violations = route_violations(
             tables.base,
@@ -760,6 +768,8 @@ def _route_auth_pending(
             ),
         )
         base_pending = [_pending(v, Novelty.PRE_EXISTING) for v in base_violations]
+        for v in base_violations:
+            base_unread[v.canonical] = base_unread.get(v.canonical, frozenset()) | v.unread
     diff_touches = span_touched(ctx.changed_files, tables)
     python_changed = any(
         name.endswith(".py")
@@ -768,6 +778,7 @@ def _route_auth_pending(
     )
     touched = [
         (v.rule_id == INCLUDE_LIMIT and python_changed)
+        or not base_unread.get(v.canonical, frozenset()) <= v.unread
         or (v.file is not None and v.span is not None and diff_touches(v.file, v.span))
         for v in head_violations
     ]

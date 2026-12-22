@@ -311,21 +311,28 @@ FROM_APP = "from app.main import app\n"
 ADD = FROM_APP + "app.add_middleware(fn)\n"
 
 
+UNKNOWN = {PREFIX + "router-used-in-unknown-way"}
+
+
 @pytest.mark.parametrize(
     ("place", "text", "expected"),
     [
         ("web/app/extra.py", ADD, {PREFIX + "middleware-may-answer-request"}),
         ("scripts/run.py", ADD, {PREFIX + "middleware-may-answer-request"}),
-        ("jobs/app/tasks.py", FROM_APP + "\n\n@app.task\ndef go():\n    return 1\n", set[str]()),
-        ("jobs/app/tasks.py", FROM_APP + "app.conf.update()\n", set[str]()),
-        ("jobs/app/tasks.py", FROM_APP + "app.send_task()\n", set[str]()),
-        ("jobs/app/tasks.py", FROM_APP + "z = app\n", set[str]()),
+        ("jobs/app/tasks.py", FROM_APP + "\n\n@app.task\ndef go():\n    return 1\n", UNKNOWN),
+        ("jobs/app/tasks.py", FROM_APP + "app.conf.update()\n", UNKNOWN),
+        ("jobs/app/tasks.py", FROM_APP + "app.send_task()\n", UNKNOWN),
+        ("jobs/app/tasks.py", FROM_APP + "z = app\n", {PREFIX + "router-aliased"}),
+        ("jobs/app/tasks.py", FN, set[str]()),
     ],
-    ids=["same-service", "outside-both", "task", "configuration", "send-task", "alias"],
+    ids=["same-service", "outside-both", "task", "configuration", "send-task", "alias", "no-use"],
 )
-def test_an_import_names_the_module_of_its_own_service(
+def test_an_import_may_name_any_module_of_its_path(
     tmp_path: Path, place: str, text: str, expected: set[str]
 ) -> None:
+    """Which of two files with one module path an import finds is not known, so a
+    Celery ``app`` beside a FastAPI ``app`` of the same module path is judged as
+    that app: a use a pull request adds to it is a finding (noise, by choice)."""
     base = {**BASE, **SERVICES}
     assert _new_rule_ids(tmp_path, base, {**base, place: base[place] + text}) == expected
 
@@ -353,6 +360,12 @@ NEAR = {
     "added-empty": ("zzapp/main.py", None, ""),
     "there-before": ("zzapp/main.py", "x = 1\n", "x = 1\n"),
     "star-import": ("zzapp/main.py", None, "from os.path import *\n"),
+    "another-value": ("zzapp/main.py", None, "app = router = 1\n"),
+    "bound-in-a-header": (
+        "zzapp/main.py",
+        None,
+        "def g(x=(app := 1), y=(router := 1)):\n    pass\n",
+    ),
 }
 """A module beside the script with the module path of the app, before and after."""
 
@@ -380,6 +393,25 @@ def test_a_near_module_without_the_name_does_not_hide_an_included_router(tmp_pat
     base = {**SRC, "run.py": RUN}
     head = {**base, "run.py": RUN + "router.routes.clear()\n", "zzapp/routes/admin.py": ""}
     assert _new_rule_ids(tmp_path, base, head) == {PREFIX + "router-internals"}
+
+
+def test_a_module_path_past_the_limit_counts_without_being_looked_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[int] = []
+    modules_for = PythonTree.modules_for
+
+    def counted(tree: PythonTree, parts: Sequence[str]) -> tuple[str, ...]:
+        asked.append(len(parts))
+        return modules_for(tree, parts)
+
+    monkeypatch.setattr(PythonTree, "modules_for", counted)
+    deep = {"d/" * 40 + "x.py": GUARD}
+    use = "import a as m\n" + FN + "m" + ".q" * 30 + ".app.get('/admin/x')(fn)\n"
+    base = {**BASE, **deep, "zzapp/extra.py": GUARD + FN}
+    head = {**base, "zzapp/extra.py": GUARD + use}
+    assert _new_rule_ids(tmp_path, base, head) == {PREFIX + "route-method-not-decorator"}
+    assert max(asked) <= fastapi_routes.MODULE_DEPTH_LIMIT + 1
 
 
 def test_no_module_path_longer_than_the_tree_has_is_looked_up(

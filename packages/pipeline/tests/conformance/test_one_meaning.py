@@ -256,6 +256,33 @@ def test_a_default_that_binds_a_function_again_excuses_nothing(
     assert _new_rule_ids(tmp_path / "again", {**BASE}, head) == {rule}
 
 
+OPEN_ADMIN = ADMIN.replace("user=Depends(require_admin)", "")
+ITSELF = "def g(x=({0} := {0})):\n    pass\n"
+GUARDED = ", dependencies=[Depends(require_admin)]"
+
+
+def _included(dependencies: str, extra: str = "") -> dict[str, str]:
+    """The guard is on the include only, under a name a header binds again."""
+    again = IMPORTS + ITSELF.format("require_admin") + "\napp = FastAPI()"
+    main = MAIN.replace("\napp = FastAPI()", again).replace("(router)", f"(router{dependencies})")
+    return {**BASE, "zzapp/routes/admin.py": OPEN_ADMIN, "zzapp/main.py": main + extra}
+
+
+def test_taking_away_a_dependency_that_is_not_read_is_new(tmp_path: Path) -> None:
+    base = _included(GUARDED)
+    assert _new_rule_ids(tmp_path / "there", {**BASE}, base) == {MISSING}
+    assert _new_rule_ids(tmp_path / "kept", base, _included(GUARDED, "x = 1\n")) == set()
+    assert _new_rule_ids(tmp_path / "taken", base, _included("")) == {MISSING}
+
+
+def test_a_guard_taken_from_the_router_of_an_app_bound_twice_is_new(tmp_path: Path) -> None:
+    guarded = OPEN_ADMIN.replace('prefix="/admin"', 'prefix="/admin"' + GUARDED)
+    main = MAIN + "\n\n" + ITSELF.format("app")
+    base = {**BASE, "zzapp/routes/admin.py": guarded, "zzapp/main.py": main}
+    assert guarded != OPEN_ADMIN
+    assert MISSING in _new_rule_ids(tmp_path, base, {**base, "zzapp/routes/admin.py": OPEN_ADMIN})
+
+
 def test_a_name_that_only_another_function_declares_global_still_counts(tmp_path: Path) -> None:
     imported, use, _ = USES["middleware-class"]
     other = _block("def other():", "global N", "N = print")
