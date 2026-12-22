@@ -9,6 +9,7 @@ from ..store import OutcomeKind, RunDescription, StoredRun
 from .e1 import e1_case, e1_rows
 from .e2 import e2_case, e2_rows
 from .families import load_families
+from .pull_requests import pull_request_rows
 from .rows import Measure, Row, RowMaker, Unit
 
 
@@ -46,4 +47,4 @@ def run_rows(run: StoredRun) -> list[Row]:
             rows += e1_rows(run, maker, load_families())
         case "e2":
             rows += e2_rows(run, maker, load_families())
-    return rows
+    return rows + pull_request_rows(run, maker)

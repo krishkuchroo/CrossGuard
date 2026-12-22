@@ -18,7 +18,7 @@ from crossguard_eval import cli
 from crossguard_eval.cli import main
 from crossguard_eval.fetching import EvalContext
 from crossguard_eval.report import Report
-from crossguard_eval.scoring.rows import Measure
+from crossguard_eval.scoring.rows import Measure, Missing
 from crossguard_eval.store import open_run
 from crossguard_eval.system import (
     ChangeStatus,
@@ -32,6 +32,13 @@ from crossguard_testkit import skeleton_ports
 
 DAY = "2026-01-02"
 NAME = "pipeline-skeleton"
+PULL_REQUESTS = {
+    Measure.VULNERABLE_BLOCKED,
+    Measure.VULNERABLE_BLOCKED_OR_PERSON,
+    Measure.TRAP_BLOCKED,
+    Measure.TRAP_NEEDS_PERSON,
+    Measure.HUMAN_TOUCH_RATE,
+}
 
 
 class PipelineSystem:
@@ -128,6 +135,10 @@ def test_the_record_of_the_pipeline_is_accepted_stored_and_reported(
     assert reported.system == PipelineSystem.identity
     [row] = [row for row in reported.rows if row.measure is Measure.CASES_COMPLETED]
     assert (row.k, row.n) == (2, 2)
+    # The pipeline blocks for the missing manifest alone.
+    whole = [row for row in reported.rows if row.measure in PULL_REQUESTS]
+    assert {row.measure for row in whole} == PULL_REQUESTS
+    assert {(row.value, row.missing) for row in whole} == {(None, Missing.NO_VALID_MANIFEST)}
     assert {row.rule_revision for row in reported.rows} == {DEFAULT_SEVERITY_MAP.revision}
 
 

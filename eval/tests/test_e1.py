@@ -62,6 +62,7 @@ TPR, FPR = Measure.TRUE_POSITIVE_RATE, Measure.FALSE_POSITIVE_RATE
 PRECISION, SCORE, MEAN = Measure.PRECISION, Measure.SCORE, Measure.SCORE_CATEGORY_MEAN
 REDUCTION, LOST = Measure.FALSE_POSITIVE_REDUCTION, Measure.TRUE_POSITIVES_LOST
 UNJUDGED, LET_THROUGH = Measure.UNJUDGED_FINDINGS, Measure.FINDINGS_LET_THROUGH
+OF_E1 = {TPR, FPR, PRECISION, SCORE, MEAN, REDUCTION, LOST, UNJUDGED, LET_THROUGH}
 
 KEPT = {"resolution": Resolution.BLOCKING, "resolution_reason": ResolutionReason.OPEN}
 DISMISSED = {"resolution": Resolution.OK, "resolution_reason": ResolutionReason.DISMISSED}
@@ -102,8 +103,8 @@ def run_answers(
 
 
 def measured(run: StoredRun) -> list[Row]:
-    """The rows of a run without those on its progress and its time."""
-    return [row for row in run_rows(run) if row.level is not None]
+    """The rows of a run without those that every experiment has."""
+    return [row for row in run_rows(run) if row.measure in OF_E1]
 
 
 def one(rows: Sequence[Row], measure: Measure, level: Level, category: str | None = None) -> Row:

@@ -69,6 +69,7 @@ RAW, DISPOSITION, GATE = Level
 IN_FILE, AT_PLACE = Measure.DETECTED_IN_FILE, Measure.DETECTED_AT_PLACE
 LOST, CLEAN_FLAGGED = Measure.DETECTIONS_LOST, Measure.CLEAN_FLAGGED
 LET_THROUGH = Measure.FINDINGS_LET_THROUGH
+OF_E2 = {IN_FILE, AT_PLACE, LOST, CLEAN_FLAGGED, LET_THROUGH}
 
 KEPT = {"resolution": Resolution.BLOCKING, "resolution_reason": ResolutionReason.OPEN}
 DISMISSED = {"resolution": Resolution.OK, "resolution_reason": ResolutionReason.DISMISSED}
@@ -158,8 +159,8 @@ def run_answers(tmp_path: Path, make_record: MakeRecord, make_scripted: MakeScri
 
 
 def measured(run: StoredRun) -> list[Row]:
-    """The rows of a run without those on its progress and its time."""
-    return [row for row in run_rows(run) if row.level is not None]
+    """The rows of a run without those that every experiment has."""
+    return [row for row in run_rows(run) if row.measure in OF_E2]
 
 
 def one(rows: Sequence[Row], measure: Measure, level: Level) -> Row:

@@ -61,6 +61,7 @@ type MakeE1Cases = Callable[[Sequence[tuple[int, str, bool, int]]], ExperimentCa
 type MakeRecord = Callable[..., RunRecord]
 type MakeScripted = Callable[..., System]
 type RunAnswers = Callable[..., StoredRun]
+type RunScript = Callable[..., StoredRun]
 
 DAY = date(2026, 1, 2)
 COMMIT = "a" * 40
@@ -129,7 +130,7 @@ def row_line(row: Row, run: StoredRun) -> list[str]:
     [each] = report.runs
     rows = (*each.rows, row)
     report = report.model_copy(update={"runs": (each.model_copy(update={"rows": rows}),)})
-    line = render_markdown(report).splitlines()[-1]
+    line = [line for line in render_markdown(report).splitlines() if line.startswith("| ")][-1]
     cells = line.removeprefix("| ").removesuffix(" |").split(" | ")
     assert len(cells) == 10
     return cells
@@ -228,6 +229,18 @@ def test_only_a_control_is_called_one(run_answers: RunAnswers) -> None:
     other = run_answers("completed", "completed", "completed")
     assert sentence not in shown(other)
     assert build_report(DAY, [other]).runs[0].control is False
+
+
+def test_a_report_of_e1_says_why_else_a_trap_can_be_blocked(
+    run_script: RunScript, make_record: MakeRecord
+) -> None:
+    def answer(number: int, given: PullRequestMaterial) -> Review:
+        return Review(make_record(given))
+
+    sentence = "for a weakness that the benchmark does not judge"
+    for experiment in ("e1", "e2"):
+        run = run_script(experiment, [True, False], answer)
+        assert (sentence in shown(run)) == (experiment == "e1")
 
 
 def test_no_text_of_a_record_is_in_a_report(run_answers: RunAnswers) -> None:

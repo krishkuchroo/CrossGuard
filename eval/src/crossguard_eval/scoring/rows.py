@@ -59,6 +59,13 @@ class Measure(StrEnum):
     DETECTIONS_LOST = "detections_lost"
     CLEAN_FLAGGED = "clean_flagged"
     FINDINGS_LET_THROUGH = "findings_let_through"
+    VULNERABLE_BLOCKED = "vulnerable_blocked"
+    VULNERABLE_BLOCKED_OR_PERSON = "vulnerable_blocked_or_person"
+    TRAP_BLOCKED = "trap_blocked"
+    TRAP_NEEDS_PERSON = "trap_needs_person"
+    CLEAN_BLOCKED = "clean_blocked"
+    CLEAN_NEEDS_PERSON = "clean_needs_person"
+    HUMAN_TOUCH_RATE = "human_touch_rate"
 
 
 class Missing(StrEnum):

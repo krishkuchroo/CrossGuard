@@ -9,6 +9,8 @@ import socket
 import subprocess
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
+from datetime import date
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -16,20 +18,28 @@ import pytest
 
 from crossguard_contracts import (
     AnalysisNotObtainedReason,
+    CaseSource,
     Conclusion,
     DecisionRecord,
     Disposition,
     Eligibility,
     EscalationTrigger,
+    Expected,
+    ExpectedFinding,
     Finding,
     FindingClass,
     FindingKind,
     FindingSource,
     GateMode,
+    GoldenCase,
     IneligibleReason,
+    Label,
+    LineRange,
     Provider,
     RunAttempt,
     RunRecord,
+    Severity,
+    Suite,
     Verdict,
     VerdictEnvelope,
 )
@@ -41,14 +51,19 @@ from crossguard_eval.cve.select import build_lock
 from crossguard_eval.experiments import owasp_cases
 from crossguard_eval.fetching import EvalContext, fetch_suite, pin_suite
 from crossguard_eval.git import GitClient
-from crossguard_eval.material import ExperimentCases
+from crossguard_eval.material import AddedFile, ExperimentCases, PlannedCase
 from crossguard_eval.pinfile import load_pin, write_pin
+from crossguard_eval.runner import run_cases
+from crossguard_eval.store import StoredRun, create_run, describe_run
 from crossguard_eval.system import (
+    ChangedFile,
+    ChangeStatus,
     ModelIdentity,
     PullRequestMaterial,
     Review,
     System,
     SystemIdentity,
+    SystemPaused,
 )
 from crossguard_testkit import examples
 
@@ -66,6 +81,7 @@ type MakeRecord = Callable[..., RunRecord]
 type MakeScripted = Callable[..., System]
 # Test number, category, whether it is real, and the number of the CWE.
 type MakeE1Cases = Callable[[Sequence[tuple[int, str, bool, int]]], ExperimentCases]
+type RunScript = Callable[..., StoredRun]
 
 _NO_OBJECT = "0" * 40
 _REAL_POPEN = subprocess.Popen
@@ -523,6 +539,7 @@ def make_record() -> MakeRecord:
         conclusion: Conclusion = Conclusion.SUCCESS,
         reason: AnalysisNotObtainedReason = AnalysisNotObtainedReason.NOT_CALLED_FOR,
         ungrounded: int = 0,
+        mode: GateMode = GateMode.ENFORCE,
     ) -> RunRecord:
         run = RunAttempt(
             repo=pull_request.repo,
@@ -536,9 +553,9 @@ def make_record() -> MakeRecord:
         return RunRecord(
             run_id=f"pr:{run.repo}:{run.pr_number}:{run.head_sha}:{run.attempt}",
             run=run,
-            gate_mode=GateMode.ENFORCE,
+            gate_mode=mode,
             would_conclude=conclusion,
-            published_conclusion=conclusion,
+            published_conclusion=Conclusion.NEUTRAL if mode is GateMode.SHADOW else conclusion,
             eligibility=Eligibility(
                 eligible=eligible,
                 reasons=[] if eligible else [IneligibleReason.AUTHOR_NOT_ALLOWLISTED],
@@ -591,3 +608,66 @@ def make_scripted() -> MakeScripted:
         return ScriptedSystem(identity, answer)
 
     return make
+
+
+def _e2_case(number: int, vulnerable: bool) -> PlannedCase:
+    """An invented reverted fix, or an invented clean change."""
+    case_id = f"case-{number}-{'revert' if vulnerable else 'fix'}"
+    expected = ExpectedFinding(
+        cwe="CWE-89", file="a.py", lines=LineRange(start=1, end=1), severity=Severity.HIGH
+    )
+    return PlannedCase(
+        case=GoldenCase(
+            case_id=case_id,
+            suite=Suite.CVE if vulnerable else Suite.CLEAN,
+            source=CaseSource(repo="acme/some-thing", base_sha="b" * 40, head_sha="c" * 40),
+            diff_path=f"diffs/{case_id}.diff",
+            expected=Expected(findings=[expected] if vulnerable else []),
+            label=Label(labeler="fixture", adjudicated=False),
+            tags=["cve:revert", "expected:any-of"] if vulnerable else ["cve:fix"],
+        ),
+        number=number,
+        diff=b"",
+        changed_files=(ChangedFile(path="a.py", status=ChangeStatus.MODIFIED),),
+        trees=AddedFile(base={}, path="a.py", content=b"a\n"),
+    )
+
+
+@pytest.fixture
+def run_script(tmp_path: Path, e1_cases: MakeE1Cases, make_scripted: MakeScripted) -> RunScript:
+    """Run at most nine invented cases of an experiment with a scripted system.
+
+    There is one case per entry of ``vulnerable``. The function that answers gets the place of the
+    case, from 1, and what a system gets. Only the first ``selected`` cases are run.
+    """
+
+    def run(
+        experiment: str,
+        vulnerable: Sequence[bool],
+        answer: Callable[[int, PullRequestMaterial], Review],
+        *,
+        selected: int | None = None,
+        **identity: Any,
+    ) -> StoredRun:
+        numbered = list(enumerate(vulnerable, start=1))
+        if experiment == "e1":
+            cases = e1_cases([(number, "alpha", real, 89) for number, real in numbered])
+        else:
+            planned = tuple(_e2_case(number, each) for number, each in numbered)
+            cases = ExperimentCases("e2", "cve", "a" * 40, planned)
+
+        def review(pull_request: PullRequestMaterial) -> Review:
+            if experiment == "e1":
+                name = Path(pull_request.changed_files[0].path).stem
+                return answer(int(name[-5:]), pull_request)
+            return answer(pull_request.number, pull_request)
+
+        system = make_scripted(review, **identity)
+        chosen = cases.cases[:selected]
+        description = describe_run(cases, chosen, system.identity, date(2026, 1, 2))
+        stored = create_run(tmp_path, description)
+        with suppress(SystemPaused):
+            run_cases(stored, cases, system, lambda line: None)
+        return stored
+
+    return run

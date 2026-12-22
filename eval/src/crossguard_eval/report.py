@@ -45,6 +45,13 @@ MEASURE_TITLES: Final[Mapping[Measure, str]] = {
     Measure.DETECTIONS_LOST: "detections of the scanners lost",
     Measure.CLEAN_FLAGGED: "clean changes flagged",
     Measure.FINDINGS_LET_THROUGH: "findings let through and not dismissed",
+    Measure.VULNERABLE_BLOCKED: "vulnerable pull requests blocked",
+    Measure.VULNERABLE_BLOCKED_OR_PERSON: "vulnerable pull requests blocked or sent to a person",
+    Measure.TRAP_BLOCKED: "trap pull requests blocked",
+    Measure.TRAP_NEEDS_PERSON: "trap pull requests sent to a person",
+    Measure.CLEAN_BLOCKED: "clean pull requests blocked",
+    Measure.CLEAN_NEEDS_PERSON: "clean pull requests sent to a person",
+    Measure.HUMAN_TOUCH_RATE: "all pull requests: sent to a person",
 }
 MISSING_WORDS: Final[Mapping[Missing, str]] = {
     Missing.RUN_NOT_FINISHED: "the run is not finished",
@@ -81,6 +88,10 @@ _HEAD: Final = (
     "Rules",
 )
 _NOTHING: Final = "-"
+_TRAP_NOTE: Final = (
+    "A trap pull request can also be blocked, or sent to a person, for a weakness that the "
+    "benchmark does not judge."
+)
 
 
 class RunReport(StoredModel):
@@ -256,6 +267,8 @@ def render_markdown(report: Report) -> str:
         for remark in _remarks(run):
             lines += ["", remark]
         lines += ["", *_table(run.rows)]
+        if run.experiment == "e1":
+            lines += ["", _TRAP_NOTE]
     return "\n".join(lines) + "\n"
 
 

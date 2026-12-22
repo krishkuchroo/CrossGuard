@@ -264,6 +264,11 @@ def test_a_run_of_e2_uses_no_network_and_stands_in_the_report_after_e1(
         Measure.DETECTIONS_LOST,
         Measure.CLEAN_FLAGGED,
         Measure.FINDINGS_LET_THROUGH,
+        Measure.VULNERABLE_BLOCKED,
+        Measure.VULNERABLE_BLOCKED_OR_PERSON,
+        Measure.CLEAN_BLOCKED,
+        Measure.CLEAN_NEEDS_PERSON,
+        Measure.HUMAN_TOUCH_RATE,
     }
     sizes = {row.measure: row.n for row in measured if row.level is Level.RAW}
     assert sizes == {
