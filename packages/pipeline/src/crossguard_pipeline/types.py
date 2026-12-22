@@ -330,13 +330,66 @@ class TriageResult:
         return bool(self.triggers)
 
 
+class NotSentReason(StrEnum):
+    """Why a finding, or the lines of a file, got no answer from a model."""
+
+    SECRET_FILE = "secret_file"
+    """The file holds a secret finding, new or pre-existing."""
+    SECRET_PATH = "secret_path"
+    """The file, or the old name of a renamed file, matches the manifest's ``secret_paths``."""
+    UNREADABLE_FILE = "unreadable_file"
+    """No text could be read: an invalid path, a symlink, a missing file, a file
+    over the size limit or one that is not text, or lines the file does not have."""
+    FILE_OVER_LIMIT = "file_over_limit"
+    """The file's lines do not fit one request, and no file is ever cut."""
+    DELIMITER_COLLISION = "delimiter_collision"
+    """Every delimiter drawn for its request also occurred in the data."""
+    CHUNK_LIMIT = "chunk_limit"
+    """Its request lay beyond the most requests one run sends."""
+    NOT_ATTEMPTED = "not_attempted"
+    """The run ended before its request was made."""
+    NO_ANSWER = "no_answer"
+    """Its request was made, and every provider that was asked failed."""
+    FALLBACK_OVER_CAP = "fallback_over_cap"
+    """As ``no_answer``, and the fallback was not asked: the request is over its byte cap."""
+    NOTHING_TO_SEND = "nothing_to_send"
+    """The run had no line of any file to show. Names neither a finding nor a file."""
+
+
+@dataclass(frozen=True)
+class NotSent:
+    """A finding, or lines of a file with no finding to ask about, left without an answer.
+
+    ``finding_id`` is ``None`` for an entry about a file's lines alone.
+    ``file`` is ``None`` when the path is not one a record can hold.
+    """
+
+    finding_id: str | None
+    reason: NotSentReason
+    file: str | None = None
+
+
 @dataclass(frozen=True)
 class VerifyResult:
-    """``not_obtained_reason`` is ``None`` exactly when ``obtained`` is true."""
+    """``not_obtained_reason`` is ``None`` exactly when ``obtained`` is true.
+
+    ``not_sent`` says, for everything that was to be shown and got no answer,
+    the true reason, which ``not_obtained_reason`` cannot always name. The
+    counters: ``schema_retries`` are answers that were not a valid verdict and
+    were asked for again, ``error_retries`` are waits on a typed provider
+    error, ``dropped_verdicts`` are verdicts for findings a call was not asked
+    about, ``dropped_net_new`` are the model's own findings that cite a file
+    their call was not given.
+    """
 
     envelopes: tuple[VerdictEnvelope, ...] = ()
     obtained: bool = False
     not_obtained_reason: AnalysisNotObtainedReason | None = AnalysisNotObtainedReason.NOT_CALLED_FOR
+    not_sent: tuple[NotSent, ...] = ()
+    schema_retries: int = 0
+    error_retries: int = 0
+    dropped_verdicts: int = 0
+    dropped_net_new: int = 0
 
     def __post_init__(self) -> None:
         if self.obtained == (self.not_obtained_reason is not None):

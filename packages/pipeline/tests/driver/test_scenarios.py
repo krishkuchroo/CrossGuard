@@ -400,7 +400,8 @@ def test_v10_a_high_scanner_finding_stays_blocking_without_a_verdict(tmp_path: P
         assert record.checks[0].name == "verdict.provider_failed"
         assert not record.checks[0].passed
     _concluded(run, Conclusion.FAILURE, "gate.sast-high-open")
-    assert run.llm.requests == []
+    (request,) = run.llm.requests
+    assert request.purpose == "verdict", "the fake's script is empty, so the one call fails"
 
 
 def _sensitive_change(tmp_path: Path, path: str) -> Run:

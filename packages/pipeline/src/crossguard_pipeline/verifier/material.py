@@ -1,0 +1,232 @@
+"""What a model is shown for one run, and what it is not (spec 5.2 step 5).
+
+Code chooses the input. The findings are the ones triage escalated; the lines
+are read from the head checkout with ``read_regular`` (no symlink is followed,
+the size is capped); the limits and the patterns come from the default
+branch's manifest, which the pull request cannot write.
+
+Two kinds of file are never read here: a file that holds a secret finding, new
+or pre-existing, and a file whose path, or whose old name when it was renamed,
+matches the manifest's ``secret_paths``. Findings in such a file are listed as
+not sent, and the gate, which gets no verdict for them, leaves them open.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from crossguard_contracts import Finding, FindingClass, Manifest, match_any
+
+from ..analysis.pysource import is_python_file, split_lines
+from ..scanning.fs import read_regular, validate_repo_path
+from ..types import ChangedFile, NotSent, NotSentReason, ReviewContext, TriageResult
+from .prompt import FileLines, FindingEntry, FixedParts
+
+CONTEXT_LINES: Final = 10
+"""Lines shown on each side of a finding and of a changed line."""
+
+_SNIFF_BYTES: Final = 256
+
+
+@dataclass(frozen=True)
+class Material:
+    """The input of one run before it is split into requests.
+
+    Every entry of ``findings`` names a file of ``files``. ``files`` is in
+    sorted path order. ``not_sent`` lists what was left out here and why.
+    """
+
+    fixed: FixedParts
+    findings: tuple[FindingEntry, ...]
+    files: tuple[FileLines, ...]
+    not_sent: tuple[NotSent, ...]
+
+
+def usable_path(path: str | None) -> bool:
+    """A repository-relative path that a record can hold: valid, and UTF-8."""
+    if path is None or not validate_repo_path(path):
+        return False
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+class _Reader:
+    """Reads each file at most once in a stage call; a refusal is remembered too."""
+
+    def __init__(self, max_bytes: int) -> None:
+        self._max_bytes = max_bytes
+        self._seen: dict[tuple[Path, str], bytes | None] = {}
+
+    def read(self, root: Path | None, path: str) -> bytes | None:
+        """The file's bytes, or ``None`` when it cannot be read as a regular
+        file of at most the manifest's ``max_file_bytes``."""
+        if root is None:
+            return None
+        key = (root, path)
+        if key not in self._seen:
+            try:
+                self._seen[key] = read_regular(root, path, max_bytes=self._max_bytes)
+            except OSError:
+                self._seen[key] = None
+        return self._seen[key]
+
+
+def _text_lines(path: str, data: bytes) -> tuple[str, ...] | None:
+    """The file's lines as the tools count them; ``None`` when it is not UTF-8 text."""
+    if b"\x00" in data:
+        return None
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    python = is_python_file(path, data[:_SNIFF_BYTES])
+    return tuple(line.decode("utf-8") for line in split_lines(data, python=python))
+
+
+def _window(start: int, end: int, count: int) -> tuple[int, int] | None:
+    """``start`` to ``end`` with ``CONTEXT_LINES`` on each side, inside a file
+    of ``count`` lines; ``None`` when the file has no line ``start``."""
+    if start > count:
+        return None
+    return max(1, start - CONTEXT_LINES), min(count, end + CONTEXT_LINES)
+
+
+def merge_ranges(ranges: Iterable[tuple[int, int]]) -> tuple[tuple[int, int], ...]:
+    """Sorted ranges in which none overlaps or touches the next."""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return tuple(merged)
+
+
+def _old_names(changed_files: Sequence[ChangedFile]) -> dict[str, tuple[str | None, ...]]:
+    """For each renamed path, the names it had at the merge base; ``None`` for
+    a rename that does not say."""
+    names: dict[str, list[str | None]] = {}
+    for entry in changed_files:
+        if entry.status == "renamed" or entry.previous_path is not None:
+            names.setdefault(entry.path, []).append(entry.previous_path)
+    return {path: tuple(old) for path, old in names.items()}
+
+
+class _Builder:
+    def __init__(self, ctx: ReviewContext, triaged: TriageResult) -> None:
+        self._ctx = ctx
+        self._manifest = ctx.manifest or Manifest()
+        self._reader = _Reader(self._manifest.gate.limits.max_file_bytes)
+        self._secret_files = frozenset(
+            finding.file
+            for finding in triaged.findings
+            if finding.finding_class is FindingClass.SECRET and finding.file is not None
+        )
+        self._old_names = _old_names(ctx.changed_files)
+        self._lines: dict[str, tuple[str, ...] | None] = {}
+        self._ranges: dict[str, list[tuple[int, int]]] = {}
+        self._entries: list[FindingEntry] = []
+        self._not_sent: list[NotSent] = []
+
+    def _refusal(self, path: str) -> NotSentReason | None:
+        """Why no line of the head file ``path`` may be read; ``None`` when it may.
+
+        Anchors: the files of secret findings come from the scan of the head
+        that triage was given, and ``secret_paths`` from the default branch's
+        manifest. A pull request can move a file, so the old name of a rename
+        counts like the new one, and a rename whose old name cannot be
+        matched is refused.
+        """
+        if not usable_path(path):
+            return NotSentReason.UNREADABLE_FILE
+        if path in self._secret_files:
+            return NotSentReason.SECRET_FILE
+        old = self._old_names.get(path, ())
+        if not all(usable_path(name) for name in old):
+            return NotSentReason.UNREADABLE_FILE
+        names = [path, *(name for name in old if name is not None)]
+        if any(match_any(self._manifest.secret_paths, name) for name in names):
+            return NotSentReason.SECRET_PATH
+        return None
+
+    def _head_lines(self, path: str) -> tuple[str, ...] | None:
+        if path not in self._lines:
+            data = self._reader.read(self._ctx.head_dir, path)
+            self._lines[path] = None if data is None else _text_lines(path, data)
+        return self._lines[path]
+
+    def _leave_out(self, finding: Finding, reason: NotSentReason) -> None:
+        file = finding.file if usable_path(finding.file) else None
+        self._not_sent.append(NotSent(finding.finding_id, reason, file))
+
+    def _add_finding(self, finding: Finding) -> None:
+        file, lines = finding.file, finding.lines
+        if file is None or lines is None:
+            return self._leave_out(finding, NotSentReason.UNREADABLE_FILE)
+        refusal = self._refusal(file)
+        if refusal is not None:
+            return self._leave_out(finding, refusal)
+        text = self._head_lines(file)
+        window = None if text is None else _window(lines.start, lines.end, len(text))
+        if window is None:
+            return self._leave_out(finding, NotSentReason.UNREADABLE_FILE)
+        self._ranges.setdefault(file, []).append(window)
+        self._entries.append(
+            FindingEntry(
+                finding_id=finding.finding_id,
+                rule_id=finding.rule_id,
+                severity=finding.severity.value,
+                cwe=finding.cwe,
+                file=file,
+                start=lines.start,
+                end=lines.end,
+            )
+        )
+        return None
+
+    def add_findings(self, triaged: TriageResult) -> None:
+        """The escalated findings, each once, in the order triage holds them."""
+        escalated = frozenset(triaged.escalated_finding_ids)
+        seen: set[str] = set()
+        for finding in triaged.findings:
+            if finding.finding_id in escalated and finding.finding_id not in seen:
+                seen.add(finding.finding_id)
+                self._add_finding(finding)
+
+    def _files(self) -> tuple[FileLines, ...]:
+        files: list[FileLines] = []
+        for path in sorted(self._ranges):
+            text = self._lines[path]
+            assert text is not None
+            ranges = merge_ranges(self._ranges[path])
+            texts = tuple(line for start, end in ranges for line in text[start - 1 : end])
+            files.append(FileLines(path=path, ranges=ranges, texts=texts))
+        return tuple(files)
+
+    def result(self) -> Material:
+        return Material(
+            fixed=FixedParts(),
+            findings=tuple(self._entries),
+            files=self._files(),
+            not_sent=tuple(self._not_sent),
+        )
+
+
+def build_material(
+    ctx: ReviewContext, triaged: TriageResult, *, include_author_text: bool = True
+) -> Material:
+    """Everything one run would show a model, and what it leaves out.
+
+    ``include_author_text`` false leaves the pull request's body and the
+    commit messages out.
+    """
+    del include_author_text
+    builder = _Builder(ctx, triaged)
+    builder.add_findings(triaged)
+    return builder.result()
