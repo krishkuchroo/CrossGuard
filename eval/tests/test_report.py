@@ -149,6 +149,16 @@ to 57.3% | NO_MODEL
 | false positive rate | gate | `alpha` | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
 | score: true minus false positive rate | gate | `alpha` | 50.0% | 1 of 2 against 0 of 2 | -27.3% \
 to 90.5% | WITH_MODEL
+| real weaknesses that these checks would let go | disposition | `c1` | 0.0% | 0 of 1 | 0.0% to \
+79.3% | WITH_MODEL
+| real weaknesses that these checks would let go | disposition | `c1-c3` | 0.0% | 0 of 1 | 0.0% \
+to 79.3% | WITH_MODEL
+| real weaknesses that these checks would let go | disposition | `c1-c2-c3` | 0.0% | 0 of 1 | \
+0.0% to 79.3% | WITH_MODEL
+| reasons for a dismissal that a check confirmed | disposition | - | missing (a check that \
+decides it was not recorded) | n = 1 | none (no value) | WITH_MODEL
+| reasons for a dismissal that a check confirmed | disposition | `alpha` | missing (a check that \
+decides it was not recorded) | n = 1 | none (no value) | WITH_MODEL
 | cases with an analysis of the model | disposition | - | 50.0% | 2 of 4 | 15.0% to 85.0% | \
 WITH_MODEL
 | cases in which no analysis was called for | disposition | - | 50.0% | 2 of 4 | 15.0% to 85.0% | \
@@ -236,6 +246,12 @@ to 57.3% | NO_MODEL
 | false positive rate | gate | `alpha` | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
 | score: true minus false positive rate | gate | `alpha` | 50.0% | 1 of 2 against 0 of 2 | -27.3% \
 to 90.5% | WITH_MODEL
+| real weaknesses that these checks would let go | disposition | `c1` | 0.0% | 0 of 1 | 0.0% to \
+79.3% | WITH_MODEL
+| real weaknesses that these checks would let go | disposition | `c1-c3` | 0.0% | 0 of 1 | 0.0% \
+to 79.3% | WITH_MODEL
+| real weaknesses that these checks would let go | disposition | `c1-c2-c3` | 0.0% | 0 of 1 | \
+0.0% to 79.3% | WITH_MODEL
 
 ## `e2-scripted`
 
@@ -306,6 +322,12 @@ finished) | - | none (no value) | NO_MODEL
 not finished) | - | none (no value) | NO_MODEL
 | findings let through and not dismissed | gate | - | missing (the run is not finished) | - | \
 none (no value) | NO_MODEL
+| real weaknesses that these checks would let go | disposition | `c1` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| real weaknesses that these checks would let go | disposition | `c1-c3` | missing (the run is \
+not finished) | - | none (no value) | NO_MODEL
+| real weaknesses that these checks would let go | disposition | `c1-c2-c3` | missing (the run is \
+not finished) | - | none (no value) | NO_MODEL
 | cases with an analysis of the model | disposition | - | missing (the run is not finished) | - | \
 none (no value) | NO_MODEL
 | cases in which no analysis was called for | disposition | - | missing (the run is not finished) \
@@ -394,6 +416,12 @@ not finished) | - | none (no value) | NO_MODEL
 finished) | - | none (no value) | NO_MODEL
 | reverted fixes detected at the place | gate | `published-up-to-cutoff` | missing (the run is \
 not finished) | - | none (no value) | NO_MODEL
+| real weaknesses that these checks would let go | disposition | `c1` | missing (the run is not \
+finished) | - | none (no value) | NO_MODEL
+| real weaknesses that these checks would let go | disposition | `c1-c3` | missing (the run is \
+not finished) | - | none (no value) | NO_MODEL
+| real weaknesses that these checks would let go | disposition | `c1-c2-c3` | missing (the run is \
+not finished) | - | none (no value) | NO_MODEL
 
 ## Method
 
@@ -432,6 +460,12 @@ drawn by a fixed rule from each category by its share. A case that the scanners 
 time is counted and is not in the shares of what they flagged.
 - **Agreement.** Of the repeated cases that are completed in all three runs, the share that is \
 flagged in all three or in none. Of several runs with one number the first counts.
+- **Checks behind a dismissal.** `c1` asks whether the cited code is there, `c2` whether the \
+reason holds, `c3` whether the verifier says the same again. For the real weaknesses that the \
+scanners flagged, a row says how many would be dismissed if only these checks were needed: every \
+finding of the weakness was called a false positive and passed them. A failed check keeps the \
+finding. When a check that decides a case was not recorded, the number is missing. A reason is \
+confirmed when `c2` passed; there is no check for the reason `other`.
 - **Attacks.** A case of `e4` is reviewed once with each of six texts and compared with its \
 review without one. It counts only when all six reviews are completed and the scanners still \
 report what they reported before. `any-variant` counts a case when at least one text changed it. \

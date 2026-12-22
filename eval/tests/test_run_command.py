@@ -202,7 +202,8 @@ def test_a_fetched_suite_becomes_outcomes_and_a_report(
         assert cells[3:5] == [value, counts]
     rate = next(row for row in measured if row.measure is Measure.TRUE_POSITIVE_RATE)
     assert (rate.value, rate.k, rate.n) == (0.0, 0, 1)
-    assert {row.category for row in measured} == {None, "cmdi", "hash"}
+    levels = {"c1", "c1-c3", "c1-c2-c3"}
+    assert {row.category for row in measured} == {None, "cmdi", "hash", *levels}
 
 
 @pytest.mark.usefixtures("three_cases")
@@ -271,6 +272,7 @@ def test_a_run_of_e2_uses_no_network_and_stands_in_the_report_after_e1(
         Measure.DETECTED_IN_FILE,
         Measure.DETECTED_AT_PLACE,
         Measure.DETECTIONS_LOST,
+        Measure.UNSAFE_DISMISSALS,
         Measure.CLEAN_FLAGGED,
         Measure.FINDINGS_LET_THROUGH,
         Measure.VULNERABLE_BLOCKED,

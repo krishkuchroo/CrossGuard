@@ -21,31 +21,9 @@ from crossguard_contracts import (
 
 from .families import CweFamilies
 from .rows import Level
+from .verdicts import first_verdicts
 
 LINE_TOLERANCE: Final = 3
-
-
-def _called_false_positive(record: RunRecord) -> set[str]:
-    """The ids of the findings that the verifier called false positives.
-
-    The first call that was asked about a finding decides. A later one checks whether the answer is
-    stable, and a verdict on a finding that the call was not given is no answer.
-    """
-    asked: set[str] = set()
-    removed: set[str] = set()
-    for envelope in record.verdict_envelopes:
-        first_asked = set(envelope.given_finding_ids) - asked
-        asked |= first_asked
-        if envelope.verdict.insufficient_context:
-            # The contract reads this as "a person has to look" for every finding of the call.
-            continue
-        removed |= {
-            verdict.finding_id
-            for verdict in envelope.verdict.verdicts
-            if verdict.disposition is Disposition.FALSE_POSITIVE
-            and verdict.finding_id in first_asked
-        }
-    return removed
 
 
 def _dismissed(finding: Finding) -> bool:
@@ -64,8 +42,12 @@ def findings_at(record: RunRecord, level: Level) -> list[Finding]:
         case Level.RAW:
             return [each for each in record.findings if each.source is FindingSource.SCANNER]
         case Level.DISPOSITION:
-            removed = _called_false_positive(record)
-            return [each for each in record.findings if each.finding_id not in removed]
+            verdicts = first_verdicts(record)
+            return [
+                each
+                for each in record.findings
+                if verdicts.get(each.finding_id) is not Disposition.FALSE_POSITIVE
+            ]
         case Level.GATE:
             return [each for each in record.findings if not _dismissed(each)]
 

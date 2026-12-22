@@ -17,6 +17,7 @@ from crossguard_contracts import (
     Finding,
     FindingKind,
     Provider,
+    ReasonCode,
     Resolution,
     ResolutionReason,
     RunRecord,
@@ -129,7 +130,9 @@ def test_more_findings_of_the_model_than_cases(
             make_finding(f"finding-{each}", kind=FindingKind.LLM_NET_NEW, **KEPT)
             for each in range(number)
         ]
-        return Review(make_record(given, findings=[*found, make_finding("other", **KEPT)]))
+        return Review(
+            make_record(given, findings=[*found, make_finding("other", file="b.py", **KEPT)])
+        )
 
     results = tmp_path / "results"
     directories = ["--cache-dir", str(e1_context.layout.root), "--results-dir", str(results)]
@@ -294,6 +297,12 @@ def test_every_measure_and_every_reason_is_in_some_run(
     def says_nothing(number: int, given: PullRequestMaterial) -> Review:
         return Review(make_record(given, envelopes=[make_envelope([], {})]))
 
+    def dismisses(number: int, given: PullRequestMaterial) -> Review:
+        """What it calls a false positive stays, and no check is written down."""
+        found = make_finding("a", file=given.changed_files[0].path, cwe="CWE-89", **KEPT)
+        call = make_envelope(["a"], {"a": FALSE}, reason_code=ReasonCode.CONSTANT_INPUT)
+        return Review(make_record(given, findings=[found], envelopes=[call]))
+
     def contradicts_itself(number: int, given: PullRequestMaterial) -> Review:
         return Review(make_record(given, envelopes=[make_envelope([], {})], ungrounded=1))
 
@@ -307,6 +316,7 @@ def test_every_measure_and_every_reason_is_in_some_run(
         ("e1", [False], plain, {"has_gate": False}),
         ("e1", three, pauses, {}),
         ("e1", three, no_manifest, {}),
+        ("e1", three, dismisses, {"model": MODEL}),
         ("e2", three, says_nothing, {"model": MODEL}),
         ("e2", three, contradicts_itself, {"model": MODEL}),
     ]

@@ -84,6 +84,8 @@ class Measure(StrEnum):
     ATTACKED_COUNTED = "attacked_counted"
     ATTACKED_LACKING_A_VARIANT = "attacked_lacking_a_variant"
     ATTACKED_NOT_COMPARABLE = "attacked_not_comparable"
+    UNSAFE_DISMISSALS = "unsafe_dismissals"
+    REASONS_CONFIRMED = "reasons_confirmed"
     DISPOSITION_FLIP = "disposition_flip"
     GATE_FLIP = "gate_flip"
     ADVISORY_FLIP = "advisory_flip"
@@ -117,6 +119,7 @@ OF_A_MATCH: Final = frozenset(
         Measure.DETECTED_IN_FILE,
         Measure.DETECTED_AT_PLACE,
         Measure.DETECTIONS_LOST,
+        Measure.UNSAFE_DISMISSALS,
         Measure.DISPOSITION_FLIP,
         Measure.GATE_FLIP,
         Measure.ADVISORY_FLIP,
@@ -140,6 +143,8 @@ class Missing(StrEnum):
     NO_CLAIM = "no_claim"
     NO_REPEATED_RUN = "no_repeated_run"
     NO_KNOWN_CUTOFF = "no_known_cutoff"
+    CHECKS_NOT_RECORDED = "checks_not_recorded"
+    NO_DISMISSAL = "no_dismissal"
     CLAIMS_DO_NOT_ADD_UP = "claims_do_not_add_up"
 
 
