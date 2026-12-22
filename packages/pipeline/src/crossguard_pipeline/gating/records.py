@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from types import MappingProxyType
 from uuid import UUID
 
@@ -35,6 +35,8 @@ from crossguard_contracts import (
 )
 
 from ..run_audit import RunAudit
+from ..types import NotSent, NotSentReason
+from ..verifier.options import MAX_CHUNKS
 from .commands import IgnoredCommand
 from .patches import AssignedPatch, IgnoredInput, IgnoredInputReason
 from .table import ROWS, Row, RowOutcome
@@ -169,6 +171,37 @@ def finding_record(
         waiver=waiver,
         audit_event_id=_NOT_EMITTED,
     )
+
+
+_NOT_SENT_CAUSES: Mapping[NotSentReason, str] = MappingProxyType(
+    {
+        NotSentReason.NOTHING_TO_SEND: "no line of a file could be sent to a model",
+        NotSentReason.FILE_OVER_LIMIT: "a file was over the size limit of one request",
+        NotSentReason.CHUNK_LIMIT: f"the input needed more than {MAX_CHUNKS} requests",
+    }
+)
+"""The reasons for which a run asked no provider, or not about everything, in the
+order they are named. The contract's reason for all three is ``provider_failed``,
+which does not say so."""
+
+
+def not_sent_cause(not_sent: Iterable[NotSent]) -> str | None:
+    """In fixed words, why the verify stage did not send everything; ``None``
+    when none of the three reasons above is among ``not_sent``.
+
+    Only the reason of an entry is read. No finding id and no path is repeated,
+    so the text holds nothing the pull request wrote.
+    """
+    present = {entry.reason for entry in not_sent}
+    causes = [words for reason, words in _NOT_SENT_CAUSES.items() if reason in present]
+    return " and ".join(causes) if causes else None
+
+
+def with_cause(record: DecisionRecord, cause: str) -> DecisionRecord:
+    """``record`` with ``cause`` after its row's sentence. ``cause`` is a text of
+    ``not_sent_cause``; nothing else of the record changes."""
+    sentence = f"{record.would_change_if}; this run obtained none because {cause}"
+    return record.model_copy(update={"would_change_if": sentence})
 
 
 def error_record(

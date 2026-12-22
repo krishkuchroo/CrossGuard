@@ -502,10 +502,10 @@ def test_waits_on_errors_and_invalid_answers_are_counted_apart(tmp_path: Path) -
     assert slept == [1.5, 1.5], "the completer sleeps through the caller's sleep"
 
     both = _Script(MALFORMED_NOT_JSON, COMPLETE, sleeps=1)
-    result = verify(
-        _ctx(tmp_path), TRIAGED, ELIGIBLE, _never_asked(), options=VerifyOptions(completer=both)
-    )
+    options = VerifyOptions(completer=both, sleep=slept.append)
+    result = verify(_ctx(tmp_path), TRIAGED, ELIGIBLE, _never_asked(), options=options)
     assert (result.error_retries, result.schema_retries) == (2, 1)
+    assert slept == [1.5] * 4, "no sleep of this test is a real one"
 
 
 def test_no_waiting_reaches_the_completer_and_ends_a_run_at_the_first_limit(
