@@ -8,6 +8,7 @@ from dataclasses import replace
 
 from ..store import REPETITIONS, OutcomeKind, RunDescription, StoredRun
 from ..system import SystemIdentity
+from .corroboration import corroboration_rows
 from .cutoffs import ModelCutoff, load_cutoffs
 from .e1 import e1_case, e1_rows
 from .e2 import e2_case, e2_rows
@@ -63,7 +64,7 @@ def run_rows(run: StoredRun, repetitions: Mapping[int, StoredRun] | None = None)
     return [
         *rows,
         *pull_request_rows(run, maker),
-        *other_rows(run, maker),
+        *other_rows(run, maker, families),
         *(row for row in again if row.match is Match.EXACT),
     ]
 
@@ -88,4 +89,4 @@ def _suite_rows(
         case "e4":
             # The base cases were chosen by family, so there are no numbers with the exact CWE.
             rows = e4_rows(run, maker, families) if maker.match is Match.FAMILY else []
-    return rows
+    return rows + corroboration_rows(run, maker, families)

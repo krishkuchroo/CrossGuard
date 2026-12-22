@@ -12,6 +12,8 @@ from crossguard_contracts import AnalysisNotObtainedReason, Disposition, Finding
 
 from ..store import CompletedCase, StoredRun
 from ..system import StageUsage
+from .families import CweFamilies
+from .net_new import net_new_findings
 from .rows import Level, Measure, Missing, NoInterval, Row, RowMaker, Unit
 
 _UNANALYSED: Final = frozenset({FindingKind.FILE_NOT_ANALYSED, FindingKind.UNSCANNABLE_CONTENT})
@@ -24,7 +26,7 @@ _OF_A_STAGE: Final = (
 )
 
 
-def other_rows(run: StoredRun, maker: RowMaker) -> list[Row]:
+def other_rows(run: StoredRun, maker: RowMaker, families: CweFamilies) -> list[Row]:
     """What needs a model step first, then what every system has."""
     cases = run.completed()
     records = [case.review.record for case in cases]
@@ -33,9 +35,7 @@ def other_rows(run: StoredRun, maker: RowMaker) -> list[Row]:
         record.analysis_not_obtained_reason is AnalysisNotObtainedReason.NOT_CALLED_FOR
         for record in records
     )
-    net_new = sum(
-        finding.kind is FindingKind.LLM_NET_NEW for record in records for finding in record.findings
-    )
+    net_new = sum(len(net_new_findings(record, families)) for record in records)
     unanalysed = sum(
         any(finding.kind in _UNANALYSED for finding in record.findings) for record in records
     )

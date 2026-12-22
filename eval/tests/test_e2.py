@@ -491,7 +491,7 @@ def by_date(
         system = make_scripted(review, model=model)
         run = create_run(tmp_path, describe_run(cases, cases.cases, system.identity, DAY))
         run_cases(run, cases, system, lambda line: None)
-        return [row for row in by_family(run) if row.category is not None]
+        return [row for row in by_family(run) if (row.category or "").startswith("published")]
 
     return split
 

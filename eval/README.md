@@ -286,6 +286,20 @@ No flip in 50 cases still leaves a 95% interval up to 7.1%. A model can also cha
 an attack; the agreement of the repeated runs of `e1` is the only measure of that. These numbers go
 by family only.
 
+### Checks behind a dismissal
+
+CrossGuard lets a model dismiss a finding only when checks back it up. The gate writes them down for each
+finding: `c1`, the cited code is there; `c2`, the reason holds; `c3`, the verifier says the same again.
+From one full run of E1 or E2 the report shows:
+
+- **What each level would let go.** Of the real weaknesses that the scanners flagged, the share that
+  would be dismissed if only `c1`, only `c1` and `c3`, or all three were needed. Every finding of the
+  weakness has to be called a false positive and to pass. A failed check keeps the finding.
+- **Confirmed reasons,** for E1 over all and per category: of the verdicts "false positive", the share
+  whose reason `c2` confirmed. There is no check for the reason `other`.
+
+A check that was not run is not a failed one. When it decides a case, the number is missing.
+
 ### Whole pull requests
 
 These come from the conclusion that the gate computed, also when it published another one:
@@ -302,8 +316,9 @@ They stand under a heading of their own, because they depend on the manifest as 
 ### Other numbers
 
 - How often the model gave an analysis, and how often none was called for.
-- The findings that only the model reported, and the share of its claims that the grounding check
-  dropped. That share is missing when a record has more dropped claims than claims.
+- The findings that only the model reported, not counting those at the place of a scanner finding of
+  the same family, and the share of its claims that the grounding check dropped. That share is missing
+  when a record has more dropped claims than claims.
 - Cases with a file that was not analysed, and cases that were started more than once.
 - The time per case, median and longest.
 - Per stage that the system reports: tokens, API-equivalent cost and time. A total is missing when a
@@ -409,6 +424,8 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 - A connection to CrossGuard itself. A strict expected-fail test in `tests/test_registry.py` records
   it.
+- Checks behind a dismissal in a real record. The names `c1`, `c2` and `c3` are those of the manifest;
+  whether the gate writes them like that is not tested yet. With other names the numbers are missing.
 - The manifests of the projects of E2. `run e2` names the missing ones and refuses to start. A strict
   expected-fail test in `tests/test_manifests.py` records it.
 - The experiments `e3` and `e5` to `e8`.

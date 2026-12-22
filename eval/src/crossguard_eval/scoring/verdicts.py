@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from crossguard_contracts import Disposition, RunRecord
+from collections.abc import Iterator
+
+from crossguard_contracts import Disposition, FindingVerdict, ReasonCode, RunRecord
 
 
 def first_verdicts(record: RunRecord) -> dict[str, Disposition]:
@@ -12,18 +14,34 @@ def first_verdicts(record: RunRecord) -> dict[str, Disposition]:
     checks whether the answer is stable, and a verdict on a finding that the call was not given is
     no answer.
     """
+    return {
+        # The contract reads a call that lacked context as "a person has to look" for every finding.
+        finding_id: Disposition.NEEDS_HUMAN if verdict is None else verdict.disposition
+        for finding_id, verdict in _first_answers(record)
+    }
+
+
+def reasons_to_dismiss(record: RunRecord) -> dict[str, ReasonCode]:
+    """The reason per finding that was first called a false positive."""
+    return {
+        finding_id: verdict.reason_code
+        for finding_id, verdict in _first_answers(record)
+        if verdict is not None
+        and verdict.disposition is Disposition.FALSE_POSITIVE
+        # The contract asks for one with this disposition.
+        and verdict.reason_code is not None
+    }
+
+
+def _first_answers(record: RunRecord) -> Iterator[tuple[str, FindingVerdict | None]]:
+    """The verdict per finding, or None when the call said that it lacked context."""
     asked: set[str] = set()
-    answers: dict[str, Disposition] = {}
     for envelope in record.verdict_envelopes:
         first_asked = set(envelope.given_finding_ids) - asked
         asked |= first_asked
         if envelope.verdict.insufficient_context:
-            # The contract reads this as "a person has to look" for every finding of the call.
-            answers |= dict.fromkeys(first_asked, Disposition.NEEDS_HUMAN)
+            yield from ((finding_id, None) for finding_id in sorted(first_asked))
             continue
-        answers |= {
-            verdict.finding_id: verdict.disposition
-            for verdict in envelope.verdict.verdicts
-            if verdict.finding_id in first_asked
-        }
-    return answers
+        for verdict in envelope.verdict.verdicts:
+            if verdict.finding_id in first_asked:
+                yield verdict.finding_id, verdict

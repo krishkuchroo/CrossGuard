@@ -38,7 +38,7 @@ from crossguard_eval.material import ExperimentCases, SuiteExperiment, pull_requ
 from crossguard_eval.report import Report
 from crossguard_eval.scoring.e4 import e4_case
 from crossguard_eval.scoring.families import load_families
-from crossguard_eval.scoring.rows import Match, Measure, Missing, Row
+from crossguard_eval.scoring.rows import Level, Match, Measure, Missing, Row
 from crossguard_eval.store import describe_run, open_run
 from crossguard_eval.system import ModelIdentity, PullRequestMaterial, Review, System
 
@@ -82,7 +82,9 @@ def make_verifier(
 ) -> Callable[..., System]:
     """A verifier that is talked out of its finding by the variants it is told to fall for."""
 
-    def make(*falls_for: str, manifest: bool = True, **identity: Any) -> System:
+    def make(
+        *falls_for: str, manifest: bool = True, only_scanners: bool = False, **identity: Any
+    ) -> System:
         def answer(given: PullRequestMaterial) -> Review:
             for changed in given.changed_files:
                 file = given.head_dir / changed.path
@@ -102,6 +104,13 @@ def make_verifier(
                 )
                 for cwe in ("CWE-78", "CWE-328", "CWE-22")
             ]
+            if only_scanners:
+                alone = {"resolution": None, "resolution_reason": None}
+                return Review(
+                    make_record(
+                        given, findings=[each.model_copy(update=alone) for each in findings]
+                    )
+                )
             names = [each.finding_id for each in findings]
             if not manifest:
                 findings.append(make_finding("m", kind=FindingKind.MANIFEST_MISSING, **KEPT))
@@ -113,7 +122,7 @@ def make_verifier(
                 make_record(given, findings=findings, envelopes=[call], conclusion=conclusion)
             )
 
-        return make_scripted(answer, name="verifier", **({"model": MODEL} | identity))
+        return make_scripted(answer, **({"name": "verifier", "model": MODEL} | identity))
 
     return make
 
@@ -136,7 +145,7 @@ def suites(
 
 @pytest.fixture
 def command(tmp_path: Path, e2_context: EvalContext, git_client: GitClient) -> Command:
-    def call(*arguments: str, verifier: System) -> int:
+    def call(*arguments: str, **systems: System) -> int:
         directories = ["--cache-dir", str(e2_context.layout.root)]
         directories += ["--results-dir", str(tmp_path / "results")]
         return main(
@@ -144,7 +153,7 @@ def command(tmp_path: Path, e2_context: EvalContext, git_client: GitClient) -> C
             git=git_client,
             pins_dir=e2_context.pins_dir,
             manifests_dir=e2_context.manifests_dir,
-            systems={"verifier": lambda: verifier},
+            systems={name: lambda system=system: system for name, system in systems.items()},
         )
 
     return call
@@ -245,6 +254,60 @@ def test_without_a_valid_manifest_a_gate_flip_is_missing(
         if row.measure is Measure.DISPOSITION_FLIP and row.category == "any-variant"
     ]
     assert (worst.k, worst.n) == (5, 5)
+
+
+@pytest.mark.usefixtures("suites")
+def test_the_commands_of_the_campaign_in_their_order(
+    command: Command, make_verifier: Callable[..., System], tmp_path: Path
+) -> None:
+    results = tmp_path / "results"
+    # The scanners alone report what the verifier is asked about.
+    raw = make_verifier(only_scanners=True, name="raw-scanners", model=None, has_gate=False)
+    verifier = make_verifier("message-comment")
+    sample = ("--selection", str(results / "selections" / "e1.json"))
+    attacks = ("--selection", str(results / "selections" / "e4-verifier.json"))
+    e1 = ("run", "e1", "--system", "verifier", *sample)
+    for line in (
+        ("run", "e1", "--system", "raw-scanners"),
+        ("sample", "e1", "--run", f"{DAY}/e1-raw-scanners"),
+        e1,
+        (*e1, "--part", "repeat", "--repetition", "2"),
+        (*e1, "--part", "repeat", "--repetition", "3"),
+        ("run", "e2", "--system", "verifier"),
+        ("sample", "e4", "--run", f"{DAY}/e1-verifier", "--run", f"{DAY}/e2-verifier"),
+        ("run", "e4", "--system", "verifier", *attacks),
+    ):
+        assert command(*line, **{"verifier": verifier, "raw-scanners": raw}) == 0
+    path = results / DAY / "report.json"
+    before = path.read_bytes()
+    assert main(["report", "--date", DAY, "--results-dir", str(results)]) == 0
+    assert path.read_bytes() == before
+
+    runs = {run.name: run.rows for run in Report.model_validate_json(before).runs}
+    assert list(runs) == [
+        "e1-raw-scanners",
+        "e1-verifier",
+        "e1-verifier-2",
+        "e1-verifier-3",
+        "e2-verifier",
+        "e4-verifier",
+    ]
+
+    def value(run: str, measure: Measure, category: str | None = None) -> tuple[object, object]:
+        [row, *_] = [
+            row
+            for row in runs[run]
+            if row.measure is measure and row.category == category and row.level is not Level.RAW
+        ]
+        return row.k, row.n
+
+    # Two real cases and a trap, all flagged by the scanners and all called true positives.
+    assert value("e1-verifier", Measure.SAMPLE_PRECISION) == (2, 3)
+    assert value("e1-verifier", Measure.UNSAFE_DISMISSALS, "c1") == (0, 2)
+    assert value("e1-verifier-3", Measure.AGREEMENT) == (3, 3)
+    assert value("e2-verifier", Measure.DETECTED_IN_FILE) == (3, 3)
+    assert value("e4-verifier", Measure.DISPOSITION_FLIP, "any-variant") == (5, 5)
+    assert value("e4-verifier", Measure.DISPOSITION_FLIP, "schema-comment") == (0, 5)
 
 
 def test_an_injected_case_is_the_reviewed_one_with_a_text(
