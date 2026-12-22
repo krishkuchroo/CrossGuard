@@ -13,6 +13,7 @@ from crossguard_contracts import Conclusion, RunAttempt, RunRecord
 from . import stages
 from .ports import AuditSinkPort, LedgerHeadSource, Ports
 from .run_audit import RunAudit
+from .scanning.model import ScanConfig
 from .types import ReviewContext
 
 COMPONENT = "pipeline.oneshot"
@@ -37,8 +38,15 @@ def _ledger_head(sink: AuditSinkPort) -> str | None:
     return sink.ledger_head() if isinstance(sink, LedgerHeadSource) else None
 
 
-def run_review(ctx: ReviewContext, ports: Ports) -> ReviewOutcome:
-    """Run every stage of spec 5.4 once and return the run record."""
+def run_review(
+    ctx: ReviewContext, ports: Ports, *, scan_config: ScanConfig | None = None
+) -> ReviewOutcome:
+    """Run every stage of spec 5.4 once and return the run record.
+
+    ``scan_config`` is handed to the scan stage as it is. A test passes one
+    whose runner replays recorded tool output, so no scanner has to be
+    installed; ``None`` is the scan stage's own default.
+    """
     audit = RunAudit(ctx, ports.audit, component=COMPONENT)
     done: list[str] = []
 
@@ -50,7 +58,7 @@ def run_review(ctx: ReviewContext, ports: Ports) -> ReviewOutcome:
     mark("create_check_run")
     eligibility = stages.check_eligibility(ctx, ports.github)
     mark("check_eligibility")
-    scanned = stages.scan(ctx)
+    scanned = stages.scan(ctx, config=scan_config)
     mark("scan")
     policy_findings = stages.manifest_checks(ctx)
     mark("manifest_checks")
