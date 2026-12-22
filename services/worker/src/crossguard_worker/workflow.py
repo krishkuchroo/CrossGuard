@@ -50,6 +50,20 @@ again without end. Nothing is lost: a result that comes after the body timer is 
 the API's reconciler, which aborts the Check Run left open, also on a head that was replaced
 since, and starts a fresh attempt only for the current head of an open pull request.
 
+Faults that may pass. Storage, the network or GitHub can fail for reasons that say nothing about
+the commit, so the stage that failed is tried again (``STAGE_TRIES``) and nothing else is: the refs
+of the stages before it are kept here, and no stage whose answer arrived runs a second time. A
+stage that calls a model has two tries at most, because each can cost a model call; what is tried
+again inside a model call is the pipeline's decision. After the last try the review ends through
+``abort`` as one failed check; when ``prepare`` is what failed, it ends as cancelled and the head
+is started again, up to ``activities.MAX_ATTEMPTS``.
+
+The time limits above win. Once the body timer has fired the attempt ends as timed out. A stage
+that fails so late that the wait before its next try would pass ``schedule_to_close`` has no
+further try either, and the attempt ends as failed. A worker that is killed is noticed only at
+``start_to_close``, because nothing heartbeats: on the llm queue that is the body timer itself, so
+a model stage then has no second try.
+
 Determinism: no randomness, I/O or threads here, and no clock but ``workflow.now()``, which is
 the time recorded in the history and replays the same way. The only timer is the
 ``asyncio.sleep`` in ``_expire``, which the SDK's loop provides.
@@ -97,13 +111,31 @@ START_TO_CLOSE: dict[str, timedelta] = {
 }
 """Queue key to an activity's ``start_to_close`` timeout."""
 
-RETRY_POLICIES: dict[str, RetryPolicy] = {
-    "github": RetryPolicy(maximum_attempts=3, non_retryable_error_types=list(NON_RETRYABLE_TYPES)),
-    "scan": RetryPolicy(maximum_attempts=3, non_retryable_error_types=list(NON_RETRYABLE_TYPES)),
-    "llm": RetryPolicy(maximum_attempts=1),
-    "sandbox": RetryPolicy(maximum_attempts=1),
+STAGE_TRIES: dict[str, int] = {
+    name: 2 if ACTIVITY_QUEUES[name] == "llm" else 5 for name in REVIEW_ORDER
+} | {"prepare": 3}
+"""How often a stage runs at most. Every stage on the ``llm`` queue counts as one that calls a
+model. ``prepare`` has fewer tries because one can cost hundreds of GitHub requests, and because a
+review that ends in it is started again anyway (``activities.MAX_ATTEMPTS``)."""
+
+FIRST_WAIT = timedelta(seconds=5)
+"""The wait before a stage's second try. It doubles each time: 75 s in all for five tries, which
+a restart of GitHub or of the database can fit in."""
+
+STAGE_RETRIES: dict[str, RetryPolicy] = {
+    name: RetryPolicy(
+        initial_interval=FIRST_WAIT,
+        backoff_coefficient=2.0,
+        maximum_attempts=tries,
+        non_retryable_error_types=list(NON_RETRYABLE_TYPES),
+    )
+    for name, tries in STAGE_TRIES.items()
 }
-"""Queue key to a retry policy. The pipeline does its own typed retries for model and sandbox."""
+
+CLEANUP_RETRIES = RetryPolicy(
+    maximum_attempts=3, non_retryable_error_types=list(NON_RETRYABLE_TYPES)
+)
+"""For ``abort`` and ``finish``. The waits are short: about 110 s are left for both."""
 
 STAGE_CANCELLATION = workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED
 """How every stage activity treats a cancellation of the workflow (amendments 1 and 2)."""
@@ -216,7 +248,7 @@ class PRReviewWorkflow:
                 schedule_to_close_timeout=(
                     latest - workflow.now() if name != REVIEW_ORDER[-1] else None
                 ),
-                retry_policy=RETRY_POLICIES[queue],
+                retry_policy=STAGE_RETRIES[name],
                 cancellation_type=STAGE_CANCELLATION,
                 result_type=StageResult,
             )
@@ -250,6 +282,6 @@ class PRReviewWorkflow:
             closing,
             task_queue=QUEUE_NAMES["github"],
             start_to_close_timeout=START_TO_CLOSE["github"],
-            retry_policy=RETRY_POLICIES["github"],
+            retry_policy=CLEANUP_RETRIES,
             result_type=StageResult,
         )

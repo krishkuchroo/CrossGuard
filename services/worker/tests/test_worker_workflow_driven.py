@@ -70,6 +70,12 @@ class Scheduled:
     """The limit for all tries together, if there is one."""
     cancellation_type: int
     argument: Any
+    tries: int
+    """How often the server may run it."""
+    waits: tuple[float, ...]
+    """The seconds the server waits between those tries."""
+    final_errors: tuple[str, ...]
+    """The error types after which the server does not try again."""
 
 
 @dataclass(frozen=True)
@@ -84,6 +90,14 @@ class Commands:
     @property
     def names(self) -> list[str]:
         return [item.name for item in self.scheduled]
+
+
+def waits_of(policy: Any) -> tuple[float, ...]:
+    """What the server's documentation says about ``policy``: each wait is the last one times the
+    coefficient, a second at first when none is set."""
+    first = policy.initial_interval.ToTimedelta().total_seconds() or 1.0
+    factor = policy.backoff_coefficient or 2.0
+    return tuple(first * factor**number for number in range(policy.maximum_attempts - 1))
 
 
 class Driver:
@@ -180,6 +194,9 @@ class Driver:
                         else None,
                         int(body.cancellation_type),
                         argument,
+                        body.retry_policy.maximum_attempts,
+                        waits_of(body.retry_policy),
+                        tuple(body.retry_policy.non_retryable_error_types),
                     )
                 )
             elif kind == "request_cancel_activity":
@@ -194,11 +211,11 @@ class Driver:
                 other.append(str(kind))
         return Commands(tuple(scheduled), tuple(cancelled), tuple(timers), tuple(other), completed)
 
-    def start(self) -> Commands:
+    def start(self, review: ReviewWorkflowInput = REVIEW) -> Commands:
         job = activation.InitializeWorkflow(
             workflow_type="PRReviewWorkflow", workflow_id=RUN_ID, randomness_seed=1
         )
-        job.arguments.extend(self._payloads.to_payloads([REVIEW]))
+        job.arguments.extend(self._payloads.to_payloads([review]))
         job.start_time.CopyFrom(self._stamp())
         return self._activate(activation.WorkflowActivationJob(initialize_workflow=job))
 

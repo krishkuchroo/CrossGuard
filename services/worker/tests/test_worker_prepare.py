@@ -527,6 +527,22 @@ def test_abort_refuses_a_refusal_without_its_reason_or_of_another_run(
     assert "conclude_check_run" not in seeded.github.calls
 
 
+def test_a_refusal_whose_reason_cannot_be_read_ends_the_check_and_starts_again(
+    seeded: SeededReview, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    once(seeded, "compare", refuse)
+    answer = prepare(seeded)
+
+    def down(_digest: str) -> str:
+        raise OSError(MARKER)
+
+    monkeypatch.setattr(seeded.store, "get", down)
+    abort(seeded, answer)
+    (run,) = seeded.github.check_run_list
+    assert (run.status, run.conclusion) == ("completed", "cancelled")
+    assert MARKER not in (run.summary or "")
+
+
 def test_a_try_that_fails_leaves_its_check_run_to_the_next_try(seeded: SeededReview) -> None:
     once(seeded, "download_tree", fail, nth=2)
     error = error_of(lambda: prepare(seeded))

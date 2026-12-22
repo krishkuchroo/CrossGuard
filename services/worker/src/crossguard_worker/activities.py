@@ -10,7 +10,9 @@ type is the exception's class name and whose text is written here, raised ``from
 pipeline exception message, cause or context reaches Temporal's history.
 
 Retries are idempotent. A stage's audit event is emitted only when the run's chain holds no event
-for that stage; ``conclude`` and ``abort`` read the Check Run's status before changing it.
+for that stage; ``conclude`` and ``abort`` read the Check Run's status before changing it. A stage
+that fails is tried again as a whole, also when only storing its result failed, so the second try
+of a model stage can repeat its model calls (``workflow.STAGE_TRIES`` allows two tries).
 
 A stage activity first checks that its attempt is still in flight in the state store. When it is
 not (the attempt was superseded, timed out or finished) the activity returns the status
@@ -22,11 +24,16 @@ unless its queue needs it.
 
 Stated residuals:
 
+* ``conclude`` stores the run record, publishes, then emits its audit event. If GitHub cannot be
+  reached at any try, the check ends as failed (or stays for the reconciler) while the stored
+  record names the gate's result; the attempt's last event says ``failed``. If only the audit
+  store fails, and only after the publication, the published result of the gate stands.
 * The emit-once check is read-then-emit and not atomic. A straggler racing a retry of the same
   stage could emit its audit event twice.
-* ``abort`` without a descriptor aborts the unfinished Check Runs whose ``external_id`` is this
-  run id; ``prepare`` reuses only such a run. A Check Run without an ``external_id`` is neither
-  adopted nor swept (one made by an older version of the service stays for the reconciler).
+* ``abort`` without a descriptor, or with one it cannot read, ends the unfinished Check Runs whose
+  ``external_id`` is this run id; ``prepare`` reuses only such a run. A Check Run without an
+  ``external_id`` is neither adopted nor swept (one made by an older version of the service stays
+  for the reconciler).
 * ``prepare`` creates the Check Run before anything else. A retry reuses the unfinished
   Check Run with this run id as ``external_id``; a listing that does not yet show the one just
   created, or a late try whose request GitHub answers slowly, can still lead to a second, which
@@ -43,6 +50,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import html
+import logging
 import time
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -83,7 +91,7 @@ from crossguard_pipeline import (
 
 from . import codec
 from .checkouts import new_checkout, remove_abandoned, remove_checkout, remove_checkouts
-from .context import ContextDescriptor, DescriptorError, RefusedReview, rebuild
+from .context import ContextDescriptor, RefusedReview, rebuild
 from .messages import (
     ACTIVITY_QUEUES,
     NON_RETRYABLE_TYPES,
@@ -97,6 +105,8 @@ from .messages import (
     parse_run_id,
 )
 from .refs import ContentStore
+
+_LOG = logging.getLogger("crossguard_worker.activities")
 
 COMPONENT = "pipeline.temporal"
 _SUPERSEDED = "superseded"
@@ -553,13 +563,14 @@ class ReviewActivities:
                 files_not_analysed=list(scanned.files_not_analysed),
                 ledger_head=None,
             )
+            # stored first: a result whose reasons cannot be kept is not published
+            self.deps.state_store().save_run_record(record)
+            ref = self._put("record", record)
             github = self.deps.github_port()
             if not self._check_run_completed(run, descriptor.check_run_id):
                 handle = CheckRunHandle(descriptor.check_run_id, CHECK_RUN_NAME)
                 _leave_if_stopped()
                 stages.conclude_check_run(handle, record, github)
-            self.deps.state_store().save_run_record(record)
-            ref = self._put("record", record)
             self._stage_event(run, "conclude_check_run")
             return StageResult(call.run_id, "conclude", ref, _COMPLETED)
 
@@ -572,22 +583,18 @@ class ReviewActivities:
             stage = result.stage if result.stage in REVIEW_ORDER else "prepare"
             if result.status == REFUSED:
                 self._publish_refusal(run, result)
-            elif result.ref is None:
-                # prepare did not finish, or the workflow did not see it finish: end the
-                # unfinished Check Runs this attempt made, matched by ``external_id``
+            elif (descriptor := self._readable_descriptor(result)) is not None:
+                if not self._check_run_completed(run, descriptor.check_run_id):
+                    self._abort_check_run(run, descriptor.check_run_id, result.status, stage)
+            else:
+                # prepare did not finish, the workflow did not see it finish, or the store is
+                # what failed: end the unfinished Check Runs this attempt made, matched by
+                # ``external_id``
                 for check_run_id in self._own_unfinished_check_runs(run):
-                    if result.status == "failed":
+                    if result.status == "failed" and result.ref is None:
                         self._end_unfinished(run, check_run_id)
                     else:
                         self._abort_check_run(run, check_run_id, result.status, stage)
-            else:
-                descriptor = codec.load("context", self.deps.store.get(result.ref))
-                if not isinstance(descriptor, ContextDescriptor):
-                    raise DescriptorError("the descriptor could not be read")
-                if descriptor.pr.run_id != result.run_id:
-                    raise DescriptorError("the descriptor belongs to another run")
-                if not self._check_run_completed(run, descriptor.check_run_id):
-                    self._abort_check_run(run, descriptor.check_run_id, result.status, stage)
             return StageResult(result.run_id, "abort", None, result.status)
 
     def _check_run(self, run: _Run, pr: PullRequestRef, begun: float) -> CheckRunHandle:
@@ -599,10 +606,35 @@ class ReviewActivities:
             raise TimeLimitPassed("prepare")
         return stages.create_check_run(pr, self.deps.github_port())
 
+    def _read_for_abort(self, kind: str, ref: str) -> object | None:
+        """A stored value, or ``None`` when it cannot be read.
+
+        ``abort`` must end the Check Run also when the store is what ended the review, and it can
+        find that Check Run through GitHub alone.
+        """
+        try:
+            return codec.load(kind, self.deps.store.get(ref))
+        except Exception as exc:
+            _leave_if_stopped()
+            _LOG.warning("abort cannot read its input kind=%s error=%s", kind, type(exc).__name__)
+            return None
+
+    def _readable_descriptor(self, result: StageResult) -> ContextDescriptor | None:
+        """The descriptor of this attempt, or ``None`` when there is none to be read."""
+        found = None if result.ref is None else self._read_for_abort("context", result.ref)
+        if isinstance(found, ContextDescriptor) and found.pr.run_id == result.run_id:
+            return found
+        return None
+
     def _publish_refusal(self, run: _Run, result: StageResult) -> None:
         if result.ref is None:
             raise StageInputError("abort was sent a refusal without its reason")
-        refusal = codec.load("refusal", self.deps.store.get(result.ref))
+        refusal = self._read_for_abort("refusal", result.ref)
+        if refusal is None:
+            # the reason is out of reach for now: the head is started again, as after a fault
+            for check_run_id in self._own_unfinished_check_runs(run):
+                self._end_unfinished(run, check_run_id)
+            return
         if not isinstance(refusal, RefusedReview) or refusal.run_id != result.run_id:
             raise StageInputError("the refusal belongs to another run")
         if not self._check_run_completed(run, refusal.check_run_id):
@@ -676,10 +708,18 @@ class ReviewActivities:
         )
 
     def _conclude_failure(self, run: _Run, check_run_id: int, stage: str) -> None:
+        """End the review of an attempt in which ``stage`` failed and has no try left.
+
+        This is a result, so the reconciler does not start the head again. The fault can be in
+        storage, the network, GitHub or this service: the text must not blame the pull request.
+        """
         self.deps.github_port().conclude_check_run(
             check_run_id,
             Conclusion.FAILURE,
-            html.escape(f"CrossGuard could not finish this run (stage {stage})."),
+            html.escape(
+                f"This review could not be completed: the step {stage} failed. The cause is not "
+                "known and may not be in the pull request. Re-run this check to try again."
+            ),
         )
 
     @activity.defn(name="finish")
