@@ -50,7 +50,13 @@ from .tree import (
     git_env,
     start_git,
 )
-from .verification import CHECK_ORDER, verify_proposals
+from .verification import (
+    CHECK_ORDER,
+    NO_FAILED_CHECK,
+    PatchCounts,
+    patch_counts,
+    verify_proposals,
+)
 
 __all__ = [
     "CHECK_ORDER",
@@ -60,6 +66,7 @@ __all__ = [
     "GIT_APPLY_TIMEOUT_S",
     "MAX_PATCH_BYTES",
     "NO_CONFIRMING_CHECK",
+    "NO_FAILED_CHECK",
     "RESCAN_SCANNERS",
     "RUNNER_SHADOW_NAMES",
     "STARTUP_FILE_NAMES",
@@ -67,6 +74,7 @@ __all__ = [
     "GitRun",
     "Outcome",
     "PatchCheck",
+    "PatchCounts",
     "PatchDetail",
     "PatchedTree",
     "apply_patch",
@@ -78,6 +86,7 @@ __all__ = [
     "is_dependency_file",
     "is_startup_file",
     "map_lines",
+    "patch_counts",
     "read_plain_diff",
     "recheck_route_finding",
     "recheck_scanner_finding",

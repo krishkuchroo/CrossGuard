@@ -9,6 +9,7 @@ built from the checks that were made.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Final
@@ -24,10 +25,14 @@ from crossguard_contracts import (
     ProofTest,
 )
 
+# The module, not the function: ``proof_rules`` reads its start-up names from
+# this package's tables, so one of the two packages is still being imported
+# when the other is first read. ``proof_refusal`` is looked up when it is called.
+from ..patch_requests import proof_rules
 from ..patch_requests.options import MAX_SANDBOX_RUNS, PatchOptions
 from ..ports import PatchSandboxPort, PatchSandboxRequest
 from ..scanning.fs import read_regular
-from ..types import PatchVerification, ReviewContext
+from ..types import DroppedCount, PatchVerification, ReviewContext
 from .added import check_added_lines
 from .outcome import Outcome, PatchCheck, PatchDetail
 from .place import check_place
@@ -38,6 +43,10 @@ from .tree import PatchedTree, apply_patch
 
 CHECK_ORDER: Final = tuple(check.value for check in PatchCheck)
 """The names of the eight checks. A proposal is accepted only with all of them."""
+
+NO_FAILED_CHECK: Final = "no-failed-check"
+"""The key ``patch_counts`` files a refused result under when none of its
+checks says not passed (a result this module did not make)."""
 
 _PASSED = Outcome(True)
 
@@ -200,10 +209,26 @@ def _ask_sandbox(sandbox: PatchSandboxPort, request: PatchSandboxRequest) -> _Se
         return None
 
 
+def _usable_proof(
+    finding: Finding, proofs: Sequence[ProofTest], ctx: ReviewContext
+) -> ProofTest | None:
+    """The proof that is sent for a finding of the model's own: the first of
+    ``proofs``, in input order, that names the finding and that
+    ``proof_refusal`` does not refuse now. An earlier stage's answer is not
+    relied on: a stored proof is held to the rules again."""
+    for proof in proofs:
+        if proof.target_finding_id != finding.finding_id:
+            continue
+        if proof_rules.proof_refusal(proof, ctx) is None:
+            return proof
+    return None
+
+
 def _verify_one(
     ctx: ReviewContext,
     findings: Sequence[Finding],
     proposal: PatchProposal,
+    proofs: Sequence[ProofTest],
     sandbox: PatchSandboxPort,
     options: PatchOptions,
     runs: _Runs,
@@ -217,33 +242,46 @@ def _verify_one(
         return
     if not _tree_checks(ctx, findings, finding, proposal, options, trail):
         return
+    proof: ProofTest | None = None
     if finding.kind is FindingKind.LLM_NET_NEW:
         trail.step = PatchCheck.ORIGINAL_FINDING
-        trail.passed(PatchCheck.ORIGINAL_FINDING, _refused(PatchDetail.NO_CHECK_AVAILABLE))
-        return
+        proof = _usable_proof(finding, proofs, ctx)
+        if proof is None:
+            trail.passed(PatchCheck.ORIGINAL_FINDING, _refused(PatchDetail.NO_CHECK_AVAILABLE))
+            return
     trail.step = PatchCheck.SANDBOX
     if runs.made >= runs.cap:
         trail.passed(PatchCheck.SANDBOX, _refused(PatchDetail.LEFT_OUT_BY_CAP))
         return
-    runs.made += 1
-    seen = _ask_sandbox(
-        sandbox,
-        PatchSandboxRequest(
-            head_dir=ctx.head_dir,
-            default_branch_dir=ctx.default_branch_dir,
-            proposal=proposal,
-            targets=(finding,),
-            proof=None,
-        ),
+    request = PatchSandboxRequest(
+        head_dir=ctx.head_dir,
+        default_branch_dir=ctx.default_branch_dir,
+        proposal=proposal,
+        targets=(finding,),
+        proof=proof,
     )
+    # From here on the port is called: the run counts, whatever the call does.
+    runs.made += 1
+    trail.proof = proof
+    seen = _ask_sandbox(sandbox, request)
     if seen is None:
-        trail.passed(PatchCheck.SANDBOX, _refused(PatchDetail.SANDBOX_ERROR))
+        answer = _refused(PatchDetail.SANDBOX_ERROR)
     elif not seen.applied:
-        trail.passed(PatchCheck.SANDBOX, _refused(PatchDetail.NOT_APPLIED))
+        answer = _refused(PatchDetail.NOT_APPLIED)
     elif not seen.tests_passed:
-        trail.passed(PatchCheck.SANDBOX, _refused(PatchDetail.TESTS_NOT_PASSED))
+        answer = _refused(PatchDetail.TESTS_NOT_PASSED)
     else:
-        trail.passed(PatchCheck.SANDBOX, _PASSED)
+        answer = _PASSED
+    if not trail.passed(PatchCheck.SANDBOX, answer) or seen is None or proof is None:
+        return
+    trail.step = PatchCheck.ORIGINAL_FINDING
+    if not seen.proof_failed_before:
+        shown = _refused(PatchDetail.PROOF_DID_NOT_FAIL_BEFORE)
+    elif not seen.proof_passed_after:
+        shown = _refused(PatchDetail.PROOF_DID_NOT_PASS_AFTER)
+    else:
+        shown = _PASSED
+    trail.passed(PatchCheck.ORIGINAL_FINDING, shown)
 
 
 def _built(proposal: PatchProposal, trail: _Trail) -> PatchVerification:
@@ -280,6 +318,7 @@ def _verified(
     ctx: ReviewContext,
     findings: Sequence[Finding],
     proposal: PatchProposal,
+    proofs: Sequence[ProofTest],
     sandbox: PatchSandboxPort,
     options: PatchOptions,
     runs: _Runs,
@@ -290,7 +329,7 @@ def _verified(
     refuse."""
     trail = _Trail()
     try:
-        _verify_one(ctx, findings, proposal, sandbox, options, runs, trail)
+        _verify_one(ctx, findings, proposal, proofs, sandbox, options, runs, trail)
     except Exception:
         trail.failed_in_this_lane()
     return _built(proposal, trail)
@@ -331,12 +370,30 @@ def verify_proposals(
        (``rescan``), with ``options.scan``.
     7. ``patch.original-finding``: the re-check of the original finding,
        chosen by the finding's kind: ``recheck_scanner_finding`` or
-       ``recheck_route_finding``. A finding of the model's own has no check
-       of this kind here and ends with ``no-check-available``.
+       ``recheck_route_finding``.
     8. ``patch.sandbox``: one run of the sandbox port with the proposal and
        its target finding. ``not-applied`` and ``tests-not-passed`` are read
        from the two booleans of the result; ``exit_code`` and ``log_ref`` are
        read by nothing.
+
+    A finding of the model's own has no re-check by code: its check is its
+    proof in the sandbox. So for such a finding the two last checks change
+    places. After ``patch.rescan`` the proof is picked: the first of
+    ``proofs``, in input order, that names the finding and that
+    ``proof_refusal`` does not refuse now. Without one the proposal ends
+    with ``patch.original-finding`` not passed, ``no-check-available``, and
+    no sandbox run. With one, the sandbox is given the proof too;
+    ``patch.sandbox`` is passed when the patch was applied and the tests
+    passed, and then ``patch.original-finding`` is passed when the sandbox
+    saw the proof fail on the head and pass on the patched tree
+    (``proof-did-not-fail-before``, ``proof-did-not-pass-after``). A proof is
+    never sent for a finding of another kind.
+
+    ``proof`` on a result is the proof that was sent, and ``proof_holds`` is
+    ``None`` when none was sent, ``True`` only when the proposal is accepted,
+    which for such a finding includes that the proof failed before and
+    passed after, and ``False`` otherwise (D-19). So the gate's passed ``c4``
+    means an accepted patch and a proof that holds.
 
     A re-check's outcome is read in three ways. Passed: on to the sandbox.
     Not passed because no check could confirm the patch
@@ -396,5 +453,77 @@ def verify_proposals(
     )
     done: dict[int, PatchVerification] = {}
     for index in order:
-        done[index] = _verified(ctx, findings, proposals[index], sandbox, opts, runs)
+        done[index] = _verified(ctx, findings, proposals[index], proofs, sandbox, opts, runs)
     return tuple(done[index] for index in range(len(proposals)))
+
+
+@dataclass(frozen=True)
+class PatchCounts:
+    """What one call of ``verify_proposals`` did, in numbers.
+
+    Every result is in exactly one of ``accepted``, ``suggestions`` and
+    ``refused``. Every field has a default and holds JSON values.
+    """
+
+    proposals: int = 0
+    accepted: int = 0
+    suggestions: int = 0
+    """Results handed on with ``unverified_suggestion``: for people only."""
+    refused: tuple[DroppedCount, ...] = ()
+    """The results that are neither, by the name of their first check that
+    is not passed, sorted by that name."""
+    sandbox_runs: int = 0
+    """Calls of the sandbox port, the ones that raised included: the results
+    with a ``patch.sandbox`` check that is neither ``left-out-by-cap`` nor
+    ``check-error`` (which is written before the port is called)."""
+    sandbox_errors: int = 0
+    """Calls of the sandbox port that gave no result (``sandbox-error``).
+    Each is also one of ``sandbox_runs`` and one refusal under ``patch.sandbox``."""
+    left_out_by_cap: int = 0
+    """Proposals that passed every code check and got no sandbox run."""
+    proofs_sent: int = 0
+    proofs_held: int = 0
+
+
+def _sandbox_detail(patch: PatchVerification) -> str | None:
+    """The detail of a result's ``patch.sandbox`` check; ``None`` without one."""
+    for check in patch.checks:
+        if check.name == PatchCheck.SANDBOX.value:
+            return check.detail
+    return None
+
+
+def patch_counts(patches: Sequence[PatchVerification]) -> PatchCounts:
+    """The counts of what ``verify_proposals`` returned.
+
+    They are derived from the results alone, so a driver that stores the
+    tuple, as the worker does, can compute them from what it stored. Read are
+    ``accepted``, ``unverified_suggestion``, ``proof``, ``proof_holds`` and
+    the names, results and details of the checks: all written by code, none
+    of them text of a diff, a proof or a tool. A result that is both a
+    suggestion and accepted counts as a suggestion, as the gate reads it.
+    """
+    refused: Counter[str] = Counter()
+    accepted = suggestions = 0
+    for patch in patches:
+        if patch.unverified_suggestion:
+            suggestions += 1
+        elif patch.accepted is True:
+            accepted += 1
+        else:
+            failed = next((c.name for c in patch.checks if c.passed is not True), NO_FAILED_CHECK)
+            refused[failed] += 1
+    details = [_sandbox_detail(patch) for patch in patches]
+    capped = PatchDetail.LEFT_OUT_BY_CAP.value
+    not_called = (None, capped, PatchDetail.CHECK_ERROR.value)
+    return PatchCounts(
+        proposals=len(patches),
+        accepted=accepted,
+        suggestions=suggestions,
+        refused=tuple(DroppedCount(name, count) for name, count in sorted(refused.items())),
+        sandbox_runs=sum(1 for detail in details if detail not in not_called),
+        sandbox_errors=sum(1 for d in details if d == PatchDetail.SANDBOX_ERROR.value),
+        left_out_by_cap=sum(1 for detail in details if detail == capped),
+        proofs_sent=sum(1 for patch in patches if patch.proof is not None),
+        proofs_held=sum(1 for patch in patches if patch.proof_holds is True),
+    )
