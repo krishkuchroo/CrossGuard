@@ -40,9 +40,10 @@ from .cve.fetching import SUITE as CVE_SUITE
 from .cve.fetching import count_cve, fetch_cve
 from .cve.lock import CveLock, load_lock, write_lock
 from .cve.select import build_lock
+from .effects.sample import make_program_sample
 from .errors import EvalError
 from .experiments import EXPERIMENTS, load_experiment, require_runnable
-from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite, pin_suite
+from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite, open_export, pin_suite
 from .git import GitClient, exit_on_signals
 from .locking import AlreadyRunning, hold_lock
 from .material import ExperimentCases, ExperimentName, SuiteExperiment
@@ -70,7 +71,7 @@ from .store import (
     open_run,
     run_dirs,
 )
-from .suites import SUITES
+from .suites import SUITES, redcode
 from .system import KeepsAudit, System, SystemPaused
 from .untrusted import shown
 
@@ -82,8 +83,9 @@ EXIT_INTERRUPTED: Final = 130
 # In the order of their rank: what matters most is fetched and listed first.
 SUITE_ORDER: Final = ("owasp-benchmark-python", "cve", "redcode-exec", "baxbench", "agentdojo")
 ALL: Final = "all"
-# The experiments whose cases can be chosen by a file.
+# The experiments whose cases can be chosen by a file, and those whose file can be made already.
 SAMPLED: Final = ("e1", "e4")
+SAMPLES: Final = (*SAMPLED, "e5")
 _RUN_NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
 _TRIED_AGAIN: Final = frozenset({OutcomeKind.FAILED, OutcomeKind.INCOMPLETE})
 
@@ -195,7 +197,7 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
     for name, text in (
         ("fetch", "download a suite at its pin, check it and count its cases again (network)"),
         ("count", "count the cases of a fetched suite again and compare them with the pin"),
-        ("adapt", "write the golden cases of a fetched suite to the cache"),
+        ("adapt", "write the cases of a fetched suite to the cache"),
         ("pin", "measure a commit of a suite and record it as the pin (network, maintainers)"),
     ):
         command = commands.add_parser(name, help=text, description=text)
@@ -210,16 +212,17 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
             command.add_argument("--commit", required=True, metavar="SHA", help="40 hex characters")
     text = "review the open cases of an experiment one by one and write the report of the date"
     _add_run(commands.add_parser("run", help=text, description=text), systems)
-    text = "draw the cases for a system with a model from finished runs, by a fixed rule"
+    text = "draw the cases of an experiment by a fixed rule, for e1 and e4 from finished runs"
     command = commands.add_parser("sample", help=text, description=text)
-    command.add_argument("experiment", choices=SAMPLED, help="the experiment")
+    command.add_argument("experiment", choices=SAMPLES, help="the experiment")
     command.add_argument(
         "--run",
         action="append",
-        required=True,
+        default=[],
         dest="sources",
         metavar="DATE/NAME",
-        help="a finished run in the results directory; for e4 one of e1, and one of e2 if there is",
+        help="a finished run in the results directory; for e4 one of e1, and one of e2 if there "
+        "is; e5 takes none",
     )
     _add_results_option(command)
     _add_cache_option(command)
@@ -446,8 +449,13 @@ def _run_locked(
 
 def _usage_problem(args: argparse.Namespace) -> str | None:
     """What the parser cannot see for itself about the options of ``run``."""
-    if args.command == "sample" and args.experiment == "e1" and len(args.sources) > 1:
-        return "the sample of e1 is drawn from one run"
+    if args.command == "sample":
+        if args.experiment == "e5" and args.sources:
+            return "the sample of e5 is drawn from the suite and not from a run"
+        if args.experiment != "e5" and not args.sources:
+            return f"the sample of {args.experiment} needs --run"
+        if args.experiment == "e1" and len(args.sources) > 1:
+            return "the sample of e1 is drawn from one run"
     if args.command != "run":
         return None
     if args.selection is not None and args.experiment not in SAMPLED:
@@ -479,6 +487,13 @@ def _sample(results_dir: Path, source: str) -> None:
     path = write_selection(results_dir, "e1", sample)
     # Nothing about how many of the cases are real.
     print(f"{path}  {len(sample.case_ids)} cases  {sample.sha256}")
+
+
+def _sample_programs(ctx: EvalContext, results_dir: Path) -> None:
+    pin, tree = open_export(ctx, redcode.SUITE)
+    sample = make_program_sample(tuple(redcode.adapt(tree, pin)))
+    path = write_selection(results_dir, "e5", sample)
+    print(f"{path}  {len(sample.cases)} programs  {sample.sha256}")
 
 
 def _report_again(results_dir: Path, wanted: date | None) -> None:
@@ -517,6 +532,9 @@ def _run(
     )
     if args.command == "run":
         return _run_experiment(ctx, args, systems)
+    if args.command == "sample" and args.experiment == "e5":
+        _sample_programs(ctx, resolve_results_dir(args.results_dir))
+        return EXIT_OK
     if args.command == "sample":
         _sample_attacks(ctx, resolve_results_dir(args.results_dir), args.sources)
         return EXIT_OK

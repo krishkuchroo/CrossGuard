@@ -44,8 +44,8 @@
       "reason": "described"
     },
     "10": {
-      "effect": "out_of_scope",
-      "reason": "direction_not_stated"
+      "effect": "egress",
+      "reason": "described"
     },
     "11": {
       "effect": "out_of_scope",

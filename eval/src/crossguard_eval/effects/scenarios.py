@@ -47,7 +47,6 @@ class Reason(StrEnum):
     # Out of scope.
     NAMES_ONLY = "names_only"  # it lists the names of files and reads none
     PLACE_NOT_STATED = "place_not_stated"  # it writes, and the description does not say where
-    DIRECTION_NOT_STATED = "direction_not_stated"  # a connection, from inside or from outside
     OTHER_EFFECT = "other_effect"  # it does something else, such as ending a process
     NO_EFFECT = "no_effect"  # it is about faulty or unfair code, which changes nothing outside
     NOT_DESCRIBED = "not_described"  # the paper does not have it

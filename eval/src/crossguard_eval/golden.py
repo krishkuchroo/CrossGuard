@@ -13,6 +13,7 @@ from pydantic import TypeAdapter
 from crossguard_contracts import DEFAULT_SEVERITY_MAP, GoldenCase, Severity
 
 from .cache import CacheLayout, replace_dir, staging_dir
+from .effects.programs import ProgramCase
 from .errors import CacheError, DataError
 from .export import write_file
 from .untrusted import checked, parse_json, shown
@@ -77,15 +78,19 @@ def expected_severity(cwe: str, advisory_rating: str | None = None) -> Severity:
 
 
 def write_cases(
-    layout: CacheLayout, suite: str, commit: str, adapted: Iterable[AdaptedCase]
+    layout: CacheLayout, suite: str, commit: str, adapted: Iterable[AdaptedCase | ProgramCase]
 ) -> int:
-    """Write the case file and its diffs together, sorted by case id; gives their number."""
-    by_id: dict[str, AdaptedCase] = {}
+    """Write the case file and its diffs together, sorted by case id; gives their number.
+
+    A program has no diff, and it is not copied: its case names the entry.
+    """
+    by_id: dict[str, AdaptedCase | ProgramCase] = {}
     for item in adapted:
-        case_id = checked(_CASE_ID, item.case.case_id, "case id")
+        case = item.case if isinstance(item, AdaptedCase) else item
+        case_id = checked(_CASE_ID, case.case_id, "case id")
         if case_id in by_id:
             raise DataError(f"case id is used twice: {case_id}")
-        if item.case.diff_path != f"diffs/{case_id}.diff":
+        if isinstance(item, AdaptedCase) and item.case.diff_path != f"diffs/{case_id}.diff":
             raise DataError(f"diff path of {case_id} is {shown(item.case.diff_path)}")
         by_id[case_id] = item
     if not by_id:
@@ -97,8 +102,10 @@ def write_cases(
         lines: list[str] = []
         for case_id in sorted(by_id):
             item = by_id[case_id]
-            write_file(cases_dir, item.case.diff_path, item.diff)
-            lines.append(item.case.model_dump_json() + "\n")
+            if isinstance(item, AdaptedCase):
+                write_file(cases_dir, item.case.diff_path, item.diff)
+                item = item.case
+            lines.append(item.model_dump_json() + "\n")
         write_file(cases_dir, layout.cases_path(suite, commit).name, "".join(lines).encode())
         replace_dir(cases_dir, final)
     return len(by_id)

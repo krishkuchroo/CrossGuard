@@ -132,8 +132,8 @@ def test_suites_marks_the_suites_without_an_adapter(
     lines = suites_lines(pins_dir, capsys)
     marked = {name for name, line in lines.items() if "adapter: contract gap" in line}
     assert marked == {name for name, tools in SUITES.items() if tools.gap is not None}
-    assert "redcode-exec" in marked
-    assert marked.isdisjoint({SUITE, "cve"})
+    assert "agentdojo" in marked
+    assert marked.isdisjoint({SUITE, "cve", "redcode-exec"})
 
 
 def test_suites_shows_the_recorded_counts(
