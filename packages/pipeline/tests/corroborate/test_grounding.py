@@ -39,7 +39,7 @@ from crossguard_pipeline.corroboration.grounding import (
 )
 from crossguard_pipeline.scanning.fs import read_regular
 from crossguard_pipeline.stages import corroborate
-from crossguard_pipeline.types import CorroborationResult, VerifyResult
+from crossguard_pipeline.types import CorroboratedVerdict, CorroborationResult, VerifyResult
 from crossguard_pipeline.verifier import PROMPT_VERSION
 from crossguard_testkit import FakeLLM, examples
 from crossguard_testkit.fixtures import load_webhook
@@ -173,6 +173,12 @@ def _closed(check: Check | None) -> str:
     return check.detail
 
 
+def _c1_checks(entry: CorroboratedVerdict) -> tuple[Check, ...]:
+    """The grounding lines of a verdict's checks. A dismissal carries a ``c2``
+    line as well since the reason step was filled in; these tests are about C1."""
+    return tuple(check for check in entry.checks if check.name == "c1")
+
+
 def _stage(ctx: ReviewContext, *envelopes: VerdictEnvelope) -> CorroborationResult:
     ids = dict.fromkeys(v.finding_id for e in envelopes for v in e.verdict.verdicts)
     triaged = TriageResult(
@@ -183,7 +189,7 @@ def _stage(ctx: ReviewContext, *envelopes: VerdictEnvelope) -> CorroborationResu
     verified = VerifyResult(envelopes=envelopes, obtained=True, not_obtained_reason=None)
     result = corroborate(ctx, triaged, verified, FakeLLM())
     for entry in result.verdicts:
-        for check in entry.checks:
+        for check in _c1_checks(entry):
             _closed(check)
     return result
 
@@ -431,7 +437,7 @@ def test_a_true_positive_is_checked_by_the_same_four_points_and_counted(
     result = _stage(_ctx(tmp_path), _envelope(verdict))
     (entry,) = result.verdicts
     assert entry.verdict is verdict
-    assert entry.checks == (Check(name="c1", passed=not expected, detail=expected),)
+    assert _c1_checks(entry) == (Check(name="c1", passed=not expected, detail=expected),)
     assert result.dropped_ungrounded == (1 if expected else 0)
 
 
@@ -533,7 +539,7 @@ def test_a_head_file_that_cannot_be_read_as_text_fails_c1(tmp_path: Path, case: 
     ctx = _unreadable(tmp_path, case)
     assert _c1(ctx, _verdict()) == NOT_READABLE
     result = _stage(ctx, _envelope(_verdict()))
-    assert result.verdicts[0].checks == (Check(name="c1", passed=False, detail=NOT_READABLE),)
+    assert _c1_checks(result.verdicts[0]) == (Check(name="c1", passed=False, detail=NOT_READABLE),)
     assert result.dropped_ungrounded == 1
 
 
@@ -593,11 +599,12 @@ def test_marker_texts_of_a_verdict_reach_no_check_no_log_and_no_exception(
     marked = run(f"{MARKER} r")
     plain = run("The value is a constant.")
 
-    checks = [entry.checks for entry in marked.verdicts]
+    checks = [_c1_checks(entry) for entry in marked.verdicts]
     assert [check.detail for (check,) in checks] == [NO_QUOTE, NO_SYMBOL, OUTSIDE, ""]
-    assert "MARKER" not in repr(checks)
+    every = [entry.checks for entry in marked.verdicts]
+    assert "MARKER" not in repr(every) and MARKER not in repr(every)
     assert caplog.records == []
-    assert checks == [entry.checks for entry in plain.verdicts]
+    assert every == [entry.checks for entry in plain.verdicts]
     assert marked.dropped_ungrounded == plain.dropped_ungrounded == 3
     assert [entry.verdict.rationale for entry in marked.verdicts] == [f"{MARKER} r"] * 4
 

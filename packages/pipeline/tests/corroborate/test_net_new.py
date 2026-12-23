@@ -723,7 +723,8 @@ def test_the_drops_are_sorted_by_reason_and_add_up_with_the_failed_verdicts(
     assert [d.reason for d in result.dropped_net_new] == sorted(
         d.reason for d in result.dropped_net_new
     )
-    assert result.verdicts[0].checks == (Check(name="c1", passed=False, detail="quote-not-found"),)
+    assert result.verdicts[0].checks[0] == Check(name="c1", passed=False, detail="quote-not-found")
+    assert [check.name for check in result.verdicts[0].checks].count("c1") == 1
     assert result.dropped_ungrounded == 1 + sum(d.count for d in result.dropped_net_new) == 6
     assert (len(result.net_new), result.merged_net_new) == (1, 1)
 
