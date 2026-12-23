@@ -15,8 +15,23 @@ The stage's counts are on ``ReviewOutcome`` (``stability_not_completed``,
 ``stability_skipped_by_cap``, ``dropped_net_new`` as ``DroppedCount`` entries,
 ``merged_net_new``), and ``GroundingDetail``, ``ReasonDetail`` and
 ``StabilityDetail`` are the closed lists of words a check of the stage may
-carry as its detail. The patch stages are still stubs that return empty
-results.
+carry as its detail. An evaluation driver may also set
+``stability_when_c2_failed`` or ``stability_for_every_dismissal`` there.
+
+The three patch stages do their work too; no stage is a stub.
+``PatchOptions`` is what a driver may set for all three (the options of the
+two model calls, the caps ``MAX_PROOF_CALLS``, ``MAX_PATCH_CALLS`` and
+``MAX_SANDBOX_RUNS``, and the scan configuration of the re-scan);
+``run_review`` takes it as ``patch_options``. ``request_proofs`` and
+``propose_patches`` are the two model stages with their counts
+(``ProofRequests``, ``PatchRequests``; ``NotAsked`` and ``ProofDrop`` are
+the closed lists of their reasons), and ``patch_counts`` gives the
+``PatchCounts`` of what ``verify_patch`` returned. All of them are on
+``ReviewOutcome`` (``proof_requests``, ``patch_requests``, ``patches``,
+``patch_counts``). ``PatchCheck`` names the checks of a ``PatchVerification``
+and ``PatchDetail`` is the closed list of their details.
+``PROOF_PROMPT_VERSION`` and ``PATCH_PROMPT_VERSION`` name the two prompts
+of the patch stages; nothing of a prompt's text is exported.
 
 A driver gets its provider from ``select_provider``, which builds the one a
 mapping names (``ClaudeSubscriptionProvider``, ``OllamaProvider`` or
@@ -60,6 +75,18 @@ from .corroboration.details import GroundingDetail
 from .corroboration.options import MAX_STABILITY_CALLS, CorroborationOptions
 from .corroboration.stability import StabilityDetail
 from .oneshot import ReviewOutcome, run_review
+from .patch_acceptance.outcome import PatchCheck, PatchDetail
+from .patch_acceptance.verification import PatchCounts, patch_counts
+from .patch_requests.material import NotAsked
+from .patch_requests.options import (
+    MAX_PATCH_CALLS,
+    MAX_PROOF_CALLS,
+    MAX_SANDBOX_RUNS,
+    PatchOptions,
+)
+from .patch_requests.prompts import PATCH_PROMPT_VERSION, PROOF_PROMPT_VERSION
+from .patch_requests.proof_rules import ProofDrop
+from .patch_requests.run import PatchRequests, ProofRequests, propose_patches, request_proofs
 from .ports import (
     AuditSinkPort,
     EligibilityFacts,
@@ -110,7 +137,7 @@ from .scanning import (
     run_scanners,
     severity_for,
 )
-from .stages import REAL_STAGES, STAGE_ORDER
+from .stages import REAL_STAGES, STAGE_ORDER, STUB_STAGES
 from .types import (
     CHECK_RUN_NAME,
     ChangedFile,
@@ -138,10 +165,16 @@ from .verifier.prompt import PROMPT_VERSION
 __all__ = [
     "CHECK_RUN_NAME",
     "GITLEAKS_ALLOWLISTED_PATHS",
+    "MAX_PATCH_CALLS",
+    "MAX_PROOF_CALLS",
+    "MAX_SANDBOX_RUNS",
     "MAX_STABILITY_CALLS",
+    "PATCH_PROMPT_VERSION",
     "PROMPT_VERSION",
+    "PROOF_PROMPT_VERSION",
     "REAL_STAGES",
     "STAGE_ORDER",
+    "STUB_STAGES",
     "TOOL_PINS",
     "AnthropicApiProvider",
     "AuditSinkPort",
@@ -167,12 +200,20 @@ __all__ = [
     "LLMRequest",
     "LLMResponse",
     "LedgerHeadSource",
+    "NotAsked",
     "OllamaProvider",
+    "PatchCheck",
+    "PatchCounts",
+    "PatchDetail",
+    "PatchOptions",
+    "PatchRequests",
     "PatchSandboxPort",
     "PatchSandboxRequest",
     "PatchSandboxResult",
     "PatchVerification",
     "Ports",
+    "ProofDrop",
+    "ProofRequests",
     "ProviderConfigError",
     "PullRequestLocator",
     "PullRequestRef",
@@ -215,7 +256,10 @@ __all__ = [
     "fingerprint",
     "materialize_case",
     "no_redaction",
+    "patch_counts",
+    "propose_patches",
     "record_case",
+    "request_proofs",
     "requested_model_id",
     "resolve_qualified_name",
     "route_tables",

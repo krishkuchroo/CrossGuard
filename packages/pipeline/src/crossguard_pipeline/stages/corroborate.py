@@ -20,7 +20,12 @@ that says whether both further answers agreed with the first. This is the
 only place the stage calls a model. It does so only in a run that is not
 known to be ineligible, only for such a verdict, through the verify stage's
 own request path (``verifier.call``), and for no more calls than
-``corroboration.MAX_STABILITY_CALLS`` in one run. Every further call that
+``corroboration.MAX_STABILITY_CALLS`` in one run. Two options of
+``CorroborationOptions``, which only an evaluation driver sets, widen "such
+a verdict": ``stability_when_c2_failed`` to a dismissal whose reason check
+failed, and ``stability_for_every_dismissal`` to every grounded dismissal.
+Both stay inside the cap, come after the verdicts the gate needs ``c3`` for,
+and change no gate result. Every further call that
 gave a valid verdict is an envelope of the result, in the order of the calls.
 
 What the stage reads of a model's output: a verdict's ``finding_id``,
@@ -76,8 +81,13 @@ def corroborate(
     eligibility that is not eligible none is started, and ``options`` holds
     the verify stage's options they use (seed, model id, clock, sleep,
     deadline, the author-text setting of the first call), the cap on calls
-    and the evaluation's switch. With neither given the runs are made with
-    the defaults of both, through ``llm``.
+    and the evaluation's two switches: ``stability_when_c2_failed``, which
+    also asks about a dismissal whose reason check failed, and
+    ``stability_for_every_dismissal``, which also asks about every grounded
+    dismissal at every severity. Neither changes a gate result, and the
+    verdicts the gate needs ``c3`` for are asked about first. With neither
+    eligibility nor options given the runs are made with the defaults of
+    both, through ``llm``.
 
     Anchors. C1: the findings are the ones triage holds, written by the scan;
     what a call was given is what code recorded on its envelope when it built
