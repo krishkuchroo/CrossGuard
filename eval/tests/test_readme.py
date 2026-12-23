@@ -72,11 +72,17 @@ def test_the_limits_of_the_selection_are_those_of_its_criteria() -> None:
     ) in text
 
 
-def test_every_command_is_described(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("columns", ["80", "30"])
+def test_every_command_is_described(
+    columns: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # argparse puts a name that leaves no room for its text on a line of its own. How long that is
+    # depends on the version of Python; in a narrow terminal it is every name.
+    monkeypatch.setenv("COLUMNS", columns)
     with pytest.raises(SystemExit) as caught:
         main(["--help"])
     assert caught.value.code == 0
-    commands = re.findall(r"^    ([a-z-]+)  ", capsys.readouterr().out, re.MULTILINE)
+    commands = re.findall(r"^    ([a-z-]+)(?:  |$)", capsys.readouterr().out, re.MULTILINE)
     assert {"suites", "fetch", "cve-select"} <= set(commands)
     assert [name for name in commands if f"crossguard-eval {name}" not in README] == []
 
