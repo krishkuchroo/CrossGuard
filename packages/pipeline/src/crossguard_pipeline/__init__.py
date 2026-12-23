@@ -7,8 +7,16 @@
 ``local_clone``. ``REAL_STAGES`` names the stages that do their work. ``verify``
 is one of them: it makes a model call through the provider the caller passes,
 and ``VerifyOptions`` is what a driver may set for it. ``corroborate`` is
-another: it writes the grounding check for each verdict. The patch stages are
-still stubs that return empty results.
+another: it writes the checks that back a verdict (grounding, the reason
+check, stability) and, for stability, asks the same provider again, at most
+``MAX_STABILITY_CALLS`` times in a run. ``CorroborationOptions`` is what a
+driver may set for it; ``run_review`` takes it as ``corroboration_options``.
+The stage's counts are on ``ReviewOutcome`` (``stability_not_completed``,
+``stability_skipped_by_cap``, ``dropped_net_new`` as ``DroppedCount`` entries,
+``merged_net_new``), and ``GroundingDetail``, ``ReasonDetail`` and
+``StabilityDetail`` are the closed lists of words a check of the stage may
+carry as its detail. The patch stages are still stubs that return empty
+results.
 
 A driver gets its provider from ``select_provider``, which builds the one a
 mapping names (``ClaudeSubscriptionProvider``, ``OllamaProvider`` or
@@ -48,6 +56,9 @@ from .conformance import (
     route_tables,
     route_violations,
 )
+from .corroboration.details import GroundingDetail
+from .corroboration.options import MAX_STABILITY_CALLS, CorroborationOptions
+from .corroboration.stability import StabilityDetail
 from .oneshot import ReviewOutcome, run_review
 from .ports import (
     AuditSinkPort,
@@ -73,6 +84,7 @@ from .providers import (
     requested_model_id,
     select_provider,
 )
+from .reasons.outcome import ReasonDetail
 from .run_audit import RunAudit
 from .scanning import (
     GITLEAKS_ALLOWLISTED_PATHS,
@@ -107,6 +119,7 @@ from .types import (
     CorroboratedVerdict,
     CorroborationResult,
     CoverageEntry,
+    DroppedCount,
     EntryPoint,
     GateResult,
     PatchVerification,
@@ -125,6 +138,7 @@ from .verifier.prompt import PROMPT_VERSION
 __all__ = [
     "CHECK_RUN_NAME",
     "GITLEAKS_ALLOWLISTED_PATHS",
+    "MAX_STABILITY_CALLS",
     "PROMPT_VERSION",
     "REAL_STAGES",
     "STAGE_ORDER",
@@ -136,13 +150,16 @@ __all__ = [
     "ClaudeSubscriptionProvider",
     "CorroboratedNetNew",
     "CorroboratedVerdict",
+    "CorroborationOptions",
     "CorroborationResult",
     "CoverageEntry",
+    "DroppedCount",
     "EligibilityFacts",
     "EntryPoint",
     "FileEvidence",
     "GateResult",
     "GitHubPort",
+    "GroundingDetail",
     "InMemoryAuditSink",
     "LLMError",
     "LLMErrorKind",
@@ -161,6 +178,7 @@ __all__ = [
     "PullRequestRef",
     "PythonTree",
     "RawResult",
+    "ReasonDetail",
     "RecordingRunner",
     "Redactor",
     "ReplayRunner",
@@ -175,6 +193,7 @@ __all__ = [
     "Scanner",
     "ScannerRun",
     "ServiceAllowlist",
+    "StabilityDetail",
     "SubprocessRunner",
     "Symbol",
     "ToolCall",

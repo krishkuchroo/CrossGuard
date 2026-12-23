@@ -13,9 +13,15 @@ the gate with its decision records, and the summary. ``verify`` makes its model 
 request with a trigger fired; where that call gives no verdict the gate reads
 "no analysis obtained". ``run_review`` builds no provider and names no
 fallback: a second provider is asked only when the caller's ``verify_options``
-hold one. ``corroborate`` writes the grounding check ``c1`` for each verdict
-that makes a claim and calls no model; its reason check and its stability runs
-are not filled in yet, so a dismissal that needs them stays open at the gate.
+hold one. ``corroborate`` writes the checks that back a verdict: grounding
+(``c1``), the reason check of a dismissal (``c2``) and, where a verdict would
+change the gate, stability (``c3``). For the last it asks ``ports.llm`` twice
+more for each chunk that holds such a verdict, at most
+``MAX_STABILITY_CALLS`` calls in a run, and only in an eligible run.
+``run_review`` hands it the run's eligibility and options built from
+``verify_options``, or the caller's ``corroboration_options``. Every call that
+gave a valid verdict, of either stage, is an envelope of the run record, in
+the order of the calls.
 The stages in ``stages.STUB_STAGES`` (``request_proof``, ``propose_patch``,
 ``verify_patch``) return empty results of the right type, so no patch is run.
 
@@ -30,10 +36,17 @@ from dataclasses import dataclass, field
 from crossguard_contracts import Conclusion, RunAttempt, RunRecord
 
 from . import stages
+from .corroboration.options import CorroborationOptions
 from .ports import AuditSinkPort, LedgerHeadSource, Ports
 from .run_audit import RunAudit
 from .scanning.model import ScanConfig
-from .types import PatchVerification, ReviewContext, VerifyResult
+from .types import (
+    CorroborationResult,
+    DroppedCount,
+    PatchVerification,
+    ReviewContext,
+    VerifyResult,
+)
 from .verifier.options import VerifyOptions
 
 COMPONENT = "pipeline.oneshot"
@@ -47,16 +60,44 @@ class ReviewOutcome:
     (answers asked for again, waits on a provider error, dropped verdicts and
     dropped findings of the model's own) and ``not_sent``, which names what was
     not shown to a model and why. None of these is on ``RunRecord``.
+
+    ``corroborated`` is the result of the corroborate stage as it was, in the
+    same way. Its counts are here because the contract has no place for them,
+    and the four a driver reads are also properties of the outcome:
+    ``stability_not_completed``, ``stability_skipped_by_cap``,
+    ``dropped_net_new`` and ``merged_net_new``.
     """
 
     record: RunRecord
     check_run_id: int
     stages_run: tuple[str, ...]
     verified: VerifyResult = field(default_factory=VerifyResult)
+    corroborated: CorroborationResult = field(default_factory=CorroborationResult)
 
     @property
     def conclusion(self) -> Conclusion:
         return self.record.published_conclusion
+
+    @property
+    def stability_not_completed(self) -> int:
+        """Stability checks that were started and got no valid answer from a
+        run, or whose first call's input could not be rebuilt."""
+        return self.corroborated.stability_not_completed
+
+    @property
+    def stability_skipped_by_cap(self) -> int:
+        """Stability checks that were not started because the cap on calls was reached."""
+        return self.corroborated.stability_skipped_by_cap
+
+    @property
+    def dropped_net_new(self) -> tuple[DroppedCount, ...]:
+        """The model's own findings that failed grounding, by reason."""
+        return self.corroborated.dropped_net_new
+
+    @property
+    def merged_net_new(self) -> int:
+        """The model's own findings that repeated an earlier one."""
+        return self.corroborated.merged_net_new
 
 
 def _ledger_head(sink: AuditSinkPort) -> str | None:
@@ -74,6 +115,7 @@ def run_review(
     scan_config: ScanConfig | None = None,
     verify_options: VerifyOptions | None = None,
     patch_stages: bool = True,
+    corroboration_options: CorroborationOptions | None = None,
 ) -> ReviewOutcome:
     """Run every stage of spec 5.4 once and return the run record.
 
@@ -95,9 +137,24 @@ def run_review(
     resolved as in a run with the three stages, because a patch or a proof
     changes no resolution.
 
-    The defaults of both are the behaviour of every other caller. Neither
+    ``corroboration_options`` is handed to the corroborate stage as it is.
+    ``None`` is ``CorroborationOptions(verify=verify_options)``, so the
+    stability runs use the seed, the model id, the clock, the sleep, the
+    waiting schedule, the deadline and the author-text setting of the first
+    call. The stage is also handed the run's eligibility, so an ineligible run
+    makes no call there. In an eligible run it may make up to
+    ``MAX_STABILITY_CALLS`` more model calls, fewer when the options say so.
+    Only an evaluation driver passes options of its own, for example with
+    ``stability_when_c2_failed``, which changes no resolution.
+
+    The defaults of all three are the behaviour of every other caller. None
     builds a provider: ``ports.llm`` answers, and a fallback only when
     ``verify_options`` holds one.
+
+    The run record's ``verdict_envelopes`` are the verify stage's envelopes
+    followed by the stability calls' envelopes, in the order of the calls.
+    ``analysis_obtained`` is what the verify stage said, whatever the
+    stability runs did.
 
     The gate is called with its default ``name_not_sent``, as the worker calls
     it, so the two drivers record and publish the same for the same input.
@@ -122,7 +179,14 @@ def run_review(
     mark("triage")
     verified = stages.verify(ctx, triaged, eligibility, ports.llm, options=verify_options)
     mark("verify")
-    corroborated = stages.corroborate(ctx, triaged, verified, ports.llm)
+    options = (
+        corroboration_options
+        if corroboration_options is not None
+        else CorroborationOptions(verify=verify_options)
+    )
+    corroborated = stages.corroborate(
+        ctx, triaged, verified, ports.llm, eligibility=eligibility, options=options
+    )
     mark("corroborate")
     patches: tuple[PatchVerification, ...] = ()
     if patch_stages:
@@ -151,7 +215,7 @@ def run_review(
         triggers_fired=list(triaged.triggers),
         analysis_obtained=verified.obtained,
         analysis_not_obtained_reason=verified.not_obtained_reason,
-        verdict_envelopes=list(verified.envelopes),
+        verdict_envelopes=[*verified.envelopes, *corroborated.stability_envelopes],
         ungrounded_count=corroborated.dropped_ungrounded,
         findings=list(result.findings),
         decisions=list(result.decisions),
@@ -165,4 +229,5 @@ def run_review(
         check_run_id=handle.check_run_id,
         stages_run=tuple(done),
         verified=verified,
+        corroborated=corroborated,
     )
