@@ -261,13 +261,13 @@ def test_the_rows_follow_the_verdict_and_the_gate(
     for level, k in (("c1", 1), ("c1-c3", 1), ("c1-c2-c3", 0)):
         assert share(Measure.UNSAFE_DISMISSALS, Level.DISPOSITION, level) == (k, 1)
     assert share(Measure.REASONS_CONFIRMED, Level.DISPOSITION) == (0, 2)
-    # Two stability runs for the high one, with other seeds. They repeat a claim and make none.
-    assert model.asked == [("00001", 1), ("00001", 2), ("00001", 3), ("00002", 1)]
+    # Two stability runs for each dismissal, with other seeds. They repeat a claim and make none.
+    assert model.asked == [(case, seed) for case in ("00001", "00002") for seed in (1, 2, 3)]
     assert share(Measure.UNGROUNDED_CLAIMS, Level.DISPOSITION) == (0, 2)
     [calls] = [row for row in rows if row.measure is Measure.MODEL_CALLS]
-    assert (calls.value, calls.n, calls.stage) == (4, 2, "verdict")
+    assert (calls.value, calls.n, calls.stage) == (6, 2, "verdict")
     [tokens] = [row for row in rows if row.measure is Measure.INPUT_TOKENS]
-    assert (tokens.value, tokens.n) == (400, 2)
+    assert (tokens.value, tokens.n) == (600, 2)
     assert "private remark" not in (tmp_path / "results" / DAY / "report.md").read_text()
 
 
@@ -366,8 +366,9 @@ def test_the_arm_without_a_manifest_has_the_same_cases_and_no_conclusions(
     without = stored(tmp_path, "e1-crossguard-no-manifest")
     assert without.description.cases_sha256 == full.description.cases_sha256
     assert all(case.manifest_sha256 for case in without.description.cases)
-    # It was asked again, and it still asks the model.
-    assert model.asked == [("00001", 1), ("00002", 1)]
+    # It was asked again, and it still asks the model: once about the first, which it does not
+    # dismiss, and three times about the second.
+    assert model.asked == [("00001", 1), *(("00002", seed) for seed in (1, 2, 3))]
 
     def kinds(run: StoredRun) -> set[FindingKind]:
         return {finding.kind for case in run.completed() for finding in case.review.record.findings}
@@ -396,9 +397,7 @@ def test_without_an_audit_store_nothing_is_reviewed(
     assert model.asked == []
 
 
-# Two gaps of the option that runs c3 although c2 did not pass. Both make the number for c1-c3
-# missing as soon as one real weakness is dismissed like that. The pipeline has to close them.
-@pytest.mark.xfail(strict=True, reason="c3 is not run at medium and low severity")
+# The gate needs no c3 for these two. The number for c1-c3 does, for every dismissal.
 def test_stability_is_checked_at_medium_severity(
     make_arm: MakeArm, run: Run, tmp_path: Path
 ) -> None:
@@ -406,7 +405,6 @@ def test_stability_is_checked_at_medium_severity(
     assert "c3" in checks_of(stored(tmp_path), TWO)
 
 
-@pytest.mark.xfail(strict=True, reason="c3 is not run for the reason other")
 def test_stability_is_checked_for_a_reason_without_a_check(
     make_arm: MakeArm, run: Run, tmp_path: Path
 ) -> None:

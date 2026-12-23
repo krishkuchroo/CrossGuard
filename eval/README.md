@@ -100,8 +100,9 @@ behind a dismissal and gate. Each is a system of its own. An environment variabl
   the case from its start. A call that gets no answer for another reason makes the case a failed one.
 - **Without a manifest** the gate blocks every pull request, so that arm has no numbers on whole pull
   requests. Its cases are the same as those of the full arm.
-- **More is recorded than a review needs.** The verifier is also asked again when the check of its
-  reason failed. This changes no decision of the gate.
+- **More is recorded than a review needs.** The verifier is asked again about every dismissal whose
+  cited code is there, also where the gate does not need it. This changes no decision of the gate, but
+  it takes more calls of the model than a review outside the evaluation.
 - **Not a part of it.** No patch is proposed, and no code of a case is run.
 - **The audit store.** Each run has a file of its own in `eval/audit`, or in the directory given with
   `--audit-dir`. That directory cannot be inside the cache or the results, and the name of the file
@@ -327,9 +328,9 @@ From one full run of E1 or E2 the report shows:
   whose reason `c2` confirmed. There is no check for the reason `other`, so it never passes `c2`.
 
 A check that was not run is not a failed one. When it decides a case, the number is missing.
-**Known limit:** the pipeline does not run `c3` at medium and low severity, and never for the reason
-`other`. One real weakness that is called a false positive like that is enough, and the number for
-`c1` and `c3` is missing. Two strict expected-fail tests in `tests/test_pipeline.py` record it.
+`c3` is asked for at every severity and for every reason. **Known limit:** a review makes at most 16
+calls for `c3`, two per dismissal, and first those that the gate needs. A dismissal beyond that, or
+one whose calls got no answer, has no `c3`.
 
 ### Whole pull requests
 
@@ -454,8 +455,6 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 ## Not built
 
-- The manifests of the projects of E2. `run e2` names the missing ones and refuses to start. A strict
-  expected-fail test in `tests/test_manifests.py` records it.
 - The experiments `e3` and `e5` to `e8`.
 - Adapters for `redcode-exec`, `baxbench` and `agentdojo`. The golden case format describes a pull
   request, and their cases are not pull requests. `adapt` refuses them and names the missing
