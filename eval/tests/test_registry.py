@@ -1,4 +1,4 @@
-"""The registered systems: the default is not connected, and the control finds nothing."""
+"""The registered systems: the arms need a model, and the control finds nothing."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import pytest
 
 from crossguard_contracts import AnalysisNotObtainedReason, Conclusion, RunRecord
 from crossguard_eval.errors import EvalError
+from crossguard_eval.pipeline import ARMS, Arm
 from crossguard_eval.registry import CONTROLS, DEFAULT_SYSTEM, SYSTEMS, make_system
 from crossguard_eval.system import (
     ChangedFile,
@@ -68,22 +69,24 @@ def test_the_control_finds_nothing(material: PullRequestMaterial) -> None:
     assert review.usage == ()
 
 
-def test_the_default_system_says_what_is_missing() -> None:
-    with pytest.raises(SystemNotConnected, match="model step is not built"):
-        make_system("crossguard")
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=SystemNotConnected,
-    reason="the model step is not built",
-)
-def test_the_default_system_can_be_made() -> None:
-    assert make_system(DEFAULT_SYSTEM).identity.name == DEFAULT_SYSTEM
+@pytest.mark.parametrize("arm", ARMS, ids=lambda arm: arm.name)
+def test_an_arm_is_refused_until_its_model_is_named(
+    arm: Arm, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(arm.variable, raising=False)
+    with pytest.raises(SystemNotConnected, match=f"{arm.variable} names no model"):
+        make_system(arm.name)
 
 
 def test_the_controls_are_registered_and_none_is_the_default() -> None:
-    assert SYSTEMS.keys() == {"crossguard", "raw-scanners", "silent-control"}
+    assert SYSTEMS.keys() == {
+        "crossguard",
+        "crossguard-no-manifest",
+        "crossguard-cheaper",
+        "crossguard-local",
+        "raw-scanners",
+        "silent-control",
+    }
     assert SYSTEMS.keys() > CONTROLS
     assert DEFAULT_SYSTEM in SYSTEMS
     assert DEFAULT_SYSTEM not in CONTROLS

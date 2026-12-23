@@ -221,8 +221,8 @@ def test_new_starts_another_run(run: Run, results: Path) -> None:
 @pytest.mark.parametrize(
     ("experiment", "named"),
     [
-        ("e1", "its model step is not built"),
-        ("e2", "its model step is not built"),
+        ("e1", "CROSSGUARD_EVAL_MODEL names no model"),
+        ("e2", "CROSSGUARD_EVAL_MODEL names no model"),
         ("e3", str(SUITES["baxbench"].gap)),
         ("e4", "e4 needs --selection"),
         ("e7", "e7 is not built"),

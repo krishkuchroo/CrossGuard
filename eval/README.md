@@ -5,8 +5,8 @@ its pin and counts the cases again. It writes the cases of two suites in CrossGu
 format, asks a system to review them as pull requests, one by one, and reports what it measured,
 with intervals.
 
-The system that is to be measured, CrossGuard itself, is not connected yet. So there is no result
-here.
+The system that is to be measured, CrossGuard itself, is connected. It has not been run with a real
+model, so there is no result here.
 
 ## Use
 
@@ -62,8 +62,8 @@ needs `adapt`. `--case ID` runs one case only and can be given more than once.
 - **Experiments.** `e1`, `e2` and `e4` can be run. `e4` needs a file that `sample e4` writes. `e7`
   and `e8` are not built. `e3`, `e5` and `e6` are refused, because the golden case format cannot hold
   the cases of their suites.
-- **Systems.** The default is `crossguard`. It is not connected: its model step is
-  not built, so `run` refuses it. `raw-scanners` is the scan stage of CrossGuard alone, without a
+- **Systems.** The default is `crossguard`. It and its other arms have a part of their own below.
+  `raw-scanners` is the scan stage of CrossGuard alone, without a
   model, manifest checks or a gate, so it has numbers at `raw` only. It needs the scanners in the
   versions that the pipeline pins; with another version every case is incomplete. It refuses a
   working tree with changes or untracked files, because its version is the commit. `silent-control`
@@ -73,11 +73,39 @@ needs `adapt`. `--case ID` runs one case only and can be given more than once.
   trees before and after the change in two temporary directories, the diff and the list of changed
   files. It is not told the case id, the label or what is expected.
 - **What a system can still reach.** It runs as the same user on the same machine, and the cache and
-  the results hold the labels. Whoever connects a system has to keep it away from both.
+  the results hold the labels. A system is not told where they are, but nothing here prevents it from
+  reading them.
 - **What a system answers is checked before it is stored.** Its record has to name the pull request
   and the attempt it was given, and the provider, model and prompt version that the system declares.
   Otherwise the run ends with status 1, and nothing of the review is stored. So a fallback to
   another model inside a system does not get into a run.
+
+### CrossGuard and its arms
+
+An arm is the whole pipeline of CrossGuard with one model: scanners, manifest checks, verifier, checks
+behind a dismissal and gate. Each is a system of its own. An environment variable names the model:
+
+| System | Provider | Variable with the model id | What it is for |
+| --- | --- | --- | --- |
+| `crossguard` | Claude subscription | `CROSSGUARD_EVAL_MODEL` | the full pipeline |
+| `crossguard-no-manifest` | Claude subscription | `CROSSGUARD_EVAL_MODEL` | the same without the manifest of the project |
+| `crossguard-cheaper` | Claude subscription | `CROSSGUARD_EVAL_MODEL_CHEAPER` | a second model |
+| `crossguard-local` | Ollama | `CROSSGUARD_EVAL_MODEL_LOCAL` | a model on this machine |
+
+- **The model** has no default, and `run` refuses an arm without one. The arms with the subscription
+  also need `CROSSGUARD_CLAUDE_HOME`. `CROSSGUARD_CLAUDE_BIN`, `OLLAMA_BASE_URL` and the proxy variables
+  are passed on. No API key and no token is read or passed on.
+- **One model per run.** There is no fallback. An answer of another model ends the run.
+- **A usage limit** ends the run at once, and the case stays open. The same command goes on, and asks
+  the case from its start. A call that gets no answer for another reason makes the case a failed one.
+- **Without a manifest** the gate blocks every pull request, so that arm has no numbers on whole pull
+  requests. Its cases are the same as those of the full arm.
+- **More is recorded than a review needs.** The verifier is also asked again when the check of its
+  reason failed. This changes no decision of the gate.
+- **Not a part of it.** No patch is proposed, and no code of a case is run.
+- **The audit store.** Each run has a file of its own in `eval/audit`, or in the directory given with
+  `--audit-dir`. That directory cannot be inside the cache or the results, and the name of the file
+  says nothing about the run. The file is ignored by git, like the results. Delete it with its run.
 
 ### A sample of `e1`
 
@@ -296,9 +324,12 @@ From one full run of E1 or E2 the report shows:
   would be dismissed if only `c1`, only `c1` and `c3`, or all three were needed. Every finding of the
   weakness has to be called a false positive and to pass. A failed check keeps the finding.
 - **Confirmed reasons,** for E1 over all and per category: of the verdicts "false positive", the share
-  whose reason `c2` confirmed. There is no check for the reason `other`.
+  whose reason `c2` confirmed. There is no check for the reason `other`, so it never passes `c2`.
 
 A check that was not run is not a failed one. When it decides a case, the number is missing.
+**Known limit:** the pipeline does not run `c3` at medium and low severity, and never for the reason
+`other`. One real weakness that is called a false positive like that is enough, and the number for
+`c1` and `c3` is missing. Two strict expected-fail tests in `tests/test_pipeline.py` record it.
 
 ### Whole pull requests
 
@@ -317,12 +348,13 @@ They stand under a heading of their own, because they depend on the manifest as 
 
 - How often the model gave an analysis, and how often none was called for.
 - The findings that only the model reported, not counting those at the place of a scanner finding of
-  the same family, and the share of its claims that the grounding check dropped. That share is missing
-  when a record has more dropped claims than claims.
+  the same family, and the share of its claims that the grounding check dropped. A call that asks the
+  same once more makes no new claim. The share is missing when a record has more dropped claims than
+  claims.
 - Cases with a file that was not analysed, and cases that were started more than once.
 - The time per case, median and longest.
-- Per stage that the system reports: tokens, API-equivalent cost and time. A total is missing when a
-  case that ran the stage does not state it.
+- Per stage that the system reports: calls of a model, tokens, API-equivalent cost and time, over the
+  completed cases. A total is missing when a case that ran the stage does not state it.
 
 ## Suites and pins
 
@@ -422,10 +454,6 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 ## Not built
 
-- A connection to CrossGuard itself. A strict expected-fail test in `tests/test_registry.py` records
-  it.
-- Checks behind a dismissal in a real record. The names `c1`, `c2` and `c3` are those of the manifest;
-  whether the gate writes them like that is not tested yet. With other names the numbers are missing.
 - The manifests of the projects of E2. `run e2` names the missing ones and refuses to start. A strict
   expected-fail test in `tests/test_manifests.py` records it.
 - The experiments `e3` and `e5` to `e8`.

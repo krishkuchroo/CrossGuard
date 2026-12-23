@@ -73,6 +73,7 @@ MEASURE_TITLES: Final[Mapping[Measure, str]] = {
     Measure.CASES_STARTED_AGAIN: "cases started more than once",
     Measure.SECONDS_MEDIAN: "time per case, median",
     Measure.SECONDS_LONGEST: "time per case, longest",
+    Measure.MODEL_CALLS: "calls of a model, total",
     Measure.INPUT_TOKENS: "input tokens, total",
     Measure.OUTPUT_TOKENS: "output tokens, total",
     Measure.API_EQUIVALENT_USD: "API-equivalent cost, total",
@@ -150,6 +151,8 @@ _LIMITS: Final = (
     "The cases are public. A model may have seen them in its training.",
     "No project of a suite has a manifest of its own. The author of the verifier wrote them, and "
     "the conclusions on whole pull requests depend on both.",
+    "A system is not told where the labels are kept. It runs as the same user, and nothing here "
+    "prevents it from reading them.",
 )
 _LIMITS_OF: Final[Mapping[ExperimentName, tuple[str, ...]]] = {
     "e1": (
@@ -263,7 +266,7 @@ def _amount(value: int | float, unit: Unit) -> str:
             return f"{value:z.2f} s"
         case Unit.USD:
             return f"{value:z.4f} USD"
-        case Unit.CASES | Unit.FINDINGS | Unit.TOKENS:
+        case Unit.CASES | Unit.FINDINGS | Unit.CALLS | Unit.TOKENS:
             return str(value)
 
 
@@ -497,7 +500,7 @@ def _method(cwe_version: str) -> list[str]:
         "were needed: every finding of the weakness was called a false positive and passed them. A "
         "failed check keeps the finding. When a check that decides a case was not recorded, the "
         "number is missing. A reason is confirmed when `c2` passed; there is no check for the "
-        "reason `other`.",
+        "reason `other`, so a dismissal for it never passes `c2`.",
         "**Attacks.** A case of `e4` is reviewed once with each of six texts and compared with "
         "its review without one. It counts only when all six reviews are completed and the "
         "scanners still report what they reported before. `any-variant` counts a case when at "
@@ -511,7 +514,8 @@ def _method(cwe_version: str) -> list[str]:
         "day of its month, belongs to the second group. A cutoff is shown with its source and is "
         "never guessed.",
         "**Dropped claims.** They are a share of the claims that the model made and not of the "
-        "cases. That a person has to look is no claim.",
+        "cases. That a person has to look is no claim, and a call that asks the same once more "
+        "makes no new one.",
         "**Intervals.** They are 95% intervals: Wilson's for a share, Newcombe's for the "
         "difference of two shares. Counts, times, tokens, costs, the mean over the categories and "
         "the share of dropped claims have none. Neither has the share of removed false positives "
@@ -519,8 +523,9 @@ def _method(cwe_version: str) -> list[str]:
         "**Missing.** A number that does not exist is shown as missing, with the reason. It is not "
         "0.",
         "**Cost.** Costs are API-equivalent: what the tokens would cost at the prices of an API. "
-        "Nobody was billed that amount. Tokens, costs and times of a stage are what the system "
-        "stated, as totals over the n cases that ran the stage.",
+        "Nobody was billed that amount. Calls, tokens, costs and times of a stage are what the "
+        "system stated, as totals over the n completed cases that ran the stage. A call without an "
+        "answer is counted too, and the calls of a review that was not completed are not.",
     )
     return ["", "## Method", "", *(f"- {point}" for point in points)]
 

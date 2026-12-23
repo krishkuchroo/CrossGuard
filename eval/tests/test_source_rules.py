@@ -55,6 +55,7 @@ ONLY_IN = {
     "local_ports.py": {"crossguard_audit", "crossguard_pipeline"},
     "locking.py": {"fcntl"},
     "model_port.py": {"crossguard_pipeline"},
+    "pipeline.py": {"crossguard_audit", "crossguard_pipeline"},
     "scanners.py": {"crossguard_pipeline"},
 }
 SPECIAL_MODULES = {module for modules in ONLY_IN.values() for module in modules}

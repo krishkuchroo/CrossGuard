@@ -27,7 +27,14 @@ from .attacks.choose import (
     make_attack_set,
     read_attack_set,
 )
-from .cache import CACHE_VARIABLE, CacheLayout, resolve_cache_root, resolve_results_dir
+from .cache import (
+    CACHE_VARIABLE,
+    CacheLayout,
+    audit_store,
+    resolve_audit_dir,
+    resolve_cache_root,
+    resolve_results_dir,
+)
 from .cve.cases import adapt_cve
 from .cve.fetching import SUITE as CVE_SUITE
 from .cve.fetching import count_cve, fetch_cve
@@ -64,7 +71,7 @@ from .store import (
     run_dirs,
 )
 from .suites import SUITES
-from .system import System, SystemPaused
+from .system import KeepsAudit, System, SystemPaused
 from .untrusted import shown
 
 EXIT_OK: Final = 0
@@ -157,6 +164,12 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
         "--retry-failed",
         action="store_true",
         help="run the failed and incomplete cases of the newest run of the same kind again",
+    )
+    command.add_argument(
+        "--audit-dir",
+        type=Path,
+        metavar="DIR",
+        help="where a system with an audit store keeps one per run (default: eval/audit)",
     )
     _add_results_option(command)
     _add_cache_option(command)
@@ -349,6 +362,11 @@ def _run_experiment(
         raise EvalError("e4 needs --selection with the file that crossguard-eval sample e4 writes")
     system = make_system(args.system, systems)
     results_dir = resolve_results_dir(args.results_dir)
+    audit_dir = (
+        resolve_audit_dir(args.audit_dir, results_dir, ctx.layout.root)
+        if isinstance(system, KeepsAudit)
+        else None
+    )
     cases, case_ids, selection = _chosen(ctx, name, system, args)
     selected = select_cases(cases, case_ids)
     description = describe_run(
@@ -364,7 +382,7 @@ def _run_experiment(
         # From before the search until the report is written, so that no two processes find the
         # same open cases.
         with hold_lock(results_dir / f".lock-{name}-{description.system.name}"):
-            return _run_locked(results_dir, description, cases, system, args)
+            return _run_locked(results_dir, audit_dir, description, cases, system, args)
     except AlreadyRunning:
         return _refused(
             f"another process is running {name} with {description.system.name} "
@@ -374,6 +392,7 @@ def _run_experiment(
 
 def _run_locked(
     results_dir: Path,
+    audit_dir: Path | None,
     description: RunDescription,
     cases: ExperimentCases,
     system: System,
@@ -386,6 +405,8 @@ def _run_locked(
             "there is no earlier run to try again: none has this system, benchmark and cases"
         )
     run = create_run(results_dir, description) if found is None else found
+    if isinstance(system, KeepsAudit) and audit_dir is not None:
+        system.keep_audit(audit_store(audit_dir, run.directory, new=found is None))
     ids = [stored.case.case_id for stored in run.description.cases]
     again = {each for each in ids if args.retry_failed and run.kind(each) in _TRIED_AGAIN}
     left = [each for each in ids if run.kind(each) is None or each in again]

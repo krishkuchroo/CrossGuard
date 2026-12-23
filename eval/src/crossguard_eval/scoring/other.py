@@ -15,10 +15,12 @@ from ..system import StageUsage
 from .families import CweFamilies
 from .net_new import net_new_findings
 from .rows import Level, Measure, Missing, NoInterval, Row, RowMaker, Unit
+from .verdicts import first_calls
 
 _UNANALYSED: Final = frozenset({FindingKind.FILE_NOT_ANALYSED, FindingKind.UNSCANNABLE_CONTENT})
 _CLAIMS: Final = frozenset({Disposition.TRUE_POSITIVE, Disposition.FALSE_POSITIVE})
 _OF_A_STAGE: Final = (
+    (Measure.MODEL_CALLS, Unit.CALLS),
     (Measure.INPUT_TOKENS, Unit.TOKENS),
     (Measure.OUTPUT_TOKENS, Unit.TOKENS),
     (Measure.API_EQUIVALENT_USD, Unit.USD),
@@ -57,11 +59,15 @@ def other_rows(run: StoredRun, maker: RowMaker, families: CweFamilies) -> list[R
 
 
 def _claims(record: RunRecord) -> int:
-    """What the model claimed about code. That a person has to look is no claim."""
+    """What the model claimed about code. That a person has to look is no claim.
+
+    A call that asks the same once more checks a claim and makes no other one. The grounding check
+    does not look at it either.
+    """
     return sum(
         len(envelope.verdict.net_new_findings)
         + sum(verdict.disposition in _CLAIMS for verdict in envelope.verdict.verdicts)
-        for envelope in record.verdict_envelopes
+        for envelope in first_calls(record)
     )
 
 
@@ -103,6 +109,7 @@ def _stage_rows(cases: Sequence[CompletedCase], maker: RowMaker) -> list[Row]:
     rows: list[Row] = []
     for stage, used in sorted(stages.items()):
         totals = (
+            _total([each.calls for each in used], sum),
             _total([each.input_tokens for each in used], sum),
             _total([each.output_tokens for each in used], sum),
             _total([each.api_equivalent_usd for each in used], fsum),

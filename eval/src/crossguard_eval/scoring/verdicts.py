@@ -4,7 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from crossguard_contracts import Disposition, FindingVerdict, ReasonCode, RunRecord
+from crossguard_contracts import (
+    Disposition,
+    FindingVerdict,
+    ReasonCode,
+    RunRecord,
+    VerdictEnvelope,
+)
 
 
 def first_verdicts(record: RunRecord) -> dict[str, Disposition]:
@@ -31,6 +37,23 @@ def reasons_to_dismiss(record: RunRecord) -> dict[str, ReasonCode]:
         # The contract asks for one with this disposition.
         and verdict.reason_code is not None
     }
+
+
+def first_calls(record: RunRecord) -> Iterator[VerdictEnvelope]:
+    """The calls without those that ask again, to see whether an answer is stable.
+
+    Such a call is about the findings and the files of an earlier one. Its input can be another
+    text, so the digest does not tell. A call about no finding has no answer to ask for again.
+    """
+    seen: set[tuple[frozenset[str], frozenset[str]]] = set()
+    for envelope in record.verdict_envelopes:
+        about = (
+            frozenset(envelope.given_finding_ids),
+            frozenset(material.file for material in envelope.given_material),
+        )
+        if about not in seen or not envelope.given_finding_ids:
+            seen.add(about)
+            yield envelope
 
 
 def _first_answers(record: RunRecord) -> Iterator[tuple[str, FindingVerdict | None]]:
