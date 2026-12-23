@@ -1,0 +1,143 @@
+"""``check_reason``: from a reason code and a scanner finding to the answer of
+the one checker that code names (D-11)."""
+
+from __future__ import annotations
+
+import ast
+import io
+import tokenize
+from dataclasses import dataclass
+from typing import Final
+
+from crossguard_contracts import Finding, ReasonCode
+
+from ..analysis.pysource import is_python_file, parse_module
+from ..conformance.pytree import PythonTree
+from .constant import constant_input
+from .outcome import ReasonDetail, ReasonOutcome
+from .query import parameterized_query
+from .safe_api import safe_api_variant
+from .sanitizer import sanitized_by_trusted_function
+from .sinks import SinkFamily, find_sink, row_for
+from .unreachable import unreachable_branch
+
+
+@dataclass(frozen=True)
+class Trees:
+    """The trees a checker may read besides the finding's own file.
+
+    ``head`` is the head checkout's tree and ``reference`` the default
+    branch's, else the merge base's. ``sanitizers`` are the qualified names of
+    ``manifest.effective_trust_anchors().trusted_sanitizers`` of the
+    default-branch manifest."""
+
+    head: PythonTree | None
+    reference: PythonTree | None
+    sanitizers: tuple[str, ...] = ()
+
+
+_EVERY_FAMILY: Final = frozenset(SinkFamily)
+REASON_FAMILIES: Final = {
+    ReasonCode.CONSTANT_INPUT: _EVERY_FAMILY,
+    ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION: _EVERY_FAMILY,
+    ReasonCode.UNREACHABLE_BRANCH: _EVERY_FAMILY,
+    ReasonCode.PARAMETERIZED_QUERY: frozenset({SinkFamily.SQL}),
+    ReasonCode.SAFE_API_VARIANT: frozenset({SinkFamily.PROCESS, SinkFamily.YAML}),
+}
+"""The sink families at which a reason may be confirmed."""
+
+_UTF8: Final = frozenset({"utf-8", "utf-8-sig"})
+_NOT_CONFIRMED: Final = ReasonOutcome(False, ReasonDetail.CANNOT_CONFIRM)
+
+
+def read_module(source: bytes | None) -> ast.Module | None:
+    """The tree of ``source`` as CPython reads the file, or None.
+
+    None for no source, bytes that are not UTF-8, a declared encoding other
+    than UTF-8, a carriage return that is not part of a CRLF line end, and a
+    source CPython refuses or that exhausts its parser. The first three are
+    refused so that this module, the scanners and CPython read the same text on
+    the same lines: another encoding can turn one string literal into code, and
+    CPython ends a line at a lone carriage return where a scanner may not."""
+    if source is None:
+        return None
+    try:
+        source.decode("utf-8")
+        encoding, _ = tokenize.detect_encoding(io.BytesIO(source).readline)
+    except (UnicodeDecodeError, SyntaxError):
+        return None
+    if encoding not in _UTF8 or b"\r" in source.replace(b"\r\n", b"\n"):
+        return None
+    return parse_module(source)
+
+
+def _check(
+    reason: ReasonCode, finding: Finding, source: bytes | None, trees: Trees | None
+) -> ReasonDetail | None:
+    """None when the reason is confirmed, else why it is not."""
+    row = row_for(finding)
+    if row is None:
+        return ReasonDetail.RULE_NOT_IN_TABLE
+    if finding.file is None or finding.lines is None:
+        return ReasonDetail.SINK_NOT_FOUND
+    if not is_python_file(finding.file, source or b""):
+        return ReasonDetail.NOT_PYTHON
+    module = read_module(source)
+    if module is None:
+        return ReasonDetail.FILE_NOT_PARSED
+    sink = find_sink(module, finding.file, (finding.lines.start, finding.lines.end), row)
+    if isinstance(sink, ReasonDetail):
+        return sink
+    families = REASON_FAMILIES.get(reason)
+    if families is None:
+        return ReasonDetail.CANNOT_CONFIRM
+    if sink.family not in families:
+        return ReasonDetail.REASON_NOT_FOR_THIS_SINK
+    if reason is ReasonCode.SAFE_API_VARIANT:
+        return safe_api_variant(sink, None if trees is None else trees.head)
+    if reason is ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION:
+        return sanitized_by_trusted_function(sink, trees)
+    if reason is ReasonCode.CONSTANT_INPUT:
+        confirmed = constant_input(sink)
+    elif reason is ReasonCode.PARAMETERIZED_QUERY:
+        confirmed = parameterized_query(sink)
+    elif reason is ReasonCode.UNREACHABLE_BRANCH:
+        confirmed = unreachable_branch(sink)
+    else:
+        confirmed = False
+    return None if confirmed else ReasonDetail.CANNOT_CONFIRM
+
+
+def check_reason(
+    reason: ReasonCode,
+    finding: Finding,
+    source: bytes | None,
+    *,
+    trees: Trees | None = None,
+) -> ReasonOutcome | None:
+    """Whether code confirms the claim ``reason`` names, at the sink of the
+    scanner finding. None only for ``ReasonCode.OTHER``: it has no checker, so
+    no check is run. It never raises.
+
+    ``source`` is the bytes of the finding's file at the head commit and
+    ``trees`` what the sanitizer and the API checkers read besides. Of a
+    verdict this function is handed the reason code and nothing else: it has
+    no parameter for a cited place, a quote or a rationale, and the code
+    selects which checker runs.
+
+    Anchors: the finding's tool, rule id, CWE and lines (written by the scan
+    stage), the sink table (a constant of this package), and for the
+    sanitizer the default branch's manifest and tree. The head file's bytes
+    are the pull request's: a checker shows a property of what is there, so the
+    pull request can change what can be shown and nothing else.
+
+    The whole body runs inside one guard that turns any exception into
+    ``cannot-confirm``. The guard can only fail the check.
+    """
+    try:
+        if reason == ReasonCode.OTHER:
+            return None
+        detail = _check(reason, finding, source, trees)
+        return ReasonOutcome(confirmed=detail is None, detail=detail)
+    except Exception:
+        return _NOT_CONFIRMED
