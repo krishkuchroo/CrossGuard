@@ -1,6 +1,8 @@
 """The verify stage's parts: options, the prompt, the input and the reading of an answer.
 
-``stages.verify`` puts them together. ``options`` holds what a driver may set
+``stages.verify`` puts them together, through ``call``: the one request path
+for a chunk (``ask_chunk``) and the making of a run's chunks (``run_chunks``),
+which the stability step of the corroborate stage uses too. ``options`` holds what a driver may set
 and the ``Completer`` seam through which a provider is called; ``prompt``
 holds the system prompt and the layout that keeps untrusted text inside
 delimited blocks; ``material`` chooses what a model is shown; ``chunks``
@@ -8,6 +10,7 @@ splits it into requests of whole files; ``validate`` turns an answer into a
 strict ``Verdict`` or nothing and reduces it by checks that can only discard.
 """
 
+from .call import ChunkAnswer, RunChunks, ask_chunk, byte_limit, run_chunks, unsent
 from .chunks import Chunk, ChunkPlan, plan_chunks
 from .material import (
     AUTHOR_TEXT_MAX_BYTES,
@@ -72,6 +75,7 @@ __all__ = [
     "SYSTEM_PROMPT",
     "AuthorText",
     "Chunk",
+    "ChunkAnswer",
     "ChunkPlan",
     "Completer",
     "FileLines",
@@ -79,9 +83,12 @@ __all__ = [
     "FixedParts",
     "InputParts",
     "Material",
+    "RunChunks",
     "Settled",
     "VerifyOptions",
+    "ask_chunk",
     "build_material",
+    "byte_limit",
     "input_digest",
     "json_line",
     "manifest_slice",
@@ -92,8 +99,10 @@ __all__ = [
     "plan_chunks",
     "render",
     "rendered_bytes",
+    "run_chunks",
     "settle",
     "single_attempt",
+    "unsent",
     "usable_path",
     "within_caps",
 ]

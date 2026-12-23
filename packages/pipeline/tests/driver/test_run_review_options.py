@@ -173,11 +173,13 @@ def _without_event_ids(decisions: list[DecisionRecord]) -> list[dict[str, object
 
 def test_the_two_keywords_are_keyword_only_and_default_to_todays_behaviour() -> None:
     parameters = inspect.signature(run_review).parameters
-    assert list(parameters) == ["ctx", "ports", "scan_config", "verify_options", "patch_stages"]
+    first = ["ctx", "ports", "scan_config", "verify_options", "patch_stages"]
+    assert list(parameters)[:5] == first
     assert parameters["verify_options"].default is None
     assert parameters["patch_stages"].default is True
-    for name in ("scan_config", "verify_options", "patch_stages"):
+    for name in list(parameters)[2:]:
         assert parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
+        assert parameters[name].default is not inspect.Parameter.empty
 
 
 def test_the_default_call_runs_every_stage_in_order() -> None:

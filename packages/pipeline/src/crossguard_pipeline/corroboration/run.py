@@ -1,10 +1,11 @@
-"""One run of the corroboration stage, and the two steps it leaves open.
+"""One run of the corroboration stage, and the two steps it is handed.
 
 ``run_corroboration`` grounds every verdict and every finding of the model's
 own (C1), then calls two steps once each: the reason step (C2), which needs
 no model, and the stability step (C3), which is the only place a model could
-be called. ``Steps()`` holds two functions that do nothing, so a run with it
-writes ``c1`` and no other check.
+be called. The stage hands in ``reason_step.reason_step`` and
+``stability.stability_step``. ``Steps()`` holds two functions that do
+nothing, so a run with it writes ``c1`` and no other check.
 
 Of a verdict this module reads ``finding_id``, ``disposition`` and
 ``reason_code``, and nothing else. It passes the verdict object on as the

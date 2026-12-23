@@ -60,6 +60,8 @@ from crossguard_testkit.fixtures import load_webhook
 
 ID = "3f2a9c:0"
 ALL_PASSED = {"c1": True, "c2": True, "c3": True, "c4": True}
+NOT_RUN_C2 = ("not-run.c2", "absent")
+NOT_RUN_C3 = ("not-run.c3", "absent")
 ELIGIBLE = Eligibility(eligible=True)
 INELIGIBLE = Eligibility(eligible=False, reasons=[IneligibleReason.AUTHOR_NOT_ALLOWLISTED])
 OBTAINED = VerifyResult(obtained=True, not_obtained_reason=None)
@@ -324,11 +326,13 @@ def test_required_checks_are_the_floor_united_with_the_manifest() -> None:
     ("severity", "checks", "manifest", "row", "first"),
     [
         (Severity.HIGH, {"c1": True, "c2": True, "c3": True}, False, Row.DISMISSED, None),
-        (Severity.HIGH, {"c1": True, "c3": True}, False, Row.SAST_HIGH_OPEN, ("c2", "absent")),
+        (Severity.HIGH, {"c1": True, "c3": True}, False, Row.SAST_HIGH_OPEN, NOT_RUN_C2),
+        (Severity.HIGH, {"c1": True, "c2": True}, False, Row.SAST_HIGH_OPEN, NOT_RUN_C3),
+        (Severity.HIGH, {"c1": True, "c2": False}, False, Row.SAST_HIGH_OPEN, ("c2", "c2 detail")),
         (Severity.MEDIUM, {"c1": True}, False, Row.DISMISSED, None),
-        (Severity.MEDIUM, {"c1": True}, True, Row.SAST_LOW_OPEN, ("c2", "absent")),
-        (Severity.LOW, {"c1": False}, False, Row.SAST_LOW_OPEN, ("c1", "failed")),
-        (Severity.LOW, {}, False, Row.SAST_LOW_OPEN, ("c1", "absent")),
+        (Severity.MEDIUM, {"c1": True}, True, Row.SAST_LOW_OPEN, NOT_RUN_C2),
+        (Severity.LOW, {"c1": False}, False, Row.SAST_LOW_OPEN, ("c1", "c1 detail")),
+        (Severity.LOW, {}, False, Row.SAST_LOW_OPEN, ("not-run.c1", "absent")),
     ],
 )
 def test_a_dismissal_needs_every_required_check(
@@ -348,6 +352,8 @@ def test_a_dismissal_needs_every_required_check(
     else:
         missing = outcome.checks[0]
         assert (missing.name, missing.detail, missing.passed) == (*first, False)
+        ran = {check.name for check in outcome.checks} & {"c1", "c2", "c3"}
+        assert ran == set(checks), "a check's own name is there only when the check was run"
 
 
 def test_a_check_that_passed_and_failed_counts_as_failed() -> None:
@@ -427,9 +433,11 @@ def _claim(checks: Mapping[str, bool], rule: str | None) -> CorroboratedNetNew:
     ("checks", "rule", "manifest", "missing"),
     [
         ({"c1": True, "c3": True}, BLOCKING_RULE, True, None),
-        ({"c1": True}, BLOCKING_RULE, True, "c3"),
+        ({"c1": True}, BLOCKING_RULE, True, "not-run.c3"),
         ({"c1": True, "c3": False}, BLOCKING_RULE, True, "c3"),
-        ({"c3": True}, BLOCKING_RULE, True, "c1"),
+        ({"c3": True}, BLOCKING_RULE, True, "not-run.c1"),
+        ({"c1": False, "c3": True}, BLOCKING_RULE, True, "c1"),
+        ({}, BLOCKING_RULE, True, "not-run.c1"),
         ({"c1": True, "c3": True}, ADVICE_ONLY, True, "cited-rule.enforce-block"),
         ({"c1": True, "c3": True}, ROUTE_RULE, True, "cited-rule.enforce-block"),
         ({"c1": True, "c3": True}, "no-such-rule", True, "cited-rule.enforce-block"),
@@ -444,13 +452,19 @@ def test_a_net_new_finding_blocks_only_with_c1_c3_and_a_blocking_rule(
         manifest=examples.manifest() if manifest else None, net_new=[_claim(checks, rule)]
     )
     outcome = resolve_row(_net_new(), inputs)
-    assert {c.name for c in outcome.checks} == {"c1", "c3", "cited-rule.enforce-block"}
+    needed = {name if name in checks else f"not-run.{name}" for name in ("c1", "c3")}
+    assert {c.name for c in outcome.checks} == needed | {"cited-rule.enforce-block"}
     if missing is None:
         assert outcome.row is Row.NET_NEW_BLOCKING
         assert all(c.passed for c in outcome.checks)
     else:
         assert outcome.row is Row.NET_NEW_ADVISORY
         assert _shown(outcome)[0] == (missing, False)
+    for check in outcome.checks:
+        if check.name.startswith("not-run."):
+            assert (check.passed, check.detail) == (False, "absent")
+        elif check.name in ("c1", "c3") and not check.passed:
+            assert check.detail == f"{check.name} detail", "the stage's own check, as written"
 
 
 def test_a_net_new_finding_may_cite_its_rule_itself() -> None:

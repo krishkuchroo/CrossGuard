@@ -143,6 +143,12 @@ def _verified(*envelopes: VerdictEnvelope) -> VerifyResult:
     return VerifyResult(envelopes=envelopes, obtained=True, not_obtained_reason=None)
 
 
+def _c1_checks(entry: CorroboratedVerdict) -> tuple[Check, ...]:
+    """The grounding lines of a verdict's checks. A dismissal carries a ``c2``
+    line as well since the reason step was filled in; these tests are about C1."""
+    return tuple(check for check in entry.checks if check.name == "c1")
+
+
 def _never_called() -> FakeLLM:
     return FakeLLM()
 
@@ -180,7 +186,7 @@ def test_a_grounded_dismissal_keeps_the_envelopes_verdict_with_c1_passed(tmp_pat
     result = corroborate(_ctx(tmp_path), _triaged(_finding()), _verified(envelope), _never_called())
     (entry,) = result.verdicts
     assert entry.verdict is envelope.verdict.verdicts[0]
-    assert entry.checks == (C1_PASSED,)
+    assert _c1_checks(entry) == (C1_PASSED,)
     assert result.dropped_ungrounded == 0
     assert result.net_new == ()
 
@@ -192,7 +198,7 @@ def test_a_quote_that_is_not_in_the_cited_lines_fails_c1_and_is_kept_and_counted
     result = corroborate(_ctx(tmp_path), _triaged(_finding()), _verified(envelope), _never_called())
     (entry,) = result.verdicts
     assert entry.verdict is envelope.verdict.verdicts[0]
-    assert entry.checks == (Check(name="c1", passed=False, detail="quote-not-found"),)
+    assert _c1_checks(entry) == (Check(name="c1", passed=False, detail="quote-not-found"),)
     assert entry.checks[0].detail == GroundingDetail.QUOTE_NOT_FOUND.value
     assert result.dropped_ungrounded == 1
 
@@ -435,7 +441,7 @@ def test_a_verdict_of_the_real_verify_stage_is_grounded_by_the_next_stage(tmp_pa
     (entry,) = result.verdicts
     assert entry.verdict is verified.envelopes[0].verdict.verdicts[0]
     assert entry.verdict.disposition is Disposition.FALSE_POSITIVE
-    assert entry.checks == (C1_PASSED,)
+    assert _c1_checks(entry) == (C1_PASSED,)
     assert slept == []
 
 

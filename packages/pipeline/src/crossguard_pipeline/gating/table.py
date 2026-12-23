@@ -9,6 +9,13 @@ What the table reads of a model's output is the ``disposition`` and
 corroboration code wrote, and a cited rule id that is looked up in the
 default-branch manifest. A model's prose, its quotes and the places it cites
 reach no branch here.
+
+A check named ``c1``, ``c2`` or ``c3`` is on an outcome only when the
+corroboration code ran that check. One that a row needs and that was not run
+is a line of the table's own, ``not-run.c1``, ``not-run.c2`` or
+``not-run.c3``, not passed, with the detail ``absent``. One that was run and
+did not pass is shown as the corroboration code wrote it, with its own
+detail. So a reader of a record never takes "not run" for "run and failed".
 """
 
 from __future__ import annotations
@@ -263,6 +270,40 @@ def _shortfall(checks: Sequence[Check], name: str) -> str | None:
     return None if all(passed is True for passed in results) else "failed"
 
 
+NOT_RUN_PREFIX = "not-run."
+"""Starts the name of the table's line for a check a row needs that was not run."""
+
+
+def _not_run(name: str) -> Check:
+    """The table's own line for a needed check that the corroboration code did
+    not run. It never carries the check's own name."""
+    return Check(name=f"{NOT_RUN_PREFIX}{name}", passed=False, detail="absent")
+
+
+def _own_failure(checks: Sequence[Check], name: str) -> Check | None:
+    """The first check of that name that did not pass, as it was written."""
+    for check in checks:
+        if check.name == name and check.passed is not True:
+            return check
+    return None
+
+
+def _missing_line(checks: Sequence[Check], name: str) -> Check | None:
+    """The line for a needed check that does not count as passed; ``None``
+    when it does.
+
+    Not run: the table's ``not-run.`` line. Run and not passed: the check the
+    corroboration code wrote, unchanged, so its closed word for why reaches
+    the record. Which of the two it is, and whether the check counts, is
+    decided by ``_shortfall`` alone.
+    """
+    shortfall = _shortfall(checks, name)
+    if shortfall is None:
+        return None
+    own = _own_failure(checks, name)
+    return _not_run(name) if own is None else own
+
+
 def _distinct(checks: Iterable[Check]) -> tuple[Check, ...]:
     """The first check of each name and result."""
     kept: dict[tuple[str, bool], Check] = {}
@@ -284,9 +325,9 @@ def _objection(
     if verdict.reason_code == ReasonCode.OTHER and not may_be_other:
         return Check(name="reason_code.other", passed=False)
     for check in required:
-        shortfall = _shortfall(entry.checks, check.value)
-        if shortfall is not None:
-            return Check(name=check.value, passed=False, detail=shortfall)
+        missing = _missing_line(entry.checks, check.value)
+        if missing is not None:
+            return missing
     return None
 
 
@@ -353,19 +394,12 @@ def _net_new_checks(
     finding: Finding, inputs: GateInputs, entry: CorroboratedNetNew | None
 ) -> tuple[Check, ...]:
     backing = () if entry is None else entry.checks
-    shortfalls = {
-        CorroborationCheck.C1_GROUNDING.value: _shortfall(
-            backing, CorroborationCheck.C1_GROUNDING.value
-        ),
-        CorroborationCheck.C3_STABILITY.value: _shortfall(
-            backing, CorroborationCheck.C3_STABILITY.value
-        ),
-        "cited-rule.enforce-block": _cited_rule_shortfall(inputs.manifest, finding, entry),
-    }
-    checks = [
-        Check(name=name, passed=shortfall is None, detail=shortfall or "")
-        for name, shortfall in shortfalls.items()
-    ]
+    checks: list[Check] = []
+    for needed in (CorroborationCheck.C1_GROUNDING, CorroborationCheck.C3_STABILITY):
+        missing = _missing_line(backing, needed.value)
+        checks.append(Check(name=needed.value, passed=True) if missing is None else missing)
+    cited = _cited_rule_shortfall(inputs.manifest, finding, entry)
+    checks.append(Check(name="cited-rule.enforce-block", passed=cited is None, detail=cited or ""))
     return tuple(sorted(checks, key=lambda check: check.passed))
 
 

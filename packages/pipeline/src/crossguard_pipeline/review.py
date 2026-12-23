@@ -22,7 +22,9 @@ The stages that run for real are ``stages.REAL_STAGES``. ``verify`` is one of
 them: a model is called only through the provider among the caller's ports,
 and only for an eligible pull request with a trigger fired.
 ``corroborate`` is another: it checks each verdict's citation against the
-head commit and calls no model. ``stages.STUB_STAGES`` (the patch stages)
+head commit and a dismissal's reason against the code, and, where a verdict
+would change the gate, asks the same provider twice more, also only for an
+eligible pull request. ``stages.STUB_STAGES`` (the patch stages)
 return empty results, so no patch is run, whatever ports the caller passes.
 The banner says so on every run.
 

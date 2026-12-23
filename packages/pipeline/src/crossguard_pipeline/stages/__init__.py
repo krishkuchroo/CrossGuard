@@ -7,8 +7,10 @@ files, the manifest comparison, trust anchors, FastAPI route auth), ``triage``
 (step 4: path suppression and the escalation triggers), ``verify`` (step 5:
 the model call through the provider the caller passes, with delimited input
 and a strict ``Verdict`` back), ``corroborate`` (step 6: the grounding check
-``c1`` on every verdict that makes a claim; its reason check and its stability
-runs are not filled in yet), ``gate`` (step 8: the resolution table, approvals
+``c1`` on every verdict that makes a claim, the reason check ``c2`` on every
+dismissal with a checkable reason code, and the stability check ``c3``, two
+further model calls, where a verdict would change the gate), ``gate`` (step 8:
+the resolution table, approvals
 and waivers, and the decision records) and ``conclude_check_run`` (the summary
 that leads with "Why this result"). The stages still left as stubs behind
 their final interfaces are ``request_proof``, ``propose_patch`` and

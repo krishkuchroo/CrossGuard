@@ -258,7 +258,15 @@ class _Decided:
 
 @dataclass(frozen=True)
 class _RecordParts:
-    """What goes on a finding's record next to its row."""
+    """What goes on a finding's record next to its row.
+
+    ``envelopes`` holds every model call of the run in call order: the verify
+    stage's, then the stability calls of the corroborate stage. A record of a
+    finding of the model's own names a model only when every call used the
+    same one, so it must not name one model when a stability run was answered
+    by another. A record with a verdict names the first call that gave that
+    verdict, which is still a call of the verify stage.
+    """
 
     assigned: PatchAssignment
     envelopes: tuple[VerdictEnvelope, ...]
@@ -498,7 +506,10 @@ def gate(
         manifest=ctx.manifest,
     )
 
-    parts = _RecordParts(assigned=assigned, envelopes=verified.envelopes)
+    parts = _RecordParts(
+        assigned=assigned,
+        envelopes=(*verified.envelopes, *corroborated.stability_envelopes),
+    )
     decided = [_decide(f, inputs, parts) if _is_new(f) else None for f in findings]
     ignored_commands = _apply_commands(ctx, findings, decided, parts)
     named = name_not_sent and eligibility.eligible
