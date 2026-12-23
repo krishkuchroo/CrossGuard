@@ -8,7 +8,13 @@ from crossguard_contracts import RunRecord
 
 from ..ports import GitHubPort
 from ..summary import render_summary
-from ..types import CHECK_RUN_NAME, CheckRunHandle, CoverageEntry, PullRequestRef
+from ..types import (
+    CHECK_RUN_NAME,
+    CheckRunHandle,
+    CoverageEntry,
+    PatchVerification,
+    PullRequestRef,
+)
 
 
 def create_check_run(pr: PullRequestRef, github: GitHubPort) -> CheckRunHandle:
@@ -23,6 +29,7 @@ def conclude_check_run(
     github: GitHubPort,
     *,
     coverage: Sequence[CoverageEntry] = (),
+    proofs: Sequence[PatchVerification] = (),
 ) -> None:
     """Publish the conclusion and the summary of the run record.
 
@@ -34,6 +41,13 @@ def conclude_check_run(
     ``coverage`` is the scan stage's ledger. With it the summary can tell the
     files Gitleaks did not scan from the files no SAST tool analysed; a driver
     that does not pass it gets one line that says so.
+
+    ``proofs`` are the results of ``verify_patch``. They come beside the
+    record because the contract has no field for a ``ProofTest``: with them
+    the summary shows the source of each proof test the gate counted (a
+    passed ``c4`` on the finding's record), labelled as written by a model.
+    A driver that does not pass them publishes the same summary without that
+    section.
     """
-    summary = render_summary(record, coverage=coverage)
+    summary = render_summary(record, coverage=coverage, proofs=proofs)
     github.conclude_check_run(handle.check_run_id, record.published_conclusion, summary)

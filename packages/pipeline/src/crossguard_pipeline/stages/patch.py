@@ -8,14 +8,18 @@ so each stage can read the location, kind and rule of what it acts on.
 finding and hands on only proofs that code could keep; the second makes one
 for each finding code confirmed and hands on proposals that no acceptance
 check has yet looked at. ``request_proof`` runs first and neither is given
-what the other returned. ``verify_patch`` is still a stub that accepts
-nothing.
+what the other returned.
+
+``verify_patch`` does its work through ``patch_acceptance``: every acceptance
+check by code on a tree this lane patched itself, and then one run of the
+patch sandbox for each proposal that passed them all.
 """
 
 from __future__ import annotations
 
 from crossguard_contracts import Eligibility, Finding, PatchProposal, ProofTest
 
+from ..patch_acceptance.verification import verify_proposals
 from ..patch_requests.options import PatchOptions
 from ..patch_requests.run import propose_patches, request_proofs
 from ..ports import LLMProvider, PatchSandboxPort
@@ -114,12 +118,52 @@ def verify_patch(
     proofs: tuple[ProofTest, ...],
     eligibility: Eligibility,
     sandbox: PatchSandboxPort,
+    *,
+    options: PatchOptions | None = None,
 ) -> tuple[PatchVerification, ...]:
-    """Stub: accepts nothing and never calls the sandbox.
+    """Decide which proposals are accepted (spec 5.2 step 7; settles C4).
 
-    Final behaviour (spec 5.2 step 7, settles C4): acceptance checks by code
-    against each target finding, then the default branch's tests in a container
-    with no network.
+    One ``PatchVerification`` for each proposal, in input order. For a run
+    that is not eligible the stage returns an empty tuple and calls nothing.
+
+    What it does for a proposal, in this order and stopping at the first
+    check that is not passed: the target (exactly one new finding of the run
+    that may be patched), the shape of the diff, ``git apply`` in a private
+    workspace, where the patch changed the file, what the changed file now
+    holds, the scanners on the patched tree, and the re-check of the original
+    finding by its kind. Each is a ``Check`` on the result, by name, with a
+    closed word as detail. ``patch_acceptance.verify_proposals`` has the
+    order and the reasons in full.
+
+    When the sandbox is called: only for a proposal that passed every check
+    before it, once, with the proposal and its target finding, after the
+    private workspace was removed, and at most ``MAX_SANDBOX_RUNS`` times in
+    a run. A call of the port that raises is one of those runs and refuses
+    that proposal (``sandbox-error``); the stage goes on with the next one
+    and does not raise.
+
+    What the three flags mean. ``accepted``: every one of the eight checks
+    was made and passed, the last being the sandbox saying that it applied
+    the patch and that the default branch's tests passed. That answer is
+    necessary and never sufficient. ``unverified_suggestion``: every check up
+    to the re-check passed and no check could confirm the patch against its
+    finding; such a proposal is never accepted, is not sent to the sandbox,
+    and the gate shows it to people only. ``proof_holds``: ``None`` when no
+    proof was sent to the sandbox; a refused proposal has neither flag.
+
+    ``options`` is keyword-only; ``None`` is the defaults of ``PatchOptions``.
+    ``options.scan`` is the scan configuration of the re-scan and
+    ``options.max_sandbox_runs`` can lower the cap.
+
+    The checks run in the process that calls this function. It starts
+    ``git`` and, through the scan configuration, Gitleaks, Semgrep and
+    Bandit: where one of them is missing every proposal is refused
+    (``git-not-available``, ``tool-error``) and nothing is accepted or
+    suggested.
+
+    Anchors: the findings are the run's own; every check anchors on the
+    default branch's manifest, the head checkout and a workspace only this
+    process writes, as ``patch_acceptance`` says for each; the sandbox's two
+    booleans are trusted for what the sandbox observed and for nothing else.
     """
-    del ctx, findings, proofs, eligibility, sandbox
-    return tuple(PatchVerification(proposal=p, accepted=False) for p in proposals)
+    return verify_proposals(ctx, findings, proposals, proofs, eligibility, sandbox, options=options)

@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 
 from crossguard_contracts import Manifest, ProofTest, SurfaceClass, SurfaceRule
-from crossguard_pipeline.patch_requests import MAX_PROOF_SOURCE_BYTES, ProofDrop, proof_refusal
+from crossguard_pipeline.patch_acceptance import tables
+from crossguard_pipeline.patch_requests import (
+    MAX_PROOF_SOURCE_BYTES,
+    ProofDrop,
+    proof_refusal,
+    proof_rules,
+)
 from crossguard_pipeline.patch_requests.proof_rules import RUNNER_SHADOW_NAMES, STARTUP_NAMES
 from crossguard_pipeline.types import PullRequestRef, ReviewContext
 from crossguard_testkit.fixtures import load_webhook
@@ -233,6 +239,18 @@ def test_the_start_up_names_are_pinned() -> None:
         frozenset({"pytest", "_pytest", "pluggy", "py", "iniconfig", "packaging"})
         == RUNNER_SHADOW_NAMES
     )
+
+
+def test_the_start_up_names_are_derived_from_the_one_table_of_the_patch_checks() -> None:
+    python_names = {name for name in tables.STARTUP_FILE_NAMES if name.endswith(".py")}
+    assert python_names | {"__init__.py"} == STARTUP_NAMES
+    assert "__init__.py" not in tables.STARTUP_FILE_NAMES
+    assert RUNNER_SHADOW_NAMES is tables.RUNNER_SHADOW_NAMES
+    assert proof_rules.STARTUP_NAMES is STARTUP_NAMES
+    for name in sorted(STARTUP_NAMES):
+        assert tables.is_startup_file(name, None), name
+    for name in sorted(RUNNER_SHADOW_NAMES):
+        assert tables.is_startup_file(f"{name}/test_new.py", None), name
 
 
 def test_a_path_rule_is_named_before_a_source_rule(tmp_path: Path) -> None:

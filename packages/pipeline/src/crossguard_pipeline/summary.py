@@ -12,7 +12,8 @@ check details and patch lines from a tool or a model, and a waiver reason from
 a person. In this module every such string reaches the output through ``inert``
 and through nothing else: every interpolation is a call of ``inert`` or of
 ``_literal``, which takes only an enum or an integer. No table, link or image
-is built from any of them.
+is built from any of them. The path and the source of a proof test are text a
+model wrote and reach the output through ``inert`` like a patch line.
 
 Not shown at all: the rationale and the quotes of the verdict envelopes and the
 quote of a record's evidence. A quote can repeat a key that a scanner flagged
@@ -29,12 +30,14 @@ from dataclasses import dataclass
 from enum import Enum
 
 from crossguard_contracts import (
+    CorroborationCheck,
     DecisionRecord,
     Finding,
     FindingClass,
     GateMode,
     Novelty,
     PatchProposal,
+    ProofTest,
     Resolution,
     RunRecord,
     SubjectKind,
@@ -43,7 +46,7 @@ from crossguard_contracts import (
 from .gating import subject_id
 from .scanning.ledger import NOT_PYTHON_NOTE
 from .scanning.model import Scanner
-from .types import CoverageEntry
+from .types import CoverageEntry, PatchVerification
 
 SUMMARY_MAX_BYTES = 28_000
 """The most UTF-8 bytes ``render_summary`` returns.
@@ -436,29 +439,104 @@ def _patch_section(record: RunRecord) -> _Section:
     return _Section(heading, len(patched), items)
 
 
+# ------------------------------------------------------------------ proofs
+
+_PROOF_LABEL = (
+    "- test written by the model: the patch sandbox saw it fail on the head and pass on the "
+    "patched tree. That shows that what the test states changed between the two, "
+    "not that it is the right thing to state"
+)
+_C4 = CorroborationCheck.C4_SANDBOX_PROOF.value
+
+
+def _proof_item(proof: ProofTest) -> list[str]:
+    lines = [
+        _PROOF_LABEL,
+        f"  - for finding {inert(proof.target_finding_id)}",
+        f"  - test file {inert(proof.test_file, limit=_PATH_LIMIT)}",
+    ]
+    source = proof.test_source.split("\n")
+    if source and not source[-1]:
+        source.pop()
+    for line in source[:_MAX_PATCH_LINES]:
+        lines.append(f"  - {inert(line)}")
+    if len(source) > _MAX_PATCH_LINES:
+        lines.append(f"  - and {_literal(len(source) - _MAX_PATCH_LINES)} more lines")
+    return lines
+
+
+def _proof_section(
+    record: RunRecord, records: _Records, proofs: Sequence[PatchVerification]
+) -> _Section:
+    """The proof tests the gate counted, each line of a source as one code span.
+
+    Shown is the proof of a verification whose ``proof_holds`` is true, for a
+    new finding of the record that is not a secret finding and whose decision
+    record carries a passed ``c4``: that is the proof the gate counted. One
+    item for each finding, the first such verification in input order. A
+    proof that does not hold, and one for a finding the record does not hold
+    as new, is not shown.
+
+    Anchor: which proof is shown is decided by ``proof_holds``, which the
+    patch stage wrote, by the findings of the record and by the ``c4`` check
+    the gate wrote; nothing in a proof's text selects it.
+    """
+    new = {f.finding_id: f for f in record.findings if _is_new(f)}
+    shown: dict[str, ProofTest] = {}
+    for patch in proofs:
+        proof = patch.proof
+        if proof is None or patch.proof_holds is not True:
+            continue
+        finding = new.get(proof.target_finding_id)
+        if finding is None or finding.finding_class is FindingClass.SECRET:
+            continue
+        decided = records.of(finding)
+        if decided is None or not any(c.name == _C4 and c.passed is True for c in decided.checks):
+            continue
+        shown.setdefault(proof.target_finding_id, proof)
+
+    def items() -> Iterator[list[str]]:
+        return (_proof_item(proof) for proof in shown.values())
+
+    heading = f"## Tests written by the model ({_literal(len(shown))})"
+    return _Section(heading, len(shown), items)
+
+
 # ------------------------------------------------------------------ the whole summary
 
 
-def render_summary(record: RunRecord, *, coverage: Sequence[CoverageEntry] = ()) -> str:
-    """The Check Run summary of one run, from its record and the coverage ledger.
+def render_summary(
+    record: RunRecord,
+    *,
+    coverage: Sequence[CoverageEntry] = (),
+    proofs: Sequence[PatchVerification] = (),
+) -> str:
+    """The Check Run summary of one run, from its record, the coverage ledger
+    and the run's patch verifications.
 
     Order: Why this result; the new findings under Blocking, Needs a person,
     Advisory and OK; how many findings are pre-existing; the files no SAST tool
     analysed and the files not scanned for secrets; the patches the model
-    wrote; and, only when the record holds one, the head of the audit ledger.
-    A section with nothing in it is left out, except the first.
+    wrote; the proof tests the model wrote that the gate counted; and, only
+    when the record holds one, the head of the audit ledger. A section with
+    nothing in it is left out, except the first.
+
+    ``proofs`` are the results of the patch stage. The record has no field
+    for a proof test, so a driver hands them over beside it, as it does the
+    coverage ledger; ``_proof_section`` says which of them are shown. Without
+    them the summary is the one of the record alone.
 
     The ledger head is the one before this run was added: the run's own chain
     is finished after the run, so the ledger does not hold it yet. Nothing is
     shown in its place when the record has none.
 
     The result is at most ``SUMMARY_MAX_BYTES`` bytes of UTF-8. A finding with
-    its sub-lines, a file or a patch is one item, taken whole or left out. Why
-    this result is always whole. Room for every heading, every "and N more"
-    line, the count and the ledger line is set aside first; then the sections
-    take whole items in order, and a section stops at its first item that no
-    longer fits and says how many it left out. Nothing is cut after it has
-    been rendered, so no line ends inside a code span.
+    its sub-lines, a file, a patch or a proof test is one item, taken whole or
+    left out. Why this result is always whole. Room for every heading, every
+    "and N more" line, the count and the ledger line is set aside first; then
+    the sections take whole items in order, and a section stops at its first
+    item that no longer fits and says how many it left out. Nothing is cut
+    after it has been rendered, so no line ends inside a code span.
     """
     records = _Records(record)
     head = _why(record, records)
@@ -479,6 +557,7 @@ def render_summary(record: RunRecord, *, coverage: Sequence[CoverageEntry] = ())
         *files,
         after_files,
         _patch_section(record),
+        _proof_section(record, records, proofs),
         tail,
     ]
     room = SUMMARY_MAX_BYTES - _cost(head)

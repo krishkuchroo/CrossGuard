@@ -9,22 +9,29 @@ runs: a scripted runner answers every tool call with empty output.
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
 import os
 import subprocess
 import tempfile
 import unicodedata
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from crossguard_contracts import Conclusion, RunRecord
+from crossguard_contracts import Conclusion, FindingKind, PatchProposal, RunRecord, Verdict
 from crossguard_pipeline import (
     REAL_STAGES,
     TOOL_PINS,
     EntryPoint,
+    LLMRequest,
+    LLMResponse,
+    PatchSandboxRequest,
+    PatchSandboxResult,
     Ports,
     PullRequestLocator,
     PullRequestRef,
@@ -32,12 +39,14 @@ from crossguard_pipeline import (
     ReviewOutcome,
     RunResult,
     ScanConfig,
+    ServiceAllowlist,
     ToolCall,
     review,
     run_review,
 )
+from crossguard_pipeline.local_clone import local_clone
 from crossguard_pipeline.stages import STUB_STAGES
-from crossguard_testkit import FakeGitHub, skeleton_ports
+from crossguard_testkit import FakeGitHub, FakeLLM, FakePatchSandbox, skeleton_ports
 from crossguard_testkit.fixtures import EXAMPLE_MANIFEST, PULL_REQUEST_OPENED, load_webhook
 
 GUARD = 'raise SystemExit("target code ran")\n'
@@ -589,18 +598,19 @@ def test_a_repository_name_with_control_characters_is_printed_on_one_line(
 # --- the banner and the four conclusions ----------------------------------------------
 
 
-def test_the_banner_names_the_real_and_the_stub_stages(
+def test_the_banner_names_every_stage_as_real_and_none_as_a_stub(
     clone: Clone, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert len(REAL_STAGES) == 9 and len(STUB_STAGES) == 3
+    assert len(REAL_STAGES) == 12 and len(STUB_STAGES) == 0
 
     assert _run(_args("--event", str(PULL_REQUEST_OPENED))) == 0
     without = capsys.readouterr().out
     first, second = without.splitlines()[:2]
     assert f"real stages: {', '.join(REAL_STAGES)}" in first
-    assert f"stub stages: {', '.join(STUB_STAGES)}" in first
+    assert "stub stages: none;" in first
     assert "a model is called only through the caller's provider" in first
-    assert "no patch is run" in first
+    assert "a patch is run only through the caller's sandbox port" in first
+    assert "no patch is run" not in first
     assert "no checkout was given" in second
     assert "nothing to read" in second
     assert _last_line(without) == "conclusion: failure", "no manifest is a blocking finding"
@@ -633,3 +643,139 @@ def test_a_completed_run_exits_0_for_each_of_the_four_conclusions(
         out = capsys.readouterr().out
         assert _last_line(out) == f"conclusion: {conclusion}"
         assert out.rstrip().splitlines()[-2].startswith("would conclude: ")
+
+
+# --- an eligible run that reaches the sandbox port ----------------------------------------
+
+RAISED = "MARKER_RAISED_4410"
+GUARDED_AUDIT = UNGUARDED.replace("def audit_log():", "def audit_log(user=Depends(require_admin)):")
+
+
+class _ByPurpose(FakeLLM):
+    """A provider that answers a patch request with ``patch`` and every other
+    request with a verdict that says nothing. It never fails, so no run waits."""
+
+    def __init__(self, patch: PatchProposal) -> None:
+        super().__init__()
+        self._patch = patch
+
+    def complete(self, request: LLMRequest) -> LLMResponse:
+        self.requests.append(request)
+        answer = self._patch if request.purpose == "patch" else Verdict()
+        return LLMResponse(
+            raw_output=answer.model_dump_json(), model_id=request.model_id, provider=self.provider
+        )
+
+
+class _RaisingSandbox(FakePatchSandbox):
+    def run(self, request: PatchSandboxRequest) -> PatchSandboxResult:
+        self.requests.append(request)
+        raise RuntimeError(RAISED)
+
+
+def _route_patch(clone: Clone, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> PatchProposal:
+    """A proposal that attaches the rule's dependency to the new route of the
+    clone's head. The finding's id is read from the record of a first run."""
+    stored = tmp_path / "first.json"
+    args = _args(
+        "--event",
+        _clone_event(tmp_path, clone),
+        "--repo-dir",
+        str(clone.path),
+        "--json",
+        str(stored),
+    )
+    assert _run(args) == 0
+    capsys.readouterr()
+    record = RunRecord.model_validate_json(stored.read_bytes())
+    (violation,) = [f for f in record.findings if f.kind is FindingKind.ROUTE_AUTH_VIOLATION]
+    diff = difflib.unified_diff(
+        UNGUARDED.splitlines(keepends=True),
+        GUARDED_AUDIT.splitlines(keepends=True),
+        f"a/{ADMIN_PATH}",
+        f"b/{ADMIN_PATH}",
+    )
+    return PatchProposal(target_finding_ids=[violation.finding_id], unified_diff="".join(diff))
+
+
+def _make_eligible(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the context the command builds the allowlist of a service. The
+    command's own context has none, so its own runs are never eligible."""
+
+    @contextmanager
+    def eligible(
+        repo_dir: Path, pr: PullRequestRef, *, default_branch: str | None = None
+    ) -> Generator[ReviewContext]:
+        assert pr.installation_id is not None
+        allowlist = ServiceAllowlist(
+            installation_ids=frozenset({pr.installation_id}),
+            repository_ids=frozenset({pr.repo_id}),
+            user_ids=frozenset({pr.author_id}),
+        )
+        with local_clone(repo_dir, pr, default_branch=default_branch) as ctx:
+            yield replace(ctx, allowlist=allowlist)
+
+    monkeypatch.setattr("crossguard_pipeline.review.local_clone", eligible)
+
+
+def test_the_commands_own_run_is_not_eligible_and_reaches_no_model_and_no_sandbox(
+    clone: Clone, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    llm = _ByPurpose(_route_patch(clone, tmp_path, capsys))
+    sandbox = _RaisingSandbox()
+    args = _args("--event", _clone_event(tmp_path, clone), "--repo-dir", str(clone.path))
+
+    assert _run(args, skeleton_ports(llm=llm, sandbox=sandbox)) == 0
+
+    out = capsys.readouterr().out
+    assert llm.requests == [] and sandbox.requests == []
+    assert "Not eligible for the model and sandbox stages" in out
+    assert _last_line(out) == "conclusion: failure"
+
+
+def test_a_sandbox_port_that_raises_ends_the_command_with_its_conclusion_and_no_traceback(
+    clone: Clone,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm = _ByPurpose(_route_patch(clone, tmp_path, capsys))
+    sandbox = _RaisingSandbox()
+    _make_eligible(monkeypatch)
+    args = _args("--event", _clone_event(tmp_path, clone), "--repo-dir", str(clone.path))
+
+    assert _run(args, skeleton_ports(llm=llm, sandbox=sandbox)) == 0
+
+    captured = capsys.readouterr()
+    assert len(sandbox.requests) == 1, "the command reached the sandbox port"
+    assert "patch" in [request.purpose for request in llm.requests]
+    assert "Eligible for the model and sandbox stages: yes" in captured.out
+    assert _last_line(captured.out) == "conclusion: failure"
+    assert [line for line in captured.out.splitlines() if line.startswith("conclusion: ")] == [
+        "conclusion: failure"
+    ]
+    everything = captured.out + captured.err
+    assert "Traceback" not in everything and RAISED not in everything
+    assert "RuntimeError" not in everything
+    assert "accepted patch" not in captured.out and "unverified suggestion" not in captured.out
+    assert captured.err == ""
+
+
+def test_with_a_sandbox_port_that_answers_the_same_run_shows_the_accepted_patch(
+    clone: Clone,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm = _ByPurpose(_route_patch(clone, tmp_path, capsys))
+    passing = PatchSandboxResult(patch_applied=True, default_branch_tests_passed=True)
+    sandbox = FakePatchSandbox(passing)
+    _make_eligible(monkeypatch)
+    args = _args("--event", _clone_event(tmp_path, clone), "--repo-dir", str(clone.path))
+
+    assert _run(args, skeleton_ports(llm=llm, sandbox=sandbox)) == 0
+
+    out = capsys.readouterr().out
+    assert len(sandbox.requests) == 1
+    assert "- accepted patch, written by the model, release `agent`" in out
+    assert _last_line(out) == "conclusion: failure", "a patch changes no resolution"

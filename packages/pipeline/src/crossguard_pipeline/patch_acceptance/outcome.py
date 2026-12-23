@@ -109,6 +109,14 @@ class PatchDetail(StrEnum):
     TESTS_NOT_PASSED = "tests-not-passed"
     PROOF_DID_NOT_FAIL_BEFORE = "proof-did-not-fail-before"
     PROOF_DID_NOT_PASS_AFTER = "proof-did-not-pass-after"
+    SANDBOX_ERROR = "sandbox-error"
+    """The call of the sandbox port raised, or what it returned could not be
+    read as a result. The proposal is refused; nothing of the exception is
+    kept."""
+    # any check (written by the stage)
+    CHECK_ERROR = "check-error"
+    """Code of this lane raised while the check of that name was being made.
+    The check counts as not passed and the proposal is refused."""
 
 
 NO_CONFIRMING_CHECK: Final = frozenset(

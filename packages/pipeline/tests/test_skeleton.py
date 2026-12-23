@@ -60,15 +60,14 @@ def test_real_stages() -> None:
         "triage",
         "verify",
         "corroborate",
-        "gate",
-        "conclude_check_run",
-    )
-    assert set(REAL_STAGES) <= set(STAGE_ORDER)
-    assert STUB_STAGES == (
         "request_proof",
         "propose_patch",
         "verify_patch",
+        "gate",
+        "conclude_check_run",
     )
+    assert REAL_STAGES == STAGE_ORDER
+    assert STUB_STAGES == ()
 
 
 def test_skeleton_run_concludes_a_check_run_on_fake_github() -> None:

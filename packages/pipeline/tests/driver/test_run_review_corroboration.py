@@ -371,7 +371,14 @@ def test_the_outcome_carries_the_stages_counts_and_the_contract_is_unchanged() -
     assert outcome.dropped_net_new == (DroppedCount(reason="quote-not-found", count=4),)
     assert outcome.merged_net_new == 1
     names = {f.name for f in dataclasses.fields(ReviewOutcome)}
-    assert {"record", "check_run_id", "stages_run", "verified", "corroborated"} == names
+    patch_fields = {"proof_requests", "patch_requests", "patches", "patch_counts"}
+    assert {
+        "record",
+        "check_run_id",
+        "stages_run",
+        "verified",
+        "corroborated",
+    } | patch_fields == names
     assert ReviewOutcome(record=record, check_run_id=1, stages_run=()).corroborated == (
         CorroborationResult()
     )

@@ -23,6 +23,7 @@ from typing import Final
 from crossguard_contracts import ProofTest, SurfaceClass, match_any
 
 from ..analysis.pysource import parse_module
+from ..patch_acceptance import tables
 from ..scanning.fs import PathKind, classify_path, validate_repo_path
 from ..types import ReviewContext
 from .validate import MAX_PROOF_SOURCE_BYTES
@@ -30,28 +31,22 @@ from .validate import MAX_PROOF_SOURCE_BYTES
 _PATH: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*\.py", re.ASCII)
 _MAX_PATH_CHARS: Final = 255
 
+_INIT: Final = "__init__.py"
+
 STARTUP_NAMES: Final = frozenset(
-    {
-        "conftest.py",
-        "sitecustomize.py",
-        "usercustomize.py",
-        "setup.py",
-        "noxfile.py",
-        "manage.py",
-        "__init__.py",
-        "__main__.py",
-    }
+    {name for name in tables.STARTUP_FILE_NAMES if name.endswith(".py")} | {_INIT}
 )
 """Base names, case-folded, that a proof may not have: a file of that name is
 read when tests are collected, when the interpreter starts or when a package
-is imported. The names of the start-up and configuration list for patches
-that end in ``.py``, which is all a proof's path can be."""
+is imported. There is one table: these are the names of the start-up and
+configuration list for patches (``patch_acceptance.tables.STARTUP_FILE_NAMES``)
+that end in ``.py``, which is all a proof's path can be, and ``__init__.py``,
+which that package refuses for a patch by a rule of its own."""
 
-RUNNER_SHADOW_NAMES: Final = frozenset(
-    {"pytest", "_pytest", "pluggy", "py", "iniconfig", "packaging"}
-)
+RUNNER_SHADOW_NAMES: Final = tables.RUNNER_SHADOW_NAMES
 """First path segments, case-folded and without ``.py``, that would stand in
-front of the test runner or one of its own imports."""
+front of the test runner or one of its own imports. The same object as the
+patch tables' list."""
 
 _FIXTURE_NAMES: Final = frozenset({"fixture", "yield_fixture", "usefixtures"})
 _PLUGINS_NAME: Final = "pytest_plugins"

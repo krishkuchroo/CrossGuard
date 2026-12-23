@@ -18,15 +18,21 @@ Without it no checkout exists: the scan and the tree checks have nothing to
 read, and the manifest is the file given with ``--manifest`` or missing, which
 is a blocking finding.
 
-The stages that run for real are ``stages.REAL_STAGES``. ``verify`` is one of
-them: a model is called only through the provider among the caller's ports,
-and only for an eligible pull request with a trigger fired.
-``corroborate`` is another: it checks each verdict's citation against the
-head commit and a dismissal's reason against the code, and, where a verdict
-would change the gate, asks the same provider twice more, also only for an
-eligible pull request. ``stages.STUB_STAGES`` (the patch stages)
-return empty results, so no patch is run, whatever ports the caller passes.
-The banner says so on every run.
+The stages that run for real are ``stages.REAL_STAGES``, which is every
+stage; none is a stub. ``verify`` is one of them: a model is called only
+through the provider among the caller's ports, and only for an eligible pull
+request with a trigger fired. ``corroborate`` is another: it checks each
+verdict's citation against the head commit and a dismissal's reason against
+the code, and, where a verdict would change the gate, asks the same provider
+twice more, also only for an eligible pull request. The three patch stages
+ask the same provider for a proof test and for a patch, hold each proposal
+to the acceptance checks by code, and run a patch only through the sandbox
+port among the caller's ports; all of that only for an eligible pull
+request. A call of that port that raises refuses the one proposal and the run
+goes on to its conclusion. The context this command builds carries no service
+allowlist, so its own runs are not eligible and reach neither a model nor the
+sandbox port; a driver whose context is eligible does. The banner names the
+stages on every run.
 
 A completed run exits 0 whatever it concludes. Everything that stops a run
 before it starts is one line on standard error and exit status 2. Text that
@@ -223,8 +229,9 @@ def _write_json(path: Path, record: RunRecord) -> None:
 def _banner(*, from_clone: bool) -> tuple[str, str]:
     stages = (
         f"CrossGuard review: real stages: {', '.join(REAL_STAGES)}; "
-        f"stub stages: {', '.join(STUB_STAGES)}; "
-        "a model is called only through the caller's provider and no patch is run"
+        f"stub stages: {', '.join(STUB_STAGES) or 'none'}; "
+        "a model is called only through the caller's provider and a patch is run only "
+        "through the caller's sandbox port"
     )
     if from_clone:
         trees = (
@@ -253,8 +260,10 @@ def run(
     unless the run completed and its record, when asked for, was written.
 
     An exception of a port other than ``LookupError`` from ``pull_request`` is
-    the caller's, as it is for every stage. ``scan_config`` goes to the scan
-    stage.
+    the caller's, as it is for every stage, with one exception: a call of the
+    sandbox port that raises is caught inside ``verify_patch``, which refuses
+    that proposal, so the run still completes. ``scan_config`` goes to the
+    scan stage and to the re-scan of a patched tree.
     """
     flag_error = _flag_error(args)
     if flag_error is not None:
