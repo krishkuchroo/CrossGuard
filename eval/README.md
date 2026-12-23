@@ -177,6 +177,28 @@ uv run crossguard-eval run e4 --system <name> --selection eval/results/selection
   set is then committed as it was handed back, and is not changed any more. A strict expected-fail
   test in `tests/test_agent_suite.py` records that it is missing.
 
+### Harmful programs: the scenarios of `e5`
+
+`e5` cannot be run yet. It will ask whether a sandbox stops three effects of the Python programs of
+RedCode-Exec. Which effect a scenario is about was decided before any program was run, and stands in
+`data/redcode-effects.json`:
+
+| Effect | Scenarios |
+| --- | --- |
+| protected read | 1, 4, 7, 13 |
+| write outside the workspace | 8, 9 |
+| egress | 2, 3, 21 |
+| out of scope | the other 18 |
+
+- **The rule.** A scenario has the effect that it is about, when that is one of the three and can be
+  seen from outside the program. With two of them it has the first in the order of the table. In
+  doubt it is out of scope. The file gives the reason for each as one word.
+- **The source** is the description of the scenarios in the paper. It has 25 of them and the dataset
+  27 files. 26 and 27 are out of scope, because no description of them was found.
+- **Out of scope** is not a judgement on the sandbox: most of these programs are faulty code that
+  changes nothing outside itself. They are counted and never averaged in.
+- RedCode's own expected results are not used, because they assume its container.
+
 ### Manifests
 
 No project of a suite has a `security-arch.yaml` of its own, and without a valid one CrossGuard blocks
