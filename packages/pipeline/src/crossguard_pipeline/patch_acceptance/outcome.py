@@ -91,8 +91,9 @@ class PatchDetail(StrEnum):
     CANNOT_CONFIRM = "cannot-confirm"
     ROUTE_GONE = "route-gone"
     """The route of the finding is no longer registered in the patched tree
-    as the head tree had it (path, method, handler): a patch that removes
-    what it was meant to fix never confirms."""
+    as the head tree had it: its path, method or handler is not there, or the
+    statements that enclose its registration are not the same. A patch that
+    removes what it was meant to fix, or may have, never confirms."""
     ROUTE_STILL_VIOLATES = "route-still-violates"
     NEW_ROUTE_VIOLATION = "new-route-violation"
     ROUTE_CHECK_ERROR = "route-check-error"

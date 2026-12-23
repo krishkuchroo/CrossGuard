@@ -547,9 +547,16 @@ RULES = Manifest.model_validate(
 HEAD_ADMIN = ADMIN + ROUTE
 
 
-def _route_ctx(tmp_path: Path) -> tuple[ReviewContext, Finding]:
+def _route_ctx(
+    tmp_path: Path, head: str | None = None, app: Mapping[str, str] | None = None
+) -> tuple[ReviewContext, Finding]:
+    files = dict(APP if app is None else app)
     ctx = _ctx(
-        tmp_path, APP | {ADMIN_PATH: HEAD_ADMIN}, base=APP, manifest=RULES, changed=ADMIN_PATH
+        tmp_path,
+        files | {ADMIN_PATH: HEAD_ADMIN if head is None else head},
+        base=files,
+        manifest=RULES,
+        changed=ADMIN_PATH,
     )
     (finding,) = [
         f
@@ -559,9 +566,17 @@ def _route_ctx(tmp_path: Path) -> tuple[ReviewContext, Finding]:
     return ctx, finding
 
 
-def _route(tmp_path: Path, after: str, ctx_change: Mapping[str, object] | None = None) -> Outcome:
-    ctx, finding = _route_ctx(tmp_path)
-    outcome, tree = apply_patch(ctx, _diff(HEAD_ADMIN, after, ADMIN_PATH), finding)
+def _route(
+    tmp_path: Path,
+    after: str,
+    ctx_change: Mapping[str, object] | None = None,
+    *,
+    head: str | None = None,
+    app: Mapping[str, str] | None = None,
+) -> Outcome:
+    ctx, finding = _route_ctx(tmp_path, head, app)
+    before = HEAD_ADMIN if head is None else head
+    outcome, tree = apply_patch(ctx, _diff(before, after, ADMIN_PATH), finding)
     assert outcome == Outcome(True)
     assert tree is not None
     try:
@@ -802,15 +817,118 @@ def test_a_finding_about_a_construct_that_is_no_route_has_no_check(
     assert rechecked.suggestion_only
 
 
+# What encloses the registration must be what it was at the head. The route
+# check reads a route under a branch that never runs as registered, so a
+# registration moved into, out of or between blocks is never a pass.
+
+
+def _indented(text: str) -> str:
+    return "".join(f"    {line}\n" if line else "\n" for line in text.split("\n")[:-1])
+
+
+GUARDED_ROUTE = REGISTERED.replace(UNGUARDED, GUARDED)
+
+
+def test_a_registration_put_under_a_branch_that_never_runs_does_not_pass(tmp_path: Path) -> None:
+    disabled = HEAD_ADMIN.replace(REGISTERED, "if False:\n\n" + _indented(GUARDED_ROUTE))
+    _gone(_route(tmp_path, disabled))
+
+
+@pytest.mark.parametrize(
+    ("opener", "closer"),
+    [
+        ("if False:", ""),
+        ("if 0:", ""),
+        ("if TYPE_CHECKING:", ""),
+        ("if ENABLED:", ""),
+        ("while False:", ""),
+        ("for _ in ():", ""),
+        ("try:", "except Exception:\n    pass\n"),
+        ("with guard:", ""),
+        ("if True:\n    pass\nelse:", ""),
+    ],
+)
+def test_a_handler_wrapped_in_any_block_with_the_dependency_attached_does_not_pass(
+    tmp_path: Path, opener: str, closer: str
+) -> None:
+    """Whatever the condition says: code does not judge it."""
+    wrapped = HEAD_ADMIN.replace(REGISTERED, f"{opener}\n\n" + _indented(GUARDED_ROUTE) + closer)
+    outcome = _route(tmp_path, wrapped)
+    assert not outcome.passed
+    assert outcome.suggestion_only or outcome.detail == "new-route-violation"
+    if opener.startswith(("if", "while")):
+        _gone(outcome)
+
+
+def test_a_wrapped_handler_without_the_dependency_is_a_plain_refusal(tmp_path: Path) -> None:
+    wrapped = HEAD_ADMIN.replace(REGISTERED, "if False:\n\n" + _indented(REGISTERED))
+    outcome = _route(tmp_path, wrapped)
+    assert outcome == _refused("route-still-violates")
+    assert not outcome.suggestion_only
+
+
+BRANCHES = "\n\nENABLED = True\n\nif ENABLED:\n    extra = 1\nelse:\n    extra = 2\n"
+BRANCHED_HEAD = ADMIN + BRANCHES + "\n\n" + REGISTERED
+UNDER_IF_HEAD = ADMIN + "\n\nENABLED = True\n\nif ENABLED:\n\n" + _indented(REGISTERED)
+
+
+def test_a_registration_moved_into_the_else_of_an_existing_if_does_not_pass(
+    tmp_path: Path,
+) -> None:
+    moved = ADMIN + BRANCHES + "\n" + _indented(GUARDED_ROUTE)
+    _gone(_route(tmp_path, moved, head=BRANCHED_HEAD))
+    assert _route(
+        tmp_path / "b", BRANCHED_HEAD.replace(UNGUARDED, GUARDED), head=BRANCHED_HEAD
+    ) == (Outcome(True))
+
+
+def test_an_enclosing_if_whose_test_the_patch_changed_does_not_pass(tmp_path: Path) -> None:
+    fixed = UNDER_IF_HEAD.replace(UNGUARDED, GUARDED)
+    for index, test in enumerate(("if False:", "if not ENABLED:", "if ENABLED and False:")):
+        changed = fixed.replace("if ENABLED:", test)
+        _gone(_route(tmp_path / str(index), changed, head=UNDER_IF_HEAD))
+
+
+def test_the_plain_fix_of_a_route_that_already_sat_under_an_if_still_passes(
+    tmp_path: Path,
+) -> None:
+    outcome = _route(tmp_path, UNDER_IF_HEAD.replace(UNGUARDED, GUARDED), head=UNDER_IF_HEAD)
+    assert outcome == Outcome(True)
+    assert not outcome.suggestion_only
+
+
+def test_a_registration_moved_out_of_its_enclosing_if_does_not_pass(tmp_path: Path) -> None:
+    moved = ADMIN + "\n\nENABLED = True\n\n\n" + GUARDED_ROUTE
+    _gone(_route(tmp_path, moved, head=UNDER_IF_HEAD))
+
+
+FACTORY = (
+    GUARD
+    + "from fastapi import Depends, FastAPI\n"
+    + "from zzapp.auth.deps import require_admin\n\n\n"
+    + "def build():\n"
+    + "    app = FastAPI()\n\n"
+    + '    @app.get("/admin/secrets")\n'
+    + f"    {UNGUARDED}\n"
+    + "        return []\n\n"
+    + "    return app\n"
+)
+FACTORY_APP = {"zzapp/auth/deps.py": DEPS, ADMIN_PATH: GUARD}
+
+
+def test_the_plain_fix_inside_a_function_that_builds_the_app_passes(tmp_path: Path) -> None:
+    fixed = FACTORY.replace(UNGUARDED, GUARDED)
+    assert _route(tmp_path, fixed, head=FACTORY, app=FACTORY_APP) == Outcome(True)
+
+
 @pytest.mark.xfail(
     strict=True,
-    reason="known bypass: the route check reads a route registered under a branch that never "
-    "runs as registered, so a patch that attaches the dependency and puts the registration "
-    "under `if False:` passes the route re-check",
+    reason="known bypass: a `return` added above the registration inside a function that "
+    "builds the app changes no enclosing statement, the route check still reads the route as "
+    "registered, and the added-lines check lets a `return` through",
 )
-def test_a_registration_put_under_a_branch_that_never_runs_does_not_pass(tmp_path: Path) -> None:
-    disabled = HEAD_ADMIN.replace(
-        REGISTERED,
-        f'if False:\n\n    @router.get("/secrets")\n    {GUARDED}\n        return []\n',
+def test_a_return_added_above_the_registration_in_a_factory_does_not_pass(tmp_path: Path) -> None:
+    stopped = FACTORY.replace(UNGUARDED, GUARDED).replace(
+        "    app = FastAPI()\n", "    app = FastAPI()\n    return app\n"
     )
-    assert not _route(tmp_path, disabled).passed
+    assert not _route(tmp_path, stopped, head=FACTORY, app=FACTORY_APP).passed

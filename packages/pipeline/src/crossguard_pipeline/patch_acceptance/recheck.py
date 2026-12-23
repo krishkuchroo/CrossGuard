@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Self
 
@@ -220,6 +220,93 @@ class _RouteReading:
         return self._fingerprints(RouteTable(routes=(route,), unresolvable=()))
 
 
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+_Enclosing = tuple[tuple[str, str, str], ...]
+
+
+def _blocks(node: ast.stmt) -> list[tuple[str, list[ast.stmt]]]:
+    """The statement lists of a compound statement, each with the name of the
+    branch it is: ``body``, ``orelse``, ``finalbody``, ``handler:<n>`` for the
+    n-th ``except`` clause and ``case:<n>`` for the n-th ``case``."""
+    if isinstance(node, ast.If | ast.While | ast.For | ast.AsyncFor):
+        return [("body", node.body), ("orelse", node.orelse)]
+    if isinstance(node, ast.Try | ast.TryStar):
+        handlers = [(f"handler:{n}", h.body) for n, h in enumerate(node.handlers)]
+        return [
+            ("body", node.body),
+            *handlers,
+            ("orelse", node.orelse),
+            ("finalbody", node.finalbody),
+        ]
+    if isinstance(node, ast.With | ast.AsyncWith | _Function | ast.ClassDef):
+        return [("body", node.body)]
+    if isinstance(node, ast.Match):
+        return [(f"case:{n}", case.body) for n, case in enumerate(node.cases)]
+    return []
+
+
+def _described(node: ast.stmt, branch: str) -> tuple[str, str, str]:
+    """One enclosing statement: its type, the branch taken, and what says
+    when that branch runs or what it is: the dump of an ``if`` or ``while``
+    test, the name of a definition."""
+    what = ""
+    if isinstance(node, ast.If | ast.While):
+        what = ast.dump(node.test)
+    elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        what = node.name
+    return (type(node).__name__, branch, what)
+
+
+def _enclosing(module: ast.Module | None, route: Route) -> _Enclosing | None:
+    """The chain of compound statements from the module down to the
+    definition a route was read from: the one function definition of the
+    handler's name whose span (first decorator to last line) is the route's.
+    None when the file does not parse or not exactly one such definition is
+    found."""
+    if module is None:
+        return None
+    name = route.handler.rpartition(".")[2]
+    found: list[list[tuple[ast.stmt, str]]] = []
+    stack: list[tuple[list[ast.stmt], list[tuple[ast.stmt, str]]]] = [(module.body, [])]
+    while stack:
+        statements, chain = stack.pop()
+        for statement in statements:
+            if isinstance(statement, _Function) and statement.name == name:
+                first = min([statement.lineno, *(d.lineno for d in statement.decorator_list)])
+                if (first, statement.end_lineno or statement.lineno) == route.span:
+                    found.append(chain)
+            for branch, block in _blocks(statement):
+                stack.append((block, [*chain, (statement, branch)]))
+    if len(found) != 1:
+        return None
+    return tuple(_described(node, branch) for node, branch in found[0])
+
+
+def _same_enclosing(
+    head: PythonTree,
+    patched: PythonTree,
+    before: Sequence[Route],
+    after: Sequence[Route],
+    wanted: Counter[_RouteKey],
+) -> bool:
+    """Whether every route of the finding is registered under the same chain
+    of enclosing statements in the patched file as in the head file, each
+    registration counted. False when a chain cannot be told on either side."""
+    chains: list[Counter[tuple[_RouteKey, _Enclosing]]] = []
+    for tree, routes in ((head, before), (patched, after)):
+        told: Counter[tuple[_RouteKey, _Enclosing]] = Counter()
+        for route in routes:
+            key = _route_key(route)
+            if key not in wanted:
+                continue
+            chain = _enclosing(tree.module(route.file), route)
+            if chain is None:
+                return False
+            told[key, chain] += 1
+        chains.append(told)
+    return chains[0] == chains[1]
+
+
 def recheck_route_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTree) -> Outcome:
     """Whether the route of a route-auth finding is still registered after the
     patch and has no violation left, with no violation more anywhere.
@@ -246,7 +333,19 @@ def recheck_route_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTre
       registration that is commented out, another path and another method;
     * a route of the finding still has a violation in the patched tree, or
       the finding's fingerprint is not there less often than at the head:
-      ``route-still-violates``.
+      ``route-still-violates``;
+    * what encloses the definition a route of the finding is read from is not
+      the same in the patched file as in the head file: ``route-gone``. The
+      chain of compound statements from the module down to that definition is
+      compared: each one's type (``if``, ``while``, ``for``, ``try``,
+      ``with``, ``match``, a function, a class), the branch the definition
+      sits in (body, ``else``, the n-th ``except`` or ``case``, ``finally``),
+      the dump of an ``if`` or ``while`` test and the name of a function or
+      class. So a registration moved into, out of or between conditional
+      blocks, and an enclosing test that was changed, never pass, whatever
+      the condition says: the route check reads a route under a branch that
+      never runs as registered. A file that does not parse and a definition
+      that cannot be found again are ``route-gone`` as well.
 
     ``no-check-available`` and ``route-gone`` are no refusal of the patch: no
     check could confirm it (``Outcome.suggestion_only``), as for a scanner
@@ -270,7 +369,14 @@ def recheck_route_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTre
     route, a path or a handler. The patched tree is a workspace only this
     process writes, and it decides only whether that route is there and what
     it carries. The count by fingerprint is the one the manifest checks use
-    for new and pre-existing.
+    for new and pre-existing. The rule on what encloses a registration
+    anchors on the route table's own handler name and span for each side and
+    on the ``ast`` of the two files as the route check parsed them; it reads
+    no route by itself, and it can only take a pass away.
+
+    Gap, with a strict expected-fail test: a registration made unreachable
+    without a change to what encloses it (a ``return`` added above it inside
+    a function that builds the router) is not seen.
     """
     try:
         return _recheck_route_finding(ctx, finding, tree)
@@ -288,8 +394,10 @@ def _recheck_route_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTr
     read_regular(tree.root, finding.file)
     root = reference_root(ctx)
     reference = None if root is None else PythonTree.load(root, max_bytes=limit)
-    head = _RouteReading.of(PythonTree.load(ctx.head_dir, max_bytes=limit), manifest, reference)
-    patched = _RouteReading.of(PythonTree.load(tree.root, max_bytes=limit), manifest, reference)
+    head_tree = PythonTree.load(ctx.head_dir, max_bytes=limit)
+    patched_tree = PythonTree.load(tree.root, max_bytes=limit)
+    head = _RouteReading.of(head_tree, manifest, reference)
+    patched = _RouteReading.of(patched_tree, manifest, reference)
     before, after = head.fingerprints(), patched.fingerprints()
     target = finding.fingerprint
     if before[target] == 0:
@@ -309,4 +417,8 @@ def _recheck_route_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTr
     )
     if still or after[target] >= before[target]:
         return _refused(PatchDetail.ROUTE_STILL_VIOLATES)
+    if not _same_enclosing(
+        head_tree, patched_tree, head.table.routes, patched.table.routes, wanted
+    ):
+        return _refused(PatchDetail.ROUTE_GONE)
     return Outcome(True)
