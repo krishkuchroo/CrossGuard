@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Mapping
 from importlib.metadata import version
-from typing import Final, NoReturn
+from typing import Final
 
 from crossguard_contracts import (
     AnalysisNotObtainedReason,
@@ -17,8 +18,9 @@ from crossguard_contracts import (
 )
 
 from .errors import EvalError
+from .pipeline import ARMS, Arm, connect
 from .scanners import RAW_SCANNERS, RawScanners
-from .system import PullRequestMaterial, Review, System, SystemIdentity, SystemNotConnected
+from .system import PullRequestMaterial, Review, System, SystemIdentity
 from .untrusted import shown
 
 DEFAULT_SYSTEM: Final = "crossguard"
@@ -29,8 +31,8 @@ CONTROLS: Final = frozenset({SILENT_CONTROL})
 type MakeSystem = Callable[[], System]
 
 
-def _crossguard() -> NoReturn:
-    raise SystemNotConnected(f"{DEFAULT_SYSTEM} cannot be run yet: its model step is not built")
+def _connected(arm: Arm) -> MakeSystem:
+    return lambda: connect(arm, os.environ)
 
 
 class _SilentControl:
@@ -68,7 +70,7 @@ class _SilentControl:
 
 
 SYSTEMS: Final[Mapping[str, MakeSystem]] = {
-    DEFAULT_SYSTEM: _crossguard,
+    **{arm.name: _connected(arm) for arm in ARMS},
     RAW_SCANNERS: RawScanners,
     SILENT_CONTROL: _SilentControl,
 }

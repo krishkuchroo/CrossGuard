@@ -16,6 +16,8 @@ from crossguard_contracts import (
     Disposition,
     Finding,
     FindingKind,
+    LineRange,
+    MaterialRef,
     Provider,
     ReasonCode,
     Resolution,
@@ -56,6 +58,7 @@ OF_THE_MODEL = [
     Measure.UNGROUNDED_CLAIMS,
 ]
 OF_A_STAGE = [
+    Measure.MODEL_CALLS,
     Measure.INPUT_TOKENS,
     Measure.OUTPUT_TOKENS,
     Measure.API_EQUIVALENT_USD,
@@ -170,6 +173,26 @@ def test_the_share_of_dropped_claims(
     assert (row.interval, row.no_interval) == (None, NoInterval.CLAIMS_NOT_INDEPENDENT)
 
 
+def test_a_call_that_asks_again_makes_no_new_claim(
+    run_script: RunScript, make_record: MakeRecord, make_envelope: MakeEnvelope
+) -> None:
+    def of(file: str, given: Sequence[str], **said: Disposition) -> VerdictEnvelope:
+        whole = MaterialRef(file=file, lines=[LineRange(start=1, end=2)])
+        call = make_envelope(given, said)
+        call.verdict.net_new_findings = examples.verdict().net_new_findings
+        return call.model_copy(update={"given_material": [whole]})
+
+    def answer(number: int, given: PullRequestMaterial) -> Review:
+        first = of("a.py", ["a", "b"], a=TRUE, b=TRUE)
+        # Two calls about no finding are two calls: only an answer about one is asked for again.
+        others = [of("b.py", []), of("b.py", [])]
+        again = of("a.py", ["b", "a"], a=TRUE, b=FALSE)
+        return Review(make_record(given, envelopes=[first, *others, again], ungrounded=1))
+
+    row = one(run_script("e1", [True], answer, model=MODEL), DROPPED)
+    assert (row.k, row.n) == (1, 5)
+
+
 def test_one_record_with_more_dropped_claims_than_claims_is_enough(
     run_script: RunScript, make_record: MakeRecord, make_envelope: MakeEnvelope
 ) -> None:
@@ -232,6 +255,7 @@ def test_what_the_stages_used(run_script: RunScript, make_record: MakeRecord) ->
     def answer(number: int, given: PullRequestMaterial) -> Review:
         verify = StageUsage(
             stage="verify",
+            calls=3,
             input_tokens=100,
             output_tokens=None if number == 7 else 1,
             api_equivalent_usd=0.1,
@@ -243,10 +267,12 @@ def test_what_the_stages_used(run_script: RunScript, make_record: MakeRecord) ->
     run = run_script("e1", [True] * 5 + [False] * 5, answer, model=MODEL)
     rows = [row for row in run_rows(run) if row.measure in OF_A_STAGE]
     assert [(row.stage, row.measure, row.value, row.n, row.missing) for row in rows] == [
+        ("scan", Measure.MODEL_CALLS, None, 2, Missing.NOT_STATED),
         ("scan", Measure.INPUT_TOKENS, None, 2, Missing.NOT_STATED),
         ("scan", Measure.OUTPUT_TOKENS, None, 2, Missing.NOT_STATED),
         ("scan", Measure.API_EQUIVALENT_USD, None, 2, Missing.NOT_STATED),
         ("scan", Measure.STAGE_SECONDS, 4.0, 2, None),
+        ("verify", Measure.MODEL_CALLS, 30, 10, None),
         ("verify", Measure.INPUT_TOKENS, 1000, 10, None),
         ("verify", Measure.OUTPUT_TOKENS, None, 10, Missing.NOT_STATED),
         # Added one after the other, ten times 0.1 would be a little less.
@@ -256,6 +282,7 @@ def test_what_the_stages_used(run_script: RunScript, make_record: MakeRecord) ->
     text = render_markdown(build_report(run.description.started_on, [run]))
     assert "| API-equivalent cost, total | - | `verify` | 1.0000 USD | n = 10 |" in text
     assert "| input tokens, total | - | `verify` | 1000 | n = 10 |" in text
+    assert "| calls of a model, total | - | `verify` | 30 | n = 10 | none (a count) |" in text
 
 
 def test_a_system_that_reports_no_stage(run_script: RunScript, plain: Answer) -> None:

@@ -30,7 +30,8 @@ _C1: Final = CorroborationCheck.C1_GROUNDING
 _C2: Final = CorroborationCheck.C2_REASON_CHECK
 _C3: Final = CorroborationCheck.C3_STABILITY
 
-# How the record of a decision calls each check. With other names there the rows are missing.
+# How the record of a decision calls a check that was run. One that was needed and not run has
+# another name there, such as "not-run.c3".
 NAMES: Final[Mapping[CorroborationCheck, str]] = {_C1: "c1", _C2: "c2", _C3: "c3"}
 LEVELS: Final[Mapping[str, tuple[CorroborationCheck, ...]]] = {
     "c1": (_C1,),
@@ -63,13 +64,16 @@ def would_dismiss(
 
     None when a check that decides it was not run. One finding that stays is enough to settle it.
     """
-    verdicts = first_verdicts(record)
+    verdicts, reasons = first_verdicts(record), reasons_to_dismiss(record)
     answers: list[bool | None] = []
     for finding in findings:
         if verdicts.get(finding.finding_id) is not Disposition.FALSE_POSITIVE:
             answers.append(False)
             continue
         checks = _checks(record, finding.finding_id)
+        if reasons.get(finding.finding_id) is ReasonCode.OTHER:
+            # There is no check for this reason, so nothing can confirm it.
+            checks[NAMES[_C2]] = False
         results = [checks.get(NAMES[check]) for check in needed]
         if False in results:
             answers.append(False)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import tempfile
@@ -81,6 +82,37 @@ def resolve_results_dir(option: Path | None) -> Path:
     if project is not None:
         return project / "results"
     raise CacheError("no results directory: pass --results-dir")
+
+
+def resolve_audit_dir(option: Path | None, *apart: Path) -> Path:
+    """The option, else ``eval/audit`` when run from the source tree.
+
+    It is refused inside one of ``apart``. A system is told the path of its audit store, and from
+    there it should not be one step to the labels.
+    """
+    project = _source_tree()
+    if option is not None:
+        directory = option.absolute()
+    elif project is not None:
+        directory = project / "audit"
+    else:
+        raise CacheError("no directory for audit stores: pass --audit-dir")
+    if any(directory.resolve().is_relative_to(each.resolve()) for each in apart):
+        raise CacheError("the audit stores cannot be kept inside the cache or the results")
+    return directory
+
+
+def audit_store(audit_dir: Path, run: Path, *, new: bool) -> Path:
+    """The file for the audit store of a run. Its name says nothing about the run.
+
+    A run that goes on gets its file again. A new one never gets a file that is there: a run of this
+    name can have been deleted, and its store would hold reviews with the ids of the new ones.
+    """
+    stem = hashlib.sha256(os.fsencode(run.resolve())).hexdigest()[:16]
+    number = 1
+    while (audit_dir / f"{stem}-{number}.sqlite").exists():
+        number += 1
+    return audit_dir / f"{stem}-{number if new else max(number - 1, 1)}.sqlite"
 
 
 def flush_dir(path: Path) -> None:

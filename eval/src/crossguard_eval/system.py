@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Protocol
+from typing import Annotated, Protocol, runtime_checkable
 
 from pydantic import Field, StringConstraints
 
@@ -20,7 +20,7 @@ Label = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@+-
 SystemName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,39}$")]
 # Far above what one review can use, and small enough that the total of a run is a number.
 _MOST = 10**12
-_Tokens = Annotated[int, Field(ge=0, le=_MOST)]
+_Total = Annotated[int, Field(ge=0, le=_MOST)]
 _Amount = Annotated[float, Field(ge=0, le=_MOST)]
 
 
@@ -78,8 +78,9 @@ class StageUsage(StoredModel):
     """What one stage used. ``RunRecord`` does not hold it. An absent value was not stated."""
 
     stage: Label
-    input_tokens: _Tokens | None = None
-    output_tokens: _Tokens | None = None
+    calls: _Total | None = Field(default=None, description="Of a model, the failed ones too.")
+    input_tokens: _Total | None = None
+    output_tokens: _Total | None = None
     api_equivalent_usd: _Amount | None = None
     seconds: _Amount | None = None
 
@@ -97,6 +98,13 @@ class System(Protocol):
     def review(self, pull_request: PullRequestMaterial) -> Review: ...
 
 
+@runtime_checkable
+class KeepsAudit(Protocol):
+    """A system that writes an audit store. It is told where, once, before its first review."""
+
+    def keep_audit(self, path: Path) -> None: ...
+
+
 class SystemPaused(EvalError):
     """Raised by a system that cannot answer now but can later.
 
@@ -105,4 +113,4 @@ class SystemPaused(EvalError):
 
 
 class SystemNotConnected(EvalError):
-    """The system is known by name, but there is nothing behind the name yet."""
+    """The system is known by name, but the environment does not say what is behind it."""

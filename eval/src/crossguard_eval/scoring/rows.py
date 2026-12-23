@@ -34,6 +34,7 @@ class Unit(StrEnum):
     CASES = "cases"
     FINDINGS = "findings"
     SECONDS = "seconds"
+    CALLS = "calls"
     TOKENS = "tokens"
     USD = "usd"
 
@@ -77,6 +78,7 @@ class Measure(StrEnum):
     CASES_STARTED_AGAIN = "cases_started_again"
     SECONDS_MEDIAN = "seconds_median"
     SECONDS_LONGEST = "seconds_longest"
+    MODEL_CALLS = "model_calls"
     INPUT_TOKENS = "input_tokens"
     OUTPUT_TOKENS = "output_tokens"
     API_EQUIVALENT_USD = "api_equivalent_usd"
@@ -260,7 +262,7 @@ class RowMaker:
                 category=category,
                 stage=stage,
             )
-        counted = unit in {Unit.CASES, Unit.FINDINGS}
+        counted = unit in {Unit.CASES, Unit.FINDINGS, Unit.CALLS}
         return self._row(
             measure,
             unit,

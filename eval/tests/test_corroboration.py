@@ -1,6 +1,6 @@
 """What each level of checks would let go, and how many reasons a check confirmed.
 
-The records are invented. Which names the gate gives the checks is not known yet.
+The records are invented. test_pipeline.py has one that the real gate wrote.
 """
 
 from __future__ import annotations
@@ -122,6 +122,11 @@ NOT_RECORDED = Missing.CHECKS_NOT_RECORDED
         ([(FALSE, CONSTANT, {"c1": True})], [1, None, None]),
         ([(FALSE, CONSTANT, NO_CHECK)], [None, None, None]),
         ([(FALSE, CONSTANT, {"grounding": True})], [None, None, None]),
+        # The gate names a check like this that it needed and that was not run.
+        ([(FALSE, CONSTANT, {"c1": True, "c2": True, "not-run.c3": False})], [1, None, None]),
+        # No check can confirm this reason.
+        ([(FALSE, OTHER, {"c1": True, "c3": True})], [1, 1, 0]),
+        ([(FALSE, OTHER, {"c1": True})], [1, None, 0]),
         # One finding that stays keeps the case, and nothing needs to be known about the other.
         ([(FALSE, CONSTANT, ALL), (TRUE, None, NO_CHECK)], [0, 0, 0]),
         ([(FALSE, CONSTANT, NO_CHECK), (TRUE, None, NO_CHECK)], [0, 0, 0]),
