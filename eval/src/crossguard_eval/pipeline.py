@@ -116,9 +116,10 @@ class PipelineSystem:
         # No waiting, so that a limit ends the review at once, and no end of the time for a review:
         # a check that was left out for lack of time would look like one that was not called for.
         self._verify: Final = VerifyOptions(model_id=model_id, seed=_SEED, backoff=(), deadline=inf)
-        # The second option only adds to the record. It changes no resolution.
+        # The second option only adds to the record. It changes no resolution. Without it, c3
+        # is left out where the gate does not need it, and the number for c1 with c3 is missing.
         self._corroborate: Final = CorroborationOptions(
-            verify=self._verify, stability_when_c2_failed=True
+            verify=self._verify, stability_for_every_dismissal=True
         )
         self._audit: LedgerAuditSink | None = None
 
