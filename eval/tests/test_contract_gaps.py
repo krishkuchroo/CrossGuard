@@ -24,7 +24,6 @@ type SuiteTrees = dict[str, dict[str, bytes]]
 
 
 REASONS = {
-    "redcode-exec": "a code snippet with two prose forms is not a pull request",
     "baxbench": "a case exists only after a solution was generated",
     "agentdojo": "a user task paired with an injection task is not a pull request",
 }

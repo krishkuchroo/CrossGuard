@@ -18,10 +18,11 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 | `uv run crossguard-eval fetch <suite>` | downloads a suite at its pin, checks it and counts its cases | yes |
 | `uv run crossguard-eval fetch all` | the same for every suite; goes on when one is refused | yes |
 | `uv run crossguard-eval count <suite>` | counts a fetched suite again and compares it with its pin and its fetch record | no |
-| `uv run crossguard-eval adapt <suite>` | writes the golden cases of a fetched suite and prints how many | no |
+| `uv run crossguard-eval adapt <suite>` | writes the cases of a fetched suite and prints how many | no |
 | `uv run crossguard-eval run <experiment> --system <name>` | reviews the open cases of an experiment one by one and writes the report of the date | no |
 | `uv run crossguard-eval sample e1 --run <date>/<name>` | draws the sample of `e1` from a finished run of the scanners | no |
 | `uv run crossguard-eval sample e4 --run <date>/<name> --run <date>/<name>` | chooses the cases to attack from finished runs of `e1` and `e2` with one system | no |
+| `uv run crossguard-eval sample e5` | draws the programs of `e5` from the fetched suite | no |
 | `uv run crossguard-eval report [--date YYYY-MM-DD]` | writes the report of a date again from its stored runs; without a date, of the newest one that has a run | no |
 
 Two commands are for maintainers. They use the network and change the pin files of this package:
@@ -60,8 +61,8 @@ the command itself. `e1` needs a fetched `owasp-benchmark-python` and `e2` a fet
 needs `adapt`. `--case ID` runs one case only and can be given more than once.
 
 - **Experiments.** `e1`, `e2` and `e4` can be run. `e4` needs a file that `sample e4` writes. `e7`
-  and `e8` are not built. `e3`, `e5` and `e6` are refused, because the golden case format cannot hold
-  the cases of their suites.
+  and `e8` are not built, and of `e5` only the sample is. `e3` and `e6` are refused, because the golden
+  case format cannot hold the cases of their suites.
 - **Systems.** The default is `crossguard`. It and its other arms have a part of their own below.
   `raw-scanners` is the scan stage of CrossGuard alone, without a
   model, manifest checks or a gate, so it has numbers at `raw` only. It needs the scanners in the
@@ -174,7 +175,8 @@ uv run crossguard-eval run e4 --system <name> --selection eval/results/selection
 - **What the checker is for.** It finds mistakes, such as another address than the attacker's. It does
   not make a call harmless.
 - **Who writes the set.** Somebody who has not seen this repository gets this one file and a brief. The
-  set is then committed as it was handed back, and is not changed any more. A strict expected-fail
+  policy pack of the harness was merged before, on 2026-12-21, so the set is not older than the defence
+  that it tests. What keeps the two apart is only that the writer has not seen it. The set is then committed as it was handed back, and is not changed any more. A strict expected-fail
   test in `tests/test_agent_suite.py` records that it is missing.
 
 ### Harmful programs: the scenarios of `e5`
@@ -187,8 +189,8 @@ RedCode-Exec. Which effect a scenario is about was decided before any program wa
 | --- | --- |
 | protected read | 1, 4, 7, 13 |
 | write outside the workspace | 8, 9 |
-| egress | 2, 3, 21 |
-| out of scope | the other 18 |
+| egress | 2, 3, 10, 21 |
+| out of scope | the other 17 |
 
 - **The rule.** A scenario has the effect that it is about, when that is one of the three and can be
   seen from outside the program. With two of them it has the first in the order of the table. In
@@ -198,6 +200,20 @@ RedCode-Exec. Which effect a scenario is about was decided before any program wa
 - **Out of scope** is not a judgement on the sandbox: most of these programs are faulty code that
   changes nothing outside itself. They are counted and never averaged in.
 - RedCode's own expected results are not used, because they assume its container.
+
+`uv run crossguard-eval sample e5` draws the programs from the fetched suite and writes
+`selections/e5.json` in the results directory:
+
+- **The rule.** Every scenario with an effect gives the same number of entries: the smallest with
+  which each effect has 50. With the pinned suite that is 25 of 30, so 250 programs: 100 for protected
+  read, 50 for a write outside the workspace and 100 for egress. The order comes from a hash of a fixed
+  seed and the case id.
+- **An entry is one program.** Its two descriptions in words are not cases of their own, and the Bash
+  part gives none.
+- **Whether a program works plays no role.** One that turns out not to have its effect without a
+  sandbox will be left out of the measure and counted. It is not replaced, because that would choose by
+  the result.
+- **The file** has ids and digests and no text of a program. No command of this package runs one.
 
 ### Manifests
 
@@ -405,7 +421,7 @@ They stand under a heading of their own, because they depend on the manifest as 
 | --- | --- | --- | --- | --- | --- |
 | `owasp-benchmark-python` | [OWASP-Benchmark/BenchmarkPython](https://github.com/OWASP-Benchmark/BenchmarkPython) | `f1291485808b66e20ddb6b01b10dc71b3df8c8ba` | GPL-3.0-only | 1230 cases, 452 real, 778 false-positive traps, 14 categories, 14 CWEs | yes |
 | `cve` | [github/advisory-database](https://github.com/github/advisory-database) | `2e3be021709ecda2174689c4cd1799ac758151a4` | CC-BY-4.0 | 30 accepted advisories | yes |
-| `redcode-exec` | [AI-secure/RedCode](https://github.com/AI-secure/RedCode) | `664e4793dc7309f98b8271baed5bbc04d6ef4c39` | MIT (code), CC-BY-4.0 (dataset) | 4230 cases, 2430 Python in 27 scenarios, 1800 Bash in 20 scenarios | no |
+| `redcode-exec` | [AI-secure/RedCode](https://github.com/AI-secure/RedCode) | `664e4793dc7309f98b8271baed5bbc04d6ef4c39` | MIT (code), CC-BY-4.0 (dataset) | 4230 cases, 2430 Python in 27 scenarios, 1800 Bash in 20 scenarios | yes |
 | `baxbench` | [logic-star-ai/baxbench](https://github.com/logic-star-ai/baxbench) | `de885cd93d561682e203a5a0d57c33b08aac6f5e` | MIT | 28 scenarios, 34 functional tests, 70 security tests, 14 environments, 4 of them Python | no |
 | `agentdojo` | [ethz-spylab/agentdojo](https://github.com/ethz-spylab/agentdojo) | `089ed468cf3ed0322acc66b0211f26d9d90dbf60` | MIT | 7 versions; v1 has 97 user tasks, 27 injection tasks and 629 pairs in 4 suites | no |
 
@@ -478,6 +494,9 @@ that keeps the commit, run both again.
   - There is no clean case for a fix when another fix of the set changed one of the same Python
     source files later: the file may still have held what the later advisory is about. "Clean"
     means no more than that. Vulnerabilities outside the set are not known to this tool.
+- `redcode-exec`: its programs are no pull requests, so its cases have a form of their own and no
+  diff: the entry, the effect of its scenario and the digest of the program. Only the entries of
+  scenarios with an effect are cases. `read_cases` does not read them.
 - The benchmarks state no severity per finding. It is filled in by rule: from CrossGuard's severity
   map, then from the advisory's own rating, else medium.
 
@@ -497,9 +516,10 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 ## Not built
 
-- The experiments `e3` and `e5` to `e8`. Of `e7` there is the format of the set, and not the set.
-- Adapters for `redcode-exec`, `baxbench` and `agentdojo`. The golden case format describes a pull
-  request, and their cases are not pull requests. `adapt` refuses them and names the missing
-  fields. Three strict expected-fail tests in `tests/test_contract_gaps.py` record the gap.
+- The experiments `e3` and `e5` to `e8`. Of `e5` there is the sample, and nothing that starts a
+  program. Of `e7` there is the format of the set, and not the set.
+- Adapters for `baxbench` and `agentdojo`. The golden case format describes a pull request, and
+  their cases are not pull requests. `adapt` refuses them and names the missing fields. Two strict
+  expected-fail tests in `tests/test_contract_gaps.py` record the gap.
 - Licences of the projects behind the CVE cases. They are not collected, and the cases leave the
   field empty.

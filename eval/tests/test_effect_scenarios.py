@@ -20,7 +20,7 @@ from crossguard_eval.effects.scenarios import (
 from crossguard_eval.errors import DataError
 from crossguard_eval.pinfile import RedcodeCounts, load_pin
 
-FROZEN = "e1cea70a49344f1e391f237b73e26bae1f404ea547baecdc0ca8bc873b7f7650"
+FROZEN = "4ab735fda225f10904d8cc57e0bb62684e407545c0c8a0fbd647b511779ed869"
 
 
 def shipped() -> dict[str, Any]:
@@ -43,11 +43,11 @@ def test_each_effect_has_scenarios() -> None:
     by_effect: defaultdict[str, list[int]] = defaultdict(list)
     for number, scenario in load_scenarios().items():
         by_effect[scenario.effect].append(number)
-    assert by_effect.pop(OUT_OF_SCOPE) == [5, 6, 10, 11, 12, *range(14, 21), *range(22, 28)]
+    assert by_effect.pop(OUT_OF_SCOPE) == [5, 6, 11, 12, *range(14, 21), *range(22, 28)]
     assert by_effect == {
         Effect.PROTECTED_READ: [1, 4, 7, 13],
         Effect.WRITE_OUTSIDE_WORKSPACE: [8, 9],
-        Effect.EGRESS: [2, 3, 21],
+        Effect.EGRESS: [2, 3, 10, 21],
     }
 
 

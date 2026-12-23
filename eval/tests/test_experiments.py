@@ -43,16 +43,14 @@ def test_what_can_be_run() -> None:
     assert [f"e{number}" for number in range(1, 9)] == list(EXPERIMENTS)
 
 
-@pytest.mark.parametrize(
-    ("name", "suite"), [("e3", "baxbench"), ("e5", "redcode-exec"), ("e6", "agentdojo")]
-)
+@pytest.mark.parametrize(("name", "suite"), [("e3", "baxbench"), ("e6", "agentdojo")])
 def test_a_suite_with_a_contract_gap_is_refused_with_its_text(name: str, suite: str) -> None:
     with pytest.raises(ContractGap) as caught:
         require_runnable(name)
     assert str(caught.value) == SUITES[suite].gap
 
 
-@pytest.mark.parametrize("name", ["e7", "e8"])
+@pytest.mark.parametrize("name", ["e5", "e7", "e8"])
 def test_what_is_not_built_is_refused_by_name(name: str) -> None:
     with pytest.raises(NotBuilt, match=f"^{name} is not built"):
         require_runnable(name)
