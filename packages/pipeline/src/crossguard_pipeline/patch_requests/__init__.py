@@ -12,7 +12,14 @@ The two system prompts are not exported from here: other packages may record
 a prompt's version name and nothing of its text.
 """
 
-from .material import NotAsked, finding_input, proof_paths, proof_slice
+from .material import (
+    REQUIRES_KEY,
+    NotAsked,
+    finding_input,
+    patch_slice,
+    proof_paths,
+    proof_slice,
+)
 from .options import (
     DEFAULT_PATCH_BUDGET_S,
     DEFAULT_PROOF_BUDGET_S,
@@ -22,9 +29,16 @@ from .options import (
     PatchOptions,
 )
 from .prompts import PATCH_PROMPT_VERSION, PROOF_PROMPT_VERSION
-from .proof_rules import ProofDrop, proof_refusal
-from .run import ProofRequests, ReasonCount, request_proofs
-from .select import proof_candidates
+from .proof_rules import RUNNER_SHADOW_NAMES, STARTUP_NAMES, ProofDrop, proof_refusal
+from .run import (
+    PATCH_WINDOW_MARGIN,
+    PatchRequests,
+    ProofRequests,
+    ReasonCount,
+    propose_patches,
+    request_proofs,
+)
+from .select import patch_candidates, proof_candidates
 from .validate import (
     MAX_ANSWER_BYTES,
     MAX_DIFF_BYTES,
@@ -43,18 +57,26 @@ __all__ = [
     "MAX_PROOF_SOURCE_BYTES",
     "MAX_SANDBOX_RUNS",
     "PATCH_PROMPT_VERSION",
+    "PATCH_WINDOW_MARGIN",
     "PROOF_PROMPT_VERSION",
+    "REQUIRES_KEY",
+    "RUNNER_SHADOW_NAMES",
+    "STARTUP_NAMES",
     "NotAsked",
     "PatchOptions",
+    "PatchRequests",
     "ProofDrop",
     "ProofRequests",
     "ReasonCount",
     "finding_input",
     "parse_patch",
     "parse_proof",
+    "patch_candidates",
+    "patch_slice",
     "proof_candidates",
     "proof_paths",
     "proof_refusal",
     "proof_slice",
+    "propose_patches",
     "request_proofs",
 ]

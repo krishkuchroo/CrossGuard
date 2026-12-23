@@ -21,21 +21,33 @@ is defined here because this module is the first to give one, and
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import Path
 from typing import Final
 
-from crossguard_contracts import Finding, FindingClass, Manifest, SurfaceClass, match_any
+from crossguard_contracts import (
+    Finding,
+    FindingClass,
+    FindingKind,
+    Manifest,
+    SurfaceClass,
+    match_any,
+)
 
 from ..analysis.pysource import is_python_file, split_lines
 from ..conformance import MANIFEST_PATH
 from ..scanning.fs import read_regular
 from ..types import ChangedFile, ReviewContext
-from ..verifier.material import usable_path
+from ..verifier.material import manifest_slice, usable_path
 from ..verifier.prompt import FileLines, FindingEntry, FixedParts, InputParts, json_line
 
 _SNIFF_BYTES: Final = 256
+
+REQUIRES_KEY: Final = "finding_requires"
+"""The key of the patch call's slice under which a route finding's rule names
+the dependency the route has to declare."""
 
 
 class NotAsked(StrEnum):
@@ -206,3 +218,28 @@ def proof_slice(manifest: Manifest | None) -> str:
             "test_paths": list(proof_paths(manifest)),
         }
     )
+
+
+def patch_slice(manifest: Manifest | None, finding: Finding) -> str:
+    """What the patch call is shown of the manifest, as one line of JSON.
+
+    The verify stage's slice as it is (``verifier.material.manifest_slice``).
+    For a route-auth finding whose ``manifest_rule`` is the id of a rule of
+    ``manifest.routes.rules``, the same object with one more key,
+    ``REQUIRES_KEY``, holding that rule's ``requires``. No other finding gets
+    the key, and an empty slice stays empty.
+
+    Anchor: the name is read from the default branch's manifest by the rule's
+    id. The id on a route finding was written by the manifest checks from
+    that same manifest; no text of the finding is put into the slice.
+    """
+    shown = manifest_slice(manifest)
+    if manifest is None or finding.kind is not FindingKind.ROUTE_AUTH_VIOLATION:
+        return shown
+    held: dict[str, object] = json.loads(shown)
+    if not held:
+        return shown
+    for rule in manifest.routes.rules:
+        if rule.id == finding.manifest_rule:
+            return json_line({**held, REQUIRES_KEY: rule.requires})
+    return shown

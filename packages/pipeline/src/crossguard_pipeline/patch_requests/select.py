@@ -1,8 +1,10 @@
-"""Which findings a proof is asked for (spec 5.1, 5.2 step 6).
+"""Which findings a proof or a patch is asked for (spec 5.1, 5.2 step 6).
 
-The list is decided from what code wrote: a finding's kind and novelty, and
-the checks the corroborate stage put next to it. Nothing here reads a text a
-model wrote.
+The lists are decided from what code wrote: a finding's kind, class and
+novelty, and the checks the corroborate stage put next to it. Of a verdict
+this module reads the finding id, which code matched to a finding of the run,
+and the disposition enum; of a check its name and whether it passed. No text
+a model wrote is read here.
 """
 
 from __future__ import annotations
@@ -10,7 +12,15 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import Final
 
-from crossguard_contracts import Check, CorroborationCheck, Finding, FindingKind, Novelty
+from crossguard_contracts import (
+    Check,
+    CorroborationCheck,
+    Disposition,
+    Finding,
+    FindingClass,
+    FindingKind,
+    Novelty,
+)
 
 from ..types import CorroborationResult
 
@@ -64,3 +74,59 @@ def proof_candidates(
         and finding.novelty is Novelty.NEW
         and finding_id in grounded
     )
+
+
+def _confirmed_by_verdict(corroborated: CorroborationResult) -> frozenset[str]:
+    """The ids for which at least one verdict was handed on and every one of
+    them is ``true_positive`` with ``c1`` passed.
+
+    Every verdict has to agree, the way the gate asks that every verdict of a
+    dismissal qualifies: one dismissal, one ``needs_human`` or one ungrounded
+    verdict among them and the finding is not confirmed.
+    """
+    confirmed: dict[str, bool] = {}
+    for entry in corroborated.verdicts:
+        finding_id = entry.verdict.finding_id
+        own = entry.verdict.disposition is Disposition.TRUE_POSITIVE and _c1_passed(entry.checks)
+        confirmed[finding_id] = confirmed.get(finding_id, True) and own
+    return frozenset(finding_id for finding_id, every in confirmed.items() if every)
+
+
+def patch_candidates(
+    findings: Sequence[Finding], corroborated: CorroborationResult
+) -> tuple[Finding, ...]:
+    """The findings a patch is asked for, in sorted order of finding id, each once.
+
+    A finding that is new, is not a secret finding, and is one of:
+
+    1. a scanner finding of class ``sast`` for which at least one verdict was
+       handed on, every one of them ``true_positive`` with ``c1`` passed;
+    2. a route-auth violation of the manifest checks: code found it, so no
+       verdict is needed;
+    3. a finding of kind ``llm_net_new`` whose ``c1`` passed.
+
+    Never any other finding: not one with a ``false_positive`` or a
+    ``needs_human`` verdict, not a pre-existing one, not a dependency, a
+    coverage or another policy finding. A finding that triage suppressed by
+    path was never escalated, so no verdict was asked or kept for it and it
+    is never in this list.
+
+    Anchors: the kind, the class and the novelty are fields code wrote; the
+    checks are the corroborate stage's. The one thing of a model that counts
+    here is the disposition enum of a verdict whose grounding check passed,
+    and it can only add a finding the scanner had already reported.
+    """
+    grounded = _grounded_net_new(corroborated)
+    confirmed = _confirmed_by_verdict(corroborated)
+
+    def is_candidate(finding: Finding) -> bool:
+        if finding.novelty is not Novelty.NEW or finding.finding_class is FindingClass.SECRET:
+            return False
+        if finding.kind is FindingKind.SCANNER_FINDING:
+            return finding.finding_class is FindingClass.SAST and finding.finding_id in confirmed
+        if finding.kind is FindingKind.ROUTE_AUTH_VIOLATION:
+            return True
+        return finding.kind is FindingKind.LLM_NET_NEW and finding.finding_id in grounded
+
+    held = _held_once(findings)
+    return tuple(finding for _, finding in sorted(held.items()) if is_candidate(finding))

@@ -1,15 +1,21 @@
-"""request_proofs: the proof stage's work with its counts (spec 5.1).
+"""request_proofs and propose_patches: the work of the two model stages of a
+patch, with their counts (spec 5.1).
 
 A stage function of ``stages.patch`` returns a tuple of contract objects,
-which a driver stores as such, so a count cannot ride on it. The function
-here returns the tuple together with what it cannot carry: how many findings
-were asked about, why a finding has no answer, why a proof was dropped, and
-the retries. ``run_review`` can call it in place of the stage function.
+which a driver stores as such, so a count cannot ride on it. The two
+functions here return the tuple together with what it cannot carry: how many
+findings were asked about, why a finding has no answer, why a proof was
+dropped, and the retries. ``run_review`` can call them in place of the stage
+functions.
 
-The limits of one stage call: at most ``MAX_PROOF_CALLS`` findings are put
-to a model, fewer when the options say so; all waiting ends at the deadline
-of the options, or ``DEFAULT_PROOF_BUDGET_S`` after the start when they name
-none; and after a provider error no further request is made.
+The limits of one stage call: at most ``MAX_PROOF_CALLS`` or
+``MAX_PATCH_CALLS`` findings are put to a model, fewer when the options say
+so; all waiting ends at the deadline of the options, or
+``DEFAULT_PROOF_BUDGET_S`` or ``DEFAULT_PATCH_BUDGET_S`` after the start when
+they name none; and after a provider error no further request is made.
+
+``request_proofs`` takes nothing of a patch and ``propose_patches`` nothing
+of a proof: neither has a parameter for it, and the two share no state.
 
 Counts are tuples sorted by reason, so equal input gives an equal result.
 Every reason is a word of a closed list (``NotAsked``, ``ProofDrop``); no
@@ -21,27 +27,45 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Final, Literal
 
-from crossguard_contracts import Eligibility, Finding, Manifest, ProofTest
+from crossguard_contracts import Eligibility, Finding, Manifest, PatchProposal, ProofTest
 
 from ..ports import LLMProvider
 from ..types import CorroborationResult, DroppedCount, ReviewContext
 from ..verifier.material import CONTEXT_LINES
 from ..verifier.options import VerifyOptions
 from .call import ask, request_limit
-from .material import NotAsked, finding_input, proof_paths, proof_slice
-from .options import DEFAULT_PROOF_BUDGET_S, MAX_PROOF_CALLS, PatchOptions
-from .prompts import PROOF_SYSTEM_PROMPT
+from .material import NotAsked, finding_input, patch_slice, proof_paths, proof_slice
+from .options import (
+    DEFAULT_PATCH_BUDGET_S,
+    DEFAULT_PROOF_BUDGET_S,
+    MAX_PATCH_CALLS,
+    MAX_PROOF_CALLS,
+    PatchOptions,
+)
+from .prompts import PATCH_SYSTEM_PROMPT, PROOF_SYSTEM_PROMPT
 from .proof_rules import proof_refusal
-from .select import proof_candidates
-from .validate import parse_proof
+from .select import patch_candidates, proof_candidates
+from .validate import parse_patch, parse_proof
+
+PATCH_WINDOW_MARGIN: Final = 3
+"""Lines shown to the patch call beyond the manifest's patch window on each
+side, so that the lines a patch may touch are seen with what is around them."""
 
 ReasonCount = DroppedCount
 """One reason and how often it applied. It is ``types.DroppedCount``, which the
 corroborate stage's counts use as well."""
 
-__all__ = ["NotAsked", "ProofRequests", "ReasonCount", "request_proofs"]
+__all__ = [
+    "PATCH_WINDOW_MARGIN",
+    "NotAsked",
+    "PatchRequests",
+    "ProofRequests",
+    "ReasonCount",
+    "propose_patches",
+    "request_proofs",
+]
 
 
 def _counted(counts: Counter[str]) -> tuple[ReasonCount, ...]:
@@ -239,6 +263,86 @@ def request_proofs(
         asked=gathered.asked,
         not_asked=_counted(gathered.not_asked),
         dropped=_counted(dropped),
+        schema_retries=gathered.schema_retries,
+        error_retries=gathered.waits,
+    )
+
+
+@dataclass(frozen=True)
+class PatchRequests:
+    """What ``propose_patches`` did.
+
+    Every candidate is in exactly one place: a proposal of ``proposals`` or a
+    count of ``not_asked`` (there is no parsed answer, for that reason).
+    """
+
+    proposals: tuple[PatchProposal, ...] = ()
+    """One proposal for one finding each, in sorted order of the finding ids.
+    None of them has passed an acceptance check."""
+    asked: int = 0
+    """Findings that were put to a model."""
+    not_asked: tuple[ReasonCount, ...] = ()
+    """Candidates without a parsed answer, by ``NotAsked`` value."""
+    schema_retries: int = 0
+    """Answers that were refused by the reader and asked for again."""
+    error_retries: int = 0
+    """Waits on a typed provider error, made through the sleep of the options."""
+
+
+def propose_patches(
+    ctx: ReviewContext,
+    findings: Sequence[Finding],
+    corroborated: CorroborationResult,
+    eligibility: Eligibility,
+    llm: LLMProvider,
+    *,
+    options: PatchOptions | None = None,
+) -> PatchRequests:
+    """Ask a model for one patch proposal for each finding code confirmed.
+
+    No call is made for a run that is not eligible. Otherwise each finding of
+    ``patch_candidates`` gets one call, at most ``MAX_PATCH_CALLS`` in a run,
+    that is shown the finding, the head lines around it and a slice of the
+    manifest (``material.finding_input``, ``material.patch_slice``). The lines
+    reach from ``max(CONTEXT_LINES, patch_window_lines + PATCH_WINDOW_MARGIN)``
+    before the finding's first line to as many after its last, with
+    ``patch_window_lines`` the manifest's. A candidate in a file that holds a
+    secret finding, or on a secret path, is counted and never sent. No call
+    is given a proof.
+
+    An answer is read by ``parse_patch`` and by nothing else: a proposal that
+    is handed on names the one asked finding and carries the answer's diff
+    unchanged. Whether that diff is a diff, what it touches and whether it is
+    accepted is not decided here.
+
+    Anchors: the candidates come from findings, enum values and checks code
+    wrote; the input from the head checkout and the default branch's
+    manifest; of an answer only what ``parse_patch`` returned is used.
+    """
+    if not eligibility.eligible:
+        return PatchRequests()
+    candidates = patch_candidates(findings, corroborated)
+    if not candidates:
+        return PatchRequests()
+    opts = options if options is not None else PatchOptions()
+    verify = opts.verify if opts.verify is not None else VerifyOptions()
+    manifest = ctx.manifest
+    window = (manifest or Manifest()).gate.limits.patch_window_lines
+    call = _Call[PatchProposal](
+        purpose="patch",
+        system_prompt=PATCH_SYSTEM_PROMPT,
+        schema=PatchProposal.model_json_schema(),
+        parse=parse_patch,
+        slice_for=lambda finding: patch_slice(manifest, finding),
+        context_lines=max(CONTEXT_LINES, window + PATCH_WINDOW_MARGIN),
+        cap=_cap(MAX_PATCH_CALLS, opts.max_patch_calls),
+        budget_s=DEFAULT_PATCH_BUDGET_S,
+    )
+    gathered = _ask_each(ctx, findings, candidates, llm, verify, call)
+    return PatchRequests(
+        proposals=tuple(gathered.values),
+        asked=gathered.asked,
+        not_asked=_counted(gathered.not_asked),
         schema_retries=gathered.schema_retries,
         error_retries=gathered.waits,
     )

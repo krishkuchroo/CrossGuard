@@ -286,6 +286,21 @@ def test_the_options_can_only_lower_the_cap(tmp_path: Path, calls: int, requests
     assert result.not_asked == _counts((NotAsked.CAP, 9 - requests))
 
 
+def test_the_stage_function_hands_its_options_on(tmp_path: Path) -> None:
+    findings = _many(3)
+    ctx, corroborated = _ctx(tmp_path), _corroborated(*findings)
+    none = FakeLLM([_proof("n0:0")])
+    assert (
+        request_proof(ctx, findings, corroborated, ELIGIBLE, none, options=_options(calls=0)) == ()
+    )
+    assert none.requests == []
+    one = FakeLLM([_proof("n0:0"), _proof("n1:0")])
+    options = _options(calls=1, seed=5)
+    (proof,) = request_proof(ctx, findings, corroborated, ELIGIBLE, one, options=options)
+    assert proof.target_finding_id == "n0:0"
+    assert [request.seed for request in one.requests] == [5]
+
+
 def test_a_finding_that_cannot_be_shown_uses_up_no_call_of_the_cap(tmp_path: Path) -> None:
     findings = (*_many(8), _net_new("n00:0", file="app/missing.py"))
     llm = FakeLLM([_proof(f.finding_id) for f in findings])
