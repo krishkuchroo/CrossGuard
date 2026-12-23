@@ -448,5 +448,5 @@ def test_a_verdict_of_the_real_verify_stage_is_grounded_by_the_next_stage(tmp_pa
 def test_corroborate_is_listed_as_a_real_stage_after_verify() -> None:
     position = REAL_STAGES.index("corroborate")
     assert REAL_STAGES[position - 1] == "verify"
-    assert STUB_STAGES == ("request_proof", "propose_patch", "verify_patch")
+    assert STUB_STAGES == ()
     assert set(REAL_STAGES) | set(STUB_STAGES) == set(STAGE_ORDER)

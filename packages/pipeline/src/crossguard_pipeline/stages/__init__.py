@@ -1,23 +1,28 @@
 """The stages of spec 5.4, each a plain function over contracts.
 
-``REAL_STAGES`` names the implemented stages: ``create_check_run`` and
-``check_eligibility`` (spec 5.2 step 1), ``scan`` (step 2: scanners, coverage
-ledger, differential), ``manifest_checks`` (step 3: manifest status, protected
-files, the manifest comparison, trust anchors, FastAPI route auth), ``triage``
-(step 4: path suppression and the escalation triggers), ``verify`` (step 5:
-the model call through the provider the caller passes, with delimited input
-and a strict ``Verdict`` back), ``corroborate`` (step 6: the grounding check
-``c1`` on every verdict that makes a claim, the reason check ``c2`` on every
-dismissal with a checkable reason code, and the stability check ``c3``, two
-further model calls, where a verdict would change the gate), ``gate`` (step 8:
-the resolution table, approvals
-and waivers, and the decision records) and ``conclude_check_run`` (the summary
-that leads with "Why this result"). The stages still left as stubs behind
-their final interfaces are ``request_proof``, ``propose_patch`` and
-``verify_patch``: each returns an empty result of the right type.
+``REAL_STAGES`` names the implemented stages, which is every stage of
+``STAGE_ORDER``: ``create_check_run`` and ``check_eligibility`` (spec 5.2
+step 1), ``scan`` (step 2: scanners, coverage ledger, differential),
+``manifest_checks`` (step 3: manifest status, protected files, the manifest
+comparison, trust anchors, FastAPI route auth), ``triage`` (step 4: path
+suppression and the escalation triggers), ``verify`` (step 5: the model call
+through the provider the caller passes, with delimited input and a strict
+``Verdict`` back), ``corroborate`` (step 6: the grounding check ``c1`` on
+every verdict that makes a claim, the reason check ``c2`` on every dismissal
+with a checkable reason code, and the stability check ``c3``, two further
+model calls, where a verdict would change the gate or, for an evaluation run,
+where an option of ``CorroborationOptions`` asks for it), ``request_proof``
+(a model call for a proof test for each grounded finding of the model's own),
+``propose_patch`` (a model call for a patch for each finding code confirmed),
+``verify_patch`` (step 7: the acceptance checks of each proposal by code, and
+then the patch sandbox through the port the caller passes), ``gate`` (step 8:
+the resolution table, approvals and waivers, and the decision records) and
+``conclude_check_run`` (the summary that leads with "Why this result").
+``STUB_STAGES`` is empty: no stage is a stub.
 
 ``request_proof`` runs before ``propose_patch``: a proof test is asked for
-before, and without sight of, any patch (spec 5.1).
+before, and without sight of, any patch (spec 5.1). The three patch stages
+call a model or the sandbox only in an eligible run.
 """
 
 from .check_run import conclude_check_run, create_check_run
@@ -53,13 +58,16 @@ REAL_STAGES: tuple[str, ...] = (
     "triage",
     "verify",
     "corroborate",
+    "request_proof",
+    "propose_patch",
+    "verify_patch",
     "gate",
     "conclude_check_run",
 )
-"""The stages in ``STAGE_ORDER`` that are implemented; the rest are stubs."""
+"""The stages in ``STAGE_ORDER`` that are implemented: all of them."""
 
 STUB_STAGES: tuple[str, ...] = tuple(name for name in STAGE_ORDER if name not in REAL_STAGES)
-"""The stages in ``STAGE_ORDER`` that are still stubs, in order."""
+"""The stages in ``STAGE_ORDER`` that are still stubs, in order. None is."""
 
 __all__ = [
     "REAL_STAGES",

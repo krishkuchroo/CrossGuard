@@ -248,7 +248,8 @@ def test_the_five_argument_call_works_and_options_is_keyword_only_with_default_n
     assert list(parameters) == ["ctx", "findings", "corroborated", "eligibility", "llm", "options"]
     assert parameters["options"].kind is inspect.Parameter.KEYWORD_ONLY
     assert parameters["options"].default is None
-    assert "options" not in inspect.signature(verify_patch).parameters
+    verify_options = inspect.signature(verify_patch).parameters["options"]
+    assert verify_options.kind is inspect.Parameter.KEYWORD_ONLY and verify_options.default is None
     llm = FakeLLM([_patch(ID)])
     proposals = propose_patch(
         _ctx(tmp_path), (_scanner(),), _corroborated(_verdict()), ELIGIBLE, llm

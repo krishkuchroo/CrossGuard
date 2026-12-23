@@ -270,7 +270,7 @@ def test_verify_is_listed_as_a_real_stage() -> None:
     position = REAL_STAGES.index("verify")
     assert REAL_STAGES[position - 1] == "triage"
     assert REAL_STAGES[position + 1] == "corroborate"
-    assert STUB_STAGES == ("request_proof", "propose_patch", "verify_patch")
+    assert STUB_STAGES == ()
     assert set(REAL_STAGES) | set(STUB_STAGES) == set(STAGE_ORDER)
 
 

@@ -1,9 +1,11 @@
 """The acceptance checks of a patch proposal (spec 5.1 ``PatchProposal``, 5.2
 step 7), as functions over a diff, a finding, trees and a scan runner.
 
-Every function here can only refuse: none of them makes a patch count by
+Every check here can only refuse: none of them makes a patch count by
 itself, and the patch sandbox's answer is asked for only after all of them
-passed. No model, provider or sandbox is called from this package.
+passed. No model and no provider is called from this package.
+``verify_proposals`` (``verification``) puts the checks in order, asks the
+sandbox port last, and is the one place that says "accepted".
 
 The order in which the checks can run, and why:
 
@@ -48,8 +50,10 @@ from .tree import (
     git_env,
     start_git,
 )
+from .verification import CHECK_ORDER, verify_proposals
 
 __all__ = [
+    "CHECK_ORDER",
     "CONFIRMING_REASONS",
     "EXCLUDED_REASONS",
     "GIT_APPLY_ARGV",
@@ -79,4 +83,5 @@ __all__ = [
     "recheck_scanner_finding",
     "rescan",
     "start_git",
+    "verify_proposals",
 ]

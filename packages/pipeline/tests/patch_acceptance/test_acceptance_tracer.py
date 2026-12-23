@@ -405,14 +405,17 @@ no-check-available excluded-form sink-not-found-at-head sink-gone callee-changed
 cannot-confirm route-gone route-still-violates new-route-violation route-check-error
 not-one-target unknown-finding not-new not-patchable secret-file
 left-out-by-cap not-applied tests-not-passed proof-did-not-fail-before
-proof-did-not-pass-after
+proof-did-not-pass-after sandbox-error
+check-error
 """
 
 
-def test_the_details_are_the_closed_list_of_the_context_and_two_more() -> None:
+def test_the_details_are_the_closed_list_of_the_context_and_four_more() -> None:
     """``excluded-form`` and ``route-gone`` are not in the plan's list: the
     words for a sink that only a form which never confirms a patch holds for,
-    and for a route the patch removed."""
+    and for a route the patch removed. ``sandbox-error`` and ``check-error``
+    are the stage's: a sandbox port that raised, and a check whose own code
+    raised."""
     values = [detail.value for detail in PatchDetail]
     assert values == DETAILS.split()
     assert all(re.fullmatch(r"[a-z]+(-[a-z]+)*", value) for value in values)
