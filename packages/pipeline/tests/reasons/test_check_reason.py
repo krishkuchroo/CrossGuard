@@ -1,10 +1,18 @@
-"""check_reason from a scanner finding to a c2 check (D-05, D-11, D-12)."""
+"""check_reason from a scanner finding to a c2 check, hostile input that must
+not raise, and what the package may read (D-04, D-05, D-11, D-12)."""
 
 from __future__ import annotations
 
 import ast
+import builtins
+import importlib
+import inspect
+import io
 import json
+import os
+import time
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -17,10 +25,12 @@ from crossguard_contracts import (
     LineRange,
     ReasonCode,
 )
+from crossguard_pipeline.conformance import PythonTree
 from crossguard_pipeline.reasons import (
     SINK_TABLE,
     ReasonDetail,
     ReasonOutcome,
+    Trees,
     check_reason,
 )
 from crossguard_pipeline.reasons.sinks import Sink, find_sink
@@ -293,3 +303,371 @@ def test_every_detail_is_one_of_the_closed_list_and_none_is_the_gates_word() -> 
                 assert check.detail == ("" if outcome.detail is None else outcome.detail.value)
                 seen.add(outcome.detail)
     assert {None, ReasonDetail.CANNOT_CONFIRM, ReasonDetail.FILE_NOT_PARSED} <= seen
+
+
+# --- hostile input, purity, and what the package may read (Task 3) -----------------
+
+B603 = ("bandit", "B603", "CWE-78")
+SQL = ("semgrep", "crossguard.python.sql-string-build", "CWE-89")
+YAML = ("semgrep", "crossguard.python.yaml-load", "CWE-502")
+ANCHOR = "app.security.clean"
+SECURITY = (
+    "def clean(value):\n    if not value.isalnum():\n        raise ValueError\n    return value\n"
+)
+VIEWS = "app/views.py"
+LIMIT = 2_000_000
+WHOLE_FILE = (1, 10_000_000)
+CANNOT = ReasonOutcome(False, ReasonDetail.CANNOT_CONFIRM)
+
+
+def _shell_call(argument: str, callee: str = "subprocess.call") -> str:
+    return f"import subprocess\n\n\ndef f(x):\n    return {callee}({argument}, shell=True)\n"
+
+
+def _nested_ifs(depth: int) -> str:
+    lines = ["import subprocess", "", "", "def f(x):"]
+    lines.extend(" " * (4 + level) + "if x:" for level in range(depth))
+    lines.append(" " * (4 + depth) + "subprocess.call(x, shell=True)")
+    return "\n".join(lines) + "\n"
+
+
+def _elif_chain(length: int) -> str:
+    lines = ["import subprocess", "", "", "def f(x):", "    if x == 0:", "        pass"]
+    for index in range(1, length):
+        lines.extend([f"    elif x == {index}:", "        pass"])
+    lines.extend(["    else:", "        subprocess.call(x, shell=True)"])
+    return "\n".join(lines) + "\n"
+
+
+HOSTILE: dict[str, bytes] = {
+    "three thousand brackets around the argument": _shell_call(
+        "(" * 3000 + "x" + ")" * 3000
+    ).encode(),
+    "two thousand nested ifs around the sink": _nested_ifs(2000).encode(),
+    "five thousand literals joined as the argument": _shell_call(
+        " + ".join(['"a"'] * 5000)
+    ).encode(),
+    "five thousand attributes as the callee": _shell_call(
+        "x", "subprocess." + ".".join(["a"] * 5000)
+    ).encode(),
+    "five thousand attributes as the argument": _shell_call("x." + ".".join(["a"] * 5000)).encode(),
+    "three thousand nots before the argument": _shell_call("not " * 3000 + "x").encode(),
+    "a thousand lambdas around the argument": _shell_call("lambda: " * 1000 + "x").encode(),
+    "three thousand branches before the sink": _elif_chain(3000).encode(),
+    "a NUL byte": _shell_call("x").encode() + b"\x00",
+    "an empty source": b"",
+    "a megabyte of comment": b"#" * 1_000_000,
+    "a megabyte of comment before the call": b"#" * 1_000_000 + b"\n" + _shell_call("x").encode(),
+    "a name in a very wide range": _shell_call("x").encode(),
+}
+
+
+@pytest.mark.parametrize("source", list(HOSTILE.values()), ids=list(HOSTILE))
+def test_no_input_makes_a_checker_raise_or_confirm(tmp_path: Path, source: bytes) -> None:
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "mod.py").write_bytes(source)
+    tree = PythonTree.load(tmp_path, max_bytes=LIMIT)
+    trees = Trees(head=tree, reference=tree, sanitizers=(ANCHOR,))
+    finding = _finding(SHELL, WHOLE_FILE)
+    started = time.monotonic()
+    for reason in CHECKED:
+        for given in (None, trees):
+            outcome = check_reason(reason, finding, source, trees=given)
+            assert isinstance(outcome, ReasonOutcome), reason
+            assert not outcome.confirmed, reason
+            assert isinstance(outcome.detail, ReasonDetail), reason
+    assert time.monotonic() - started < 60
+
+
+def test_the_deep_inputs_that_parse_are_walked_and_the_others_are_not_parsed() -> None:
+    finding = _finding(SHELL, WHOLE_FILE)
+    reason = ReasonCode.CONSTANT_INPUT
+    parsed = ["five thousand literals joined as the argument", "a name in a very wide range"]
+    for name in parsed:
+        assert check_reason(reason, finding, HOSTILE[name]) == CANNOT, name
+    refused = [
+        "three thousand brackets around the argument",
+        "two thousand nested ifs around the sink",
+    ]
+    for name in refused:
+        assert check_reason(reason, finding, HOSTILE[name]) == _not(ReasonDetail.FILE_NOT_PARSED)
+    callee = HOSTILE["five thousand attributes as the callee"]
+    assert check_reason(reason, finding, callee) == _not(ReasonDetail.SINK_NOT_FOUND)
+
+
+class _Raising:
+    """Stands in for a tree: every attribute read raises."""
+
+    def __getattr__(self, name: str) -> object:
+        raise RuntimeError(name)
+
+
+def test_a_checker_that_raises_inside_answers_cannot_confirm() -> None:
+    broken = cast(PythonTree, _Raising())
+    argv = 'import subprocess\n\n\ndef f(x):\n    return subprocess.run(["ls", x])  # sink\n'
+    trees = Trees(head=broken, reference=broken, sanitizers=(ANCHOR,))
+    outcome = check_reason(
+        ReasonCode.SAFE_API_VARIANT, _finding(B603, _marked(argv)), argv.encode(), trees=trees
+    )
+    assert outcome == CANNOT
+    call = (
+        "import subprocess\nfrom app.security import clean\n\n\ndef f(x):\n"
+        "    return subprocess.call(clean(x), shell=True)  # sink\n"
+    )
+    finding = _finding(SHELL, _marked(call), file=VIEWS)
+    reason = ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION
+    assert check_reason(reason, finding, call.encode(), trees=trees) == CANNOT
+    odd = Trees(head=broken, reference=None, sanitizers=cast(tuple[str, ...], (None, 3)))
+    assert check_reason(reason, finding, call.encode(), trees=odd) == CANNOT
+
+
+@pytest.mark.parametrize(
+    "error", [RecursionError, MemoryError, ValueError, KeyError, AssertionError]
+)
+def test_an_error_anywhere_below_the_guard_is_cannot_confirm(
+    monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    def explode(*args: object, **kwargs: object) -> None:
+        raise error
+
+    finding = _finding(SHELL, _marked(LITERAL_SRC))
+    for target in ("find_sink", "row_for", "read_module", "is_python_file"):
+        with monkeypatch.context() as patch:
+            patch.setattr(f"crossguard_pipeline.reasons.dispatch.{target}", explode)
+            for reason in CHECKED:
+                assert check_reason(reason, finding, LITERAL_SRC.encode()) == CANNOT, target
+            assert check_reason(ReasonCode.OTHER, finding, LITERAL_SRC.encode()) is None
+
+
+def test_arguments_of_the_wrong_kind_do_not_raise() -> None:
+    finding = _finding(SHELL, _marked(LITERAL_SRC))
+    source = LITERAL_SRC.encode()
+    assert check_reason(cast(ReasonCode, "no_such_reason"), finding, source) == CANNOT
+    assert check_reason(cast(ReasonCode, None), finding, source) == CANNOT
+    assert check_reason(cast(ReasonCode, "other"), finding, source) is None
+    for reason in CHECKED:
+        assert check_reason(reason, cast(Finding, object()), source) == CANNOT
+        assert check_reason(reason, cast(Finding, None), source) == CANNOT
+        assert check_reason(reason, finding, cast(bytes, LITERAL_SRC)) == CANNOT
+        assert check_reason(reason, finding, cast(bytes, 7)) == CANNOT
+        outcome = check_reason(reason, finding, source, trees=cast(Trees, "trees"))
+        assert isinstance(outcome, ReasonOutcome)
+        assert outcome.confirmed is (reason is ReasonCode.CONSTANT_INPUT)
+
+
+def _write(root: Path, files: dict[str, str]) -> PythonTree:
+    for rel, text in files.items():
+        dest = root / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+    return PythonTree.load(root, max_bytes=LIMIT)
+
+
+def _views(body: str, *, imports: str = "") -> str:
+    return (
+        "import subprocess\n\nimport yaml\n\nfrom app.security import clean\n"
+        f"{imports}\n\ndef f(cur, x):\n    {body}\n"
+    )
+
+
+MATRIX: dict[str, tuple[ReasonCode, tuple[str, str, str], str, frozenset[ReasonCode]]] = {
+    "a literal command": (
+        ReasonCode.CONSTANT_INPUT,
+        SHELL,
+        _views('return subprocess.call("ls -l", shell=True)  # sink'),
+        frozenset(),
+    ),
+    "a literal query without values": (
+        ReasonCode.CONSTANT_INPUT,
+        SQL,
+        _views('return cur.execute("select 1")  # sink'),
+        frozenset(),
+    ),
+    "a name bound once to a literal": (
+        ReasonCode.CONSTANT_INPUT,
+        SHELL,
+        _views('cmd = "ls -l"\n    return subprocess.call(cmd, shell=True)  # sink'),
+        frozenset(),
+    ),
+    "an argv of literals": (
+        ReasonCode.CONSTANT_INPUT,
+        B603,
+        _views('return subprocess.run(["ls", "-l"])  # sink'),
+        frozenset({ReasonCode.SAFE_API_VARIANT}),
+    ),
+    "a literal query with values": (
+        ReasonCode.PARAMETERIZED_QUERY,
+        SQL,
+        _views('return cur.execute("select * from t where a = %s", (x,))  # sink'),
+        frozenset({ReasonCode.CONSTANT_INPUT}),
+    ),
+    "an argv with a name in it": (
+        ReasonCode.SAFE_API_VARIANT,
+        B603,
+        _views('return subprocess.run(["git", "show", x])  # sink'),
+        frozenset(),
+    ),
+    "a yaml load with the library's loader": (
+        ReasonCode.SAFE_API_VARIANT,
+        YAML,
+        _views("return yaml.load(x, Loader=yaml.SafeLoader)  # sink"),
+        frozenset(),
+    ),
+    "a command under a false literal": (
+        ReasonCode.UNREACHABLE_BRANCH,
+        SHELL,
+        _views("if False:\n        subprocess.call(x, shell=True)  # sink"),
+        frozenset(),
+    ),
+    "a built query under a zero": (
+        ReasonCode.UNREACHABLE_BRANCH,
+        SQL,
+        _views('while 0:\n        cur.execute("select " + x)  # sink'),
+        frozenset(),
+    ),
+    "a literal command under a false literal": (
+        ReasonCode.UNREACHABLE_BRANCH,
+        SHELL,
+        _views('if False:\n        subprocess.call("ls", shell=True)  # sink'),
+        frozenset({ReasonCode.CONSTANT_INPUT}),
+    ),
+    "a sanitized command": (
+        ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION,
+        SHELL,
+        _views("return subprocess.call(clean(x), shell=True)  # sink"),
+        frozenset(),
+    ),
+    "a sanitized query": (
+        ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION,
+        SQL,
+        _views("return cur.execute(clean(x))  # sink"),
+        frozenset(),
+    ),
+    "a name bound once to a sanitized value": (
+        ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION,
+        SHELL,
+        _views("cmd = clean(x)\n    return subprocess.call(cmd, shell=True)  # sink"),
+        frozenset(),
+    ),
+}
+
+
+def _matrix_trees(root: Path, src: str) -> Trees:
+    head = _write(root / "head", {"app/security.py": SECURITY, VIEWS: src})
+    reference = _write(root / "reference", {"app/security.py": SECURITY})
+    return Trees(head=head, reference=reference, sanitizers=(ANCHOR,))
+
+
+@pytest.mark.parametrize("case", list(MATRIX), ids=list(MATRIX))
+def test_no_checker_confirms_merely_because_another_one_would(tmp_path: Path, case: str) -> None:
+    own, rule, src, also = MATRIX[case]
+    compile(src, "case", "exec")
+    trees = _matrix_trees(tmp_path, src)
+    finding = _finding(rule, _marked(src), file=VIEWS)
+    confirmed = {
+        reason
+        for reason in CHECKED
+        if cast(ReasonOutcome, check_reason(reason, finding, src.encode(), trees=trees)).confirmed
+    }
+    assert confirmed == {own, *also}
+    assert check_reason(ReasonCode.OTHER, finding, src.encode(), trees=trees) is None
+
+
+def test_every_checkable_reason_is_the_own_reason_of_a_matrix_case() -> None:
+    assert {own for own, _, _, _ in MATRIX.values()} == set(CHECKED)
+
+
+def test_equal_arguments_give_equal_outcomes(tmp_path: Path) -> None:
+    for index, (_, rule, src, _) in enumerate(MATRIX.values()):
+        trees = _matrix_trees(tmp_path / str(index), src)
+        finding = _finding(rule, _marked(src), file=VIEWS)
+        for reason in ReasonCode:
+            first = check_reason(reason, finding, src.encode(), trees=trees)
+            assert check_reason(reason, finding, src.encode(), trees=trees) == first
+            assert check_reason(reason, finding, src.encode()) == check_reason(
+                reason, finding.model_copy(), bytes(src.encode())
+            )
+
+
+def test_without_trees_no_checker_opens_a_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a checker opened a file")
+
+    cases = [(rule, src) for _, rule, src, _ in MATRIX.values()]
+    outcomes: list[ReasonOutcome | None] = []
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "open", refuse)
+        patch.setattr(io, "open", refuse)
+        patch.setattr(os, "open", refuse)
+        patch.setattr("crossguard_pipeline.scanning.fs.read_regular", refuse)
+        patch.setattr("crossguard_pipeline.conformance.pytree.read_regular", refuse)
+        for rule, src in cases:
+            finding = _finding(rule, _marked(src), file=VIEWS)
+            outcomes.extend(check_reason(reason, finding, src.encode()) for reason in ReasonCode)
+    assert len(outcomes) == len(cases) * len(ReasonCode)
+    assert outcomes.count(None) == len(cases)
+    details = {outcome.detail for outcome in outcomes if outcome is not None}
+    assert {None, ReasonDetail.NO_TREE, ReasonDetail.CANNOT_CONFIRM} <= details
+    assert ReasonDetail.FILE_NOT_PARSED not in details
+
+
+VERDICT_TYPES = {"FindingVerdict", "NetNewFinding", "Verdict", "VerdictEnvelope"}
+VERDICT_FIELDS = {
+    "rationale",
+    "evidence_quote",
+    "cited_file",
+    "cited_lines",
+    "cited_symbol",
+    "disposition",
+    "manifest_rule",
+}
+OUTSIDE_WORLD = {"subprocess", "os", "socket", "urllib", "pathlib", "shutil", "importlib"}
+RUNS_CODE = {"open", "eval", "exec", "compile", "__import__", "getattr", "setattr"}
+
+
+def _package_sources() -> list[Path]:
+    package = importlib.import_module("crossguard_pipeline.reasons").__file__
+    assert package is not None
+    sources = sorted(Path(package).parent.glob("*.py"))
+    assert [source.name for source in sources] == [
+        "__init__.py",
+        "constant.py",
+        "dispatch.py",
+        "outcome.py",
+        "query.py",
+        "safe_api.py",
+        "sanitizer.py",
+        "sinks.py",
+        "unreachable.py",
+        "values.py",
+    ]
+    return sources
+
+
+def test_the_package_reads_nothing_of_a_verdict_but_the_reason_code() -> None:
+    for source in _package_sources():
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        imported: set[str] = set()
+        modules: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                modules.add((node.module or "").split(".")[0])
+                imported.update(alias.name for alias in node.names)
+        attributes = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+        names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        assert not (imported | names | attributes) & VERDICT_TYPES, source.name
+        assert attributes.isdisjoint(VERDICT_FIELDS), source.name
+        assert modules.isdisjoint(OUTSIDE_WORLD), source.name
+        assert names.isdisjoint(RUNS_CODE), source.name
+
+
+def test_check_reason_has_no_parameter_for_anything_else_of_a_verdict() -> None:
+    parameters = inspect.signature(check_reason).parameters
+    assert list(parameters) == ["reason", "finding", "source", "trees"]
+    assert parameters["trees"].kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameters["trees"].default is None
+    fields = {field for field in Trees.__dataclass_fields__}
+    assert fields == {"head", "reference", "sanitizers"}
+    assert check_reason.__doc__ is not None and "anchor" in check_reason.__doc__.lower()

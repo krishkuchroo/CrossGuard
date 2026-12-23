@@ -234,7 +234,7 @@ LOADERS = {
 
 
 @pytest.mark.parametrize(("imports", "call"), list(LOADERS.values()), ids=list(LOADERS))
-def test_a_yaml_load_with_the_librarys_own_safe_loader_is_confirmed(
+def test_a_yaml_load_with_one_of_the_librarys_two_named_loaders_is_confirmed(
     tmp_path: Path, imports: str, call: str
 ) -> None:
     assert _variant(tmp_path / "semgrep", _yaml(call, imports), YAML) == CONFIRMED
@@ -360,26 +360,39 @@ def test_a_program_that_runs_one_of_its_arguments_is_not_confirmed(
     assert _variant(tmp_path, _process(call)) == CANNOT
 
 
-REBOUND: dict[str, tuple[str, dict[str, str]]] = {
+_ARGV_CALL = 'import subprocess\n\n\ndef f(x):\n    return subprocess.run(["ls", x])  # sink\n'
+REBOUND: dict[str, tuple[tuple[str, str, str], str, dict[str, str]]] = {
     "through globals()": (
+        B603,
         "import subprocess\n\nimport fake\n\n"
         'globals()["subprocess"] = fake\n\n\n'
         'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
         {},
     ),
     "through sys.modules": (
+        B603,
         "import sys\n\nimport fake\n\n"
         'sys.modules["subprocess"] = fake\n\nimport subprocess  # noqa: E402\n\n\n'
         'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
         {},
     ),
     "by a compiled module of its name in the checkout": (
-        'import subprocess\n\n\ndef f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        B603,
+        _ARGV_CALL,
         {"subprocess.pyc": ""},
     ),
     "by another module that sets the library's attribute": (
-        'import subprocess\n\n\ndef f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        B603,
+        _ARGV_CALL,
         {"app/patch.py": "import subprocess\n\nsubprocess.run = print\n"},
+    ),
+    "by a constructor another module registers on the library's loader": (
+        YAML,
+        "import yaml\n\n\ndef f(x):\n    return yaml.load(x, Loader=yaml.SafeLoader)  # sink\n",
+        {
+            "app/patch.py": "import os\n\nimport yaml\n\n"
+            'yaml.SafeLoader.add_constructor("!run", lambda loader, node: os.system(node.value))\n'
+        },
     ),
 }
 
@@ -387,13 +400,13 @@ REBOUND: dict[str, tuple[str, dict[str, str]]] = {
 @pytest.mark.xfail(
     strict=True,
     reason="known gap: a library name rebound without a binding statement (globals(), "
-    "sys.modules), changed from another module, or shadowed by a module that is not a .py "
-    "file is still taken for the library",
+    "sys.modules), a library changed from another module, or one shadowed by a module that "
+    "is not a .py file is still taken for the library as it ships",
 )
-@pytest.mark.parametrize(("src", "others"), list(REBOUND.values()), ids=list(REBOUND))
-def test_a_library_name_rebound_out_of_sight_is_not_confirmed(
-    tmp_path: Path, src: str, others: dict[str, str]
+@pytest.mark.parametrize(("rule", "src", "others"), list(REBOUND.values()), ids=list(REBOUND))
+def test_a_library_rebound_or_changed_out_of_sight_is_not_confirmed(
+    tmp_path: Path, rule: tuple[str, str, str], src: str, others: dict[str, str]
 ) -> None:
-    outcome = _variant(tmp_path, src, others=others)
+    outcome = _variant(tmp_path, src, rule, others=others)
     assert outcome is not None
     assert not outcome.confirmed

@@ -17,6 +17,7 @@ from .constant import constant_input
 from .outcome import ReasonDetail, ReasonOutcome
 from .query import parameterized_query
 from .safe_api import safe_api_variant
+from .sanitizer import sanitized_by_trusted_function
 from .sinks import SinkFamily, find_sink, row_for
 from .unreachable import unreachable_branch
 
@@ -94,6 +95,8 @@ def _check(
         return ReasonDetail.REASON_NOT_FOR_THIS_SINK
     if reason is ReasonCode.SAFE_API_VARIANT:
         return safe_api_variant(sink, None if trees is None else trees.head)
+    if reason is ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION:
+        return sanitized_by_trusted_function(sink, trees)
     if reason is ReasonCode.CONSTANT_INPUT:
         confirmed = constant_input(sink)
     elif reason is ReasonCode.PARAMETERIZED_QUERY:

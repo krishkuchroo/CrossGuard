@@ -454,6 +454,14 @@ class ModuleNames:
         found = self.imported(expr)
         return None if found is None or found.relative else found.name
 
+    def defined_once(self, name: str) -> bool:
+        """Whether the whole file binds ``name`` exactly once, by a ``def`` or
+        ``class`` directly in the module body."""
+        if self.star or renamed_in_a_class(name) or self.counts.get(name, 0) != 1:
+            return False
+        found = bindings_of(self._body, name)
+        return len(found) == 1 and found[0].kind is BindingKind.DEFINITION
+
     def builtin(self, expr: ast.expr, name: str) -> bool:
         if not isinstance(expr, ast.Name) or expr.id != name:
             return False
