@@ -27,6 +27,7 @@ from .recheck import (
     CONFIRMING_REASONS,
     EXCLUDED_REASONS,
     check_available,
+    recheck_route_finding,
     recheck_scanner_finding,
 )
 from .rescan import RESCAN_SCANNERS, rescan
@@ -74,6 +75,7 @@ __all__ = [
     "is_startup_file",
     "map_lines",
     "read_plain_diff",
+    "recheck_route_finding",
     "recheck_scanner_finding",
     "rescan",
     "start_git",

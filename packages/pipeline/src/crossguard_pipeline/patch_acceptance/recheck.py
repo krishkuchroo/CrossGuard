@@ -4,16 +4,27 @@
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from typing import Final
 
-from crossguard_contracts import Finding, LineRange, Manifest, ReasonCode, SizeLimits
+from crossguard_contracts import (
+    Finding,
+    FindingKind,
+    LineRange,
+    Manifest,
+    ReasonCode,
+    SizeLimits,
+)
 
 from ..conformance.anchors import reference_root
+from ..conformance.policy import STAGE_TOOL
 from ..conformance.pytree import PythonTree
+from ..conformance.route_check import RouteViolation, check_route_tree
 from ..reasons import Trees, check_reason
 from ..reasons.dispatch import read_module
 from ..reasons.outcome import ReasonDetail
 from ..reasons.sinks import CalleeKind, Sink, find_sink, row_for
+from ..scanning.findings import digest_text, fingerprint
 from ..scanning.fs import read_regular
 from ..types import ReviewContext
 from .outcome import Outcome, PatchDetail
@@ -153,3 +164,70 @@ def _recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: Patched
     if confirmed(ReasonCode.CONSTANT_INPUT):
         return _refused(PatchDetail.EXCLUDED_FORM)
     return _refused(PatchDetail.CANNOT_CONFIRM)
+
+
+def _route_fingerprint(violation: RouteViolation) -> str:
+    """The fingerprint the manifest checks give a route violation
+    (``conformance.policy.manifest_check_pending``)."""
+    return fingerprint(
+        STAGE_TOOL, violation.rule_id, violation.file or "", digest_text(violation.canonical)
+    )
+
+
+def recheck_route_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTree) -> Outcome:
+    """Whether the route check has one violation less for the finding's route
+    after the patch, and none more for any other.
+
+    ``check_route_tree`` runs on the head tree and on the patched tree with
+    the same manifest and the same reference tree, and each violation is
+    turned into the fingerprint the manifest checks give it. The patched tree
+    must hold the finding's fingerprint less often than the head tree
+    (``route-still-violates`` otherwise, also when the head tree does not hold
+    it at all), and no fingerprint more often than the head tree
+    (``new-route-violation``). Two violations of one route under one rule
+    share a fingerprint and cannot be told apart, as in the manifest checks.
+    A finding that is no route-auth violation or has no file, a patched tree
+    that does not hold that file, no manifest, no head checkout and any
+    exception are ``route-check-error``.
+
+    Anchors: the route rules and the public routes are the default-branch
+    manifest's. The dependency a rule requires is resolved in the reference
+    tree (the default branch's checkout, else the merge base's), which neither
+    the pull request nor the patch can write, so a patch that defines a
+    function of the dependency's name does not satisfy the rule. The patched
+    tree is a workspace only this process writes. The count by fingerprint is
+    the one the manifest checks use for new and pre-existing.
+    """
+    try:
+        return _recheck_route_finding(ctx, finding, tree)
+    except Exception:
+        return _refused(PatchDetail.ROUTE_CHECK_ERROR)
+
+
+def _recheck_route_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTree) -> Outcome:
+    manifest = ctx.manifest
+    if finding.kind is not FindingKind.ROUTE_AUTH_VIOLATION:
+        return _refused(PatchDetail.ROUTE_CHECK_ERROR)
+    if manifest is None or ctx.head_dir is None or finding.file is None:
+        return _refused(PatchDetail.ROUTE_CHECK_ERROR)
+    limit = _max_file_bytes(ctx)
+    read_regular(tree.root, finding.file)
+    root = reference_root(ctx)
+    reference = None if root is None else PythonTree.load(root, max_bytes=limit)
+    before = Counter(
+        _route_fingerprint(violation)
+        for violation in check_route_tree(
+            PythonTree.load(ctx.head_dir, max_bytes=limit), manifest, reference=reference
+        )
+    )
+    after = Counter(
+        _route_fingerprint(violation)
+        for violation in check_route_tree(
+            PythonTree.load(tree.root, max_bytes=limit), manifest, reference=reference
+        )
+    )
+    if after[finding.fingerprint] >= before[finding.fingerprint]:
+        return _refused(PatchDetail.ROUTE_STILL_VIOLATES)
+    if after - before:
+        return _refused(PatchDetail.NEW_ROUTE_VIOLATION)
+    return Outcome(True)
