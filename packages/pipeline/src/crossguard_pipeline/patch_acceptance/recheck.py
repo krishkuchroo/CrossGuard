@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from typing import Final
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Final, Self
 
 from crossguard_contracts import (
     Finding,
@@ -17,9 +19,15 @@ from crossguard_contracts import (
 )
 
 from ..conformance.anchors import reference_root
+from ..conformance.fastapi_routes import Route, RouteTable, extract_route_table
 from ..conformance.policy import STAGE_TOOL
-from ..conformance.pytree import PythonTree
-from ..conformance.route_check import RouteViolation, check_route_tree
+from ..conformance.pytree import PythonTree, Symbol
+from ..conformance.route_check import (
+    RouteViolation,
+    is_test_surface,
+    route_requirements,
+    route_violations,
+)
 from ..reasons import Trees, check_reason
 from ..reasons.dispatch import read_module
 from ..reasons.outcome import ReasonDetail
@@ -174,29 +182,95 @@ def _route_fingerprint(violation: RouteViolation) -> str:
     )
 
 
-def recheck_route_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTree) -> Outcome:
-    """Whether the route check has one violation less for the finding's route
-    after the patch, and none more for any other.
+_RouteKey = tuple[str, str, str, str]
 
-    ``check_route_tree`` runs on the head tree and on the patched tree with
-    the same manifest and the same reference tree, and each violation is
-    turned into the fingerprint the manifest checks give it. The patched tree
-    must hold the finding's fingerprint less often than the head tree
-    (``route-still-violates`` otherwise, also when the head tree does not hold
-    it at all), and no fingerprint more often than the head tree
-    (``new-route-violation``). Two violations of one route under one rule
-    share a fingerprint and cannot be told apart, as in the manifest checks.
+
+def _route_key(route: Route) -> _RouteKey:
+    """What makes a route the same route: file, handler, method and path."""
+    return (route.file, route.handler, route.method, route.path)
+
+
+@dataclass(frozen=True)
+class _RouteReading:
+    """What the route check reads from one tree: its route table
+    (``extract_route_table``) and the definitions that satisfy the manifest's
+    rules there (``route_requirements``). The same three calls as
+    ``check_route_tree``; no route is read by this package."""
+
+    table: RouteTable
+    requirements: Mapping[str, Symbol | None]
+    manifest: Manifest
+
+    @classmethod
+    def of(cls, tree: PythonTree, manifest: Manifest, reference: PythonTree | None) -> Self:
+        table = extract_route_table(tree, is_test_path=is_test_surface(manifest, tree))
+        requirements = route_requirements(manifest, tree=tree, reference=reference)
+        return cls(table, requirements, manifest)
+
+    def _fingerprints(self, table: RouteTable) -> list[str]:
+        found = route_violations(table, manifest=self.manifest, requirements=self.requirements)
+        return [_route_fingerprint(violation) for violation in found]
+
+    def fingerprints(self) -> Counter[str]:
+        """The fingerprint of every violation of the tree."""
+        return Counter(self._fingerprints(self.table))
+
+    def of_route(self, route: Route) -> list[str]:
+        """The fingerprints of the violations of this one route."""
+        return self._fingerprints(RouteTable(routes=(route,), unresolvable=()))
+
+
+def recheck_route_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTree) -> Outcome:
+    """Whether the route of a route-auth finding is still registered after the
+    patch and has no violation left, with no violation more anywhere.
+
+    The route check reads the head tree and the patched tree with the same
+    manifest and the same reference tree (``extract_route_table``,
+    ``route_requirements``, ``route_violations``, the calls of
+    ``check_route_tree``), and each violation is turned into the fingerprint
+    the manifest checks give it. In this order:
+
+    * the head tree does not hold the finding's fingerprint:
+      ``route-still-violates`` (nothing of the finding can have been fixed);
+    * the patched tree holds a fingerprint more often than the head tree:
+      ``new-route-violation``. A route moved to another path or method without
+      what its rule requires is such a violation;
+    * no route of the head tree has a violation with the finding's
+      fingerprint, because the finding is about a construct the route check
+      could not read as a route: ``no-check-available``. Code cannot tell
+      which route it is, so it cannot tell that the route is still there;
+    * a route of the finding (same file, handler, method and path, as the
+      route check reads the tree, reached from an app as there) is registered
+      less often in the patched tree than in the head tree: ``route-gone``.
+      That is a removed decorator, a deleted or renamed handler, a
+      registration that is commented out, another path and another method;
+    * a route of the finding still has a violation in the patched tree, or
+      the finding's fingerprint is not there less often than at the head:
+      ``route-still-violates``.
+
+    ``no-check-available`` and ``route-gone`` are no refusal of the patch: no
+    check could confirm it (``Outcome.suggestion_only``), as for a scanner
+    finding whose call the patch disabled. A patch that removes what it was
+    meant to fix is at most an unverified suggestion for people. Every other
+    detail is a refusal.
+
     A finding that is no route-auth violation or has no file, a patched tree
     that does not hold that file, no manifest, no head checkout and any
-    exception are ``route-check-error``.
+    exception are ``route-check-error``. Two violations of one route under
+    one rule share a fingerprint and cannot be told apart, as in the manifest
+    checks.
 
     Anchors: the route rules and the public routes are the default-branch
     manifest's. The dependency a rule requires is resolved in the reference
     tree (the default branch's checkout, else the merge base's), which neither
     the pull request nor the patch can write, so a patch that defines a
-    function of the dependency's name does not satisfy the rule. The patched
-    tree is a workspace only this process writes. The count by fingerprint is
-    the one the manifest checks use for new and pre-existing.
+    function of the dependency's name does not satisfy the rule. Which route
+    the finding is about is read from the head tree by the finding's own
+    fingerprint, written by the manifest checks; nothing a model wrote names a
+    route, a path or a handler. The patched tree is a workspace only this
+    process writes, and it decides only whether that route is there and what
+    it carries. The count by fingerprint is the one the manifest checks use
+    for new and pre-existing.
     """
     try:
         return _recheck_route_finding(ctx, finding, tree)
@@ -214,20 +288,25 @@ def _recheck_route_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTr
     read_regular(tree.root, finding.file)
     root = reference_root(ctx)
     reference = None if root is None else PythonTree.load(root, max_bytes=limit)
-    before = Counter(
-        _route_fingerprint(violation)
-        for violation in check_route_tree(
-            PythonTree.load(ctx.head_dir, max_bytes=limit), manifest, reference=reference
-        )
-    )
-    after = Counter(
-        _route_fingerprint(violation)
-        for violation in check_route_tree(
-            PythonTree.load(tree.root, max_bytes=limit), manifest, reference=reference
-        )
-    )
-    if after[finding.fingerprint] >= before[finding.fingerprint]:
+    head = _RouteReading.of(PythonTree.load(ctx.head_dir, max_bytes=limit), manifest, reference)
+    patched = _RouteReading.of(PythonTree.load(tree.root, max_bytes=limit), manifest, reference)
+    before, after = head.fingerprints(), patched.fingerprints()
+    target = finding.fingerprint
+    if before[target] == 0:
         return _refused(PatchDetail.ROUTE_STILL_VIOLATES)
     if after - before:
         return _refused(PatchDetail.NEW_ROUTE_VIOLATION)
+    wanted = Counter(
+        _route_key(route) for route in head.table.routes if target in head.of_route(route)
+    )
+    if not wanted:
+        return _refused(PatchDetail.NO_CHECK_AVAILABLE)
+    present = Counter(_route_key(route) for route in patched.table.routes)
+    if any(present[key] < count for key, count in wanted.items()):
+        return _refused(PatchDetail.ROUTE_GONE)
+    still = any(
+        patched.of_route(route) for route in patched.table.routes if _route_key(route) in wanted
+    )
+    if still or after[target] >= before[target]:
+        return _refused(PatchDetail.ROUTE_STILL_VIOLATES)
     return Outcome(True)

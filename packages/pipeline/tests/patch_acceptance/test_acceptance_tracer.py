@@ -402,24 +402,25 @@ adds-code-execution adds-io-call adds-exit-or-test-hook adds-decorator
 adds-scope-statement adds-definition
 file-not-scanned-at-head tool-error tool-timeout version-mismatch not-analysed new-finding
 no-check-available excluded-form sink-not-found-at-head sink-gone callee-changed
-cannot-confirm route-still-violates new-route-violation route-check-error
+cannot-confirm route-gone route-still-violates new-route-violation route-check-error
 not-one-target unknown-finding not-new not-patchable secret-file
 left-out-by-cap not-applied tests-not-passed proof-did-not-fail-before
 proof-did-not-pass-after
 """
 
 
-def test_the_details_are_the_closed_list_of_the_context_and_one_more() -> None:
-    """``excluded-form`` is not in the plan's list: it is the word for a sink
-    that only a form which never confirms a patch holds for."""
+def test_the_details_are_the_closed_list_of_the_context_and_two_more() -> None:
+    """``excluded-form`` and ``route-gone`` are not in the plan's list: the
+    words for a sink that only a form which never confirms a patch holds for,
+    and for a route the patch removed."""
     values = [detail.value for detail in PatchDetail]
     assert values == DETAILS.split()
     assert all(re.fullmatch(r"[a-z]+(-[a-z]+)*", value) for value in values)
 
 
-def test_only_two_details_mean_that_no_check_could_confirm() -> None:
+def test_only_three_details_mean_that_no_check_could_confirm() -> None:
     unconfirmed = [d.value for d in PatchDetail if Outcome(False, d.value).suggestion_only]
-    assert unconfirmed == ["no-check-available", "excluded-form"]
+    assert unconfirmed == ["no-check-available", "excluded-form", "route-gone"]
     assert not Outcome(True, ReasonCode.PARAMETERIZED_QUERY.value).suggestion_only
     assert not Outcome(True, "no-check-available").suggestion_only
 

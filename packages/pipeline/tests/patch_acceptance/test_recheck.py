@@ -655,7 +655,7 @@ def test_a_route_check_that_raises_is_an_error(
     def broken(*args: object, **kwargs: object) -> list[object]:
         raise RuntimeError(FILE_MARKER)
 
-    monkeypatch.setattr(recheck_module, "check_route_tree", broken)
+    monkeypatch.setattr(recheck_module, "route_violations", broken)
     outcome = _route(tmp_path, HEAD_ADMIN.replace(UNGUARDED, GUARDED))
     assert outcome == _refused("route-check-error")
     assert not outcome.suggestion_only
@@ -679,11 +679,138 @@ def test_a_finding_that_is_no_route_violation_is_an_error(tmp_path: Path) -> Non
     )
 
 
+# A route that is gone is never a pass: a patch that removes what it was meant
+# to fix is at most an unverified suggestion, as for a scanner finding.
+
+GONE = Outcome(False, "route-gone")
+REGISTERED = f'@router.get("/secrets")\n{UNGUARDED}\n    return []\n'
+FIXED_ADMIN = HEAD_ADMIN.replace(UNGUARDED, GUARDED)
+
+
+def _gone(outcome: Outcome) -> None:
+    assert outcome == GONE
+    assert not outcome.passed
+    assert outcome.suggestion_only
+
+
+def test_the_plain_fix_still_passes_and_is_no_suggestion(tmp_path: Path) -> None:
+    outcome = _route(tmp_path, FIXED_ADMIN)
+    assert outcome == Outcome(True)
+    assert not outcome.suggestion_only
+
+
+def test_a_patch_that_removes_the_routes_decorator_does_not_pass(tmp_path: Path) -> None:
+    _gone(_route(tmp_path, HEAD_ADMIN.replace('@router.get("/secrets")\n', "")))
+    _gone(_route(tmp_path / "b", FIXED_ADMIN.replace('@router.get("/secrets")\n', "")))
+
+
+def test_a_patch_that_deletes_the_handler_does_not_pass(tmp_path: Path) -> None:
+    assert REGISTERED in HEAD_ADMIN
+    _gone(_route(tmp_path, HEAD_ADMIN.replace("\n\n" + REGISTERED, "")))
+
+
+def test_a_patch_that_comments_the_registration_out_does_not_pass(tmp_path: Path) -> None:
+    commented = HEAD_ADMIN.replace('@router.get("/secrets")', '# @router.get("/secrets")')
+    _gone(_route(tmp_path, commented))
+    whole = HEAD_ADMIN.replace(
+        REGISTERED, "".join(f"# {line}\n" for line in REGISTERED.split("\n")[:-1])
+    )
+    _gone(_route(tmp_path / "b", whole))
+
+
+def test_a_patch_that_changes_the_path_does_not_pass(tmp_path: Path) -> None:
+    """With what the rule requires the new route has no violation, and the
+    route of the finding is gone. Without it the new route is a violation the
+    head did not have, which is a refusal."""
+    _gone(_route(tmp_path, FIXED_ADMIN.replace('"/secrets"', '"/hidden"')))
+    unguarded = _route(tmp_path / "b", HEAD_ADMIN.replace('"/secrets"', '"/hidden"'))
+    assert unguarded == _refused("new-route-violation")
+    assert not unguarded.suggestion_only
+
+
+def test_a_patch_that_changes_the_method_does_not_pass(tmp_path: Path) -> None:
+    _gone(
+        _route(tmp_path, FIXED_ADMIN.replace('router.get("/secrets")', 'router.post("/secrets")'))
+    )
+    unguarded = _route(
+        tmp_path / "b", HEAD_ADMIN.replace('router.get("/secrets")', 'router.post("/secrets")')
+    )
+    assert unguarded == _refused("new-route-violation")
+
+
+def test_a_patch_that_renames_the_handler_does_not_pass(tmp_path: Path) -> None:
+    renamed = HEAD_ADMIN.replace(UNGUARDED, "def list_things(user=Depends(require_admin)):")
+    _gone(_route(tmp_path, renamed))
+
+
+def test_a_route_moved_to_a_router_no_app_includes_does_not_pass(tmp_path: Path) -> None:
+    moved = FIXED_ADMIN.replace(
+        '@router.get("/secrets")', 'spare = APIRouter(prefix="/admin")\n\n\n@spare.get("/secrets")'
+    )
+    outcome = _route(tmp_path, moved)
+    assert not outcome.passed
+    assert outcome.detail in {"route-gone", "new-route-violation"}
+
+
+def test_a_router_that_is_emptied_or_rebound_after_the_fix_does_not_pass(tmp_path: Path) -> None:
+    for index, tail in enumerate(
+        ("\n\nrouter.routes.pop()\n", '\n\nrouter = APIRouter(prefix="/admin")\n')
+    ):
+        outcome = _route(tmp_path / str(index), FIXED_ADMIN + tail)
+        assert not outcome.passed
+        assert outcome.detail in {"route-gone", "new-route-violation"}
+
+
+def test_a_route_still_there_and_still_violating_is_a_plain_refusal(tmp_path: Path) -> None:
+    outcome = _route(tmp_path, HEAD_ADMIN.replace("    return []\n", "    return [1]\n"))
+    assert outcome == _refused("route-still-violates")
+    assert not outcome.suggestion_only
+
+
+CONSTRUCT_HEAD = (
+    ADMIN + f'\n\n{UNGUARDED}\n    return []\n\n\nrouter.add_api_route("/secrets", list_secrets)\n'
+)
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        ADMIN + f'\n\n@router.get("/secrets")\n{GUARDED}\n    return []\n',
+        ADMIN + f"\n\n{UNGUARDED}\n    return []\n",
+    ],
+)
+def test_a_finding_about_a_construct_that_is_no_route_has_no_check(
+    tmp_path: Path, after: str
+) -> None:
+    """The route check could not read the construct as a route, so code cannot
+    tell which route it was, nor that it is still there."""
+    ctx = _ctx(
+        tmp_path, APP | {ADMIN_PATH: CONSTRUCT_HEAD}, base=APP, manifest=RULES, changed=ADMIN_PATH
+    )
+    (finding,) = [
+        f for f in stages.manifest_checks(ctx) if f.kind is FindingKind.ROUTE_AUTH_VIOLATION
+    ]
+    assert finding.rule_id.startswith("route-auth.unresolvable.")
+    outcome, tree = apply_patch(ctx, _diff(CONSTRUCT_HEAD, after, ADMIN_PATH), finding)
+    assert outcome == Outcome(True)
+    assert tree is not None
+    try:
+        rechecked = recheck_route_finding(ctx, finding, tree)
+    finally:
+        tree.close()
+    assert rechecked == _refused("no-check-available")
+    assert rechecked.suggestion_only
+
+
 @pytest.mark.xfail(
     strict=True,
-    reason="known bypass: a patch that deletes the route makes the route check pass; the rule "
-    "that a disabling patch never confirms exists for scanner findings only",
+    reason="known bypass: the route check reads a route registered under a branch that never "
+    "runs as registered, so a patch that attaches the dependency and puts the registration "
+    "under `if False:` passes the route re-check",
 )
-def test_a_patch_that_deletes_the_route_does_not_pass(tmp_path: Path) -> None:
-    deleted = HEAD_ADMIN.replace('@router.get("/secrets")\n', "")
-    assert not _route(tmp_path, deleted).passed
+def test_a_registration_put_under_a_branch_that_never_runs_does_not_pass(tmp_path: Path) -> None:
+    disabled = HEAD_ADMIN.replace(
+        REGISTERED,
+        f'if False:\n\n    @router.get("/secrets")\n    {GUARDED}\n        return []\n',
+    )
+    assert not _route(tmp_path, disabled).passed

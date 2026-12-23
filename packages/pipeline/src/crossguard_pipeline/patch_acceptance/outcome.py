@@ -78,7 +78,9 @@ class PatchDetail(StrEnum):
     NEW_FINDING = "new-finding"
     # original finding
     NO_CHECK_AVAILABLE = "no-check-available"
-    """The sink table has no row for the finding's rule: no checker exists."""
+    """No checker exists: the sink table has no row for a scanner finding's
+    rule, or a route finding is about a construct the route check could not
+    read as a route, so code cannot tell which route it is."""
     EXCLUDED_FORM = "excluded-form"
     """The call is still there, and what holds for it is a form that never
     confirms a patch: it sits under a branch that never runs, or its argument
@@ -87,6 +89,10 @@ class PatchDetail(StrEnum):
     SINK_GONE = "sink-gone"
     CALLEE_CHANGED = "callee-changed"
     CANNOT_CONFIRM = "cannot-confirm"
+    ROUTE_GONE = "route-gone"
+    """The route of the finding is no longer registered in the patched tree
+    as the head tree had it (path, method, handler): a patch that removes
+    what it was meant to fix never confirms."""
     ROUTE_STILL_VIOLATES = "route-still-violates"
     NEW_ROUTE_VIOLATION = "new-route-violation"
     ROUTE_CHECK_ERROR = "route-check-error"
@@ -105,11 +111,17 @@ class PatchDetail(StrEnum):
 
 
 NO_CONFIRMING_CHECK: Final = frozenset(
-    {PatchDetail.NO_CHECK_AVAILABLE.value, PatchDetail.EXCLUDED_FORM.value}
+    {
+        PatchDetail.NO_CHECK_AVAILABLE.value,
+        PatchDetail.EXCLUDED_FORM.value,
+        PatchDetail.ROUTE_GONE.value,
+    }
 )
-"""The two details of ``patch.original-finding`` that are no refusal of the
-patch itself: no check of this package could confirm it. Every other detail of
-every check is a refusal."""
+"""The three details of ``patch.original-finding`` that are no refusal of the
+patch itself: no check of this package could confirm it. ``excluded-form`` is
+a scanner finding's, ``route-gone`` a route finding's, and
+``no-check-available`` either's. Every other detail of every check is a
+refusal."""
 
 
 @dataclass(frozen=True)
@@ -130,9 +142,11 @@ class Outcome:
         """Whether the check did not pass because no check could confirm the
         patch (``NO_CONFIRMING_CHECK``), as opposed to refusing it.
 
-        A caller reads three cases from an outcome of the re-check: ``passed``;
-        ``suggestion_only`` (not accepted; when every earlier check passed the
-        proposal is at most an unverified suggestion for people, D-16); and
-        anything else, which is a refusal (neither accepted nor a suggestion).
-        It is false for every outcome of every other check."""
+        A caller reads three cases from an outcome of a re-check, of a
+        scanner finding and of a route finding alike: ``passed``;
+        ``suggestion_only`` (not accepted and not sent to the sandbox; when
+        every earlier check passed the proposal is at most an unverified
+        suggestion for people, D-16); and anything else, which is a refusal
+        (neither accepted nor a suggestion). It is false for every outcome of
+        every check but the two re-checks."""
         return not self.passed and str(self.detail) in NO_CONFIRMING_CHECK
