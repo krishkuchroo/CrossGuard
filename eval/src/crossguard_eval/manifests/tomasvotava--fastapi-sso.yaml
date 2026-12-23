@@ -1,0 +1,72 @@
+# source: https://tomasvotava.github.io/fastapi-sso/reference/sso.google/
+# source: https://tomasvotava.github.io/fastapi-sso/reference/sso.base/
+# source: https://tomasvotava.github.io/fastapi-sso/how-to-guides/additional-scopes/
+# source: https://tomasvotava.github.io/fastapi-sso/how-to-guides/additional-query-params/
+# source: https://tomasvotava.github.io/fastapi-sso/how-to-guides/use-with-fastapi-security/
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# The documented purpose of the whole package is login through an external OAuth provider.
+sensitive_paths:
+  - "fastapi_sso/**"
+
+# Authentication: the login base class, the provider modules and the modules beside them.
+human_approval_paths:
+  - "fastapi_sso/**"
+
+# The project is a library. The routes in its guides belong to the application that uses it.
+routes:
+  rules: []
+  public: []
+
+# Taken from the reference pages of the base module and of the Google provider.
+rules:
+  - id: providers-extend-sso-base
+    description: "SSOBase in fastapi_sso.sso.base is the base class of all SSO providers; a provider class such as GoogleSSO inherits from it."
+    enforce: advise
+  - id: providers-return-openid
+    description: "User information from any provider is returned in the common OpenID model of fastapi_sso.sso.base."
+    enforce: advise
+  - id: signed-userinfo-is-verified
+    description: "A user info response that is a signed JWT is verified against the keys of the provider before its claims are returned."
+    enforce: advise
+
+# The methods that the reference names for verifying a login callback. It names no function for
+# escaping or sanitising.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "fastapi_sso.sso.base.SSOBase.verify_and_process"
+    - "fastapi_sso.sso.base.SSOBase.process_login"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

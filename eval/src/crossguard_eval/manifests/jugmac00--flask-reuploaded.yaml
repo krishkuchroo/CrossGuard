@@ -1,0 +1,77 @@
+# source: https://raw.githubusercontent.com/jugmac00/flask-reuploaded/HEAD/README.rst
+# source: https://flask-reuploaded.readthedocs.io/en/latest/
+# source: https://flask-reuploaded.readthedocs.io/en/latest/configuration/
+# source: https://flask-reuploaded.readthedocs.io/en/latest/explanation/
+# source: https://flask-reuploaded.readthedocs.io/en/latest/getting_started/
+# source: https://flask-reuploaded.readthedocs.io/en/latest/minimal_app/
+# source: https://flask-reuploaded.readthedocs.io/en/latest/api/
+# source: https://flask-reuploaded.readthedocs.io/en/latest/contributing/
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# File uploads for Flask. The import package is flask_uploads; its documented purpose as a whole is to
+# save and serve uploaded files.
+# Nothing in it handles authentication, cryptography or permissions.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "**/flask_uploads/**"
+  - "**/flask_uploads.py"
+
+# Authentication, cryptography, permissions.
+human_approval_paths: []
+
+# Not a FastAPI project, so both lists stay empty.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: destination-is-set
+    description: "Every upload set has a destination directory of its own or the default one; without it the configuration fails."
+    enforce: advise
+  - id: save-through-upload-set
+    description: "Uploaded files are saved with UploadSet.save, which performs the checks and returns the name that was really used."
+    enforce: advise
+  - id: serve-with-send-from-directory
+    description: "An uploaded file is served from the destination of its set with send_from_directory of Flask."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+# The documentation names only checks of the file name extension, which neither escape nor authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

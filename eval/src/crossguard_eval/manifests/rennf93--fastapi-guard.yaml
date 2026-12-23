@@ -1,0 +1,79 @@
+# source: https://raw.githubusercontent.com/rennf93/fastapi-guard/HEAD/README.md
+# source: https://guard-core.github.io/fastapi-guard/latest/
+# source: https://guard-core.github.io/fastapi-guard/latest/api/overview/
+# source: https://guard-core.github.io/fastapi-guard/latest/api/core-architecture/
+# source: https://guard-core.github.io/fastapi-guard/latest/tutorial/first-steps/
+# source: https://guard-core.github.io/fastapi-guard/latest/tutorial/decorators/authentication/
+# source: https://guard-core.github.io/fastapi-guard/latest/tutorial/websockets/
+# source: https://guard-core.github.io/fastapi-guard/latest/tutorial/examples/example-app/
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# Security middleware for FastAPI: address filters, rate limits, detection and decorators for single
+# routes. The documentation places the engine in another package, guard_core.
+# The whole package has access control as its documented purpose.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "guard/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "guard/**"
+
+# A library as a whole: it hands routers or dependencies to an application, and has no routes of its own.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: verifier-hides-exceptions
+    description: "A verifier must not leak the details of an exception to the client."
+    enforce: block
+  - id: no-verifier-means-401
+    description: "A route that requires authentication and has no verifier rejects the request with 401."
+    enforce: advise
+  - id: websocket-needs-own-guard
+    description: "The middleware covers HTTP requests only; a websocket route is secured with the guard_websocket dependency."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "guard.SecurityDecorator.require_auth"
+    - "guard.SecurityDecorator.api_key_auth"
+    - "guard.guard_websocket"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

@@ -1,0 +1,90 @@
+# source: https://raw.githubusercontent.com/aio-libs/aiohttp/HEAD/README.rst
+# source: https://docs.aiohttp.org/en/stable/contributing.html
+# source: https://docs.aiohttp.org/en/stable/client_reference.html
+# source: https://docs.aiohttp.org/en/stable/client_advanced.html
+# source: https://docs.aiohttp.org/en/stable/web_reference.html
+# source: https://docs.aiohttp.org/en/stable/web_advanced.html
+# source: https://docs.aiohttp.org/en/stable/web_quickstart.html
+# source: https://docs.aiohttp.org/en/stable/multipart_reference.html
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# Asynchronous HTTP client and server. The documentation leaves sessions and access control on the
+# server side to other packages, so the paths below are the client credentials and the request side.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+# CHANGES holds the text fragments that the contributing page asks for.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+  - pattern: "CHANGES/**"
+    surface: docs
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "**/aiohttp/helpers.py"
+  - "**/aiohttp/client_middleware_digest_auth.py"
+  - "**/aiohttp/cookiejar.py"
+  - "**/aiohttp/client_reqrep.py"
+  - "**/aiohttp/multipart.py"
+  - "**/aiohttp/formdata.py"
+  - "**/aiohttp/web_request.py"
+  - "**/aiohttp/web_response.py"
+  - "**/aiohttp/web_fileresponse.py"
+  - "**/aiohttp/web_urldispatcher.py"
+  - "vendor/llhttp/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "**/aiohttp/helpers.py"
+  - "**/aiohttp/client_middleware_digest_auth.py"
+
+# Not a FastAPI project, so both lists stay empty.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: static-stays-inside-root
+    description: "A symlink that leads outside the static directory is answered with 404 unless follow_symlinks is switched on."
+    enforce: advise
+  - id: static-no-directory-index
+    description: "A directory inside a static route is answered with 403 unless show_index is switched on."
+    enforce: advise
+  - id: request-body-limits
+    description: "Reading a posted form raises HTTPRequestEntityTooLarge when the body exceeds client_max_size or the form exceeds client_max_fields."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+# The documentation names no function of that kind for the server side.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

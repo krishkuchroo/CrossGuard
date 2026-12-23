@@ -1,0 +1,107 @@
+# source: https://raw.githubusercontent.com/django/django/HEAD/README.rst
+# source: https://docs.djangoproject.com/en/dev/py-modindex/
+# source: https://docs.djangoproject.com/en/dev/topics/auth/default/
+# source: https://docs.djangoproject.com/en/dev/topics/auth/customizing/
+# source: https://docs.djangoproject.com/en/dev/topics/auth/passwords/
+# source: https://docs.djangoproject.com/en/dev/topics/http/sessions/
+# source: https://docs.djangoproject.com/en/dev/topics/signing/
+# source: https://docs.djangoproject.com/en/dev/topics/http/file-uploads/
+# source: https://docs.djangoproject.com/en/dev/ref/files/uploads/
+# source: https://docs.djangoproject.com/en/dev/ref/csrf/
+# source: https://docs.djangoproject.com/en/dev/ref/clickjacking/
+# source: https://docs.djangoproject.com/en/dev/ref/middleware/
+# source: https://docs.djangoproject.com/en/dev/ref/utils/
+# source: https://docs.djangoproject.com/en/dev/ref/urls/
+# source: https://docs.djangoproject.com/en/dev/howto/custom-template-tags/
+# source: https://docs.djangoproject.com/en/dev/internals/contributing/writing-code/unit-tests/
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# Web framework. The paths are the modules that the documentation gives for authentication, sessions,
+# signing, request forgery, framing, uploads, requests, templates and escaping.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "django/contrib/auth/**"
+  - "django/contrib/sessions/**"
+  - "django/core/signing.py"
+  - "django/core/validators.py"
+  - "django/core/files/**"
+  - "django/http/**"
+  - "django/middleware/**"
+  - "django/template/**"
+  - "django/utils/html.py"
+  - "django/utils/safestring.py"
+  - "django/utils/http.py"
+  - "django/views/decorators/**"
+  - "django/views/static.py"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "django/contrib/auth/**"
+  - "django/core/signing.py"
+  - "django/middleware/csrf.py"
+
+# Not a FastAPI project, so both lists stay empty.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: csrf-token-on-unsafe-methods
+    description: "For every request that does not use a safe HTTP method, the CSRF cookie and the token field must be present and correct; otherwise the answer is 403."
+    enforce: block
+  - id: fallback-keys-kept-secure
+    description: "The values of SECRET_KEY_FALLBACKS validate signed data and must be kept secure."
+    enforce: block
+  - id: strip-tags-is-not-safe
+    description: "The result of strip_tags is never marked safe without escaping it first."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers:
+    - "django.utils.html.escape"
+    - "django.utils.html.conditional_escape"
+    - "django.utils.html.format_html"
+    - "django.utils.html.format_html_join"
+    - "django.utils.html.json_script"
+  auth_dependencies:
+    - "django.contrib.auth.authenticate"
+    - "django.contrib.auth.decorators.login_required"
+    - "django.contrib.auth.decorators.permission_required"
+    - "django.contrib.auth.decorators.user_passes_test"
+    - "django.contrib.auth.mixins.LoginRequiredMixin"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

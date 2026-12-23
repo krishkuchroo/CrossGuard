@@ -1,0 +1,94 @@
+# source: https://raw.githubusercontent.com/tornadoweb/tornado/HEAD/README.rst
+# source: https://www.tornadoweb.org/en/stable/
+# source: https://www.tornadoweb.org/en/stable/web.html
+# source: https://www.tornadoweb.org/en/stable/auth.html
+# source: https://www.tornadoweb.org/en/stable/escape.html
+# source: https://www.tornadoweb.org/en/stable/template.html
+# source: https://www.tornadoweb.org/en/stable/httputil.html
+# source: https://www.tornadoweb.org/en/stable/websocket.html
+# source: https://www.tornadoweb.org/en/stable/httpserver.html
+# source: https://www.tornadoweb.org/en/stable/http1connection.html
+# source: https://www.tornadoweb.org/en/stable/netutil.html
+# source: https://www.tornadoweb.org/en/stable/guide/templates.html
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# Web framework and asynchronous networking library. The paths are the modules that the documentation
+# gives for third-party login, signed cookies, escaping, templates, requests, websockets and TLS.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+# The documentation and the README place the demo applications in demos.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+  - pattern: "demos/**"
+    surface: docs
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "**/tornado/web.py"
+  - "**/tornado/auth.py"
+  - "**/tornado/escape.py"
+  - "**/tornado/template.py"
+  - "**/tornado/httputil.py"
+  - "**/tornado/httpserver.py"
+  - "**/tornado/http1connection.py"
+  - "**/tornado/websocket.py"
+  - "**/tornado/netutil.py"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "**/tornado/auth.py"
+  - "**/tornado/web.py"
+
+# Not a FastAPI project, so both lists stay empty.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: signed-cookies-need-secret
+    description: "The cookie_secret setting must be specified to use signed cookies."
+    enforce: block
+  - id: xsrf-field-in-every-form
+    description: "When xsrf_cookies is switched on, every HTML form must include the output of xsrf_form_html."
+    enforce: block
+  - id: templates-autoescape
+    description: "The output of templates is escaped with xhtml_escape by default."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers:
+    - "tornado.escape.xhtml_escape"
+    - "tornado.escape.url_escape"
+  auth_dependencies:
+    - "tornado.web.authenticated"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

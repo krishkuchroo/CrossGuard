@@ -1,0 +1,98 @@
+# source: https://raw.githubusercontent.com/pennersr/django-allauth/HEAD/README.rst
+# source: https://docs.allauth.org/en/latest/introduction/index.html
+# source: https://docs.allauth.org/en/latest/installation/quickstart.html
+# source: https://docs.allauth.org/en/latest/installation/examples.html
+# source: https://docs.allauth.org/en/latest/account/adapter.html
+# source: https://docs.allauth.org/en/latest/account/decorators.html
+# source: https://docs.allauth.org/en/latest/common/rate_limits.html
+# source: https://docs.allauth.org/en/latest/mfa/configuration.html
+# source: https://docs.allauth.org/en/latest/usersessions/installation.html
+# source: https://docs.allauth.org/en/latest/headless/installation.html
+# source: https://docs.allauth.org/en/latest/headless/token-strategies/jwt-tokens.html
+# source: https://docs.allauth.org/en/latest/headless/token-strategies/session-tokens.html
+# source: https://docs.allauth.org/en/latest/idp/openid-connect/installation.html
+# source: https://docs.allauth.org/en/latest/idp/openid-connect/integrations.html
+# source: https://docs.allauth.org/en/latest/project/contributing.html
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# Django applications for local and social accounts, several factors, sessions, a headless API and an
+# identity provider. Each application that the documentation installs has authentication as its purpose.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "**/allauth/account/**"
+  - "**/allauth/socialaccount/**"
+  - "**/allauth/mfa/**"
+  - "**/allauth/usersessions/**"
+  - "**/allauth/headless/**"
+  - "**/allauth/idp/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "**/allauth/account/**"
+  - "**/allauth/socialaccount/**"
+  - "**/allauth/mfa/**"
+  - "**/allauth/usersessions/**"
+  - "**/allauth/headless/**"
+  - "**/allauth/idp/**"
+
+# Not a FastAPI project, so both lists stay empty.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: redirect-target-is-checked
+    description: "An absolute redirect target must use HTTP or HTTPS and match the current host, an allowed host or a trusted origin."
+    enforce: block
+  - id: stateful-token-needs-session
+    description: "With stateful validation switched on, the session in which an access token was issued must still exist and be valid."
+    enforce: block
+  - id: client-address-for-rate-limits
+    description: "Rate limits rely on an accurate client IP address, which is configured for the deployment."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "allauth.account.decorators.verified_email_required"
+    - "allauth.headless.contrib.ninja.security.jwt_token_auth"
+    - "allauth.headless.contrib.ninja.security.x_session_token_auth"
+    - "allauth.headless.contrib.rest_framework.authentication.JWTTokenAuthentication"
+    - "allauth.idp.oidc.contrib.ninja.security.TokenAuth"
+    - "allauth.idp.oidc.contrib.rest_framework.authentication.TokenAuthentication"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

@@ -1,0 +1,90 @@
+# source: https://raw.githubusercontent.com/encode/django-rest-framework/HEAD/README.md
+# source: https://www.django-rest-framework.org/api-guide/authentication/
+# source: https://www.django-rest-framework.org/api-guide/permissions/
+# source: https://www.django-rest-framework.org/api-guide/throttling/
+# source: https://www.django-rest-framework.org/api-guide/parsers/
+# source: https://www.django-rest-framework.org/api-guide/renderers/
+# source: https://www.django-rest-framework.org/topics/browsable-api/
+# source: https://www.django-rest-framework.org/community/contributing/
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# Toolkit for web APIs on top of Django. The paths are the modules that the documentation gives for
+# authentication, permissions, throttling, request parsing and the rendering of the browsable API.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+# The contributing page starts the tests with runtests.py.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+  - pattern: "runtests.py"
+    surface: test
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "**/rest_framework/authentication.py"
+  - "**/rest_framework/authtoken/**"
+  - "**/rest_framework/permissions.py"
+  - "**/rest_framework/throttling.py"
+  - "**/rest_framework/parsers.py"
+  - "**/rest_framework/renderers.py"
+  - "**/rest_framework/templates/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "**/rest_framework/authentication.py"
+  - "**/rest_framework/authtoken/**"
+  - "**/rest_framework/permissions.py"
+
+# Not a FastAPI project, so both lists stay empty.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: challenge-on-401
+    description: "A 401 response must always include a WWW-Authenticate header."
+    enforce: block
+  - id: object-permissions-in-own-views
+    description: "A view that overrides get_object, or does not use the generic views, calls check_object_permissions itself."
+    enforce: advise
+  - id: model-permissions-need-queryset
+    description: "DjangoModelPermissions must only be applied to views that have a queryset property or a get_queryset method."
+    enforce: block
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "rest_framework.permissions.IsAuthenticated"
+    - "rest_framework.authentication.SessionAuthentication"
+    - "rest_framework.authentication.BasicAuthentication"
+    - "rest_framework.authentication.TokenAuthentication"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

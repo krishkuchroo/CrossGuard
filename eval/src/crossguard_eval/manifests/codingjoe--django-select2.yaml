@@ -1,0 +1,76 @@
+# source: https://raw.githubusercontent.com/codingjoe/django-select2/HEAD/README.md
+# source: https://django-select2.readthedocs.io/en/latest/
+# source: https://django-select2.readthedocs.io/en/latest/django_select2.html
+# source: https://django-select2.readthedocs.io/en/latest/py-modindex.html
+# source: https://django-select2.readthedocs.io/en/latest/CONTRIBUTING.html
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# Form widgets for Django with automatic completion. The documentation describes one view that answers
+# the requests of the widgets, and a cache that holds the widgets between requests.
+# Nothing in it handles authentication, cryptography or permissions.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "**/django_select2/views.py"
+  - "**/django_select2/forms.py"
+  - "**/django_select2/cache.py"
+  - "**/django_select2/conf.py"
+
+# Authentication, cryptography, permissions.
+human_approval_paths: []
+
+# Not a FastAPI project, so both lists stay empty.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: persistent-cache
+    description: "Model widgets need a persistent cache backend that all application servers share; the dummy cache does not work."
+    enforce: advise
+  - id: one-central-view
+    description: "Model widgets register themselves with one central view, AutoResponseView, which answers their requests."
+    enforce: advise
+  - id: dropped-widget-is-404
+    description: "Once a widget is dropped from the cache, the response view answers its requests with 404."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+# The documentation names no function of that kind.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []
