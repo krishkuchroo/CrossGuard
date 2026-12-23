@@ -252,7 +252,8 @@ class Run:
 
     @property
     def requests(self) -> int:
-        return len(self.llm.requests)
+        """The requests for a verdict. A request for a proof or a patch is not counted here."""
+        return len([request for request in self.llm.requests if request.purpose == "verdict"])
 
     def new(self, kind: FindingKind = FindingKind.SCANNER_FINDING) -> Finding:
         (finding,) = [
