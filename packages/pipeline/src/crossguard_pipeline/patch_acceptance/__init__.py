@@ -1,0 +1,80 @@
+"""The acceptance checks of a patch proposal (spec 5.1 ``PatchProposal``, 5.2
+step 7), as functions over a diff, a finding, trees and a scan runner.
+
+Every function here can only refuse: none of them makes a patch count by
+itself, and the patch sandbox's answer is asked for only after all of them
+passed. No model, provider or sandbox is called from this package.
+
+The order in which the checks can run, and why:
+
+1. ``check_shape``: the diff's text. Nothing is applied before it passed.
+2. ``apply_patch``: ``git apply`` in a private workspace. The next two checks
+   compare the patched file, so the patch has to be applied before them.
+3. ``check_place``: what was really changed, and where.
+4. ``check_added_lines``: what the changed file now holds that it did not.
+5. ``rescan``: the scanners on the patched tree.
+6. ``recheck_scanner_finding`` or ``recheck_route_finding``: the original
+   finding on the patched tree.
+
+A check that did not run, a tool error and a timeout mean not passed.
+"""
+
+from .added import check_added_lines
+from .diffread import DiffFile, read_plain_diff
+from .outcome import NO_CONFIRMING_CHECK, Outcome, PatchCheck, PatchDetail
+from .place import check_place, map_lines
+from .recheck import (
+    CONFIRMING_REASONS,
+    EXCLUDED_REASONS,
+    check_available,
+    recheck_scanner_finding,
+)
+from .rescan import RESCAN_SCANNERS, rescan
+from .shape import check_shape
+from .tables import (
+    MAX_PATCH_BYTES,
+    RUNNER_SHADOW_NAMES,
+    STARTUP_FILE_NAMES,
+    is_dependency_file,
+    is_startup_file,
+)
+from .tree import (
+    GIT_APPLY_ARGV,
+    GIT_APPLY_TIMEOUT_S,
+    GitRun,
+    PatchedTree,
+    apply_patch,
+    git_env,
+    start_git,
+)
+
+__all__ = [
+    "CONFIRMING_REASONS",
+    "EXCLUDED_REASONS",
+    "GIT_APPLY_ARGV",
+    "GIT_APPLY_TIMEOUT_S",
+    "MAX_PATCH_BYTES",
+    "NO_CONFIRMING_CHECK",
+    "RESCAN_SCANNERS",
+    "RUNNER_SHADOW_NAMES",
+    "STARTUP_FILE_NAMES",
+    "DiffFile",
+    "GitRun",
+    "Outcome",
+    "PatchCheck",
+    "PatchDetail",
+    "PatchedTree",
+    "apply_patch",
+    "check_added_lines",
+    "check_available",
+    "check_place",
+    "check_shape",
+    "git_env",
+    "is_dependency_file",
+    "is_startup_file",
+    "map_lines",
+    "read_plain_diff",
+    "recheck_scanner_finding",
+    "rescan",
+    "start_git",
+]

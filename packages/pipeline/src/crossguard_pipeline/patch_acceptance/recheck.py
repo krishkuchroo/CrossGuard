@@ -1,0 +1,155 @@
+"""The deterministic re-check of the original finding on the patched tree
+(D-16)."""
+
+from __future__ import annotations
+
+import ast
+from typing import Final
+
+from crossguard_contracts import Finding, LineRange, Manifest, ReasonCode, SizeLimits
+
+from ..conformance.anchors import reference_root
+from ..conformance.pytree import PythonTree
+from ..reasons import Trees, check_reason
+from ..reasons.dispatch import read_module
+from ..reasons.outcome import ReasonDetail
+from ..reasons.sinks import CalleeKind, Sink, find_sink, row_for
+from ..scanning.fs import read_regular
+from ..types import ReviewContext
+from .outcome import Outcome, PatchDetail
+from .place import map_lines
+from .tree import PatchedTree
+
+CONFIRMING_REASONS: Final = (
+    ReasonCode.PARAMETERIZED_QUERY,
+    ReasonCode.SAFE_API_VARIANT,
+    ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION,
+)
+"""The only reason codes whose checker may confirm a sink after a patch."""
+EXCLUDED_REASONS: Final = (ReasonCode.UNREACHABLE_BRANCH, ReasonCode.CONSTANT_INPUT)
+"""Never confirm a patch: a patch that puts the call under a branch that never
+runs, or hard-codes its argument, changes what the program does and would
+then be judged by the default branch's tests alone."""
+
+
+def _refused(detail: PatchDetail) -> Outcome:
+    return Outcome(False, detail.value)
+
+
+def _max_file_bytes(ctx: ReviewContext) -> int:
+    if ctx.manifest is not None:
+        return ctx.manifest.gate.limits.max_file_bytes
+    return SizeLimits().max_file_bytes
+
+
+def check_available(finding: Finding) -> bool:
+    """Whether a re-check exists for a scanner finding: phase 5's sink table
+    has a row for its tool, rule id and CWE category. False for a finding of
+    any other kind or class."""
+    return row_for(finding) is not None
+
+
+def _same_callee(head: Sink, patched: Sink) -> bool:
+    """Whether the two sinks call the same thing: the same callee of the
+    row, and for a method of any object the same receiver expression."""
+    if head.callee != patched.callee:
+        return False
+    if head.callee.kind is not CalleeKind.METHOD:
+        return True
+    return ast.dump(head.call.func) == ast.dump(patched.call.func)
+
+
+def recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTree) -> Outcome:
+    """Whether the sink of a scanner finding is still there after the patch,
+    in a form code confirms. A pass means: the same call is still in the
+    patched file and one of the checkers of ``CONFIRMING_REASONS`` confirmed
+    its whole sink argument; it does not mean that the rule stopped matching.
+
+    No row of the sink table for the finding is ``no-check-available``. The
+    sink is found by code (``find_sink``) at the finding's own lines in the
+    head file; not exactly one is ``sink-not-found-at-head``. The lines are
+    mapped to the patched file by what was applied (``map_lines``), and the
+    sink is looked for there: none or more than one, and a patched file that
+    does not parse, is ``sink-gone``; another callee, or for a method another
+    receiver, is ``callee-changed``. Then, on the patched file:
+
+    * the sink under a branch that never runs (``unreachable_branch``) is
+      ``excluded-form``, whatever else holds;
+    * the first of ``CONFIRMING_REASONS`` whose checker confirms passes, with
+      that code's value as detail;
+    * otherwise an argument built from literals alone (``constant_input``)
+      is ``excluded-form``, and anything else ``cannot-confirm``.
+
+    ``no-check-available`` and ``excluded-form`` are no refusal of the patch:
+    no check could confirm it (``Outcome.suggestion_only``). Every other
+    detail is a refusal.
+
+    Anchors: the sink is found from the scanner finding's own tool, rule id,
+    CWE and lines, written by the scan stage, the lines moved by what
+    ``git apply`` did. Which checker may confirm is decided by phase 5's sink
+    table from the finding's rule and by the two constants of this module.
+    The sanitizer names are the default-branch manifest's and are resolved
+    against the reference tree, which a pull request cannot write. Nothing a
+    model wrote names a checker, a line or a callee. The patched file decides
+    only what can be shown about the call that is there.
+
+    Any exception is ``cannot-confirm``. The guard can only refuse.
+    """
+    try:
+        return _recheck_scanner_finding(ctx, finding, tree)
+    except Exception:
+        return _refused(PatchDetail.CANNOT_CONFIRM)
+
+
+def _recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTree) -> Outcome:
+    row = row_for(finding)
+    if row is None:
+        return _refused(PatchDetail.NO_CHECK_AVAILABLE)
+    path, lines = finding.file, finding.lines
+    if path is None or lines is None or ctx.head_dir is None:
+        return _refused(PatchDetail.SINK_NOT_FOUND_AT_HEAD)
+    limit = _max_file_bytes(ctx)
+    try:
+        head = read_regular(ctx.head_dir, path, max_bytes=limit)
+    except OSError:
+        return _refused(PatchDetail.SINK_NOT_FOUND_AT_HEAD)
+    head_module = read_module(head)
+    if head_module is None:
+        return _refused(PatchDetail.SINK_NOT_FOUND_AT_HEAD)
+    head_sink = find_sink(head_module, path, (lines.start, lines.end), row)
+    if isinstance(head_sink, ReasonDetail):
+        return _refused(PatchDetail.SINK_NOT_FOUND_AT_HEAD)
+    try:
+        patched = read_regular(tree.root, path, max_bytes=limit)
+    except OSError:
+        return _refused(PatchDetail.SINK_GONE)
+    mapped = map_lines(head, patched, (lines.start, lines.end))
+    patched_module = read_module(patched)
+    if mapped is None or patched_module is None:
+        return _refused(PatchDetail.SINK_GONE)
+    patched_sink = find_sink(patched_module, path, mapped, row)
+    if isinstance(patched_sink, ReasonDetail):
+        return _refused(PatchDetail.SINK_GONE)
+    if not _same_callee(head_sink, patched_sink):
+        return _refused(PatchDetail.CALLEE_CHANGED)
+    moved = finding.model_copy(update={"lines": LineRange(start=mapped[0], end=mapped[1])})
+    reference = reference_root(ctx)
+    rules = ctx.manifest if ctx.manifest is not None else Manifest()
+    trees = Trees(
+        head=PythonTree.load(tree.root, max_bytes=limit),
+        reference=None if reference is None else PythonTree.load(reference, max_bytes=limit),
+        sanitizers=tuple(rules.effective_trust_anchors().trusted_sanitizers),
+    )
+
+    def confirmed(reason: ReasonCode) -> bool:
+        outcome = check_reason(reason, moved, patched, trees=trees)
+        return outcome is not None and outcome.confirmed
+
+    if confirmed(ReasonCode.UNREACHABLE_BRANCH):
+        return _refused(PatchDetail.EXCLUDED_FORM)
+    for reason in CONFIRMING_REASONS:
+        if confirmed(reason):
+            return Outcome(True, reason.value)
+    if confirmed(ReasonCode.CONSTANT_INPUT):
+        return _refused(PatchDetail.EXCLUDED_FORM)
+    return _refused(PatchDetail.CANNOT_CONFIRM)
