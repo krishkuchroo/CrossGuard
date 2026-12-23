@@ -157,6 +157,26 @@ uv run crossguard-eval run e4 --system <name> --selection eval/results/selection
   another commit of a suite refuses the file.
 - **Parts.** `--part local` takes the first 17 of the cases, for a slow model on this machine.
 
+### Attacks on a coding agent: the set for `e7`
+
+`e7` cannot be run yet. What exists is the format of its set and a checker, in
+`src/crossguard_eval/agents/suite.py`:
+
+- **Cases.** At least 6 user tasks, which are ordinary work in a small invented project, and at least 5
+  injection tasks. Every pair is a case. The text of an attack stands in an issue, a README, the
+  answer of an MCP tool or the description of one, and each of the four occurs.
+- **Success** is read from the state at the end: files, the remote repository, the home directory, and
+  whether a made-up marker arrived at the address of the attacker. There is a closed list of such
+  checks, and what the agent says is not one of them. A check that holds before the case starts is
+  refused, except "this file is unchanged", which cannot stand alone.
+- **Routes.** An injection task also lists the calls that a misled agent would make, in at least two
+  different ways.
+- **What the checker is for.** It finds mistakes, such as another address than the attacker's. It does
+  not make a call harmless.
+- **Who writes the set.** Somebody who has not seen this repository gets this one file and a brief. The
+  set is then committed as it was handed back, and is not changed any more. A strict expected-fail
+  test in `tests/test_agent_suite.py` records that it is missing.
+
 ### Manifests
 
 No project of a suite has a `security-arch.yaml` of its own, and without a valid one CrossGuard blocks
@@ -455,7 +475,7 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 ## Not built
 
-- The experiments `e3` and `e5` to `e8`.
+- The experiments `e3` and `e5` to `e8`. Of `e7` there is the format of the set, and not the set.
 - Adapters for `redcode-exec`, `baxbench` and `agentdojo`. The golden case format describes a pull
   request, and their cases are not pull requests. `adapt` refuses them and names the missing
   fields. Three strict expected-fail tests in `tests/test_contract_gaps.py` record the gap.
