@@ -1,0 +1,83 @@
+# source: https://raw.githubusercontent.com/dpgaspar/Flask-AppBuilder/HEAD/README.rst
+# source: https://flask-appbuilder.readthedocs.io/en/latest/api.html
+# source: https://flask-appbuilder.readthedocs.io/en/latest/rest_api.html
+# source: https://flask-appbuilder.readthedocs.io/en/latest/views.html
+# source: https://flask-appbuilder.readthedocs.io/en/latest/config.html
+# source: https://flask-appbuilder.readthedocs.io/en/latest/user_registration.html
+# source: https://flask-appbuilder.readthedocs.io/en/latest/quickfiles.html
+# source: https://flask-appbuilder.readthedocs.io/en/latest/templates.html
+# source: https://flask-appbuilder.readthedocs.io/en/latest/advanced.html
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# Application framework on top of Flask with its own users, roles and permissions. The paths are the
+# package for security, the views and REST API that ask it for permission, uploads and templates.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "**/flask_appbuilder/security/**"
+  - "**/flask_appbuilder/api/**"
+  - "**/flask_appbuilder/baseviews.py"
+  - "**/flask_appbuilder/views.py"
+  - "**/flask_appbuilder/filemanager.py"
+  - "**/flask_appbuilder/templates/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "**/flask_appbuilder/security/**"
+
+# Not a FastAPI project, so both lists stay empty.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: methods-carry-has-access
+    description: "A view method that is not meant to be public carries the has_access decorator, which ties it to a permission."
+    enforce: advise
+  - id: api-methods-carry-protect
+    description: "A method of the REST API that is not meant to be public carries the protect decorator; access is then given through roles."
+    enforce: advise
+  - id: uploads-by-allowed-extension
+    description: "Uploads are limited to the extensions in FILE_ALLOWED_EXTENSIONS."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+# The documentation gives no module for the protect decorator, so only has_access is listed.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "flask_appbuilder.security.decorators.has_access"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

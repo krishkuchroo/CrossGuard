@@ -1,0 +1,82 @@
+# source: https://raw.githubusercontent.com/athroniaeth/fastapi-api-key/HEAD/README.md
+# source: https://athroniaeth.github.io/keyshield/
+# source: https://athroniaeth.github.io/keyshield/quickstart/
+# source: https://athroniaeth.github.io/keyshield/usage/fastapi/
+# source: https://athroniaeth.github.io/keyshield/usage/django/
+# source: https://athroniaeth.github.io/keyshield/usage/litestar/
+# source: https://athroniaeth.github.io/keyshield/usage/cache/
+# source: https://athroniaeth.github.io/keyshield/usage/scopes/
+# source: https://athroniaeth.github.io/keyshield/usage/dotenv/
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# API key system with connectors for several web frameworks. The documentation now calls the project
+# and its package keyshield; the name of the repository gives the second spelling of each path.
+# The whole package has authentication as its documented purpose.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "**/keyshield/**"
+  - "**/fastapi_api_key/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "**/keyshield/**"
+  - "**/fastapi_api_key/**"
+
+# A library as a whole: it hands routers or dependencies to an application, and has no routes of its own.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: pepper-always-set
+    description: "The default pepper is a placeholder: a pepper is always set through SECRET_PEPPER or passed to the hasher."
+    enforce: advise
+  - id: hash-check-before-state-check
+    description: "The hash of a key is verified before its status and scopes, so that a wrong secret always gets 401 whatever the state of the key."
+    enforce: advise
+  - id: no-secrets-in-logs
+    description: "Peppers and plaintext API keys are never logged, and a secret is returned only once, at creation."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "keyshield.api.create_depends_api_key"
+    - "keyshield.django.decorators.require_api_key"
+    - "fastapi_api_key.api.create_depends_api_key"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

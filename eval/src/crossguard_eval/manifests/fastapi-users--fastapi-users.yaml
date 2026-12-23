@@ -1,0 +1,80 @@
+# source: https://raw.githubusercontent.com/fastapi-users/fastapi-users/HEAD/README.md
+# source: https://fastapi-users.github.io/fastapi-users/latest/
+# source: https://fastapi-users.github.io/fastapi-users/latest/configuration/authentication/
+# source: https://fastapi-users.github.io/fastapi-users/latest/configuration/authentication/strategies/jwt/
+# source: https://fastapi-users.github.io/fastapi-users/latest/configuration/authentication/strategies/database/
+# source: https://fastapi-users.github.io/fastapi-users/latest/configuration/authentication/transports/cookie/
+# source: https://fastapi-users.github.io/fastapi-users/latest/configuration/user-manager/
+# source: https://fastapi-users.github.io/fastapi-users/latest/configuration/password-hash/
+# source: https://fastapi-users.github.io/fastapi-users/latest/configuration/full-example/
+# source: https://fastapi-users.github.io/fastapi-users/latest/usage/current-user/
+# source: https://fastapi-users.github.io/fastapi-users/latest/usage/routes/
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# Registration and authentication of users for FastAPI: transports, strategies, password hashing, and
+# routers for login, registration, password reset and OAuth2.
+# The whole package has authentication as its documented purpose.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "**/fastapi_users/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "**/fastapi_users/**"
+
+# A library as a whole: it hands routers or dependencies to an application, and has no routes of its own.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: strong-token-secrets
+    description: "The secrets for login, password reset and verification tokens are strong passphrases that are kept secure."
+    enforce: advise
+  - id: user-by-id-needs-superuser
+    description: "The routes that read or change another user by id answer 403 to a user who is not a superuser."
+    enforce: advise
+  - id: own-profile-needs-login
+    description: "The routes for the own profile answer 401 without a valid login."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "fastapi_users.FastAPIUsers.current_user"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

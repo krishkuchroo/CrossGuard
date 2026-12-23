@@ -1,0 +1,91 @@
+# source: https://raw.githubusercontent.com/django-cms/django-cms/HEAD/README.rst
+# source: https://docs.django-cms.org/en/latest/explanation/permissions.html
+# source: https://docs.django-cms.org/en/latest/reference/permissions.html
+# source: https://docs.django-cms.org/en/latest/reference/api_references.html
+# source: https://docs.django-cms.org/en/latest/reference/configuration.html
+# source: https://docs.django-cms.org/en/latest/reference/toolbar.html
+# source: https://docs.django-cms.org/en/latest/reference/plugins.html
+# source: https://docs.django-cms.org/en/latest/how_to/09-custom_plugins.html
+# source: https://docs.django-cms.org/en/latest/how_to/23-manual-installation.html
+# source: https://docs.django-cms.org/en/latest/contributing/testing.html
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# Content management system for Django. The documentation describes page permissions, placeholders that
+# answer permission questions, plugins that render content, and middleware for the user and the toolbar.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+# The testing page places the tests in cms/tests and their requirements in test_requirements.
+surfaces:
+  - pattern: "cms/tests/**"
+    surface: test
+  - pattern: "test_requirements/**"
+    surface: test
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "cms/models/permissionmodels.py"
+  - "cms/models/placeholdermodel.py"
+  - "cms/api.py"
+  - "cms/middleware/**"
+  - "cms/toolbar/**"
+  - "cms/plugin_base.py"
+  - "cms/utils/request_ip_resolvers.py"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "cms/models/permissionmodels.py"
+  - "cms/api.py"
+  - "cms/middleware/user.py"
+
+# Not a FastAPI project, so both lists stay empty.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: api-callers-check-permissions
+    description: "The functions of cms.api do no permission checks; the caller checks permissions before calling any of them."
+    enforce: advise
+  - id: page-permissions-on-top
+    description: "With CMS_PERMISSION switched on, the per-page permissions are checked for each request, on top of the permissions of Django."
+    enforce: advise
+  - id: plugin-filters-both-pass
+    description: "When a plugin restricts its models and a model restricts its plugins, both filters must pass for the plugin to be available."
+    enforce: block
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "cms.api.can_change_page"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

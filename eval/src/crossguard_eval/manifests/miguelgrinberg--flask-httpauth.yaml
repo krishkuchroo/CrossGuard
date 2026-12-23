@@ -1,0 +1,78 @@
+# source: https://raw.githubusercontent.com/miguelgrinberg/Flask-HTTPAuth/HEAD/README.md
+# source: https://flask-httpauth.readthedocs.io/en/latest/
+# source: https://flask-httpauth.readthedocs.io/en/latest/getting-started.html
+# source: https://flask-httpauth.readthedocs.io/en/latest/api.html
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# Basic, Digest and Token authentication for Flask routes. The import name is flask_httpauth; the
+# documentation does not say whether it is one file or a package, so both spellings are listed.
+# The whole module has authentication as its documented purpose.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "**/flask_httpauth.py"
+  - "**/flask_httpauth/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "**/flask_httpauth.py"
+  - "**/flask_httpauth/**"
+
+# Not a FastAPI project, so both lists stay empty.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: callback-returns-user
+    description: "A verify callback must return the user object when the credentials are valid."
+    enforce: block
+  - id: digest-state-server-side
+    description: "The nonce and opaque values of digest authentication should be kept in server-side sessions."
+    enforce: advise
+  - id: nonce-callbacks-in-pairs
+    description: "When generate_nonce is defined, verify_nonce is defined too."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "flask_httpauth.HTTPBasicAuth.login_required"
+    - "flask_httpauth.HTTPDigestAuth.login_required"
+    - "flask_httpauth.HTTPTokenAuth.login_required"
+    - "flask_httpauth.MultiAuth.login_required"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

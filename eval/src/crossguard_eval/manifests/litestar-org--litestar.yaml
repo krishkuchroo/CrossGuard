@@ -1,0 +1,94 @@
+# source: https://raw.githubusercontent.com/litestar-org/litestar/HEAD/README.md
+# source: https://docs.litestar.dev/latest/contribution-guide.html
+# source: https://docs.litestar.dev/latest/reference/index.html
+# source: https://docs.litestar.dev/latest/reference/middleware/authentication.html
+# source: https://docs.litestar.dev/latest/reference/middleware/csrf.html
+# source: https://docs.litestar.dev/latest/reference/middleware/session/client_side.html
+# source: https://docs.litestar.dev/latest/reference/static_files.html
+# source: https://docs.litestar.dev/latest/reference/connection.html
+# source: https://docs.litestar.dev/latest/reference/template.html
+# source: https://docs.litestar.dev/latest/usage/middleware/builtin-middleware.html
+# source: https://docs.litestar.dev/latest/usage/static-files.html
+# source: https://docs.litestar.dev/latest/usage/templating.html
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# ASGI framework. The paths are the modules that the documentation gives for authentication, sessions,
+# request checks, rate limits, connections, static files and templates.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+# The contribution guide names docs/examples/tests as a place for tests.
+surfaces:
+  - pattern: "docs/examples/tests/**"
+    surface: test
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "litestar/security/**"
+  - "litestar/middleware/**"
+  - "litestar/config/csrf.py"
+  - "litestar/config/cors.py"
+  - "litestar/config/allowed_hosts.py"
+  - "litestar/connection/**"
+  - "litestar/datastructures/secret_values.py"
+  - "litestar/static_files/**"
+  - "litestar/static_files.py"
+  - "litestar/template/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "litestar/security/**"
+  - "litestar/middleware/authentication.py"
+  - "litestar/middleware/session/**"
+
+# Not a FastAPI project, so both lists stay empty.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: proxy-headers-not-trusted
+    description: "Headers that carry the address of the client, such as X-Forwarded-For, are not trusted implicitly for rate limits."
+    enforce: advise
+  - id: csrf-token-on-unsafe-methods
+    description: "With CSRF protection switched on, every unsafe request carries the token in a form field or a header."
+    enforce: advise
+  - id: log-obfuscation
+    description: "The logging middleware obfuscates the Authorization and X-API-KEY headers and the session cookie by default."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "litestar.middleware.authentication.AbstractAuthenticationMiddleware"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

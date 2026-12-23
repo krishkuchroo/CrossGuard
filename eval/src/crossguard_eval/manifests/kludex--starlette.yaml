@@ -1,0 +1,88 @@
+# source: https://raw.githubusercontent.com/Kludex/starlette/HEAD/README.md
+# source: https://starlette.dev/authentication/
+# source: https://starlette.dev/middleware/
+# source: https://starlette.dev/requests/
+# source: https://starlette.dev/staticfiles/
+# source: https://starlette.dev/templates/
+# source: https://starlette.dev/config/
+# source: https://starlette.dev/contributing/
+# written: 2026-12-23
+# note: the same author wrote this manifest and the verifier
+#
+# ASGI toolkit; this file also stands for encode/starlette. The paths are the modules that the
+# documentation gives for authentication, sessions, request checks, forms, static files and templates.
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. The first rule that matches decides, and a
+# path that matches none is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "starlette/authentication.py"
+  - "starlette/middleware/authentication.py"
+  - "starlette/middleware/sessions.py"
+  - "starlette/middleware/cors.py"
+  - "starlette/middleware/trustedhost.py"
+  - "starlette/middleware/httpsredirect.py"
+  - "starlette/middleware/body_limit.py"
+  - "starlette/requests.py"
+  - "starlette/datastructures.py"
+  - "starlette/staticfiles.py"
+  - "starlette/templating.py"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "starlette/authentication.py"
+  - "starlette/middleware/authentication.py"
+  - "starlette/middleware/sessions.py"
+
+# Not a FastAPI project, so both lists stay empty.
+routes:
+  rules: []
+  public: []
+
+# Rules that the documentation itself states.
+rules:
+  - id: no-wildcard-with-credentials
+    description: "When cross-origin credentials are allowed, origins, methods and headers must be listed explicitly and not as a wildcard."
+    enforce: block
+  - id: secret-cast-is-explicit
+    description: "The value of a Secret must be cast to a string explicitly, and only at the point where it is used."
+    enforce: block
+  - id: templates-autoescape
+    description: "Templates loaded from a directory are escaped automatically for the .html, .htm and .xml extensions."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "starlette.authentication.requires"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

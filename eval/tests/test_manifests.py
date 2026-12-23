@@ -134,9 +134,6 @@ def test_every_shipped_file_is_the_manifest_of_a_known_project() -> None:
     assert names <= {manifest_name(repo) for repo in projects} | {"template.yaml"}
 
 
-@pytest.mark.xfail(
-    strict=True, raises=DataError, reason="a separate writer makes the manifests of E2"
-)
 def test_every_project_of_the_cve_set_has_a_manifest() -> None:
     selection = load_lock().selection
     assert selection is not None
