@@ -16,7 +16,7 @@ Only lines of the head commit are shown. The text of a removed line is not.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -125,6 +125,36 @@ def merge_ranges(ranges: Iterable[tuple[int, int]]) -> tuple[tuple[int, int], ..
         else:
             merged.append((start, end))
     return tuple(merged)
+
+
+def changed_windows(
+    entry: ChangedFile,
+    head: bytes,
+    read_base: Callable[[str], bytes | None],
+    *,
+    python: bool,
+    count: int,
+) -> list[tuple[int, int]]:
+    """The windows of changed head lines of one changed file, not yet merged.
+
+    ``head`` is the head file's bytes and ``count`` the number of its lines;
+    ``read_base`` reads a path of the merge base, or gives ``None``. Each
+    changed line, and each place where a line was removed, gets
+    ``CONTEXT_LINES`` on each side. An added file, and a file that cannot be
+    compared with its merge-base version, is one window over all its lines.
+
+    This is what "next to the diff" means wherever it is asked: the input
+    builder shows these lines, and the corroboration stage accepts a model's
+    own finding only inside them.
+    """
+    base: bytes | None = None
+    if entry.status != "added":
+        base = read_base(entry.previous_path or entry.path)
+    changes = line_changes(base, head, python=python)
+    if changes.whole_file:
+        return [(1, count)] if count else []
+    touched = sorted(changes.changed | changes.deletions)
+    return [w for w in (_window(n, n, count) for n in touched) if w is not None]
 
 
 def _old_names(changed_files: Sequence[ChangedFile]) -> dict[str, tuple[str | None, ...]]:
@@ -292,16 +322,13 @@ class _Builder:
             reason = NotSentReason.NOT_TEXT if binary else NotSentReason.UNREADABLE_FILE
             self._not_sent.append(NotSent(None, reason, path))
             return
-        base: bytes | None = None
-        if entry.status != "added":
-            base = self._reader.read(self._ctx.merge_base_dir, entry.previous_path or path)
-        changes = line_changes(base, head.data, python=head.python)
-        count = len(head.lines)
-        if changes.whole_file:
-            windows = [(1, count)] if count else []
-        else:
-            touched = sorted(changes.changed | changes.deletions)
-            windows = [w for w in (_window(n, n, count) for n in touched) if w is not None]
+        windows = changed_windows(
+            entry,
+            head.data,
+            lambda name: self._reader.read(self._ctx.merge_base_dir, name),
+            python=head.python,
+            count=len(head.lines),
+        )
         if windows:
             self._ranges.setdefault(path, []).extend(windows)
 

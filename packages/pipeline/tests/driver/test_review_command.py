@@ -592,7 +592,7 @@ def test_a_repository_name_with_control_characters_is_printed_on_one_line(
 def test_the_banner_names_the_real_and_the_stub_stages(
     clone: Clone, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert len(REAL_STAGES) == 8 and len(STUB_STAGES) == 4
+    assert len(REAL_STAGES) == 9 and len(STUB_STAGES) == 3
 
     assert _run(_args("--event", str(PULL_REQUEST_OPENED))) == 0
     without = capsys.readouterr().out

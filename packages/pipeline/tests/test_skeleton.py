@@ -59,12 +59,12 @@ def test_real_stages() -> None:
         "manifest_checks",
         "triage",
         "verify",
+        "corroborate",
         "gate",
         "conclude_check_run",
     )
     assert set(REAL_STAGES) <= set(STAGE_ORDER)
     assert STUB_STAGES == (
-        "corroborate",
         "request_proof",
         "propose_patch",
         "verify_patch",

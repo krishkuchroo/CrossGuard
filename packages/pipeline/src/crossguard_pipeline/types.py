@@ -401,7 +401,12 @@ class VerifyResult:
 
 @dataclass(frozen=True)
 class CorroboratedVerdict:
-    """A grounded per-finding verdict and the checks that back it."""
+    """A per-finding verdict as the model gave it, and the checks that were run for it.
+
+    A verdict whose ``c1`` did not pass is kept, with that check, and counts
+    for nothing at the gate. For a patch, a ``true_positive`` counts as
+    confirmed only when its ``c1`` passed.
+    """
 
     verdict: FindingVerdict
     checks: tuple[Check, ...] = ()
@@ -422,10 +427,38 @@ class CorroboratedNetNew:
 
 
 @dataclass(frozen=True)
+class DroppedCount:
+    """How many net-new claims were dropped for one reason."""
+
+    reason: str
+    """A code-written word of the corroboration stage's closed list."""
+    count: int
+
+
+@dataclass(frozen=True)
 class CorroborationResult:
+    """What the corroboration stage hands the gate, and its counts.
+
+    Every field has a default and holds JSON values, so a driver can store the
+    result and load it again.
+    """
+
     verdicts: tuple[CorroboratedVerdict, ...] = ()
     net_new: tuple[CorroboratedNetNew, ...] = ()
     dropped_ungrounded: int = 0
+    """Verdicts whose ``c1`` failed, which stay in ``verdicts``, and net-new
+    claims that failed ``c1``, which became no finding."""
+    stability_envelopes: tuple[VerdictEnvelope, ...] = ()
+    """One envelope for each stability call that returned a valid verdict, in
+    the order of the calls."""
+    stability_not_completed: int = 0
+    """Stability checks that were started and got no valid answer from a run."""
+    stability_skipped_by_cap: int = 0
+    """Stability checks that were not started because the cap on calls was reached."""
+    dropped_net_new: tuple[DroppedCount, ...] = ()
+    """The dropped net-new claims by reason, sorted by reason."""
+    merged_net_new: int = 0
+    """Net-new claims that repeated an earlier one and were merged into it."""
 
     @property
     def net_new_findings(self) -> tuple[Finding, ...]:
