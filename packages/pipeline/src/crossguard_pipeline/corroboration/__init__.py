@@ -9,8 +9,9 @@ finding; ``netnew`` writes such a finding as a ``Finding`` once it is
 grounded; ``run`` puts a run together and calls the two steps. ``reason_step``
 is C2: the checker of a dismissal's reason code, at the scanner finding's own
 sink, with no model call. ``stability`` is C3: two further runs for a verdict
-that would change the gate, through the verify stage's own request path;
-``prose`` takes comments and docstrings out of a file for the second of them.
+that would change the gate, through the verify stage's own request path,
+and for more dismissals when the evaluation's options ask for them; ``prose``
+takes comments and docstrings out of a file for the second of them.
 """
 
 from .details import GroundingDetail

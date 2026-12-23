@@ -8,6 +8,11 @@ passed every other check its severity requires, or a finding of the model's
 own that is grounded and cites a rule of the default branch's manifest with
 ``enforce: block``.
 
+The evaluation has two options that ask about more dismissals, so that it can
+measure them: ``stability_when_c2_failed`` and
+``stability_for_every_dismissal`` (``_candidates``). A ``c3`` written for
+either is for a dismissal whose row does not depend on it.
+
 The step builds no request of its own. It rebuilds the chunks of the run with
 ``verifier.call.run_chunks`` and sends them with ``verifier.call.ask_chunk``,
 the functions the verify stage calls, so both stages use one system prompt,
@@ -27,7 +32,7 @@ gate therefore never takes ``c3`` in place of ``c1`` or ``c2``.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Final
@@ -199,12 +204,39 @@ def _wanted_net_new(blocking: frozenset[str], entry: NetNewEntry) -> _Candidate 
     )
 
 
-def _candidates(ask: StabilityAsk) -> list[_Candidate]:
-    """The candidates of a run, in sorted order of finding id (D-18)."""
-    switch = ask.options.stability_when_c2_failed
-    blocking = _blocking_rules(ask.ctx.manifest)
-    found = [_wanted(ask.ctx, entry, when_c2_failed=switch) for entry in ask.verdicts]
-    found += [_wanted_net_new(blocking, entry) for entry in ask.net_new]
+def _measured(entry: VerdictEntry) -> _Candidate | None:
+    """The candidate for a grounded dismissal, or ``None``: a ``false_positive``
+    verdict with a reason code, for a scanner finding the run holds, whose
+    ``c1`` was written and passed.
+
+    It is asked about for the evaluation's option
+    ``stability_for_every_dismissal`` alone, so it reads neither the severity
+    nor ``c2`` nor which reason code it is: the reason ``other`` at high or
+    critical, which the gate refuses whatever the checks, is a candidate here.
+    A verdict without a reason code is none; the contract refuses such a
+    dismissal, and a further answer could not be compared with it.
+
+    Anchor: the ``c1`` check is the one code wrote for this entry, the
+    finding is the one triage holds, and of the verdict only the
+    ``disposition`` and ``reason_code`` enums are read.
+    """
+    verdict, finding = entry.verdict, entry.finding
+    if finding is None or verdict.disposition is not Disposition.FALSE_POSITIVE:
+        return None
+    reason = verdict.reason_code
+    if reason is None or not _passed(entry.checks, C1):
+        return None
+    return _Candidate(
+        finding_id=finding.finding_id,
+        index=entry.index,
+        envelope_index=entry.envelope_index,
+        finding=finding,
+        reason=reason,
+    )
+
+
+def _in_order(found: Iterable[_Candidate | None]) -> list[_Candidate]:
+    """The candidates among ``found``, in sorted order of finding id (D-18)."""
     return sorted(
         (candidate for candidate in found if candidate is not None),
         key=lambda candidate: (
@@ -213,6 +245,71 @@ def _candidates(ask: StabilityAsk) -> list[_Candidate]:
             candidate.index,
         ),
     )
+
+
+def _candidates(ask: StabilityAsk) -> list[_Candidate]:
+    """The candidates of a run, in the order they are asked about.
+
+    Without ``stability_for_every_dismissal`` this is one sorted order of
+    finding id (D-18) over the dismissals of ``_wanted``, with the
+    evaluation's switch ``stability_when_c2_failed`` as the options set it,
+    and the findings of the model's own of ``_wanted_net_new``.
+
+    ``stability_for_every_dismissal`` is the evaluation's option, and only
+    the evaluation sets it. With it every grounded dismissal is a candidate
+    (``_measured``): at every severity, for every reason code and whatever
+    ``c2`` gave or whether it was run. The candidates are then two groups,
+    each in sorted order of finding id. First the ones a gate result depends
+    on the ``c3`` of: a dismissal that needs only ``c3`` to count (``_wanted``
+    without the switch) and a finding of the model's own that cites a rule
+    which blocks. Then the ones asked about only to be measured: every other
+    grounded dismissal, and with the switch a dismissal ``_wanted`` names for
+    it (with the contract's floors, which require ``c1`` at every severity,
+    that is a grounded dismissal already). The step takes the candidates in
+    this order under one cap and one deadline, so every call for the first
+    group is made before any call for the second, and the first group is
+    asked about exactly as in a run with neither option.
+
+    The option changes no gate result. A candidate of the second group is a
+    grounded dismissal ``_wanted`` does not name without the switch, which is
+    one of three: its reason code is ``other`` at high or critical, which the
+    table refuses before it reads a check; its severity does not require
+    ``c3``, so the table does not read it; or another check its severity
+    requires did not pass, which the table refuses whatever ``c3`` says. In
+    each the row is the same with a ``c3``, without one and whatever it
+    says; only the lines of the record differ. A candidate of the second group
+    that the cap left out, or whose runs were not completed, gets no check
+    and is counted, as one of the first group is.
+
+    Anchor: the first group is chosen by ``_wanted`` without the switch and
+    by ``_wanted_net_new``, as in a run with neither option: from checks code
+    wrote, the severity the scan wrote and the default branch's manifest,
+    next to the verdict's ``disposition`` and ``reason_code`` enums. The
+    second is chosen by ``_measured``, from the ``c1`` check code wrote, the
+    finding triage holds and the same two enums. A model's verdict, and the
+    head bytes the checks were computed on, decide whether a dismissal is a
+    candidate, as they do without the option. The option gives neither a way
+    into the first group or ahead of it: the first group and its order are
+    those of a run without it.
+    """
+    options = ask.options
+    switch = options.stability_when_c2_failed
+    blocking = _blocking_rules(ask.ctx.manifest)
+    net_new = [_wanted_net_new(blocking, entry) for entry in ask.net_new]
+    if not options.stability_for_every_dismissal:
+        found = [_wanted(ask.ctx, entry, when_c2_failed=switch) for entry in ask.verdicts]
+        return _in_order([*found, *net_new])
+    needed: list[_Candidate | None] = []
+    measured: list[_Candidate | None] = []
+    for entry in ask.verdicts:
+        candidate = _wanted(ask.ctx, entry, when_c2_failed=False)
+        if candidate is not None:
+            needed.append(candidate)
+            continue
+        if switch:
+            candidate = _wanted(ask.ctx, entry, when_c2_failed=True)
+        measured.append(_measured(entry) if candidate is None else candidate)
+    return [*_in_order([*needed, *net_new]), *_in_order(measured)]
 
 
 def _blanked_texts(file: FileLines, head: HeadFiles) -> tuple[str, ...] | None:
@@ -433,8 +530,11 @@ def stability_step(ask: StabilityAsk) -> StabilityOutcome:
     Candidates (D-15): a dismissal that needs only ``c3`` to count
     (``_wanted``; with the evaluation's switch also one whose ``c2`` failed)
     and a grounded finding of the model's own that cites a rule which blocks
-    (``_wanted_net_new``). No candidate, or a run that is known to be
-    ineligible: no chunk is built and no call is made.
+    (``_wanted_net_new``). With the evaluation's option
+    ``stability_for_every_dismissal`` every other grounded dismissal is a
+    candidate too (``_measured``), asked about after those; the option changes
+    no gate result (``_candidates``). No candidate, or a run that is known to
+    be ineligible: no chunk is built and no call is made.
 
     The two runs belong to a chunk, not to a verdict: the chunk of a
     candidate is the one whose rebuilt input has the digest and the finding
@@ -457,14 +557,18 @@ def stability_step(ask: StabilityAsk) -> StabilityOutcome:
     run that gave a strict ``Verdict`` is an envelope of the outcome, in call
     order. ``verified`` is never changed.
 
-    Limits (D-18). The candidates are taken in sorted order of finding id.
-    The cap counts calls of the request path, two for a chunk, and is the
-    smaller of ``MAX_STABILITY_CALLS`` and ``options.max_stability_calls``;
-    a candidate whose chunk was not run when fewer than two calls are left is
-    counted as skipped and gets no check. All waiting ends at the deadline of
-    ``options.verify``, or ``DEFAULT_STABILITY_BUDGET_S`` after the start of
-    the step when the options name none; it is looked at before every call,
-    and no call is handed a timeout longer than the time left.
+    Limits (D-18). The candidates are taken in sorted order of finding id;
+    with ``stability_for_every_dismissal`` the ones a gate result depends on
+    come first and the ones that are only measured after them, each group in
+    that order. The cap counts calls of the request path, two for a chunk,
+    and is the smaller of ``MAX_STABILITY_CALLS`` and
+    ``options.max_stability_calls``; a candidate whose chunk was not run when
+    fewer than two calls are left is counted as skipped and gets no check, so
+    an entry with a ``c3`` check was decided and one the cap left out has
+    none. All waiting ends at the deadline of ``options.verify``, or
+    ``DEFAULT_STABILITY_BUDGET_S`` after the start of the step when the
+    options name none; it is looked at before every call, and no call is
+    handed a timeout longer than the time left.
 
     Anchors: which verdicts are asked about again is decided from checks code
     wrote, the severity the scan wrote and the default branch's manifest; the
