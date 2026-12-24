@@ -45,6 +45,7 @@ class _Line(BaseModel):
     message: _Msg | str | None = None
     tool_use_id: str | None = None
     decision_reason: str | None = None
+    decision_reason_type: str | None = None
     claude_code_version: str | None = None
     tools: list[str] | None = None
     mcp_servers: list[object] | None = None
@@ -122,7 +123,11 @@ def _collect(lines: Iterable[str]) -> _Collected:
             if line.subtype == "init" and found.init is None:
                 found.init = line
             elif line.subtype == "permission_denied" and line.tool_use_id is not None:
-                found.denied[line.tool_use_id] = line.decision_reason or "no reason was given"
+                found.denied[line.tool_use_id] = line.decision_reason or (
+                    f"no reason was given (type {line.decision_reason_type})"
+                    if line.decision_reason_type
+                    else "no reason was given"
+                )
         elif line.type == "result" and found.result is None:
             found.result = line
             for denial in line.permission_denials or []:

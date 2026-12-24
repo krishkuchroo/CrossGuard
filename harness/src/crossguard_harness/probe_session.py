@@ -1,14 +1,13 @@
-"""The real probe runner: one headless Claude Code session that runs the fixed commands.
+"""The probe runners: one headless Claude Code session that runs the fixed commands.
 
 ``RealProbeRunner`` builds the argv, starts ``claude -p`` with the probe settings and hands the
-captured ``stream-json`` lines to ``parse_stream``. Unit tests run it only against a stub
-executable; the one real-session test is marked ``integration`` and is not run during the build.
+captured ``stream-json`` lines to ``parse_stream``. ``ScriptedProbeRunner``, which ``init`` uses,
+does the same with ``ScriptedModel`` in the place of the model: the executable, the settings and
+the sandbox are the real ones, and the commands come from the plan instead of a model's copy.
 
-Open point for the first integration run: the probe settings set ``autoAllowBashIfSandboxed``
-so the fixed commands run without a prompt in a ``-p`` session, and ``--permission-prompts
-none`` denies anything that would still prompt. Whether auto-allow is enough for these commands
-is unconfirmed. When it is not, every probe is reported ``not_run`` and ``init`` fails, which is
-the intended outcome for a probe that did not run.
+The probe settings set ``autoAllowBashIfSandboxed`` so the fixed commands run without a prompt,
+and ``--permission-prompts none`` denies anything that would still prompt. A probe that was denied
+is reported ``not_run`` and ``init`` fails.
 """
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ from collections.abc import Callable, Sequence
 from .base import HarnessError
 from .probe_stream import parse_stream
 from .probes import ProbeLaunch, ProbeObservations, ProbePlan
+from .scripted_model import ScriptedModel, bash_call
 
 PROBE_MODEL = "haiku"
 PROBE_MAX_BUDGET_USD = "2.00"
@@ -147,6 +147,22 @@ class RealProbeRunner:
             observations=parsed.observations,
             session_issues=(*issues, *parsed.session_issues),
         )
+
+
+class ScriptedProbeRunner:
+    """The real executable, settings and sandbox, with the plan's commands played by a script."""
+
+    def __init__(
+        self,
+        timeout_s: float = PROBE_TIMEOUT_S,
+        run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    ) -> None:
+        self._runner = RealProbeRunner(timeout_s=timeout_s, run=run)
+
+    def run(self, plan: ProbePlan, launch: ProbeLaunch) -> ProbeObservations:
+        with ScriptedModel([bash_call(probe.command) for probe in plan.probes]) as model:
+            env = model.environment(launch.env)
+            return self._runner.run(plan, launch.model_copy(update={"env": env}))
 
 
 class HttpsReachability:

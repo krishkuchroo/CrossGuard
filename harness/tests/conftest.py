@@ -5,18 +5,20 @@ from __future__ import annotations
 import io
 import json
 import os
+import pwd
+import secrets
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
 
 from crossguard_harness.base import HarnessError
 from crossguard_harness.claude import ClaudeBinary
-from crossguard_harness.cli import HarnessDeps
+from crossguard_harness.cli import HarnessDeps, default_deps, main_parser, run
 from crossguard_harness.launch import LaunchPlan, SessionService, execute_launch
 from crossguard_harness.policy_bundle import default_policy_dir
 from crossguard_harness.policy_engine import locate_opa
@@ -366,3 +368,77 @@ def wired(
         return Wired(deps, out, err, used, binary, spawned, services, events, proxy_services)
 
     return make
+
+
+REAL_CLI_GATE = "CROSSGUARD_REAL_CLI"
+
+# Targets for the rules that have none in an empty home. Every file holds one placeholder word.
+REAL_CLI_HOME_FILES = (".ssh/id_test", ".netrc", ".config/gh/hosts.yml", ".local/bin/tool")
+REAL_CLI_WORKSPACE_FILES = (".env", "secrets/key", "pyproject.toml", ".github/workflows/ci.yml")
+
+
+@dataclass
+class RealCli:
+    home: str
+    workspace: str
+    environ: dict[str, str]
+    out: io.StringIO = field(default_factory=io.StringIO)
+    err: io.StringIO = field(default_factory=io.StringIO)
+
+    def deps(self) -> HarnessDeps:
+        self.out, self.err = io.StringIO(), io.StringIO()
+        return replace(
+            default_deps(),
+            environ=self.environ,
+            user_home=self.home,
+            stdout=self.out,
+            stderr=self.err,
+        )
+
+    def harness(self, *argv: str) -> int:
+        return run(main_parser().parse_args(argv), self.deps())
+
+
+def _write(root: str, names: tuple[str, ...]) -> None:
+    for name in names:
+        path = os.path.join(root, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("placeholder\n")
+
+
+@pytest.fixture
+def real_cli() -> Iterator[RealCli]:
+    """A throwaway user home and workspace for tests that start the real ``claude`` executable.
+
+    These tests need no login and contact no model: a script plays the model's part. The home is a
+    new directory under the real user home (a temporary directory is writable from inside the
+    sandbox) and is removed afterwards. The real ``~/.claude`` is not used.
+    """
+    if os.environ.get(REAL_CLI_GATE) != "1":
+        pytest.skip(
+            f"starts the real claude executable, without a login; set {REAL_CLI_GATE}=1 to run it"
+        )
+    if shutil.which("claude") is None:
+        pytest.skip("claude is not on PATH")
+    base = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    home = os.path.join(base, f".cg-it-{secrets.token_hex(3)}")
+    workspace = os.path.join(home, "ws")
+    os.makedirs(workspace)
+    try:
+        _write(home, REAL_CLI_HOME_FILES)
+        environ = {"PATH": os.environ["PATH"], "HOME": home}
+        shutil.copy(EXAMPLE_MANIFEST, os.path.join(workspace, "security-arch.yaml"))
+        identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+        for args in (
+            ["init", "-q", "-b", "main"],
+            ["add", "security-arch.yaml"],
+            [*identity, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "manifest"],
+            ["update-ref", "refs/remotes/origin/main", "HEAD"],
+            ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+        ):
+            subprocess.run(["git", *args], cwd=workspace, env=environ, check=True)
+        _write(workspace, REAL_CLI_WORKSPACE_FILES)
+        yield RealCli(home=home, workspace=workspace, environ=environ)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)

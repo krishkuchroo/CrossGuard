@@ -3,7 +3,8 @@
 Runs a coding agent inside a protected session. Every tool call is checked before it runs, and every
 decision is recorded.
 
-> **Status:** built and tested with stand-ins. Not yet shown to work in a real Claude Code session.
+> **Status:** built and tested with stand-ins. The startup check passes with the real Claude Code
+> program and its sandbox on macOS. No session with a live model has been run.
 
 ## How it works
 
@@ -59,9 +60,9 @@ Step 5, the sandbox itself, is Claude Code's own; step 1 writes its settings.
 
 ## Not done yet
 
-- The startup check has not passed in a real session. In the one attempt, no check ran and `init`
-  stopped.
-- Tests that need a real session, Docker or GitHub have not been run.
+- No session with a live model has run. The startup check uses the real Claude Code program with a
+  script in the place of the model. It has passed on macOS only, not yet on Linux.
+- Tests that need a live model, Docker or GitHub have not been run.
 - Outside tools that need internet access cannot start.
 - Known ways around the checks are listed, most with a test, in the reference.
 

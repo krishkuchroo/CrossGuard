@@ -21,7 +21,12 @@ The commands are `init`, `run`, `why` and `mcp-hash`.
    `~/.config/crossguard`, or `CROSSGUARD_HOME`).
 3. Starts one headless session with those settings and runs one probe per generated deny rule
    that has an existing target, plus control probes. A result is taken only from the tool result
-   of the exact fixed command.
+   of the exact fixed command. The session is the real `claude` with the real sandbox; a script on
+   127.0.0.1 plays the model's part and asks for the fixed commands, so `init` needs no login and
+   spends nothing. The session has only the Bash tool. Its settings differ from those of `run` in
+   two keys: sandboxed Bash runs without a prompt, and the `Read` deny rules are left out. Claude
+   Code also applies those rules to paths named in a Bash command, so with them a probe is refused
+   before it reaches the sandbox. The sandbox lists are the same.
 4. Writes an install record (`<harness home>/installs/<workspace id>/<profile>.json`) only when
    every probe passed and the session reported no issue. Otherwise it exits 1, prints one line per
    probe that did not pass (`not_run` and `inconclusive` are named as such) and writes nothing.
@@ -302,15 +307,22 @@ bracket-class globs such as `**/[a-z]*.go` are refused (over-strict, kept as is)
 pattern longer than 4096 characters is treated as leaving the workspace before any brace expansion,
 so a megabyte brace pattern is denied within a memory and time bound the test states.
 
-## Real-session probe
+## The startup check with the real program
 
-`harness/tests/probes/test_probe_integration.py` runs `init` against a real session. It is written
-and is gated by `CROSSGUARD_SPIKE=1` like the spike tests. The unit tests use a stub executable and
-injected runners. During the build this test was started once by mistake, before it had that gate
-(a review ran every integration-marked test expecting them all to skip): it began a real headless
-session, the probe commands were reported `not_run`, `init` exited 1, and its temporary harness
-home was removed. That one run shows only that an unapproved probe ends in `not_run`; whether the
-generated settings do what they are meant to is untested.
+`harness/tests/test_real_cli.py` runs `init` with the real `claude` executable and the real sandbox
+in a throwaway home. It needs no login and contacts no model. It is marked `integration` and runs
+with `CROSSGUARD_REAL_CLI=1`. It passed on macOS with Claude Code 2.1.353; it has not run on Linux.
+
+Until then the check had never passed, for two reasons it found:
+
+- Probes that name a read-denied path were refused by the permission rules, before the sandbox.
+- Claude Code sets git variables of its own for each sandboxed command (`GIT_CONFIG_*` and
+  `GIT_SSH_COMMAND`, with the sandbox proxy and git's trusted directories). The probe for leftover
+  credential names counted them. It now accepts an entry only if name and value have the known
+  form. A new Claude Code version that changes the form makes `init` fail until it is added.
+
+`harness/tests/probes/test_probe_integration.py` does the same with a live model that copies the
+commands. It needs a login, is gated by `CROSSGUARD_SPIKE=1` and has not passed.
 
 ## Limits `init` prints
 

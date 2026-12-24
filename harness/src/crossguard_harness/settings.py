@@ -135,7 +135,13 @@ def _fetch_rule(domain: str) -> str:
 def render_settings(
     profile: SandboxProfile, *, probe: bool = False, hooks: Mapping[str, object] | None = None
 ) -> ClaudeSettings:
-    """Fill every key of the settings file from the profile."""
+    """Fill every key of the settings file from the profile.
+
+    The probe variant differs in two keys. It auto-allows sandboxed Bash, and it leaves out the
+    ``Read`` deny rules: Claude Code also applies those to paths named in a Bash command, so a
+    probe that names a denied path would be refused before it reached the sandbox it is meant to
+    test. Every sandbox list stays the same, so the variant is never stricter than the session.
+    """
     lists: dict[str, set[str]] = {name: set() for name in _LIST_FOR_KIND.values()}
     deny_rules: set[str] = set()
     for rule in profile.intent.fs_rules:
@@ -181,7 +187,9 @@ def render_settings(
             block_reads_outside_working_directories=True,
             block_writes_outside_working_directories=True,
             allow=tuple(sorted({_fetch_rule(domain) for domain in intent.allowed_domains})),
-            deny=tuple(sorted(deny_rules)),
+            deny=tuple(
+                sorted(rule for rule in deny_rules if not (probe and rule.startswith("Read(")))
+            ),
         ),
         auto_memory_enabled=False,
         disable_claude_ai_connectors=True,
