@@ -201,13 +201,22 @@ def test_credentials_second_layer(workspace: str, build: Build) -> None:
     ]
 
 
-def test_probe_variant_differs_in_one_key(workspace: str, build: Build) -> None:
+def test_probe_variant_auto_allows_bash_and_drops_only_the_read_deny_rules(
+    workspace: str, build: Build
+) -> None:
     profile = build(workspace)
     normal = _rendered(profile)
     probe = _rendered(profile, probe=True)
     assert probe["sandbox"]["autoAllowBashIfSandboxed"] is True
     assert normal["sandbox"]["autoAllowBashIfSandboxed"] is False
+    # Claude Code applies a Read rule to a path named in a Bash command, so with these rules a
+    # probe of a denied path never reaches the sandbox.
+    denied = normal["permissions"]["deny"]
+    assert any(rule.startswith("Read(") for rule in denied)
+    assert probe["permissions"]["deny"] == [r for r in denied if not r.startswith("Read(")]
+    assert probe["sandbox"]["filesystem"] == normal["sandbox"]["filesystem"]
     probe["sandbox"]["autoAllowBashIfSandboxed"] = False
+    probe["permissions"]["deny"] = denied
     assert probe == normal
 
 

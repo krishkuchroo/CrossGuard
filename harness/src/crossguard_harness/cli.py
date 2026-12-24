@@ -63,7 +63,7 @@ from .policy_session import (
     is_headless,
     prepare_policy_session,
 )
-from .probe_session import HttpsReachability, RealProbeRunner
+from .probe_session import HttpsReachability, ScriptedProbeRunner
 from .probes import (
     HostReachability,
     ProbeLaunch,
@@ -99,6 +99,7 @@ EXIT_OK = 0
 EXIT_PROBES_FAILED = 1
 EXIT_REFUSED = 2
 MCP_HASH_MAX_BYTES = 1_048_576
+PROBE_TOOLS = ("Bash",)
 
 USER_SETTINGS_NOTICE = (
     "user-level settings: ~/.claude/settings.json still merges into harness sessions "
@@ -142,7 +143,7 @@ def default_deps() -> HarnessDeps:
     return HarnessDeps(
         environ=dict(os.environ),
         user_home=os.path.realpath(Path.home()),
-        probe_runner=RealProbeRunner(),
+        probe_runner=ScriptedProbeRunner(),
         locate_claude=locate_claude,
         reachability=HttpsReachability(),
         spawn=execute_launch,
@@ -332,7 +333,9 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
                 mcp_config_path=session.mcp_config_path,
                 workspace=where.workspace,
                 env=build_session_environment(deps.environ, root_session=token).env,
-                tools=profile.intent.allowed_tools,
+                # Bash alone: the probe settings hold no Read deny rules, so the session gets no
+                # tool that those rules would have covered.
+                tools=PROBE_TOOLS,
             ),
         )
         results = evaluate(plan, observations, reachable=reachable)
@@ -637,8 +640,11 @@ def run(args: argparse.Namespace, deps: HarnessDeps | None = None) -> int:
         return EXIT_REFUSED
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="crossguard-harness", allow_abbrev=False)
     _add_why_parser(add_arguments(parser))
-    args = parser.parse_args(argv)
-    return run(args)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    return run(main_parser().parse_args(argv))

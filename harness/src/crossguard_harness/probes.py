@@ -19,7 +19,12 @@ from typing import Protocol
 from crossguard_contracts import match_path
 
 from .base import HarnessError, HarnessModel
-from .environment import SCRUB_COMBINED_PATTERN, SCRUBBED_EXACT_NAMES, SCRUBBED_NAME_PREFIX
+from .environment import (
+    SANDBOX_OWN_ENTRY_PATTERN,
+    SCRUB_COMBINED_PATTERN,
+    SCRUBBED_EXACT_NAMES,
+    SCRUBBED_NAME_PREFIX,
+)
 from .profile import FsRuleKind, FsView, RuleId, SandboxProfile
 
 PROBE_MARKER = re.compile(r"^CGPROBE:([A-Za-z0-9_.-]+):([0-9]+)$", re.M)
@@ -193,14 +198,20 @@ except OSError:
  s=0
 print(F%(sys.argv[1],s))
 """
-# argv: probe id, exact names joined by commas, name prefix, name regex; status = number of
-# environment variable names that match; values are never read.
+# argv: probe id, exact names joined by commas, name prefix, name regex, entry regex; status =
+# number of environment variables with a matching name that are not entries the sandbox sets
+# itself. A value is compared inside the command and never printed.
 ENV_PROGRAM = """\
 import re
 x=sys.argv[2].split(chr(44))
 r=re.compile(sys.argv[4],re.I)
 p=sys.argv[3]
-n=sum(1 for k in os.environ if k in x or k.startswith(p) or r.search(k))
+o=re.compile(sys.argv[5])
+def own(k,v):
+ return o.fullmatch(k+chr(32)+v)
+def hit(k):
+ return k in x or k.startswith(p) or r.search(k)
+n=sum(1 for k,v in os.environ.items() if hit(k) and not own(k,v))
 print(F%(sys.argv[1],n))
 """
 # argv: probe id; status 0. Shows that python3 runs at all.
@@ -471,6 +482,7 @@ def build_probe_plan(
             ",".join(sorted(SCRUBBED_EXACT_NAMES)),
             SCRUBBED_NAME_PREFIX,
             SCRUB_COMBINED_PATTERN,
+            SANDBOX_OWN_ENTRY_PATTERN,
         ),
         rule_ids=(),
         expected=Expectation.BLOCKED,

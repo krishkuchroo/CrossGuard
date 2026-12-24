@@ -13,7 +13,11 @@ from typing import TYPE_CHECKING
 import pytest
 
 from crossguard_harness.base import HarnessError
-from crossguard_harness.environment import SCRUB_COMBINED_PATTERN, SCRUBBED_EXACT_NAMES
+from crossguard_harness.environment import (
+    SANDBOX_OWN_ENTRY_PATTERN,
+    SCRUB_COMBINED_PATTERN,
+    SCRUBBED_EXACT_NAMES,
+)
 from crossguard_harness.probes import (
     ALLOW_PROGRAM,
     BATCH_SIZE,
@@ -297,6 +301,9 @@ def test_env_program_arguments_carry_the_scrub_rules(
     assert set(argv[4].split(",")) == set(SCRUBBED_EXACT_NAMES)
     assert argv[5] == "GIT_CONFIG_"
     assert argv[6] == SCRUB_COMBINED_PATTERN
+    assert argv[7] == SANDBOX_OWN_ENTRY_PATTERN
+    # An argument that holds name=/path with a wildcard makes Claude Code ask for approval.
+    assert "=" not in argv[7]
 
 
 # --- the programs are run for real against temporary files (no network, no claude) ---------
@@ -366,9 +373,48 @@ def test_env_program_counts_names_and_never_prints_values(
     tree: Tree, profile_factory: ProfileFactory
 ) -> None:
     probe = _by_id(_plan(profile_factory(), tree))["control.env-names"]
-    env = {"PATH": os.environ["PATH"], "GH_TOKEN": "dummy-not-a-token", "GIT_CONFIG_COUNT": "0"}
+    env = {"PATH": os.environ["PATH"], "GH_TOKEN": "dummy-not-a-token", "GIT_CONFIG_GLOBAL": "/x"}
     out, err = _run(probe.command, env)
     assert out.strip() == "CGPROBE:control.env-names:2"
     assert "dummy-not-a-token" not in out + err
     out, _ = _run(probe.command, {"PATH": os.environ["PATH"], "UNRELATED": "1"})
     assert out.strip() == "CGPROBE:control.env-names:0"
+
+
+# What Claude Code 2.1.353 adds to the environment of a sandboxed command.
+SANDBOX_ENTRIES = {
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "safe.directory",
+    "GIT_CONFIG_VALUE_0": "/home/dev/ws",
+    "GIT_CONFIG_KEY_1": "safe.directory",
+    "GIT_CONFIG_VALUE_1": "/home/dev/ws/*",
+    "GIT_CONFIG_PARAMETERS": "'http.proxyAuthMethod=basic' "
+    "'credential.http://127.0.0.1:53547.helper=' 'credential.http://127.0.0.1:53547.helper='",
+    "GIT_CONFIG_SYSTEM": "/private/tmp/claude-host-501/command-git-c887138c33dde24c.gitconfig",
+    "GIT_SSH_COMMAND": "ssh -o ControlMaster=no -o ControlPath=none -o ProxyCommand="
+    '"/bin/sh -c \'eval \\"\\${SRT_SSH_PROXY_COMMAND:?unset, but GIT_SSH_COMMAND needs it}\\"\' '
+    "sh '%h' %p\"",
+}
+
+
+@pytest.mark.parametrize(
+    ("changed", "count"),
+    [
+        ({}, 0),
+        ({"GIT_CONFIG_KEY_1": "http.extraheader"}, 1),
+        ({"GIT_CONFIG_VALUE_1": "Authorization: dummy"}, 1),
+        ({"GIT_CONFIG_PARAMETERS": "'http.extraheader=Authorization: dummy'"}, 1),
+        ({"GIT_CONFIG_PARAMETERS": "'credential.http://127.0.0.1:1.helper=!dummy'"}, 1),
+        ({"GIT_CONFIG_SYSTEM": "/home/dev/.gitconfig"}, 1),
+        ({"GIT_CONFIG_GLOBAL": "/home/dev/.gitconfig"}, 1),
+        ({"GIT_SSH_COMMAND": "ssh -i /home/dev/.ssh/id_dummy"}, 1),
+        ({"GH_TOKEN": "dummy-not-a-token", "GIT_ASKPASS": "/bin/dummy"}, 2),
+    ],
+)
+def test_env_program_accepts_the_sandbox_entries_and_counts_any_other_value(
+    tree: Tree, profile_factory: ProfileFactory, changed: dict[str, str], count: int
+) -> None:
+    probe = _by_id(_plan(profile_factory(), tree))["control.env-names"]
+    out, err = _run(probe.command, {"PATH": os.environ["PATH"], **SANDBOX_ENTRIES, **changed})
+    assert out.strip() == f"CGPROBE:control.env-names:{count}"
+    assert "dummy" not in out + err

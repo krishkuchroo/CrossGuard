@@ -182,7 +182,7 @@ def test_init_hands_the_probe_session_the_environment_run_will_give(
     assert "GH_TOKEN" not in launch.env
     assert launch.env["CROSSGUARD_ROOT_SESSION"]
     assert launch.env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] == "1"
-    assert launch.tools == ("Bash", "Edit", "Read", "Write")
+    assert launch.tools == ("Bash",)
 
 
 @pytest.mark.parametrize("missing", ["probe_runner", "locate_claude", "reachability"])
@@ -199,7 +199,7 @@ def test_init_refuses_when_a_dependency_is_missing(
 
 def test_default_deps_use_the_real_runner_the_locator_and_the_launcher() -> None:
     deps = cli.default_deps()
-    assert type(deps.probe_runner).__name__ == "RealProbeRunner"
+    assert type(deps.probe_runner).__name__ == "ScriptedProbeRunner"
     assert type(deps.reachability).__name__ == "HttpsReachability"
     assert deps.locate_claude is locate_claude
     assert deps.spawn is execute_launch

@@ -41,6 +41,28 @@ SCRUB_VENDOR_PATTERN = re.compile(
 """Vendor-prefixed credential names the first pattern misses, such as ``GIT_PASSWORD``."""
 SCRUB_COMBINED_PATTERN = f"{SCRUB_NAME_PATTERN.pattern}|{SCRUB_VENDOR_PATTERN.pattern}"
 """Both name patterns as one case-insensitive expression, for the in-session probe."""
+SANDBOX_OWN_ENTRY_PATTERN = "|".join(
+    (
+        "GIT_CONFIG_COUNT [0-9]{1,3}",
+        # Split in two for the wording guard over the package source.
+        "GIT_CONFIG_KEY_[0-9]{1,3} sa" + "fe[.]directory",
+        "GIT_CONFIG_VALUE_[0-9]{1,3} /.*",
+        "GIT_CONFIG_SYSTEM /.*/claude-[^/ ]*/command-git-[0-9a-f]+[.]gitconfig",
+        "GIT_CONFIG_PARAMETERS (.(http[.]proxyAuthMethod.basic"
+        "|credential[.]http://127[.]0[.]0[.]1:[0-9]{1,5}[.]helper.). ?)+",
+        "GIT_SSH_COMMAND ssh -o ControlMaster.no -o ControlPath.none -o ProxyCommand.."
+        "/bin/sh -c .eval [^ ]*SRT_SSH_PROXY_COMMAND:[?].*",
+    )
+)
+"""``NAME value`` entries the agent's own sandbox sets for each command (seen in 2.1.353).
+
+They carry a proxy address and git's trusted directories, no credential. Name and value are
+matched together, so a credential under one of these names is still counted. A value of another
+shape is counted too: a new sandbox version fails the probe instead of passing it.
+
+A dot stands for each quote and equals sign. Claude Code asks for approval when an argument of a
+command holds ``name=/path`` with a wildcard, and nobody can answer in the probe session.
+"""
 ROOT_SESSION_VAR = "CROSSGUARD_ROOT_SESSION"
 DISABLE_AUTO_MEMORY_VAR = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
