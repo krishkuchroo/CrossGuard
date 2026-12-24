@@ -29,6 +29,19 @@ SCRUBBED_EXACT_NAMES: frozenset[str] = frozenset(
         "GIT_CREDENTIAL_HELPER",
     }
 )
+MODEL_CREDENTIAL_NAMES: frozenset[str] = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    }
+)
+"""What the coding agent itself signs in with. The launcher keeps these for the agent process, and
+the sandbox settings remove them from the commands the agent runs."""
+SESSION_DENIED_NAMES: frozenset[str] = SCRUBBED_EXACT_NAMES | MODEL_CREDENTIAL_NAMES
+"""Every exact name a sandboxed command must not see."""
 SCRUBBED_NAME_PREFIX = "GIT_CONFIG_"
 SCRUB_NAME_PATTERN = re.compile(
     r"(^|_)(gh|github|gitlab|bitbucket)_.*(token|pat|key|secret|password)", re.IGNORECASE

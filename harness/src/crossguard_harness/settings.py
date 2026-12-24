@@ -20,7 +20,7 @@ from pydantic.alias_generators import to_camel
 from crossguard_contracts import canonical_json
 
 from .base import HarnessError, HarnessModel
-from .environment import SCRUBBED_EXACT_NAMES
+from .environment import SESSION_DENIED_NAMES
 from .install import SessionDir
 from .paths import AbsGlob, write_private_file
 from .policy_session import hook_registration_shape
@@ -177,7 +177,7 @@ def render_settings(
             credentials=SandboxCredentials(
                 env_vars=tuple(
                     SandboxCredentialEnvVar(name=name, mode="deny")
-                    for name in sorted(SCRUBBED_EXACT_NAMES)
+                    for name in sorted(SESSION_DENIED_NAMES)
                 )
             ),
         ),

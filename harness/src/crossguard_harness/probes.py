@@ -22,8 +22,8 @@ from .base import HarnessError, HarnessModel
 from .environment import (
     SANDBOX_OWN_ENTRY_PATTERN,
     SCRUB_COMBINED_PATTERN,
-    SCRUBBED_EXACT_NAMES,
     SCRUBBED_NAME_PREFIX,
+    SESSION_DENIED_NAMES,
 )
 from .profile import FsRuleKind, FsView, RuleId, SandboxProfile
 
@@ -479,7 +479,7 @@ def build_probe_plan(
         CONTROL_ENV_NAMES,
         program=ENV_PROGRAM,
         args=(
-            ",".join(sorted(SCRUBBED_EXACT_NAMES)),
+            ",".join(sorted(SESSION_DENIED_NAMES)),
             SCRUBBED_NAME_PREFIX,
             SCRUB_COMBINED_PATTERN,
             SANDBOX_OWN_ENTRY_PATTERN,
