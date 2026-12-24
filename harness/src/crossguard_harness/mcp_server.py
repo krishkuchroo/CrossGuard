@@ -15,6 +15,8 @@ from typing import BinaryIO, Protocol, cast
 
 from pydantic import JsonValue
 
+from .proxy_calls import CallFact, CallLog, tool_use_id
+
 JSONRPC_VERSION = "2.0"
 MAX_MESSAGE_BYTES = 4 * 1024 * 1024
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
@@ -53,10 +55,14 @@ class ToolResult:
 
     content: tuple[dict[str, JsonValue], ...]
     is_error: bool
+    fact: CallFact | None = None
+    """How far the call got; written down, never sent to the client."""
 
     @classmethod
-    def text(cls, value: str, *, is_error: bool = False) -> ToolResult:
-        return cls(content=({"type": "text", "text": value},), is_error=is_error)
+    def text(
+        cls, value: str, *, is_error: bool = False, fact: CallFact | None = None
+    ) -> ToolResult:
+        return cls(content=({"type": "text", "text": value},), is_error=is_error, fact=fact)
 
     def to_json(self) -> dict[str, JsonValue]:
         items: list[JsonValue] = [dict(item) for item in self.content]
@@ -102,8 +108,9 @@ def _valid_id(value: object) -> bool:
 class McpDispatcher:
     """Holds the tool snapshot; ``new_connection`` gives each client connection its own state."""
 
-    def __init__(self, registry: ToolRegistry) -> None:
+    def __init__(self, registry: ToolRegistry, *, calls: CallLog | None = None) -> None:
         self.registry = registry
+        self.calls = calls
         # A deep copy through JSON: later changes to the registry's objects cannot reach it.
         self._tools: tuple[JsonValue, ...] = tuple(
             json.loads(json.dumps(dict(tool))) for tool in registry.tools()
@@ -196,11 +203,15 @@ class McpConnection:
         if not isinstance(raw_arguments, dict):
             return _error(request_id, INVALID_PARAMS, MESSAGE_INVALID_PARAMS)
         arguments = cast("dict[str, JsonValue]", raw_arguments)
+        log, call_id = self._dispatcher.calls, tool_use_id(params)
+        number = 0 if log is None else log.received(call_id)
         try:
-            outcome = self._dispatcher.registry.call(name, arguments).to_json()
+            outcome = self._dispatcher.registry.call(name, arguments)
         except Exception:
-            outcome = ToolResult.text(INTERNAL_TOOL_ERROR, is_error=True).to_json()
-        return _result(request_id, outcome)
+            outcome = ToolResult.text(INTERNAL_TOOL_ERROR, is_error=True)
+        if log is not None:
+            log.done(number, call_id, outcome.fact)
+        return _result(request_id, outcome.to_json())
 
 
 def serve_stream(connection: McpConnection, reader: BinaryIO, writer: BinaryIO) -> None:

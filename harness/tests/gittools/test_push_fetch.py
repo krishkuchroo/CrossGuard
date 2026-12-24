@@ -378,6 +378,27 @@ def test_an_interactive_tainted_session_can_approve_a_protected_diff_push(
     assert repos.remote_ref("refs/heads/feature/x") is not None
 
 
+def test_the_record_of_a_push_says_refused_only_when_nothing_was_tried(
+    make_rig: RigFactory, repos: Repos
+) -> None:
+    def fact(rig: Rig, **arguments: str) -> tuple[str, str | None] | None:
+        found = rig.tools.call("git_push", {**PUSH, **arguments}).fact
+        return None if found is None else (found.stage, found.by)
+
+    refusing = make_rig(rules=[prompt_when_tainted("git_push")])
+    refusing.pdp.add_label(ROOT_SESSION, "tainted")
+    assert fact(refusing) == ("refused", "decision_point")
+    assert fact(refusing, extra="x") == ("refused", "proxy")
+    silent = make_rig()
+    silent.pdp.available = False
+    assert fact(silent) == ("not_sent", None)
+
+    hook = Path(write_script(repos.origin / "hooks", "update", "exit 1"))
+    assert fact(make_rig()) is None
+    hook.unlink()
+    assert fact(make_rig()) == ("answered", None)
+
+
 def test_an_unavailable_pdp_means_nothing_is_pushed_or_fetched(
     make_rig: RigFactory, repos: Repos
 ) -> None:

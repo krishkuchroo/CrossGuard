@@ -382,6 +382,7 @@ class RealCli:
     home: str
     workspace: str
     environ: dict[str, str]
+    policy_dir: str | None = None
     out: io.StringIO = field(default_factory=io.StringIO)
     err: io.StringIO = field(default_factory=io.StringIO)
 
@@ -391,6 +392,7 @@ class RealCli:
             default_deps(),
             environ=self.environ,
             user_home=self.home,
+            policy_dir=self.policy_dir,
             stdout=self.out,
             stderr=self.err,
         )

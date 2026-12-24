@@ -9,7 +9,6 @@ permission rules still apply (D-10).
 from __future__ import annotations
 
 import argparse
-import contextlib
 import json
 import os
 import re
@@ -23,6 +22,7 @@ from .environment import ROOT_SESSION_VAR
 from .hook_config import HookConfig, HookConfigError, read_hook_config
 from .hook_input import HookInput, Normalised, build_policy_input, normalise, parse_hook_input
 from .hook_seq import SequenceCounter, SeqUnavailable
+from .paths import append_private_line
 from .pdp_client import PdpClient, PdpUnreachable, SocketPdpClient
 
 RULE_CONFIG_UNAVAILABLE = "hook.config_unavailable"
@@ -185,23 +185,11 @@ def _run_hook(
     return result_for(decision, headless=config.headless)
 
 
-def _append(session_dir: str, name: str, entry: Mapping[str, object]) -> None:
-    """One line of JSON, best effort: a log that cannot be written never changes an answer."""
-    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
-    with contextlib.suppress(OSError):
-        fd = os.open(os.path.join(session_dir, name), flags, 0o600)
-        try:
-            os.write(fd, (json.dumps(entry, sort_keys=True) + "\n").encode("ascii"))
-        finally:
-            os.close(fd)
-
-
 def note_call(session_dir: str, event: HookInput, seq: int) -> None:
     """Which sequence number a call got, so its decision can be found by the call's id."""
     if event.tool_use_id is not None:
-        _append(
-            session_dir,
-            HOOK_CALLS_NAME,
+        append_private_line(
+            os.path.join(session_dir, HOOK_CALLS_NAME),
             {"seq": seq, "session_id": event.session_id, "tool_use_id": event.tool_use_id},
         )
 
@@ -212,7 +200,7 @@ def note_failure(session_dir: str, rule_id: str) -> None:
     The decision point records its own decisions. An answer the hook gave because it got none
     would leave no trace, and a refusal by a failing harness would look like a policy decision.
     """
-    _append(session_dir, HOOK_ERRORS_NAME, {"rule_id": rule_id})
+    append_private_line(os.path.join(session_dir, HOOK_ERRORS_NAME), {"rule_id": rule_id})
 
 
 def _emit(result: HookResult) -> int:

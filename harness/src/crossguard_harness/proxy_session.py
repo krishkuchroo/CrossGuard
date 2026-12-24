@@ -167,11 +167,36 @@ class _Refused(HarnessModel):
     reason: str
 
 
+REASON_LABELS: Mapping[str, str] = {
+    "the server name is not allowed": "name_not_allowed",
+    "a server of that name is already configured": "duplicate_name",
+    "the server process could not be started": "process_not_started",
+    "the server did not answer initialize": "no_answer_to_initialize",
+    "the server did not answer tools/list": "no_answer_to_tools_list",
+    "too many tools": "too_many_tools",
+    "docker was not found on PATH entries outside the workspace": "docker_not_found",
+    "the image reference must be a lower-case repository path with no tag or digest": (
+        "image_invalid"
+    ),
+    "the image digest is not sha256:<64 hex>": "image_invalid",
+    "the egress proxy for containers is not built; a server with an egress list is not started": (
+        "egress_not_supported"
+    ),
+    "descriptor hash mismatch": "pin_mismatch",
+    "not offered by the server": "not_offered_by_server",
+    "invalid name": "tool_name_invalid",
+    "duplicate tool name": "tool_name_duplicate",
+    "invalid input schema": "input_schema_invalid",
+}
+"""Labels for the fixed reasons in ``proxy-status.json``."""
+
+
 class ProxyStatus(HarnessModel):
     """What the proxy tells the launcher once it listens; manifest names and fixed reasons."""
 
     git_tools: tuple[str, ...]
     upstream_tools: tuple[str, ...]
+    started: tuple[str, ...] = ()
     unavailable: tuple[_Unavailable, ...]
     refused: tuple[_Refused, ...]
     unlisted_tools: dict[str, int]
@@ -199,6 +224,44 @@ def read_status(session_dir: str) -> ProxyStatus | None:
         return ProxyStatus.model_validate_json(data)
     except (ValueError, ValidationError):
         return None
+
+
+def _label(reason: str) -> str:
+    """The fixed label of a reason the proxy wrote; ``other`` for one that has none."""
+    return "mount_refused" if reason.startswith("a mount ") else REASON_LABELS.get(reason, "other")
+
+
+def server_states(session_dir: str) -> list[dict[str, object]] | None:
+    """Each declared MCP server: started or not, and what became of its tools. None: not known."""
+    status = read_status(session_dir)
+    if status is None:
+        return None
+    states: list[dict[str, object]] = [
+        {
+            "name": name,
+            "started": True,
+            "reason": None,
+            "tools": sorted(
+                tool.partition("__")[2]
+                for tool in status.upstream_tools
+                if tool.partition("__")[0] == name
+            ),
+            "tools_not_offered": {
+                entry.tool: _label(entry.reason) for entry in status.refused if entry.server == name
+            },
+        }
+        for name in status.started
+    ]
+    return states + [
+        {
+            "name": entry.server,
+            "started": False,
+            "reason": _label(entry.reason),
+            "tools": [],
+            "tools_not_offered": {},
+        }
+        for entry in status.unavailable
+    ]
 
 
 def print_status_report(session_dir: str, stream: TextIO) -> None:

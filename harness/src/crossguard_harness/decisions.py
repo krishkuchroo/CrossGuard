@@ -20,6 +20,7 @@ from .hook import HOOK_CALLS_NAME, HOOK_ERRORS_NAME
 from .paths import resolve_harness_home
 from .pdp import SESSION_MISMATCH_RULE
 from .policy_engine import ENGINE_UNAVAILABLE_RULE
+from .proxy_calls import NOT_SENT, PROXY_CALLS_NAME, CallFact, read_calls_made
 from .proxy_policy import PROXY_AUDIT_LOG_NAME, RULE_PDP_UNAVAILABLE
 from .why import SESSION_ID_PATTERN, WhyDeps, chain_is_intact, plain, read_audit_lines, session_ids
 
@@ -78,6 +79,21 @@ class SessionDecisions:
     chains_intact: bool
     call_ids: Mapping[str, tuple[str, int]] = field(default_factory=dict[str, tuple[str, int]])
     """The hook call each tool call id belongs to."""
+    proxy_calls: tuple[CallFact, ...] = ()
+    """How far each call to the proxy got."""
+    proxy_calls_by_id: Mapping[str, CallFact] = field(default_factory=dict[str, CallFact])
+
+    def faults_without_record(self) -> list[tuple[str, str]]:
+        """Calls that a fault of the harness stopped, for which no decision was recorded."""
+        proxy = [call.rule_id or "" for call in self.proxy_calls if call.stage == NOT_SENT]
+        return [("hook", rule) for rule in self.hook_errors] + [
+            ("proxy_call", plain(rule)[:200]) for rule in proxy
+        ]
+
+    def hook_log_complete(self) -> bool:
+        """False when a hook decision has no call id: other calls may lack theirs as well."""
+        known = set(self.call_ids.values())
+        return all(item.call is None or item.call in known for item in self.calls)
 
 
 def _object(value: object) -> Mapping[str, object]:
@@ -93,7 +109,7 @@ def _call_key(value: Mapping[str, object]) -> tuple[str, int] | None:
     return (session, seq) if isinstance(session, str) and isinstance(seq, int) else None
 
 
-def _hook_lines(path: str, warn: Callable[[str], None]) -> list[Mapping[str, object]]:
+def _json_lines(path: str, warn: Callable[[str], None]) -> list[Mapping[str, object]]:
     found: list[Mapping[str, object]] = []
     for line in read_audit_lines(path, warn) or []:
         try:
@@ -146,17 +162,22 @@ def read_session(session_dir: str, warn: Callable[[str], None]) -> SessionDecisi
         intact = intact and chain_is_intact(lines)
         found = (_recorded_call(session, log, line) for line in lines)
         calls.extend(call for call in found if call is not None)
-    errors = _hook_lines(os.path.join(session_dir, HOOK_ERRORS_NAME), warn)
+    errors = _json_lines(os.path.join(session_dir, HOOK_ERRORS_NAME), warn)
     call_ids: dict[str, tuple[str, int]] = {}
-    for entry in _hook_lines(os.path.join(session_dir, HOOK_CALLS_NAME), warn):
+    for entry in _json_lines(os.path.join(session_dir, HOOK_CALLS_NAME), warn):
         name, key = entry.get("tool_use_id"), _call_key(entry)
         if isinstance(name, str) and key is not None:
             call_ids[name] = key
+    proxy_calls, by_id = read_calls_made(
+        _json_lines(os.path.join(session_dir, PROXY_CALLS_NAME), warn)
+    )
     return SessionDecisions(
         calls=tuple(calls),
         hook_errors=tuple(_text(entry.get("rule_id")) for entry in errors),
         chains_intact=intact,
         call_ids=call_ids,
+        proxy_calls=proxy_calls,
+        proxy_calls_by_id=by_id,
     )
 
 
@@ -192,8 +213,8 @@ def run(args: argparse.Namespace, deps: WhyDeps) -> int:
         for call in found.calls:
             print(json.dumps(asdict(call.row), sort_keys=True), file=deps.stdout)
             status = EXIT_FOUND
-        for rule_id in found.hook_errors:
-            row = {"cause": CAUSE_HARNESS_ERROR, "log": "hook", "rule_id": rule_id, "session": name}
+        for log, rule_id in found.faults_without_record():
+            row = {"cause": CAUSE_HARNESS_ERROR, "log": log, "rule_id": rule_id, "session": name}
             print(json.dumps(row, sort_keys=True), file=deps.stdout)
             status = EXIT_FOUND
         if not found.chains_intact:

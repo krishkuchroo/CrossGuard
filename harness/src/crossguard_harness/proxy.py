@@ -22,10 +22,9 @@ import re
 import signal
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import FrameType
 from typing import Protocol
-from uuid import UUID
 
 from pydantic import JsonValue
 
@@ -45,8 +44,9 @@ from .github_api import GitHubApi, UrllibGitHubApi, load_github_token
 from .mcp_server import McpDispatcher, ToolResult
 from .paths import write_private_file
 from .pdp_client import PdpClient, SocketPdpClient
+from .proxy_calls import ANSWERED, NOT_SENT, TOOL_ERROR, UNKNOWN, CallLog, refused_by_proxy
 from .proxy_config import ProxyConfig, read_proxy_config
-from .proxy_policy import ProxyAudit, ProxyPolicyClient, open_proxy_audit, refusal_text
+from .proxy_policy import Gate, ProxyAudit, ProxyPolicyClient, open_proxy_audit, refusal_text
 from .proxy_relay import PROXY_SOCKET_NAME
 from .proxy_session import PROXY_STATUS_NAME
 from .proxy_socket import serve_proxy
@@ -143,7 +143,7 @@ class ProxyToolRegistry:
     def call(self, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
         if name in GIT_TOOL_NAMES:
             outcome = self._git_tools.call(name, arguments)
-            return ToolResult.text(outcome.text, is_error=outcome.is_error)
+            return ToolResult.text(outcome.text, is_error=outcome.is_error, fact=outcome.fact)
         prepared = self._pool.prepare(name, arguments)
         if isinstance(prepared, Refusal):
             return self._refused(name, prepared)
@@ -154,8 +154,8 @@ class ProxyToolRegistry:
             raw_arguments=arguments,
         )
         if not gate.allowed:
-            return ToolResult.text(gate.text, is_error=True)
-        return self._forward(prepared, gate.event_id)
+            return ToolResult.text(gate.text, is_error=True, fact=gate.fact)
+        return self._forward(prepared, gate)
 
     def _refused(self, name: str, refusal: Refusal) -> ToolResult:
         would_change_if = _WOULD_CHANGE_IF.get(refusal.rule_id, _DEFAULT_WOULD_CHANGE_IF)
@@ -168,9 +168,11 @@ class ProxyToolRegistry:
         return ToolResult.text(
             refusal_text(refusal.rule_id, refusal.text, would_change_if, event.event_id),
             is_error=True,
+            fact=refused_by_proxy(refusal.rule_id, event.event_id),
         )
 
-    def _forward(self, prepared: PreparedCall, linked: UUID | None) -> ToolResult:
+    def _forward(self, prepared: PreparedCall, gate: Gate) -> ToolResult:
+        linked = gate.event_id
         server, tool = prepared.tool.server, prepared.tool.tool
         result = self._pool.forward(prepared)
         if isinstance(result, Refusal):
@@ -179,7 +181,11 @@ class ProxyToolRegistry:
                 {"server": server, "tool": tool, "rule_id": result.rule_id, "text": result.text},
                 pdp_event=linked,
             )
-            return ToolResult.text(result.text, is_error=True)
+            stage = result.stage if result.stage is not None else UNKNOWN
+            fact = replace(gate.fact, stage=stage)
+            if stage == NOT_SENT:
+                fact = replace(fact, rule_id=result.rule_id)
+            return ToolResult.text(result.text, is_error=True, fact=fact)
         content = _items(result["content"])
         is_error = result["isError"] is True
         self._audit.operational(
@@ -187,7 +193,11 @@ class ProxyToolRegistry:
             {"server": server, "tool": tool, "is_error": is_error, "items": len(content)},
             pdp_event=linked,
         )
-        return ToolResult(content=content, is_error=is_error)
+        return ToolResult(
+            content=content,
+            is_error=is_error,
+            fact=replace(gate.fact, stage=TOOL_ERROR if is_error else ANSWERED),
+        )
 
 
 def event_bridge(audit: ProxyAudit) -> Callable[[UpstreamEvent], None]:
@@ -282,7 +292,7 @@ def build_proxy(
     )
     try:
         registry = ProxyToolRegistry(git_tools, pool, policy=policy, audit=audit)
-        dispatcher = McpDispatcher(registry)
+        dispatcher = McpDispatcher(registry, calls=CallLog(config.session_dir))
     except BaseException:
         pool.stop()
         raise
@@ -293,8 +303,11 @@ def _status_lines(runtime: ProxyRuntime) -> dict[str, object]:
     unavailable: list[dict[str, str]] = []
     refused: list[dict[str, str]] = []
     unlisted: dict[str, int] = {}
+    started: list[str] = []
     for event in runtime.pool.events:
-        if event.kind == "upstream_unavailable":
+        if event.kind == "upstream_started":
+            started.append(event.server)
+        elif event.kind == "upstream_unavailable":
             unavailable.append({"server": event.server, "reason": event.detail})
         elif event.kind == "descriptor_mismatch" and event.tool is not None:
             refused.append(
@@ -311,6 +324,7 @@ def _status_lines(runtime: ProxyRuntime) -> dict[str, object]:
     return {
         "git_tools": list(GIT_TOOL_NAMES),
         "upstream_tools": [str(tool["name"]) for tool in runtime.pool.tools()],
+        "started": started,
         "unavailable": unavailable,
         "refused": refused,
         "unlisted_tools": unlisted,

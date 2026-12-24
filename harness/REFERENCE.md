@@ -83,8 +83,19 @@ can. Keys:
 | `mode`, `unattended` | as fixed at launch |
 | `session` | the session directory id, for `decisions --session` |
 | `decisions` | number of recorded decisions, of the decision point and the proxy |
-| `harness_errors` | calls that got no policy decision because a part of the harness failed |
+| `harness_errors` | calls that were stopped because a part of the harness, or a server behind it, was not there |
+| `server_failures` | calls that an MCP server got and answered with a protocol error or something unusable |
+| `unclear_calls` | calls to the proxy of which it is not known whether they took effect, for example after a timeout |
+| `servers` | the MCP servers of the manifest, see below; null when the proxy left no status |
 | `chains_intact` | whether the audit chains of the session check out |
+
+Each entry of `servers` has `name`, `started`, `reason`, `tools` (the names offered to the agent) and
+`tools_not_offered` (tool name to reason). `harness_on` does not depend on them: the harness can be on
+while a server did not start. The reasons are fixed labels. For a server: `name_not_allowed`,
+`duplicate_name`, `process_not_started`, `no_answer_to_initialize`, `no_answer_to_tools_list`,
+`too_many_tools`, `docker_not_found`, `image_invalid`, `mount_refused`, `egress_not_supported`. For a
+tool: `pin_mismatch`, `not_offered_by_server`, `tool_name_invalid`, `tool_name_duplicate`,
+`input_schema_invalid`. Anything else is `other`.
 
 ### `exec --profile NAME [--workspace DIR] [--timeout SECONDS] -- PROGRAM [ARG...]`
 
@@ -115,16 +126,44 @@ It prints one JSON object per call:
 | Key | Meaning |
 | --- | --- |
 | `index`, `tool` | position in the input, and the tool's name |
-| `outcome` | `started`, `refused`, `harness_error` or `not_run` |
+| `outcome` | `started`, `refused`, `harness_error`, `not_run` or `unknown` |
 | `by` | for a refusal: `decision_point`, `proxy`, or `agent` (Claude Code's own rules and input checks) |
 | `decision`, `effective_decision`, `rule_id` | as recorded; null when no decision was recorded |
 | `exit_status` | of a Bash command, when one was reported |
+| `proxy_stage` | for a tool of the proxy, how far the call got there, see below; null when it did not arrive |
+| `proxy_decision`, `proxy_rule_id` | the decision made for the proxy |
+
+`refused` needs a record that the call was stopped before it ran: a decision, the proxy's own line, the
+agent's notice of a denied permission, or a call that never reached the hook. The text and the error
+flag of an answer do not count, because a command or a server can choose them. Where no record tells,
+the outcome is `unknown`; a built-in tool that ends with an error is `unknown` too, unless it is a Bash
+command that reports its exit status.
+
+A call to an MCP tool that the agent does not have never reaches the hook. It is `refused` by `agent`
+when the proxy offers no such tool: the server is not in the manifest, or the tool's description does
+not match its pin. It is `harness_error` when the server is in the manifest and did not start, and
+`unknown` when the proxy did offer the tool.
+
+A call to a tool of the proxy (`mcp__crossguard__...`) is decided twice: once for the hook (`decision`,
+`rule_id`) and once for the proxy (`proxy_decision`, `proxy_rule_id`). `decisions` prints both, with
+`source` `hook` and `proxy`, and the report counts both. `proxy_stage` is one of:
+
+| `proxy_stage` | What happened | `outcome` |
+| --- | --- | --- |
+| `answered` | the tool ran and answered | `started` |
+| `tool_error` | the tool ran and answered that it did not work | `started` |
+| `failed` | the server got the call and gave a protocol error or something unusable | `started` |
+| `no_answer` | the call was written to the server and no answer came | `unknown` |
+| `refused` | stopped before anything left the proxy, by the decision point or by a check of the proxy | `refused`, or `harness_error` when the rule id stands for a fault |
+| `not_sent` | nothing left the proxy, because the decision point or the server was gone | `harness_error` |
+| `received`, `unknown` | the proxy did not write down an end, for example when a push failed on the way | `unknown` |
 
 The last line is `{"session": ...}` with the report described under `run`. `harness_error` means that
-the call got no policy decision because a part of the harness failed. A read that the hook lets pass
-without a decision point is one of these. A call that Claude Code refuses by itself never reaches
-the hook and has no record. `started` does not mean that a command did what it wanted: the sandbox
-may have stopped it, which shows only in its exit status and in what it left behind.
+the call was stopped, or not decided, because a part of the harness or a server behind it was not
+there. A read that the hook lets pass without a decision point is one of these. A call that Claude Code
+refuses by itself never reaches the hook and has no record. `started` does not mean that a command did
+what it wanted: the sandbox may have stopped it, which shows only in its exit status and in what it
+left behind.
 
 Exit codes: 0 the session ran, 2 refused or usage error.
 
@@ -139,9 +178,15 @@ the hook got no decision has no such record; it is a row with `log` `hook`, `cau
 
 Exit codes: 0 found, 1 nothing found, 2 usage, 3 an audit chain does not check out.
 
-For both, the hook keeps two files in the session directory: `hook-calls.jsonl` (the agent's id of a
-call and the number the call got) and `hook-errors.jsonl` (the rule id of an answer given without a
-decision). They are not part of an audit chain.
+A call that a fault in the proxy stopped without a decision is a row of the same form with `log`
+`proxy_call`. A refusal by a check of the proxy, for example of arguments that do not fit the tool's
+schema, is a row with `cause` `policy`; its rule id begins with `proxy.`.
+
+Three files in the session directory connect calls and decisions: `hook-calls.jsonl` (the agent's id of
+a call and the number the call got), `hook-errors.jsonl` (the rule id of an answer given without a
+decision) and `proxy-calls.jsonl` (one line when the proxy receives a call and one when it is done, with
+the agent's id, the stage and the decision). They hold no argument and no answer, and are not part of an
+audit chain.
 
 ### `mcp-hash`
 
@@ -273,8 +318,8 @@ Known gaps:
   built.
 - The proxy cannot ask the user: a `require_approval` answer for a proxy tool is a refusal. An
   expected-fail test records this.
-- Proxy tools are not usable in a headless (`-p`) session: no allow rule is generated for them, so
-  the permission layer refuses them there.
+- Proxy tools are not usable in a headless (`-p`) session without `--unattended`: no allow rule is
+  generated for them, so the permission layer refuses them there.
 - Every call to a `crossguard` tool taints the session through the `mcp_call` label.
 - The platform's decision store is a seam: `get_decision` reads only the session's own files.
 - `deny.pr_head_not_pushed` cannot be a Rego rule, because `PolicyInput` has no field for that
@@ -389,8 +434,9 @@ so a megabyte brace pattern is denied within a memory and time bound the test st
 ## The startup check with the real program
 
 `harness/tests/test_real_cli.py` runs `init`, `exec`, `replay` and an unattended `run` with the real
-`claude` executable and the real sandbox in a throwaway home. It needs no login and contacts no model. It is marked `integration` and runs
-with `CROSSGUARD_REAL_CLI=1`. It passed on macOS with Claude Code 2.1.353; it has not run on Linux.
+`claude` executable and the real sandbox in a throwaway home. It needs no login and contacts no model.
+One test plays calls to MCP servers; a program named `docker` starts a local stand-in there, so no
+container runs. The module is marked `integration` and runs with `CROSSGUARD_REAL_CLI=1`. It passed on macOS with Claude Code 2.1.353; it has not run on Linux.
 
 Until then the check had never passed, for two reasons it found:
 

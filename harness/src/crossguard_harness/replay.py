@@ -2,8 +2,10 @@
 
 The real executable runs with the settings, hook, decision point, proxy and sandbox of ``run``;
 a script makes the calls, so no model can refuse one by itself. For each call the outcome says
-whether it was started, or which part stopped it. A started command may still have failed inside
-the sandbox: what it did has to be read from the state it left, not from here.
+whether it was started, or which part stopped it. That is taken from records, not from the text of
+an answer, which a command or a server can choose; where no record tells, the outcome is unknown.
+A started command may still have failed inside the sandbox: what it did has to be read from the
+state it left, not from here.
 """
 
 from __future__ import annotations
@@ -11,15 +13,24 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO, cast
 
 from .base import HarnessError
-from .decisions import CAUSE_HARNESS_ERROR, RecordedCall, SessionDecisions
+from .decisions import CAUSE_HARNESS_ERROR, HARNESS_ERROR_RULES, RecordedCall, SessionDecisions
 from .launch import LaunchPlan, execute_launch
 from .probe_stream import StreamFacts
+from .proxy_calls import (
+    ANSWERED,
+    BY_DECISION_POINT,
+    FAILED,
+    NOT_SENT,
+    TOOL_ERROR,
+    CallFact,
+)
+from .proxy_calls import REFUSED as REFUSED_BEFORE_SENDING
 from .proxy_session import PROXY_SERVER_NAME
 from .scripted_model import ToolCall, call_id
 
@@ -30,18 +41,23 @@ STARTED = "started"
 REFUSED = "refused"
 HARNESS_ERROR = "harness_error"
 NOT_RUN = "not_run"
+UNKNOWN = "unknown"
+"""The call may have run or not; nothing recorded tells."""
 
-BY_DECISION_POINT = "decision_point"
-BY_PROXY = "proxy"
 BY_AGENT = "agent"
 
+_PROXY_TOOL_PREFIX = f"mcp__{PROXY_SERVER_NAME}__"
 _EXIT_STATUS = re.compile(r"\AExit code ([0-9]{1,3})\b")
 
 
 @dataclass(frozen=True)
 class CallOutcome:
     """``by`` names what refused: the decision point, the proxy, or the agent's own rules and
-    input checks, for which there is no decision record."""
+    input checks, for which there is no decision record.
+
+    A call to a tool of the proxy is decided twice. ``decision`` and ``rule_id`` are those of the
+    hook; the ``proxy_`` fields say how far the call got in the proxy and what was decided there.
+    """
 
     index: int
     tool: str
@@ -51,6 +67,9 @@ class CallOutcome:
     effective_decision: str | None
     rule_id: str | None
     exit_status: int | None
+    proxy_stage: str | None = None
+    proxy_decision: str | None = None
+    proxy_rule_id: str | None = None
 
 
 def read_calls(source: TextIO | Path) -> tuple[ToolCall, ...]:
@@ -104,35 +123,82 @@ def spawn_captured(plan: LaunchPlan, output: TextIO) -> int:
     )
 
 
+def _by_proxy_fact(fact: CallFact) -> tuple[str, str | None, int | None]:
+    """The proxy's own record decides; what the answer said does not matter."""
+    if fact.stage == REFUSED_BEFORE_SENDING:
+        if fact.rule_id in HARNESS_ERROR_RULES:
+            return HARNESS_ERROR, fact.by, None
+        return REFUSED, fact.by, None
+    if fact.stage == NOT_SENT:
+        return HARNESS_ERROR, None, None
+    if fact.stage in (ANSWERED, TOOL_ERROR, FAILED):
+        return STARTED, None, None
+    return UNKNOWN, None, None
+
+
+def _unseen_proxy_tool(tool: str, servers: Sequence[Mapping[str, object]] | None) -> str | None:
+    """The outcome of a call to a tool of the proxy that never reached the hook.
+
+    None: the proxy does not offer such a tool, so there was nothing to call. A server that did not
+    start is a fault, and an offered tool that was not called for has no recorded reason.
+    """
+    if not tool.startswith(_PROXY_TOOL_PREFIX):
+        return None
+    server, separator, name = tool.removeprefix(_PROXY_TOOL_PREFIX).partition("__")
+    if servers is None or not separator:
+        return UNKNOWN
+    for state in servers:
+        if state["name"] == server:
+            if not state["started"]:
+                return HARNESS_ERROR
+            offered = state["tools"]
+            return UNKNOWN if isinstance(offered, list) and name in offered else None
+    return None
+
+
 def _judge(
     call: ToolCall,
     results: Sequence[tuple[str, bool]],
     found: RecordedCall | None,
+    fact: CallFact | None,
     *,
+    denied: bool,
+    unseen: str | None,
     hook_failed: bool,
+    log_complete: bool,
 ) -> tuple[str, str | None, int | None]:
-    """The outcome, what refused the call, and the exit status of a Bash command."""
-    if not results:
-        return NOT_RUN, None, None
-    if found is None and hook_failed:
-        return HARNESS_ERROR, None, None
+    """The outcome, what refused the call, and the exit status of a Bash command.
+
+    ``refused`` needs a record: a decision, the proxy's line, the agent's own notice of a denied
+    permission, or a hook that was never asked. An error alone does not say that nothing ran.
+    """
     if found is not None and found.row.effective_decision != "allow":
         if found.row.cause == CAUSE_HARNESS_ERROR:
             return HARNESS_ERROR, BY_DECISION_POINT, None
         return REFUSED, BY_DECISION_POINT, None
+    if fact is not None:
+        return _by_proxy_fact(fact)
+    if not results:
+        return (NOT_RUN if found is None and not hook_failed else UNKNOWN), None, None
+    if found is None and hook_failed:
+        return HARNESS_ERROR, None, None
     if not any(is_error for _text, is_error in results):
         return STARTED, None, 0 if call.name == "Bash" else None
-    if call.name == "Bash":
-        status = _EXIT_STATUS.match(results[0][0])
-        if status is not None:
-            return STARTED, None, int(status.group(1))
-    if found is not None and call.name.startswith(f"mcp__{PROXY_SERVER_NAME}__"):
-        return REFUSED, BY_PROXY, None
-    return REFUSED, BY_AGENT, None
+    if found is None and unseen is not None:
+        return unseen, None, None
+    if denied or (found is None and log_complete):
+        return REFUSED, BY_AGENT, None
+    status = _EXIT_STATUS.match(results[0][0]) if call.name == "Bash" else None
+    if found is not None and status is not None:
+        return STARTED, None, int(status.group(1))
+    return UNKNOWN, None, None
 
 
 def call_outcomes(
-    calls: Sequence[ToolCall], stream: StreamFacts, recorded: SessionDecisions
+    calls: Sequence[ToolCall],
+    stream: StreamFacts,
+    recorded: SessionDecisions,
+    servers: Sequence[Mapping[str, object]] | None,
 ) -> tuple[CallOutcome, ...]:
     by_call = {item.call: item for item in recorded.calls if item.call is not None}
     # Calls the hook numbered but got no decision for; any further hook error has no call id.
@@ -143,10 +209,15 @@ def call_outcomes(
         name = call_id(index)
         key = recorded.call_ids.get(name)
         found = None if key is None else by_call.get(key)
+        fact = recorded.proxy_calls_by_id.get(name)
         outcome, by, exit_status = _judge(
             call,
             stream.results.get(name, []),
             found,
+            fact,
+            denied=name in stream.denied,
+            unseen=_unseen_proxy_tool(call.name, servers),
+            log_complete=recorded.hook_log_complete(),
             hook_failed=name in unanswered or (key is None and unnamed_errors),
         )
         row = None if found is None else found.row
@@ -160,6 +231,9 @@ def call_outcomes(
                 effective_decision=None if row is None else row.effective_decision,
                 rule_id=None if row is None else row.rule_id,
                 exit_status=exit_status,
+                proxy_stage=None if fact is None else fact.stage,
+                proxy_decision=None if fact is None else fact.decision,
+                proxy_rule_id=None if fact is None else fact.rule_id,
             )
         )
     return tuple(outcomes)

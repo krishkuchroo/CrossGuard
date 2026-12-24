@@ -48,9 +48,11 @@ class UpstreamProcess(Protocol):
 class UpstreamFailure(Exception):
     """A request to an upstream failed. Carries a kind and nothing the upstream said."""
 
-    def __init__(self, kind: FailureKind) -> None:
+    def __init__(self, kind: FailureKind, *, sent: bool = False) -> None:
         super().__init__(kind)
         self.kind: FailureKind = kind
+        self.sent = sent
+        """True when the request was written in full, so the upstream may have acted on it."""
 
 
 class UpstreamTooLarge(UpstreamFailure):
@@ -157,12 +159,12 @@ class UpstreamClient:
             try:
                 answer = channel.get(timeout=timeout)
             except queue.Empty:
-                raise UpstreamFailure("timeout") from None
+                raise UpstreamFailure("timeout", sent=True) from None
         finally:
             with self._lock:
                 self._pending.pop(request_id, None)
         if answer is None:
-            raise UpstreamFailure("transport")
+            raise UpstreamFailure("transport", sent=True)
         result = answer.get("result")
         if "error" in answer or not isinstance(result, dict):
             # The error's message and data are not read.
