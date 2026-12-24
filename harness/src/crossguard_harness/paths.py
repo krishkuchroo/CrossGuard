@@ -7,6 +7,8 @@ and does nothing, so a path that is not absolute and already resolved is refused
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import re
 import tempfile
@@ -235,3 +237,14 @@ def find_executable(name: str, *, path_env: str, workspace: str) -> str | None:
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return os.path.realpath(candidate)
     return None
+
+
+def append_private_line(path: str, entry: Mapping[str, object]) -> None:
+    """One line of JSON, best effort: a log that cannot be written never changes an answer."""
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+    with contextlib.suppress(OSError):
+        fd = os.open(path, flags, 0o600)
+        try:
+            os.write(fd, (json.dumps(entry, sort_keys=True) + "\n").encode("ascii"))
+        finally:
+            os.close(fd)

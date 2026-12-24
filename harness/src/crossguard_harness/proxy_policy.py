@@ -46,6 +46,7 @@ from .hook import reason_line
 from .hook_input import args_digest
 from .install import workspace_id
 from .pdp_client import PdpClient, PdpUnreachable
+from .proxy_calls import BY_DECISION_POINT, NOT_SENT, REFUSED, UNKNOWN, CallFact
 
 PROXY_AGENT_ID = "crossguard-proxy"
 PROXY_AUDIT_LOG_NAME = "proxy-audit.jsonl"
@@ -74,6 +75,19 @@ class Gate:
     allowed: bool
     text: str
     decision: PolicyDecision | None
+
+    @property
+    def fact(self) -> CallFact:
+        """What is known once the decision point was asked; an allowed call has no end yet."""
+        if self.decision is None:
+            return CallFact(NOT_SENT, rule_id=RULE_PDP_UNAVAILABLE)
+        return CallFact(
+            stage=UNKNOWN if self.allowed else REFUSED,
+            by=None if self.allowed else BY_DECISION_POINT,
+            rule_id=self.decision.rule_id,
+            decision=self.decision.effective_decision.value,
+            event_id=str(self.decision.audit_event_id),
+        )
 
     @property
     def event_id(self) -> UUID | None:

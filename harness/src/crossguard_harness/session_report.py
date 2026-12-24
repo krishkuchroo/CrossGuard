@@ -15,6 +15,8 @@ from .base import HarnessError
 from .decisions import CAUSE_HARNESS_ERROR, SessionDecisions, read_session
 from .launch import LaunchPlan, LayerState
 from .paths import write_private_file
+from .proxy_calls import FAILED, NO_ANSWER, UNKNOWN
+from .proxy_session import server_states
 
 REPORT_VERSION = 1
 COMPLETED = "completed"
@@ -41,6 +43,9 @@ class SessionFacts:
             return SessionDecisions((), (), True)
         return read_session(self.session_dir, lambda _message: None)
 
+    def servers(self) -> list[dict[str, object]] | None:
+        return None if self.session_dir is None else server_states(self.session_dir)
+
 
 def check_report_path(path: str) -> str:
     """Refuse before the session starts what could not be written after it."""
@@ -57,7 +62,8 @@ def build_report(facts: SessionFacts) -> Mapping[str, object]:
     completed = facts.exit_status is not None
     found = facts.decisions()
     rows = [call.row for call in found.calls]
-    faults = sum(row.cause == CAUSE_HARNESS_ERROR for row in rows) + len(found.hook_errors)
+    faults = sum(row.cause == CAUSE_HARNESS_ERROR for row in rows)
+    stages = [call.stage for call in found.proxy_calls]
     return {
         "report_version": REPORT_VERSION,
         "status": COMPLETED if completed else NOT_STARTED,
@@ -69,7 +75,10 @@ def build_report(facts: SessionFacts) -> Mapping[str, object]:
         "unattended": facts.unattended,
         "session": None if facts.session_dir is None else os.path.basename(facts.session_dir),
         "decisions": len(rows),
-        "harness_errors": faults,
+        "harness_errors": faults + len(found.faults_without_record()),
+        "server_failures": stages.count(FAILED),
+        "unclear_calls": stages.count(NO_ANSWER) + stages.count(UNKNOWN),
+        "servers": facts.servers(),
         "chains_intact": found.chains_intact,
     }
 

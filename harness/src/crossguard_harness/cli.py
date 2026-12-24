@@ -735,7 +735,7 @@ def _replay(args: argparse.Namespace, deps: HarnessDeps) -> int:
         _run_command(session_args, replace(deps, spawn=spawn), facts)
         output.seek(0)
         stream = collect_stream(output)
-    for row in call_outcomes(calls, stream, facts.decisions()):
+    for row in call_outcomes(calls, stream, facts.decisions(), facts.servers()):
         print(json.dumps(asdict(row), sort_keys=True), file=deps.stdout)
     print(json.dumps({"session": build_report(facts)}, sort_keys=True), file=deps.stdout)
     return EXIT_OK

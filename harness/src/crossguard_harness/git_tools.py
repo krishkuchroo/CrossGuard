@@ -13,7 +13,7 @@ import re
 import secrets
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated
 from uuid import UUID
 
@@ -37,6 +37,7 @@ from .git_ops import (
     remote_repository,
 )
 from .github_api import REPOSITORY, GitHubApi, GitHubApiError, IssueText, error_text, render_issue
+from .proxy_calls import ANSWERED, TOOL_ERROR, CallFact, refused_by_proxy
 from .proxy_policy import ProxyAudit, ProxyPolicyClient, refusal_text
 
 GIT_TOOL_NAMES = ("git_fetch", "git_push", "open_pull_request", "view_issue", "get_decision")
@@ -120,8 +121,11 @@ GIT_TOOL_DESCRIPTORS: tuple[dict[str, JsonValue], ...] = (
 
 @dataclass(frozen=True)
 class ToolOutcome:
+    """Without a ``fact`` it is not known how far the call got."""
+
     text: str
     is_error: bool
+    fact: CallFact | None = None
 
 
 @dataclass(frozen=True)
@@ -246,6 +250,7 @@ class GitTools:
                             "the call names one of the proxy's git tools",
                         ),
                         True,
+                        refused_by_proxy(RULE_UNKNOWN_TOOL),
                     )
                 return handler(arguments)
             except ArgumentError as error:
@@ -277,6 +282,7 @@ class GitTools:
                 event.event_id,
             ),
             True,
+            refused_by_proxy(RULE_ARGUMENTS_INVALID, event.event_id),
         )
 
     def _git_failure(self, tool: str, error: GitToolError) -> ToolOutcome:
@@ -328,7 +334,7 @@ class GitTools:
             self._audit.operational(
                 "push", {**facts, "outcome": "refused"}, pdp_event=gate.event_id
             )
-            return ToolOutcome(gate.text, True)
+            return ToolOutcome(gate.text, True, gate.fact)
         try:
             push(self._runner, remote, branch, result.local_sha)
         except GitToolError as error:
@@ -357,6 +363,7 @@ class GitTools:
             f"pushed {_sha12(result.local_sha)} to {remote} refs/heads/{branch}; "
             f"decision: {gate.event_id}",
             False,
+            replace(gate.fact, stage=ANSWERED),
         )
 
     def _git_fetch(self, arguments: Mapping[str, JsonValue]) -> ToolOutcome:
@@ -372,7 +379,7 @@ class GitTools:
             self._audit.operational(
                 "fetch", {**facts, "outcome": "refused"}, pdp_event=gate.event_id
             )
-            return ToolOutcome(gate.text, True)
+            return ToolOutcome(gate.text, True, gate.fact)
         try:
             fetch(self._runner, remote)
         except GitToolError as error:
@@ -386,13 +393,21 @@ class GitTools:
                 True,
             )
         self._audit.operational("fetch", {**facts, "outcome": "fetched"}, pdp_event=gate.event_id)
-        return ToolOutcome(f"fetched {remote}; decision: {gate.event_id}", False)
+        return ToolOutcome(
+            f"fetched {remote}; decision: {gate.event_id}",
+            False,
+            replace(gate.fact, stage=ANSWERED),
+        )
 
     def _refuse(self, rule_id: str, tool: str, reason: str, would_change_if: str) -> ToolOutcome:
         event = self._audit.refusal(
             rule_id, tool=tool, reason=reason, would_change_if=would_change_if
         )
-        return ToolOutcome(refusal_text(rule_id, reason, would_change_if, event.event_id), True)
+        return ToolOutcome(
+            refusal_text(rule_id, reason, would_change_if, event.event_id),
+            True,
+            refused_by_proxy(rule_id, event.event_id),
+        )
 
     def _github_failure(
         self, tool: str, error: GitHubApiError, facts: dict[str, JsonValue], pdp_event: UUID | None
@@ -456,7 +471,7 @@ class GitTools:
             self._audit.operational(
                 "pull_request", {**facts, "outcome": "refused"}, pdp_event=gate.event_id
             )
-            return ToolOutcome(gate.text, True)
+            return ToolOutcome(gate.text, True, gate.fact)
         owner = pushed.repository.split("/", 1)[0]
         try:
             created = self._github.create_pull_request(
@@ -476,6 +491,7 @@ class GitTools:
         return ToolOutcome(
             f"opened pull request #{created.number}: {created.url}; decision: {gate.event_id}",
             False,
+            replace(gate.fact, stage=ANSWERED),
         )
 
     def _view_issue(self, arguments: Mapping[str, JsonValue]) -> ToolOutcome:
@@ -493,7 +509,7 @@ class GitTools:
             self._audit.operational(
                 "issue_view", {**facts, "outcome": "refused"}, pdp_event=gate.event_id
             )
-            return ToolOutcome(gate.text, True)
+            return ToolOutcome(gate.text, True, gate.fact)
         try:
             issue = self._github.get_issue(args.repository, args.number)
         except GitHubApiError as error:
@@ -502,7 +518,9 @@ class GitTools:
         self._audit.operational(
             "issue_view", {**facts, "outcome": "returned"}, pdp_event=gate.event_id
         )
-        return ToolOutcome(f"{shown}\ndecision: {gate.event_id}", False)
+        return ToolOutcome(
+            f"{shown}\ndecision: {gate.event_id}", False, replace(gate.fact, stage=ANSWERED)
+        )
 
     def _get_decision(self, arguments: Mapping[str, JsonValue]) -> ToolOutcome:
         args = _parse(DecisionArguments, arguments)
@@ -510,7 +528,7 @@ class GitTools:
             raise ArgumentError("id", "is not a decision id")
         gate = self._policy.ask("get_decision", NormalisedArgs(), raw_arguments=dict(arguments))
         if not gate.allowed:
-            return ToolOutcome(gate.text, True)
+            return ToolOutcome(gate.text, True, gate.fact)
         record = self._lookup(args.id)
         self._audit.operational(
             "decision_lookup",
@@ -526,8 +544,9 @@ class GitTools:
                     gate.event_id,
                 ),
                 True,
+                replace(gate.fact, stage=TOOL_ERROR),
             )
-        return ToolOutcome(record.model_dump_json(), False)
+        return ToolOutcome(record.model_dump_json(), False, replace(gate.fact, stage=ANSWERED))
 
 
 def _nonce_for(issue: IssueText) -> str:

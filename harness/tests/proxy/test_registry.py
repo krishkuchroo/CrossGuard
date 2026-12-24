@@ -80,14 +80,16 @@ def make_rig(proxy_dir: str, real_tmp: Path) -> Iterator[MakeRig]:
     pools: list[CountingPool] = []
     launchers: list[StandinLauncher] = []
 
-    def make(*, behaviour: str = "normal", rules: tuple[Rule, ...] = ()) -> Rig:
+    def make(
+        *, behaviour: str = "normal", rules: tuple[Rule, ...] = (), call_timeout: float = 5.0
+    ) -> Rig:
         tools_file = real_tmp / "served.json"
         tools_file.write_text(json.dumps([ECHO_TOOL, CHANGED_TOOL_SERVED]), encoding="utf-8")
         launcher = StandinLauncher(tools_file, behaviour)
         launchers.append(launcher)
         audit = open_proxy_audit(proxy_dir, root_session=ROOT, workspace_root=str(real_tmp))
         pool = CountingPool.start(
-            [standin_server()], launcher, on_event=event_bridge(audit), call_timeout=5.0
+            [standin_server()], launcher, on_event=event_bridge(audit), call_timeout=call_timeout
         )
         assert isinstance(pool, CountingPool)
         pools.append(pool)

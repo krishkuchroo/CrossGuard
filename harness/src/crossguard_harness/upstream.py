@@ -27,6 +27,7 @@ from referencing import Registry
 
 from crossguard_contracts import McpServer, canonical_json
 
+from .proxy_calls import FAILED, NO_ANSWER, NOT_SENT
 from .upstream_client import (
     MAX_RESULT_BYTES,
     UpstreamClient,
@@ -135,8 +136,11 @@ class PinnedTool:
 
 @dataclass(frozen=True)
 class Refusal:
+    """``stage`` is set for a call that was allowed and then failed: how far it got."""
+
     rule_id: str
     text: str
+    stage: str | None = None
 
 
 @dataclass(frozen=True)
@@ -473,7 +477,13 @@ class UpstreamPool:
             self._emit(UpstreamEvent("upstream_failed", state.name, call.tool.tool, failure.kind))
             if state.breaker.record_failure():
                 self._emit(UpstreamEvent("breaker_opened", state.name))
-            return Refusal(RULE_UPSTREAM_FAILED, f"upstream {state.name} failed: {failure.kind}")
+            # An "error" is an answer of the upstream, so it had the call.
+            unanswered = NO_ANSWER if failure.sent else NOT_SENT
+            return Refusal(
+                RULE_UPSTREAM_FAILED,
+                f"upstream {state.name} failed: {failure.kind}",
+                FAILED if failure.kind == "error" else unanswered,
+            )
         if state.breaker.record_success():
             self._emit(UpstreamEvent("breaker_closed", state.name))
         return {"content": result["content"], "isError": result.get("isError") is True}
