@@ -324,6 +324,12 @@ Until then the check had never passed, for two reasons it found:
 `harness/tests/probes/test_probe_integration.py` does the same with a live model that copies the
 commands. It needs a login, is gated by `CROSSGUARD_SPIKE=1` and has not passed.
 
+## The agent's own credential
+
+The agent signs in with a key or token of its own (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and
+the like). The launcher passes it to the agent process, and the sandbox settings remove it from the
+commands the agent runs. `init` probes this. Hooks and the proxy start outside the sandbox.
+
 ## Limits `init` prints
 
 - `~/.claude/settings.json` still merges into harness sessions (`--setting-sources user`); lists

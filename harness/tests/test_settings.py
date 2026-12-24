@@ -15,7 +15,7 @@ from pydantic import ValidationError
 
 from crossguard_contracts import Manifest
 from crossguard_harness.base import HarnessError
-from crossguard_harness.environment import SCRUBBED_EXACT_NAMES
+from crossguard_harness.environment import SESSION_DENIED_NAMES
 from crossguard_harness.gitsource import resolve_git_dirs
 from crossguard_harness.install import create_session_dir
 from crossguard_harness.profile import (
@@ -197,7 +197,7 @@ def test_fixed_keys(workspace: str, build: Build) -> None:
 def test_credentials_second_layer(workspace: str, build: Build) -> None:
     rendered = _rendered(build(workspace))
     assert rendered["sandbox"]["credentials"]["envVars"] == [
-        {"name": name, "mode": "deny"} for name in sorted(SCRUBBED_EXACT_NAMES)
+        {"name": name, "mode": "deny"} for name in sorted(SESSION_DENIED_NAMES)
     ]
 
 

@@ -16,7 +16,7 @@ from crossguard_harness.base import HarnessError
 from crossguard_harness.environment import (
     SANDBOX_OWN_ENTRY_PATTERN,
     SCRUB_COMBINED_PATTERN,
-    SCRUBBED_EXACT_NAMES,
+    SESSION_DENIED_NAMES,
 )
 from crossguard_harness.probes import (
     ALLOW_PROGRAM,
@@ -298,7 +298,7 @@ def test_env_program_arguments_carry_the_scrub_rules(
 ) -> None:
     probe = _by_id(_plan(profile_factory(), tree))["control.env-names"]
     argv = shlex.split(probe.command)
-    assert set(argv[4].split(",")) == set(SCRUBBED_EXACT_NAMES)
+    assert set(argv[4].split(",")) == set(SESSION_DENIED_NAMES)
     assert argv[5] == "GIT_CONFIG_"
     assert argv[6] == SCRUB_COMBINED_PATTERN
     assert argv[7] == SANDBOX_OWN_ENTRY_PATTERN
