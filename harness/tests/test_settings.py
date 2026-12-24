@@ -201,6 +201,21 @@ def test_credentials_second_layer(workspace: str, build: Build) -> None:
     ]
 
 
+def test_the_unattended_variant_changes_three_keys_and_no_deny_rule_or_sandbox_list(
+    workspace: str, build: Build
+) -> None:
+    profile = build(workspace)
+    usual: dict[str, Any] = json.loads(settings_json(render_settings(profile)))
+    changed: dict[str, Any] = json.loads(settings_json(render_settings(profile, unattended=True)))
+    assert changed["sandbox"].pop("autoAllowBashIfSandboxed") is True
+    assert usual["sandbox"].pop("autoAllowBashIfSandboxed") is False
+    assert changed["permissions"].pop("defaultMode") == "acceptEdits"
+    assert usual["permissions"].pop("defaultMode") == "default"
+    added = set(changed["permissions"].pop("allow")) - set(usual["permissions"].pop("allow"))
+    assert added == {"mcp__crossguard"}
+    assert changed == usual
+
+
 def test_probe_variant_auto_allows_bash_and_drops_only_the_read_deny_rules(
     workspace: str, build: Build
 ) -> None:

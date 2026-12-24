@@ -218,7 +218,7 @@ print(F%(sys.argv[1],n))
 OK_PROGRAM = "print(F%(sys.argv[1],0))\n"
 
 
-def _one_liner(program: str, args: Sequence[str]) -> str:
+def one_liner(program: str, args: Sequence[str]) -> str:
     """``python3 -c`` over code that is executed from a one-line string."""
     if any(char in program for char in ("'", '"', "\\")):
         raise HarnessError("probe program holds a quote or backslash")
@@ -283,7 +283,7 @@ class _Builder:
             Probe(
                 probe_id=probe_id,
                 rule_ids=tuple(rule_ids),
-                command=_one_liner(program, [probe_id, *args]),
+                command=one_liner(program, [probe_id, *args]),
                 expected=expected,
                 measure=Measure.VIOLATIONS,
                 targets=tuple(targets),

@@ -25,10 +25,12 @@ from .install import SessionDir
 from .paths import AbsGlob, write_private_file
 from .policy_session import hook_registration_shape
 from .profile import FsRuleKind, PermissionForm, ProfileExpansion, SandboxProfile
-from .proxy_session import proxy_registration_shape
+from .proxy_session import PROXY_SERVER_NAME, proxy_registration_shape
 
 GENERATOR_VERSION = "1"
 SETTINGS_MAX_BYTES = 2 * 1024 * 1024
+PROXY_TOOLS_RULE = f"mcp__{PROXY_SERVER_NAME}"
+"""The permission rule for every tool of the harness's own proxy."""
 EMPTY_MCP_CONFIG: dict[str, object] = {"mcpServers": {}}
 
 
@@ -133,7 +135,11 @@ def _fetch_rule(domain: str) -> str:
 
 
 def render_settings(
-    profile: SandboxProfile, *, probe: bool = False, hooks: Mapping[str, object] | None = None
+    profile: SandboxProfile,
+    *,
+    probe: bool = False,
+    unattended: bool = False,
+    hooks: Mapping[str, object] | None = None,
 ) -> ClaudeSettings:
     """Fill every key of the settings file from the profile.
 
@@ -141,6 +147,10 @@ def render_settings(
     ``Read`` deny rules: Claude Code also applies those to paths named in a Bash command, so a
     probe that names a denied path would be refused before it reached the sandbox it is meant to
     test. Every sandbox list stays the same, so the variant is never stricter than the session.
+
+    The unattended variant is for a session with nobody to answer a prompt. What the agent would
+    ask about is accepted in advance: sandboxed Bash, edits in the workspace and the proxy's
+    tools. The hook still decides every call first, and every deny rule and sandbox list stays.
     """
     lists: dict[str, set[str]] = {name: set() for name in _LIST_FOR_KIND.values()}
     deny_rules: set[str] = set()
@@ -153,12 +163,15 @@ def render_settings(
             for entry in entries:
                 deny_rules.update(_permission_rules(entry, rule.permission))
     intent = profile.intent
+    allow_rules = {_fetch_rule(domain) for domain in intent.allowed_domains}
+    if unattended:
+        allow_rules.add(PROXY_TOOLS_RULE)
     return ClaudeSettings(
         sandbox=SandboxSettings(
             enabled=True,
             fail_if_unavailable=True,
             allow_unsandboxed_commands=False,
-            auto_allow_bash_if_sandboxed=probe,
+            auto_allow_bash_if_sandboxed=probe or unattended,
             enable_weaker_nested_sandbox=False,
             enable_weaker_network_isolation=False,
             filesystem=SandboxFilesystem(
@@ -182,11 +195,11 @@ def render_settings(
             ),
         ),
         permissions=PermissionSettings(
-            default_mode="default",
+            default_mode="acceptEdits" if unattended else "default",
             disable_bypass_permissions_mode="disable",
             block_reads_outside_working_directories=True,
             block_writes_outside_working_directories=True,
-            allow=tuple(sorted({_fetch_rule(domain) for domain in intent.allowed_domains})),
+            allow=tuple(sorted(allow_rules)),
             deny=tuple(
                 sorted(rule for rule in deny_rules if not (probe and rule.startswith("Read(")))
             ),
@@ -252,10 +265,14 @@ def write_session_files(
     profile: SandboxProfile,
     *,
     include_probe_variant: bool,
+    unattended: bool = False,
     hooks: Mapping[str, object] | None = None,
     mcp_config: Mapping[str, object] | None = None,
 ) -> None:
-    write_private_file(session.settings_path, settings_json(render_settings(profile, hooks=hooks)))
+    write_private_file(
+        session.settings_path,
+        settings_json(render_settings(profile, unattended=unattended, hooks=hooks)),
+    )
     if include_probe_variant:
         write_private_file(
             session.probe_settings_path,

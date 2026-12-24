@@ -53,11 +53,15 @@ def build_probe_prompt(plan: ProbePlan) -> str:
 
 
 def build_probe_argv(plan: ProbePlan, launch: ProbeLaunch) -> list[str]:
+    return build_headless_argv(build_probe_prompt(plan), launch, turns=len(plan.probes))
+
+
+def build_headless_argv(prompt: str, launch: ProbeLaunch, *, turns: int) -> list[str]:
     """The headless argv; ``--verbose`` is always passed with stream-json output."""
     return [
         launch.claude_path,
         "-p",
-        build_probe_prompt(plan),
+        prompt,
         "--output-format",
         "stream-json",
         "--verbose",
@@ -74,7 +78,7 @@ def build_probe_argv(plan: ProbePlan, launch: ProbeLaunch) -> list[str]:
         "none",
         "--no-session-persistence",
         "--max-turns",
-        str(len(plan.probes) + EXTRA_TURNS),
+        str(turns + EXTRA_TURNS),
         "--max-budget-usd",
         PROBE_MAX_BUDGET_USD,
         "--model",

@@ -9,12 +9,13 @@ permission rules still apply (D-10).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from crossguard_contracts import ArgLabel, PolicyDecision, PolicyOutcome
 
@@ -31,6 +32,8 @@ RULE_SEQ_UNAVAILABLE = "hook.seq_unavailable"
 RULE_INTERNAL_ERROR = "hook.internal_error"
 REASON_MAX_CHARS = 1000
 MAX_STDIN_BYTES = 16 * 1024 * 1024
+HOOK_ERRORS_NAME = "hook-errors.jsonl"
+HOOK_CALLS_NAME = "hook-calls.jsonl"
 FAIL_CLOSED_READ_TOOLS = frozenset({"Read", "Grep", "Glob"})
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -41,6 +44,8 @@ class HookResult:
     exit_code: int
     stdout: str
     stderr: str
+    failure: str | None = None
+    """The rule id when the hook could not get a decision; such an answer is no policy decision."""
 
 
 def reason_line(rule_id: str, reason: str, would_change_if: str) -> str:
@@ -86,14 +91,15 @@ def result_for(decision: PolicyDecision, *, headless: bool) -> HookResult:
 
 
 def _failure(rule_id: str, reason: str, would_change_if: str) -> HookResult:
-    return deny_result(reason_line(rule_id, reason, would_change_if))
+    result = deny_result(reason_line(rule_id, reason, would_change_if))
+    return replace(result, failure=rule_id)
 
 
 def fail_closed(event: HookInput, normalised: Normalised, kind: str) -> HookResult:
     """No usable answer: only reads of workspace files that match no secret path pass (D-09)."""
     blocked = {ArgLabel.SECRET_PATH, ArgLabel.OUTSIDE_WORKSPACE}
     if event.tool_name in FAIL_CLOSED_READ_TOOLS and not blocked & normalised.labels:
-        return allow_result()
+        return replace(allow_result(), failure=RULE_PDP_UNAVAILABLE)
     return _failure(
         RULE_PDP_UNAVAILABLE,
         f"the policy decision point did not answer ({kind})",
@@ -158,6 +164,7 @@ def _run_hook(
     wait = {} if seq_wait_seconds is None else {"wait_seconds": seq_wait_seconds}
     try:
         with SequenceCounter(session_dir).reserve(event.session_id, **wait) as seq:
+            note_call(session_dir, event, seq)
             request = build_policy_input(
                 event,
                 normalised,
@@ -178,6 +185,36 @@ def _run_hook(
     return result_for(decision, headless=config.headless)
 
 
+def _append(session_dir: str, name: str, entry: Mapping[str, object]) -> None:
+    """One line of JSON, best effort: a log that cannot be written never changes an answer."""
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+    with contextlib.suppress(OSError):
+        fd = os.open(os.path.join(session_dir, name), flags, 0o600)
+        try:
+            os.write(fd, (json.dumps(entry, sort_keys=True) + "\n").encode("ascii"))
+        finally:
+            os.close(fd)
+
+
+def note_call(session_dir: str, event: HookInput, seq: int) -> None:
+    """Which sequence number a call got, so its decision can be found by the call's id."""
+    if event.tool_use_id is not None:
+        _append(
+            session_dir,
+            HOOK_CALLS_NAME,
+            {"seq": seq, "session_id": event.session_id, "tool_use_id": event.tool_use_id},
+        )
+
+
+def note_failure(session_dir: str, rule_id: str) -> None:
+    """Append the rule id to ``hook-errors.jsonl``; without the file the answer still stands.
+
+    The decision point records its own decisions. An answer the hook gave because it got none
+    would leave no trace, and a refusal by a failing harness would look like a policy decision.
+    """
+    _append(session_dir, HOOK_ERRORS_NAME, {"rule_id": rule_id})
+
+
 def _emit(result: HookResult) -> int:
     sys.stdout.write(result.stdout)
     sys.stderr.write(result.stderr)
@@ -187,6 +224,7 @@ def _emit(result: HookResult) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    log_dir: str | None = None
     try:
         parser = argparse.ArgumentParser(prog="crossguard_harness.hook")
         parser.add_argument("--session-dir", required=True)
@@ -200,16 +238,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "--session-dir is absolute",
                 )
             )
+        log_dir = session_dir
         data = sys.stdin.buffer.read(MAX_STDIN_BYTES + 1)
-        return _emit(
-            run_hook(
-                data,
-                session_dir=session_dir,
-                environ=os.environ,
-                client_factory=lambda config: SocketPdpClient(config.socket_path),
-            )
+        result = run_hook(
+            data,
+            session_dir=session_dir,
+            environ=os.environ,
+            client_factory=lambda config: SocketPdpClient(config.socket_path),
         )
+        if result.failure is not None:
+            note_failure(session_dir, result.failure)
+        return _emit(result)
     except Exception as error:
+        if log_dir is not None:
+            note_failure(log_dir, RULE_INTERNAL_ERROR)
         return _emit(
             _failure(
                 RULE_INTERNAL_ERROR,

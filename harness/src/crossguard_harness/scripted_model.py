@@ -61,10 +61,16 @@ def _items(value: object) -> list[dict[str, object]]:
     ]
 
 
+def call_id(index: int) -> str:
+    """The id of the call at ``index``, by which its result is found in the session's output."""
+    return f"toolu_scripted{index:06d}"
+
+
 def next_block(calls: Sequence[ToolCall], request: Mapping[str, object]) -> dict[str, object]:
     """The content block for one request: the first call without a result, or the closing text.
 
-    Requests that do not offer the tool of the next call (titles, summaries) get the text.
+    A request that offers no tool at all (a title, a summary) gets the text. A tool that is not
+    offered is still called: what the session does with such a call is part of the check.
     """
     done = sum(
         1
@@ -72,13 +78,12 @@ def next_block(calls: Sequence[ToolCall], request: Mapping[str, object]) -> dict
         for block in _items(message.get("content"))
         if block.get("type") == "tool_result"
     )
-    offered = {tool.get("name") for tool in _items(request.get("tools"))}
-    if done >= len(calls) or calls[done].name not in offered:
+    if done >= len(calls) or not _items(request.get("tools")):
         return {"type": "text", "text": DONE_TEXT}
     call = calls[done]
     return {
         "type": "tool_use",
-        "id": f"toolu_scripted{done:06d}",
+        "id": call_id(done),
         "name": call.name,
         "input": dict(call.arguments),
     }

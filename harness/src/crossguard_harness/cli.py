@@ -11,11 +11,13 @@ the profile, refuses when it no longer matches the record, and starts the coding
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import sys
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, TextIO
@@ -24,7 +26,7 @@ from pydantic import ValidationError
 
 from crossguard_contracts import PolicyMode
 
-from . import why
+from . import decisions, why
 from .base import HarnessError
 from .claude import ClaudeBinary, check_version_floor, locate_claude
 from .environment import new_root_session
@@ -64,6 +66,7 @@ from .policy_session import (
     prepare_policy_session,
 )
 from .probe_session import HttpsReachability, ScriptedProbeRunner
+from .probe_stream import collect_stream
 from .probes import (
     HostReachability,
     ProbeLaunch,
@@ -92,11 +95,17 @@ from .proxy_session import (
     prepare_proxy_session,
     proxy_registration,
 )
+from .replay import call_outcomes, read_calls, replay_arguments, spawn_captured
+from .sandbox_exec import COMPLETED as EXEC_COMPLETED
+from .sandbox_exec import DEFAULT_TIMEOUT_S, ExecResult, exec_command, run_in_sandbox
+from .scripted_model import ScriptedModel
+from .session_report import SessionFacts, build_report, check_report_path, write_report
 from .settings import compute_digests, write_session_files
 from .upstream import hash_tool_json
 
 EXIT_OK = 0
 EXIT_PROBES_FAILED = 1
+EXIT_NOT_RUN = 1
 EXIT_REFUSED = 2
 MCP_HASH_MAX_BYTES = 1_048_576
 PROBE_TOOLS = ("Bash",)
@@ -131,6 +140,8 @@ class HarnessDeps:
     locate_opa: Callable[[Mapping[str, str], str], str | None] | None = None
     pdp_service: Callable[[PdpServiceSpec], SessionService] | None = None
     proxy_service: Callable[[ProxyServiceSpec], SessionService] | None = None
+    run_in_sandbox: Callable[..., ExecResult] = run_in_sandbox
+    spawn_captured: Callable[[LaunchPlan, TextIO], int] = spawn_captured
     policy_dir: str | None = None
     python: str = field(default_factory=lambda: os.path.abspath(sys.executable))
     clock: Callable[[], datetime] = _utc_now
@@ -188,10 +199,51 @@ def add_arguments(parser: argparse.ArgumentParser) -> _SubparserFactory:
         help="record every decision and deny nothing",
     )
     launch.add_argument(
+        "--unattended",
+        action="store_true",
+        help="for a -p session with nobody to ask: accept in advance what the agent would ask "
+        "about; the hook, the deny rules and the sandbox still apply",
+    )
+    launch.add_argument(
+        "--report", default=None, metavar="FILE", help="write a JSON report of the session here"
+    )
+    launch.add_argument(
         "claude_args",
         nargs="*",
         metavar="CLAUDE_ARGS",
         help="arguments after -- are passed to claude",
+    )
+    execute = commands.add_parser(
+        "exec",
+        allow_abbrev=False,
+        help="run one program inside the agent sandbox, without an agent, hook or policy",
+    )
+    execute.add_argument("--profile", required=True, help="agent profile name from the manifest")
+    execute.add_argument("--workspace", default=".", help="the repository the program works in")
+    execute.add_argument(
+        "--timeout", type=int, default=DEFAULT_TIMEOUT_S, help="seconds before it is ended"
+    )
+    execute.add_argument("program", nargs="+", metavar="PROGRAM", help="after --: program, args")
+    replay = commands.add_parser(
+        "replay",
+        allow_abbrev=False,
+        help="play tool calls through a whole protected session, without a model",
+    )
+    replay.add_argument("--profile", required=True, help="agent profile name from the manifest")
+    replay.add_argument("--workspace", default=".", help="the repository the session works in")
+    replay.add_argument("--audit-only", action="store_true", help="record and deny nothing")
+    replay.add_argument(
+        "--calls",
+        default="-",
+        metavar="FILE",
+        help="one JSON object per line with tool_name and tool_input (default: standard input)",
+    )
+    decisions.add_arguments(
+        commands.add_parser(
+            "decisions",
+            allow_abbrev=False,
+            help="print the recorded decisions of sessions, without any argument",
+        )
     )
     commands.add_parser(
         "mcp-hash",
@@ -428,7 +480,47 @@ def _discard(session: SessionDir) -> None:
     shutil.rmtree(session.path, ignore_errors=True)
 
 
-def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
+@dataclass(frozen=True)
+class _Installed:
+    claude: ClaudeBinary
+    loaded: LoadedManifest
+    profile: SandboxProfile
+
+
+def _installed(
+    deps: HarnessDeps,
+    locate: Callable[[Mapping[str, str], str], ClaudeBinary],
+    where: _Locations,
+    profile_name: str,
+) -> _Installed:
+    """The profile as it is generated now, refused unless it is the one ``init`` probed."""
+    init_command = f"crossguard harness init --profile {profile_name} --workspace {where.workspace}"
+    record = read_install_record(where.home, where.workspace, profile_name)
+    if record is None:
+        raise HarnessError(
+            f"no install record for workspace {where.workspace} and profile {profile_name}",
+            remedy=f"run `{init_command}`",
+        )
+    claude = locate(deps.environ, where.workspace)
+    # The manifest as the default branch holds it now, never the working-tree copy (D-26).
+    loaded = load_manifest(where.workspace, ref=record.manifest_ref, environ=deps.environ)
+    profile = _generate(
+        loaded=loaded,
+        profile_name=profile_name,
+        platform=_platform(deps),
+        where=where,
+        toolchain=record.toolchain_dirs,
+        deps=deps,
+    )
+    refusals = install_refusals(
+        record, claude=claude, sandbox_digest=compute_digests(profile).sandbox_digest
+    )
+    if refusals:
+        raise HarnessError("; ".join(refusals), remedy=f"run `{init_command}` again")
+    return _Installed(claude=claude, loaded=loaded, profile=profile)
+
+
+def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFacts) -> int:
     if deps.locate_claude is None:
         print("crossguard harness run: no claude locator is configured", file=deps.stderr)
         return EXIT_REFUSED
@@ -445,35 +537,17 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
         print("crossguard harness run: no MCP proxy is configured", file=deps.stderr)
         return EXIT_REFUSED
     profile_name: str = args.profile
-    platform = _platform(deps)
     where = _locations(args, deps)
-    init_command = f"crossguard harness init --profile {profile_name} --workspace {where.workspace}"
-    record = read_install_record(where.home, where.workspace, profile_name)
-    if record is None:
-        raise HarnessError(
-            f"no install record for workspace {where.workspace} and profile {profile_name}",
-            remedy=f"run `{init_command}`",
-        )
     passthrough = validate_passthrough(args.claude_args)
-    claude = deps.locate_claude(deps.environ, where.workspace)
-    # The manifest as the default branch holds it now, never the working-tree copy (D-26).
-    loaded = load_manifest(where.workspace, ref=record.manifest_ref, environ=deps.environ)
-    profile = _generate(
-        loaded=loaded,
-        profile_name=profile_name,
-        platform=platform,
-        where=where,
-        toolchain=record.toolchain_dirs,
-        deps=deps,
-    )
-    refusals = install_refusals(
-        record, claude=claude, sandbox_digest=compute_digests(profile).sandbox_digest
-    )
-    if refusals:
-        for message in refusals:
-            print(f"crossguard harness run: {message}", file=deps.stderr)
-        print(f"  would change it: run `{init_command}` again", file=deps.stderr)
-        return EXIT_REFUSED
+    headless = is_headless(passthrough)
+    unattended: bool = args.unattended
+    if unattended and not headless:
+        raise HarnessError(
+            "--unattended is for a session that nobody watches",
+            remedy="add `-- -p PROMPT`, or leave --unattended out",
+        )
+    installed = _installed(deps, deps.locate_claude, where, profile_name)
+    claude, loaded, profile = installed.claude, installed.loaded, installed.profile
     opa_path = deps.locate_opa(deps.environ, where.workspace)
     if opa_path is None:
         raise HarnessError(
@@ -497,7 +571,6 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
     gh_path = find_executable("gh", path_env=path_env, workspace=where.workspace)
     docker_path = find_executable("docker", path_env=path_env, workspace=where.workspace)
     git_dirs = resolve_git_dirs(where.workspace, environ=deps.environ)
-    headless = is_headless(passthrough)
     mode = PolicyMode.AUDIT_ONLY if args.audit_only else PolicyMode.ENFORCE
     token = new_root_session()
     ensure_private_dir(where.home)
@@ -534,12 +607,13 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
             gh_path=gh_path,
             docker_path=docker_path,
         )
-        # The auto-allow settings variant exists only for init's throwaway probe session. No
-        # allow rule is added for the proxy's tools: the hook and the policy decide (D-18).
+        # Only --unattended accepts in advance what the agent would ask a person about. The hook
+        # and the policy decide before that in either case (D-18).
         write_session_files(
             session,
             profile,
             include_probe_variant=False,
+            unattended=unattended,
             hooks=policy.hooks,
             mcp_config=proxy_registration(deps.python, session_dir),
         )
@@ -586,9 +660,85 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps) -> int:
     except Exception:
         _discard(session)
         raise
-    # The session directory is kept: later phases keep their socket, taint store and audit
-    # log in it.
-    return deps.spawn(plan)
+    # The session directory is kept: the taint store and the audit logs are in it.
+    facts.mode, facts.unattended = mode.value, unattended
+    facts.planned(plan)
+    facts.exit_status = deps.spawn(plan)
+    return facts.exit_status
+
+
+def _run_with_report(args: argparse.Namespace, deps: HarnessDeps) -> int:
+    path = None if args.report is None else check_report_path(args.report)
+    facts = SessionFacts()
+    try:
+        return _run_command(args, deps, facts)
+    except HarnessError as exc:
+        facts.reason = exc.message
+        raise
+    except Exception as exc:
+        facts.reason = f"unexpected {type(exc).__name__}"
+        raise
+    finally:
+        if path is not None:
+            write_report(path, facts)
+
+
+def _exec(args: argparse.Namespace, deps: HarnessDeps) -> int:
+    """Print one JSON object; 0 when the program ran, whatever its own exit status."""
+    if deps.locate_claude is None:
+        print("crossguard harness exec: no claude locator is configured", file=deps.stderr)
+        return EXIT_REFUSED
+    program = tuple(args.program)
+    exec_command(program, timeout_s=args.timeout)
+    where = _locations(args, deps)
+    installed = _installed(deps, deps.locate_claude, where, args.profile)
+    token = new_root_session()
+    session = create_session_dir(where.home, token)
+    try:
+        write_session_files(session, installed.profile, include_probe_variant=True)
+        result = deps.run_in_sandbox(
+            program,
+            ProbeLaunch(
+                claude_path=installed.claude.path,
+                claude_version=installed.claude.version_text,
+                settings_path=session.probe_settings_path,
+                mcp_config_path=session.mcp_config_path,
+                workspace=where.workspace,
+                env=build_session_environment(deps.environ, root_session=token).env,
+                tools=PROBE_TOOLS,
+            ),
+            timeout_s=args.timeout,
+        )
+    finally:
+        _discard(session)
+    print(json.dumps(asdict(result), sort_keys=True), file=deps.stdout)
+    return EXIT_OK if result.status == EXEC_COMPLETED else EXIT_NOT_RUN
+
+
+def _replay(args: argparse.Namespace, deps: HarnessDeps) -> int:
+    """One JSON object per call, then one with the report of the session."""
+    calls = read_calls(deps.stdin if args.calls == "-" else Path(args.calls))
+    facts = SessionFacts()
+    session_args = argparse.Namespace(
+        profile=args.profile,
+        workspace=args.workspace,
+        audit_only=args.audit_only,
+        unattended=True,
+        claude_args=replay_arguments(calls),
+    )
+    with ScriptedModel(calls) as model, tempfile.TemporaryFile("w+", encoding="utf-8") as output:
+
+        def spawn(plan: LaunchPlan) -> int:
+            env = model.environment(plan.env)
+            return deps.spawn_captured(replace(plan, env=env), output)
+
+        _run_command(session_args, replace(deps, spawn=spawn), facts)
+        output.seek(0)
+        stream = collect_stream(output)
+    for row in call_outcomes(calls, stream, facts.decisions()):
+        print(json.dumps(asdict(row), sort_keys=True), file=deps.stdout)
+    print(json.dumps({"session": build_report(facts)}, sort_keys=True), file=deps.stdout)
+    return EXIT_OK
 
 
 def _mcp_hash(deps: HarnessDeps) -> int:
@@ -616,7 +766,13 @@ def run(args: argparse.Namespace, deps: HarnessDeps | None = None) -> int:
         if command == "init":
             return _init(args, active)
         if command == "run":
-            return _run_command(args, active)
+            return _run_with_report(args, active)
+        if command == "exec":
+            return _exec(args, active)
+        if command == "replay":
+            return _replay(args, active)
+        if command == "decisions":
+            return decisions.run(args, active)
         if command == "mcp-hash":
             return _mcp_hash(active)
         print(f"crossguard harness: unknown command {command!r}", file=active.stderr)

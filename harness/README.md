@@ -38,6 +38,10 @@ flowchart TD
 | `crossguard harness init --profile NAME` | Builds the sandbox and checks that it blocks what it should |
 | `crossguard harness run --profile NAME` | Starts a protected session |
 | `crossguard harness run --profile NAME --audit-only` | Records decisions but blocks nothing at the decision point |
+| `crossguard harness run --unattended --report FILE --profile NAME -- -p PROMPT` | Runs one session with nobody watching and writes a report |
+| `crossguard harness exec --profile NAME -- PROGRAM` | Runs one program inside the sandbox, without an agent |
+| `crossguard harness replay --profile NAME --calls FILE` | Plays tool calls through a whole session, without a model |
+| `crossguard harness decisions --all` | Lists recorded decisions, without what the calls contained |
 | `crossguard why ID` | Explains a recorded decision |
 
 You need `claude` 2.1.314 or newer and `opa` 1.x. Pushing also needs `gitleaks`; outside tools need
@@ -54,7 +58,8 @@ Everything is in `src/crossguard_harness/`. The rules are in [`policy/`](../poli
 | 3. Catch each tool call | `hook.py`, `hook_input.py`, `labels.py` |
 | 4. Decide | `pdp.py`, `policy_engine.py`, `taint_store.py` |
 | 6. Proxy, git and outside tools | `proxy.py`, `git_tools.py`, `upstream.py` |
-| Record and explain | `audit_sink.py`, `why.py` |
+| Record and explain | `audit_sink.py`, `why.py`, `decisions.py`, `session_report.py` |
+| Without a model | `scripted_model.py`, `sandbox_exec.py`, `replay.py` |
 
 Step 5, the sandbox itself, is Claude Code's own; step 1 writes its settings.
 

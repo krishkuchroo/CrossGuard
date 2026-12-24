@@ -62,6 +62,7 @@ class HookInput(BaseModel):
     tool_input: dict[str, JsonValue]
     cwd: str | None = None
     agent_id: str | None = None
+    tool_use_id: str | None = None
 
 
 def parse_hook_input(data: bytes) -> HookInput:
