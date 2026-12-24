@@ -15,6 +15,7 @@ from crossguard_harness.scripted_model import (
     ScriptedModel,
     ToolCall,
     bash_call,
+    call_id,
     next_block,
 )
 
@@ -52,9 +53,14 @@ def test_the_calls_are_played_in_order_and_then_the_session_ends() -> None:
     assert answers[2]["content"] == [{"type": "text", "text": "done"}]
 
 
-def test_a_request_without_the_tool_gets_text() -> None:
+def test_a_request_that_offers_no_tool_gets_text() -> None:
     assert next_block([bash_call("echo 1")], {"messages": [], "tools": []})["type"] == "text"
     assert next_block([bash_call("echo 1")], {"messages": "x", "tools": BASH})["type"] == "tool_use"
+
+
+def test_a_tool_that_is_not_offered_is_still_called() -> None:
+    block = next_block([ToolCall("WebFetch", {"url": "x"})], {"messages": [], "tools": BASH})
+    assert (block["type"], block["name"], block["id"]) == ("tool_use", "WebFetch", call_id(0))
 
 
 def test_a_streamed_answer_carries_the_arguments_as_one_delta() -> None:

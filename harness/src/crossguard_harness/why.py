@@ -119,7 +119,7 @@ def _list(value: object) -> list[object] | None:
     return cast("list[object]", value) if isinstance(value, list) else None
 
 
-def _read_lines(path: str, warn: Callable[[str], None]) -> list[str] | None:
+def read_audit_lines(path: str, warn: Callable[[str], None]) -> list[str] | None:
     """The non-empty lines of one audit file; ``None`` when it is absent or not a plain file."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -140,14 +140,14 @@ def _read_lines(path: str, warn: Callable[[str], None]) -> list[str] | None:
     return [raw.decode("utf-8", errors="replace") for raw in data.split(b"\n") if raw]
 
 
-def _chain_intact(lines: list[str]) -> bool:
+def chain_is_intact(lines: list[str]) -> bool:
     try:
         return verify_stored_chain(lines)
     except (ValueError, UnicodeError, RecursionError):
         return False
 
 
-def _session_ids(home: str, session: str | None) -> list[str]:
+def session_ids(home: str, session: str | None) -> list[str]:
     """Session directory ids under ``<home>/sessions``, newest first; links are skipped."""
     root = os.path.join(home, "sessions")
     try:
@@ -226,12 +226,12 @@ def find_decisions(
     emit: Callable[[str], None] = warn if warn is not None else _ignore
     wanted = _wanted(identifier)
     matches: list[Match] = []
-    for session_id in _session_ids(home, session):
+    for session_id in session_ids(home, session):
         for log_name in AUDIT_LOG_NAMES:
-            lines = _read_lines(os.path.join(home, "sessions", session_id, log_name), emit)
+            lines = read_audit_lines(os.path.join(home, "sessions", session_id, log_name), emit)
             if not lines:
                 continue
-            intact = _chain_intact(lines)
+            intact = chain_is_intact(lines)
             for index, line in enumerate(lines):
                 try:
                     event = _object(json.loads(line))

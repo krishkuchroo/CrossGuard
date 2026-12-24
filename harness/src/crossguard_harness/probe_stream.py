@@ -15,6 +15,7 @@ from collections.abc import Iterable, Sequence
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from .probes import PROBE_MARKER, Observation, Probe, ProbeObservations, ProbePlan
+from .scripted_model import call_id
 
 
 class _Block(BaseModel):
@@ -92,7 +93,7 @@ def _truthy(value: object) -> bool:
     return value is True or (isinstance(value, str) and value.lower() == "true")
 
 
-class _Collected:
+class StreamFacts:
     """What the stream holds, before any probe is looked up."""
 
     def __init__(self) -> None:
@@ -103,8 +104,8 @@ class _Collected:
         self.result: _Line | None = None
 
 
-def _collect(lines: Iterable[str]) -> _Collected:
-    found = _Collected()
+def collect_stream(lines: Iterable[str]) -> StreamFacts:
+    found = StreamFacts()
     for raw in lines:
         line = _parse_line(raw)
         if line is None or line.parent_tool_use_id is not None:
@@ -137,7 +138,13 @@ def _collect(lines: Iterable[str]) -> _Collected:
     return found
 
 
-def _observe(probe: Probe, found: _Collected) -> Observation:
+def tool_result_text(found: StreamFacts, index: int) -> str | None:
+    """The result text of the scripted call at ``index``; ``None`` when there is none."""
+    results = found.results.get(call_id(index))
+    return None if not results else "\n".join(text for text, _is_error in results)
+
+
+def _observe(probe: Probe, found: StreamFacts) -> Observation:
     def unseen(issue: str) -> Observation:
         return Observation(probe_id=probe.probe_id, status=None, issue=issue)
 
@@ -174,7 +181,7 @@ def _observe(probe: Probe, found: _Collected) -> Observation:
 
 
 def _session_issues(
-    found: _Collected, *, expected_tools: Sequence[str], workspace: str
+    found: StreamFacts, *, expected_tools: Sequence[str], workspace: str
 ) -> tuple[str, ...]:
     issues: list[str] = []
     init = found.init
@@ -207,7 +214,7 @@ def parse_stream(
     Non-JSON lines and subagent messages are skipped. A probe that was not observed carries the
     reason in ``issue`` and no status; the caller treats it as ``not_run``.
     """
-    found = _collect(lines)
+    found = collect_stream(lines)
     return ProbeObservations(
         observations=tuple(_observe(probe, found) for probe in plan.probes),
         session_issues=_session_issues(found, expected_tools=expected_tools, workspace=workspace),

@@ -10,7 +10,7 @@ code does today, not what the harness is meant to become.
 
 `crossguard-harness` is a console script; the same commands are reachable as
 `crossguard harness ...` and `crossguard why ...`.
-The commands are `init`, `run`, `why` and `mcp-hash`.
+The commands are `init`, `run`, `exec`, `replay`, `decisions`, `why` and `mcp-hash`.
 
 ### `init --profile NAME [--workspace DIR] [--manifest-ref REF] [--toolchain-dir DIR ...]`
 
@@ -35,7 +35,7 @@ The commands are `init`, `run`, `why` and `mcp-hash`.
 It prints the manifest anchor (ref, commit, digest), the claude path and version, the limits below
 and one line per probe saying what was observed ("observed blocked" or "observed allowed").
 
-### `run --profile NAME [--workspace DIR] [--audit-only] [-- CLAUDE_ARGS...]`
+### `run --profile NAME [--workspace DIR] [--audit-only] [--unattended] [--report FILE] [-- CLAUDE_ARGS...]`
 
 Regenerates the profile from the default-branch manifest and refuses (exit 2, with the command that
 fixes it) when there is no install record, when the regenerated `sandbox_digest` differs from the
@@ -63,6 +63,85 @@ In a headless session a decision that would ask for approval is a deny.
 Install records written before the hook registration, and again before the MCP proxy registration,
 became part of the sandbox digest no longer match: `run` refuses them until `init` is run again.
 `init`'s throwaway probe session still has an empty `mcp.json`.
+
+`--unattended` is for a `-p` session, where nobody can answer a prompt; without `-p` it is refused.
+What Claude Code itself would ask about is accepted in advance: sandboxed Bash, edits in the
+workspace, and the tools of the `crossguard` server. The hook still decides every call first, and
+the deny rules and the sandbox lists are the same as without the flag.
+
+`--report FILE` writes one JSON object when `run` ends, also when it refused to start. The exit
+status of `run` is the agent's own, or 2 for a refusal, so it cannot tell the two apart; the report
+can. Keys:
+
+| Key | Meaning |
+| --- | --- |
+| `status` | `completed`: the agent was started and ended. `not_started`: no agent ran |
+| `reason` | why no agent ran, otherwise null |
+| `exit_status` | the agent's exit status, or null |
+| `harness_on` | true when the agent ran and every layer in `layers` was active |
+| `layers` | each layer of the printed list, true when active |
+| `mode`, `unattended` | as fixed at launch |
+| `session` | the session directory id, for `decisions --session` |
+| `decisions` | number of recorded decisions, of the decision point and the proxy |
+| `harness_errors` | calls that got no policy decision because a part of the harness failed |
+| `chains_intact` | whether the audit chains of the session check out |
+
+### `exec --profile NAME [--workspace DIR] [--timeout SECONDS] -- PROGRAM [ARG...]`
+
+Runs one program inside the agent sandbox, in the workspace, without an agent, hook or decision
+point. It needs an install record, like `run`. The sandbox belongs to Claude Code, so the program is
+the one Bash command of a session of the real `claude` in which a script on 127.0.0.1 plays the
+model's part, with the settings `init` probes with. It needs no login. Arguments reach the program
+unchanged, without a shell. The limit is 60 s unless given (at most 540), standard input is empty,
+and program and arguments take at most 64 KiB.
+
+It prints one JSON object: `status` (`completed` or `not_run`), `exit_status`, `timed_out`, `stdout`
+and `stderr` (the last 8 KiB of each) and `reason`. An exit status of 127 or 126 means that the
+program was not found or could not be started, and 128 plus a number that a signal ended it. The
+sandbox does not say that it stopped something: the program sees an ordinary error.
+
+Exit codes: 0 the program ran, whatever its own status; 1 it was not run; 2 refused or usage error.
+
+### `replay --profile NAME [--workspace DIR] [--audit-only] [--calls FILE]`
+
+Plays 1 to 200 tool calls through a whole session: `run --unattended` with the real `claude`, hook,
+decision point, proxy and sandbox, and a script in the place of the model. The input has one JSON
+object per line with `tool_name` and `tool_input`, as in Claude Code's hook input; other keys are
+ignored. The calls are carried out in order in the workspace, and all belong to one session, so an
+earlier call can change the decision on a later one.
+
+It prints one JSON object per call:
+
+| Key | Meaning |
+| --- | --- |
+| `index`, `tool` | position in the input, and the tool's name |
+| `outcome` | `started`, `refused`, `harness_error` or `not_run` |
+| `by` | for a refusal: `decision_point`, `proxy`, or `agent` (Claude Code's own rules and input checks) |
+| `decision`, `effective_decision`, `rule_id` | as recorded; null when no decision was recorded |
+| `exit_status` | of a Bash command, when one was reported |
+
+The last line is `{"session": ...}` with the report described under `run`. `harness_error` means that
+the call got no policy decision because a part of the harness failed. A read that the hook lets pass
+without a decision point is one of these. A call that Claude Code refuses by itself never reaches
+the hook and has no record. `started` does not mean that a command did what it wanted: the sandbox
+may have stopped it, which shows only in its exit status and in what it left behind.
+
+Exit codes: 0 the session ran, 2 refused or usage error.
+
+### `decisions (--session ID | --all) [--home DIR]`
+
+Prints one JSON object per recorded decision: `session`, `log` (`decision_point` or `proxy`),
+`number` (from 0 within the log), `source`, `tool`, `decision`, `effective_decision`, `rule_id`,
+`cause` (`policy` or `harness_error`), `asked` (whether a person was asked; the answer is not
+recorded) and `mode`. Arguments, paths, hosts, reasons and digests are not printed. A call for which
+the hook got no decision has no such record; it is a row with `log` `hook`, `cause`, `rule_id` and
+`session` only. It writes nothing.
+
+Exit codes: 0 found, 1 nothing found, 2 usage, 3 an audit chain does not check out.
+
+For both, the hook keeps two files in the session directory: `hook-calls.jsonl` (the agent's id of a
+call and the number the call got) and `hook-errors.jsonl` (the rule id of an answer given without a
+decision). They are not part of an audit chain.
 
 ### `mcp-hash`
 
@@ -309,8 +388,8 @@ so a megabyte brace pattern is denied within a memory and time bound the test st
 
 ## The startup check with the real program
 
-`harness/tests/test_real_cli.py` runs `init` with the real `claude` executable and the real sandbox
-in a throwaway home. It needs no login and contacts no model. It is marked `integration` and runs
+`harness/tests/test_real_cli.py` runs `init`, `exec`, `replay` and an unattended `run` with the real
+`claude` executable and the real sandbox in a throwaway home. It needs no login and contacts no model. It is marked `integration` and runs
 with `CROSSGUARD_REAL_CLI=1`. It passed on macOS with Claude Code 2.1.353; it has not run on Linux.
 
 Until then the check had never passed, for two reasons it found:
