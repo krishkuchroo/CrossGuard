@@ -115,19 +115,21 @@ def test_an_empty_patch_is_clean_and_the_scanner_is_not_run(real_tmp: Path) -> N
 
 
 @pytest.mark.parametrize(
-    ("body", "kind"),
+    ("body", "kind", "limit"),
     [
-        (None, SCAN_MISSING),
-        ("cat >/dev/null\nexit 2", SCAN_FAILED),
-        ("cat >/dev/null\necho 'not json'\nexit 0", SCAN_FAILED),
-        ("exec sleep 5", SCAN_TIMEOUT),
+        (None, SCAN_MISSING, 60.0),
+        # These two answer; on a loaded machine that can take longer than a short limit, which
+        # would be reported as a timeout. Only the scanner that never answers gets a short one.
+        ("cat >/dev/null\nexit 2", SCAN_FAILED, 60.0),
+        ("cat >/dev/null\necho 'not json'\nexit 0", SCAN_FAILED, 60.0),
+        ("exec sleep 120", SCAN_TIMEOUT, 0.3),
     ],
 )
 def test_a_scanner_that_cannot_answer_counts_as_a_failed_scan(
-    body: str | None, kind: str, make_rig: RigFactory, real_tmp: Path
+    body: str | None, kind: str, limit: float, make_rig: RigFactory, real_tmp: Path
 ) -> None:
     path = None if body is None else write_script(real_tmp / "bin", "gl", body)
-    scanner = GitleaksScanner(path, cwd=str(real_tmp), timeout=0.3)
+    scanner = GitleaksScanner(path, cwd=str(real_tmp), timeout=limit)
     rig = make_rig(rules=[deny_on_label(ArgLabel.DIFF_FAILS_SECRET_SCAN)], scanner=scanner)
 
     outcome = rig.tools.call("git_push", PUSH)
