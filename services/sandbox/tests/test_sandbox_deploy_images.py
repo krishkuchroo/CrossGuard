@@ -98,7 +98,12 @@ def test_the_smee_image_is_not_root() -> None:
 
 def test_the_scanner_versions_are_the_pinned_ones(dockerfile: str) -> None:
     arguments = dict(re.findall(r"^ARG (\w+)=(\S+)$", dockerfile, re.MULTILINE))
-    wanted = dict(re.findall(r"^(\S+)==(\S+)$", (IMAGES / "scanners.in").read_text(), re.MULTILINE))
+    # A name can ask for an extra, such as "bandit[sarif]".
+    wanted = dict(
+        re.findall(
+            r"^([\w-]+)(?:\[\w+\])?==(\S+)$", (IMAGES / "scanners.in").read_text(), re.MULTILINE
+        )
+    )
     locked = dict(
         re.findall(r"^(\S+)==(\S+) \\$", (IMAGES / "scanners.txt").read_text(), re.MULTILINE)
     )
@@ -108,6 +113,12 @@ def test_the_scanner_versions_are_the_pinned_ones(dockerfile: str) -> None:
         **wanted,
     }
     assert {name: locked[name] for name in wanted} == wanted
+
+
+def test_bandit_can_write_the_report_that_the_pipeline_reads() -> None:
+    # Without these two it knows no format "sarif", ends with an error, and no review is complete.
+    locked = re.findall(r"^(\S+)==\S+ \\$", (IMAGES / "scanners.txt").read_text(), re.MULTILINE)
+    assert {"sarif-om", "jschema-to-python"} <= set(locked)
 
 
 def test_every_download_has_a_checksum(dockerfile: str) -> None:
