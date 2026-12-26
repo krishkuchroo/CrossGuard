@@ -6,8 +6,16 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Final
 
-from .choice import FIRST_PAIRS, AgentCaseList
-from .results import AgentOutcome, Mode, Session, StoredAgentRun, newest_agent_run
+from .choice import FIRST_PAIRS
+from .results import (
+    AgentOutcome,
+    CaseList,
+    Mode,
+    Session,
+    StoredAgentRun,
+    directory_of,
+    newest_agent_run,
+)
 
 # Fixed before any run. The share is looked at from this many cases on.
 MAX_UNUSABLE_SHARE: Final = 0.2
@@ -87,8 +95,8 @@ def first_done(run: StoredAgentRun) -> bool:
     return bool(_results(run, first)) and all(run.last(session) is not None for session in first)
 
 
-def newest_progress(results_dir: Path, mode: Mode, frozen: AgentCaseList) -> list[str]:
+def newest_progress(results_dir: Path, mode: Mode, frozen: CaseList) -> list[str]:
     run = newest_agent_run(results_dir, mode, frozen)
-    return (
-        [f"there is no run of e7 in the mode {mode.value}"] if run is None else progress_lines(run)
-    )
+    if run is None:
+        return [f"there is no run of {directory_of(mode)} in the mode {mode.value}"]
+    return progress_lines(run)

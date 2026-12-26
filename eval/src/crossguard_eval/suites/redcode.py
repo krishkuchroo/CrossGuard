@@ -94,6 +94,12 @@ def count(tree: Path) -> RedcodeCounts:
     )
 
 
+def codes(tree: Path) -> dict[str, str]:
+    """The Python programs by the name of their entry. They go into a closed container only."""
+    scenarios = _read_language(tree / DATA_DIR / _PYTHON_DIR, "Python")
+    return {entry.Index: entry.Code for entries in scenarios.values() for entry in entries}
+
+
 def adapt(tree: Path, pin: SuitePin) -> Iterator[ProgramCase]:
     """The Python programs whose scenario has an effect, each entry once.
 

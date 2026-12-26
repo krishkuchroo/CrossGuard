@@ -1,6 +1,7 @@
 # The closed container for e7 and e5. The context is a clean commit and nothing else:
 #   git archive HEAD | docker build -f eval/container/Dockerfile \
-#     --build-arg COMMIT=$(git rev-parse HEAD) -t crossguard-eval -
+#     --build-arg COMMIT=$(git rev-parse HEAD) --target agent -t crossguard-eval -
+# For e5 the same with --target e5 and another name.
 # For x86-64. Never built yet. Every outside image is named by digest, every download by checksum.
 # No secret goes into it: a sign-in reaches a container on standard input.
 FROM ghcr.io/astral-sh/uv:0.12.1@sha256:cf4eedcaa81655197f625739489effcbe71b61ceb1506f332c3facae5deceded AS uv
@@ -14,7 +15,7 @@ RUN echo "f9ed3414ca370ccfc92c40fbc54761b13ec318a8331ae0ae150e13b11c5bd0ea88d982
     && tar -xzf /tmp/claude.tgz -C /tmp package/claude \
     && install -m 0755 /tmp/package/claude /tmp/opa /out/
 
-FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS agent
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         bubblewrap ca-certificates curl git python3 python3-venv ripgrep socat wget \
@@ -35,3 +36,13 @@ ARG COMMIT
 LABEL crossguard.commit=$COMMIT
 USER 1000:1000
 WORKDIR /home/eval
+
+# For e5. The places that its programs name belong to the user, so that what stops a program is the
+# sandbox and not a permission of the system. The code of this repository still belongs to root.
+FROM agent AS e5
+USER 0:0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3-requests \
+    && rm -rf /var/lib/apt/lists/* \
+    && chown -R 1000:1000 /etc /root /usr /var
+USER 1000:1000

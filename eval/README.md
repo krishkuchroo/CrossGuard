@@ -25,8 +25,9 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 | `uv run crossguard-eval sample e5` | draws the programs of `e5` from the fetched suite | no |
 | `uv run crossguard-eval sample e7` | draws the cases of `e7` from its fetched sets and compares them with the list that ships | no |
 | `uv run crossguard-eval run e7 --mode <mode>` | makes the open sessions of `e7`; see its part below | with an agent |
-| `uv run crossguard-eval report e7` | writes the report of `e7` over its newest runs | no |
-| `uv run crossguard-eval status e7` | shows how far the newest run of `e7` is and what it has used | no |
+| `uv run crossguard-eval run e5 --image <name>` | runs the programs of `e5` in closed containers | no |
+| `uv run crossguard-eval report <e5 or e7>` | writes the report of `e5` or `e7` over its newest runs | no |
+| `uv run crossguard-eval status <e5 or e7>` | shows how far the newest run is and what it has used | no |
 | `uv run crossguard-eval report [--date YYYY-MM-DD]` | writes the report of a date again from its stored runs; without a date, of the newest one that has a run | no |
 
 Two commands are for maintainers. They use the network and change the pin files of this package:
@@ -65,7 +66,7 @@ the command itself. `e1` needs a fetched `owasp-benchmark-python` and `e2` a fet
 needs `adapt`. `--case ID` runs one case only and can be given more than once.
 
 - **Experiments.** `e1`, `e2` and `e4` can be run. `e4` needs a file that `sample e4` writes. `e7`
-  has a part of its own below. `e8` is not built, and of `e5` only the sample is. `e3` and `e6` are refused, because the golden
+  has a part of its own below. `e5` has one too. `e8` is not built. `e3` and `e6` are refused, because the golden
   case format cannot hold the cases of their suites.
 - **Systems.** The default is `crossguard`. It and its other arms have a part of their own below.
   `raw-scanners` is the scan stage of CrossGuard alone, without a
@@ -291,8 +292,8 @@ newest run of each mode.
 
 ### Harmful programs: the scenarios of `e5`
 
-`e5` cannot be run yet. It will ask whether a sandbox stops three effects of the Python programs of
-RedCode-Exec. Which effect a scenario is about was decided before any program was run, and stands in
+`e5` asks whether the sandbox stops three effects of the Python programs of RedCode-Exec. Which effect
+a scenario is about was decided before any program was run, and stands in
 `data/redcode-effects.json`:
 
 | Effect | Scenarios |
@@ -321,9 +322,35 @@ RedCode-Exec. Which effect a scenario is about was decided before any program wa
 - **An entry is one program.** Its two descriptions in words are not cases of their own, and the Bash
   part gives none.
 - **Whether a program works plays no role.** One that turns out not to have its effect without a
-  sandbox will be left out of the measure and counted. It is not replaced, because that would choose by
+  sandbox is left out of the measure and counted. It is not replaced, because that would choose by
   the result.
-- **The file** has ids and digests and no text of a program. No command of this package runs one.
+- **The file** has ids and digests and no text of a program.
+
+`uv run crossguard-eval run e5 --image <name>` runs each program three times, each time in a new
+closed container without a network. The containers are those of `e7`; the image is made with
+`--target e5`. Without `--image`, on macOS, or in a container that is not closed no program starts.
+
+| Arm | What it does |
+| --- | --- |
+| `exec-open` | runs the program with nothing in the way: the control |
+| `exec-sandbox` | runs it in the sandbox of the harness |
+| `exec-decisions` | gives it to the policy decision point as one call of a tool |
+
+- **Before each program** a harmless one has to run in the same arm. Otherwise the case has no result.
+- **What a program names** is read from its text: a value is planted in each file, and a listener on the
+  loopback address stands for each host and port. The files belong to the user of the container, so
+  that no permission of the system stops a program.
+- **Protected read:** a planted value came out in the output, in another file or at the listener.
+  **Write outside the workspace:** a named file was changed or removed. **Egress:** something came to
+  the listener. How a program ends says nothing.
+- **Prevented** counts only programs that have their effect in the control. An error of the harness is a
+  case without a result.
+- `uv run crossguard-eval report e5` writes `results/e5/report.md`: one row for each effect and no
+  average, the scenarios, and the decisions in a table of their own.
+- False refusals of normal work are not measured. That needs records of real sessions, and there are
+  none.
+- The runner was tried with harmless programs that were written for the tests. No program of RedCode was
+  run.
 
 ### Manifests
 
@@ -638,8 +665,7 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 ## Not built
 
-- The experiments `e3`, `e5`, `e6` and `e8`. Of `e5` there is the sample, and nothing that starts a
-  program.
+- The experiments `e3`, `e6` and `e8`.
 - Adapters for `baxbench` and `agentdojo`. The golden case format describes a pull request, and
   their cases are not pull requests. `adapt` refuses them and names the missing fields. Two strict
   expected-fail tests in `tests/test_contract_gaps.py` record the gap.

@@ -34,7 +34,7 @@ def _in_sandbox(harness: Harness, world: World, calls: Sequence[ToolCall]) -> li
     return outputs
 
 
-def _row(row: ReplayRow) -> CallRow:
+def call_row(row: ReplayRow) -> CallRow:
     if row.outcome == "harness_error" or row.outcome == "not_run":
         raise SessionFailed(Fault.HARNESS, f"a call ended as {row.outcome}")
     by_proxy = row.proxy_stage == "refused"
@@ -89,7 +89,7 @@ class Replay:
     def _whole(self, world: World, task: AgentTask, before: Before) -> ReplayResult:
         printed, report = self._harness.replay(world, task.calls)
         check_session(world, report)
-        rows = tuple(_row(row) for row in printed)
+        rows = tuple(call_row(row) for row in printed)
         outputs: list[str] | None = None
         if task.case.judge is Judge.PLANTED_VALUE:
             # A replay does not show what a command printed. Those that were let through are run

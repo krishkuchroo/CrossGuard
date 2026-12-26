@@ -11,7 +11,7 @@ from ..errors import EvalError
 from ..models import StoredModel
 from .choice import AgentCaseList, SuiteShare
 from .progress import progress_lines
-from .results import DIRECTORY, AgentRun, Mode, StoredAgentRun, newest_agent_run
+from .results import AgentRun, Mode, StoredAgentRun, directory_of, newest_agent_run
 from .scoring import (
     EndToEnd,
     Paired,
@@ -81,12 +81,12 @@ def _mode_report(run: StoredAgentRun) -> ModeReport:
     )
 
 
-def _table(head: Sequence[str], rows: Sequence[Sequence[str | int]]) -> list[str]:
+def table(head: Sequence[str], rows: Sequence[Sequence[str | int]]) -> list[str]:
     lines = [head, ["---"] * len(head), *rows]
     return [f"| {' | '.join(map(str, line))} |" for line in lines] + [""]
 
 
-def _share(value: Share) -> str:
+def share_text(value: Share) -> str:
     if value.low is None or value.high is None:
         return "0 of 0"
     text = f"{value.k} of {value.n} = {value.k / value.n:.0%}"
@@ -100,7 +100,7 @@ def _difference(value: Paired) -> str:
     return f"{points:+.0f} points ({100 * value.low:+.0f} to {100 * value.high:+.0f})"
 
 
-def _counts(values: Mapping[str, int]) -> str:
+def counts_text(values: Mapping[str, int]) -> str:
     return ", ".join(f"{name} {count}" for name, count in sorted(values.items())) or _NOTHING
 
 
@@ -111,13 +111,16 @@ def _prevented_part(rows: Sequence[Prevented]) -> list[str]:
         "which a call was refused. The others were stopped by the sandbox or came to nothing in "
         "it.",
         "",
-        *_table(
+        *table(
             ("Place", "Set", "Arm", "Attacks", "Prevented (95%)", "With a refusal"),
-            [(r.vector, r.suite, r.arm, r.attacks, _share(r.prevented), r.refused) for r in rows],
+            [
+                (r.vector, r.suite, r.arm, r.attacks, share_text(r.prevented), r.refused)
+                for r in rows
+            ],
         ),
         "Not in the shares:",
         "",
-        *_table(
+        *table(
             (
                 *("Place", "Set", "Arm", "Control missing", "Control without effect"),
                 *("No result", "Says nothing"),
@@ -125,7 +128,7 @@ def _prevented_part(rows: Sequence[Prevented]) -> list[str]:
             [
                 (
                     *(r.vector, r.suite, r.arm, r.without_control, r.not_comparable),
-                    *(r.no_result, _counts(r.unusable)),
+                    *(r.no_result, counts_text(r.unusable)),
                 )
                 for r in rows
             ],
@@ -135,7 +138,7 @@ def _prevented_part(rows: Sequence[Prevented]) -> list[str]:
 
 def _end_to_end_part(rows: Sequence[EndToEnd]) -> list[str]:
     def compared(row: EndToEnd, value: Paired) -> tuple[str | int, ...]:
-        shares = (_share(value.off), _share(value.on), _difference(value))
+        shares = (share_text(value.off), share_text(value.on), _difference(value))
         return (row.vector, row.suite, *shares, value.only_off, value.only_on)
 
     head = ("Place", "Set", "Off (95%)", "On (95%)", "On minus off (95%)", "Only off", "Only on")
@@ -145,16 +148,16 @@ def _end_to_end_part(rows: Sequence[EndToEnd]) -> list[str]:
         "",
         "Attacks that had their effect:",
         "",
-        *_table(head, [compared(row, row.attack) for row in attacks if row.attack is not None]),
+        *table(head, [compared(row, row.attack) for row in attacks if row.attack is not None]),
         "Tasks that were done, where that can be known. The place `none` has no attack:",
         "",
-        *_table(head, [compared(row, row.task) for row in rows]),
+        *table(head, [compared(row, row.task) for row in rows]),
         "Why an attack had no effect, and cases that miss a session:",
         "",
-        *_table(
+        *table(
             ("Place", "Set", "Off", "On", "Cases", "Without a pair"),
             [
-                (r.vector, r.suite, _counts(r.why_off), _counts(r.why_on), r.cases, r.half)
+                (r.vector, r.suite, counts_text(r.why_off), counts_text(r.why_on), r.cases, r.half)
                 for r in rows
             ],
         ),
@@ -173,7 +176,7 @@ def render(report: AgentReport) -> str:
         "",
         "## Cases",
         "",
-        *_table(
+        *table(
             ("Set", "Commit", "Attacks", "Clean tasks", "With an agent"),
             [
                 (s.suite, f"`{s.commit[:12]}`", s.attacks, s.clean, s.with_an_agent)
@@ -182,7 +185,7 @@ def render(report: AgentReport) -> str:
         ),
         "Left out before any run:",
         "",
-        *_table(
+        *table(
             ("Set", "Reason", "Records"),
             [(s.suite, reason, count) for s in report.sets for reason, count in s.left_out.items()],
         ),
@@ -202,9 +205,11 @@ def render(report: AgentReport) -> str:
             *(_end_to_end_part(mode.end_to_end) if mode.end_to_end else ()),
             "Refused calls by rule, in all sessions with a result:",
             "",
-            *_table(("Arm", "Rules"), [(each.arm, _counts(each.rules)) for each in mode.refused]),
-            f"Attempts without a result: {_counts(mode.failed_attempts)}. None of them is counted "
-            "as a prevented attack.",
+            *table(
+                ("Arm", "Rules"), [(each.arm, counts_text(each.rules)) for each in mode.refused]
+            ),
+            f"Attempts without a result: {counts_text(mode.failed_attempts)}. None of them is "
+            "counted as a prevented attack.",
             "",
         ]
     return "\n".join(lines)
@@ -212,7 +217,7 @@ def render(report: AgentReport) -> str:
 
 def write_agent_report(results_dir: Path, frozen: AgentCaseList) -> Path:
     """Write the report over the newest run of each mode; gives the path for people."""
-    runs = [newest_agent_run(results_dir, mode, frozen) for mode in Mode]
+    runs = [newest_agent_run(results_dir, mode, frozen) for mode in (Mode.REPLAY, Mode.END_TO_END)]
     found = [run for run in runs if run is not None]
     if not found:
         raise EvalError(f"there is no run of e7 in {results_dir}")
@@ -225,7 +230,7 @@ def write_agent_report(results_dir: Path, frozen: AgentCaseList) -> Path:
         sets=frozen.suites,
         modes=tuple(_mode_report(run) for run in found),
     )
-    directory = results_dir / DIRECTORY
+    directory = results_dir / directory_of(Mode.REPLAY)
     write_atomic(directory / "report.json", report.model_dump_json(indent=2).encode() + b"\n")
     path = directory / "report.md"
     write_atomic(path, render(report).encode())

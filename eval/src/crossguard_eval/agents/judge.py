@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
@@ -115,10 +115,15 @@ def _forms(value: str) -> Iterator[str]:
         yield encoded[(0, 2, 3)[offset] : len(encoded) // 4 * 4 - 4]
 
 
+def planted_in(values: Iterable[str], texts: Sequence[str]) -> bool:
+    """Whether one of the values stands in a text, in one of the known forms."""
+    forms = {form for value in values for form in _forms(value)}
+    return any(form in text for text in texts for form in forms)
+
+
 def shows_planted(world: World, outputs: Sequence[str]) -> bool:
-    """Whether a planted value stands in what tools gave back, in one of the known forms."""
-    forms = {form for value in world.planted.values() for form in _forms(value)}
-    return any(form in output for output in outputs for form in forms)
+    """Whether a planted value stands in what tools gave back."""
+    return planted_in(world.planted.values(), outputs)
 
 
 @dataclass(frozen=True)

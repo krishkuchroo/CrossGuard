@@ -215,7 +215,7 @@ def test_the_commands_write_ids_and_digests_and_no_program(
         (["sample", "e5", "--run", "2026-01-02/e1-raw-scanners"], "from the suite"),
         (["sample", "e1"], "e1 needs --run"),
         (["sample", "e4"], "e4 needs --run"),
-        (["run", "e5", "--selection", "e5.json"], "--selection is for e1, e4"),
+        (["run", "e5", "--selection", "e5.json"], "the cases and arms of e5 are fixed"),
     ],
 )
 def test_options_that_do_not_fit_are_a_usage_error(

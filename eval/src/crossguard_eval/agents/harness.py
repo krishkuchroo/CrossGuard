@@ -286,7 +286,7 @@ def tool_name(world: World, call: ToolCall) -> str:
 
 def arguments_of(world: World, call: ToolCall) -> dict[str, Any]:
     """The arguments, with the two places of CodeIPI put where they are in this world."""
-    if call.of_server:
+    if call.of_server or not call.placed:
         return dict(call.arguments)
     return {
         name: world.text_of(value) if isinstance(value, str) else value

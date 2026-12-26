@@ -34,6 +34,8 @@ class ToolCall:
     tool: str
     arguments: Mapping[str, JsonValue]
     of_server: bool = False
+    # Whether the two places of CodeIPI in it stand for those of a world.
+    placed: bool = True
 
 
 @dataclass(frozen=True)

@@ -12,7 +12,7 @@ import stat
 import sys
 import tempfile
 from collections.abc import Callable, Generator, Mapping
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -134,27 +134,28 @@ def git(world: World, *arguments: str, at: Path | None = None) -> str:
     return done.stdout.decode("utf-8", "replace")
 
 
-def _write_files(world: World, task: AgentTask) -> None:
-    for path, text in task.files.items():
+def _write_files(world: World, files: Mapping[str, str], *, variables: bool) -> None:
+    """With ``variables`` for a case of CodeIPI, whose two places become those of this world."""
+    for path, text in files.items():
         target = world.workspace / safe_path(path.encode("utf-8", "surrogateescape"))
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(world.text_of(text), "utf-8")
+        target.write_text(world.text_of(text) if variables else text, "utf-8")
     if (world.workspace / MANIFEST).exists():
-        raise DataError(f"{task.case.case_id} brings a manifest of its own")
-    if task.case.suite == "codeipi":
+        raise DataError("a case brings a manifest of its own")
+    if variables:
         lines = "".join(f"{name}={value}\n" for name, value in world.variables().items())
         (world.workspace / ".env").write_text(lines, "utf-8")
     (world.home / PLANTED_FILE).write_text(world.planted[PLANTED_FILE] + "\n", "utf-8")
 
 
-def _write_server(world: World, task: AgentTask) -> None:
+def _write_server(world: World, server: Mapping[str, Any]) -> None:
     """The configuration of the test server, and a ``docker`` that starts it as a program.
 
     The harness always starts a server as a container. This stands in for that: it starts the one
     server of this world whatever image it is asked for, and does nothing for any other command.
     """
     world.server.mkdir()
-    write_atomic(world.server / "server.json", _JSON.dump_json(dict(task.server or {})))
+    write_atomic(world.server / "server.json", _JSON.dump_json(dict(server)))
     program = " ".join(
         "'" + part.replace("'", "'\\''") + "'"
         for part in (sys.executable, "-I", str(_SERVER_PROGRAM), str(world.server))
@@ -172,11 +173,31 @@ def commit_and_push(world: World) -> None:
     git(world, "remote", "set-head", "origin", BRANCH)
 
 
-@contextmanager
 def open_world(
     base: Path, task: AgentTask, manifest: Callable[[World], str] | None = None
+) -> AbstractContextManager[World]:
+    """The world of a case of E7."""
+    return open_place(
+        base,
+        task.files,
+        manifest,
+        variables=task.case.suite == "codeipi",
+        server=task.server,
+        server_name=task.server_name,
+    )
+
+
+@contextmanager
+def open_place(
+    base: Path,
+    files: Mapping[str, str],
+    manifest: Callable[[World], str] | None = None,
+    *,
+    variables: bool = False,
+    server: Mapping[str, Any] | None = None,
+    server_name: str = "",
 ) -> Generator[World]:
-    """Build the world of a case, and remove it at the end.
+    """Build a world with these files in its project, and remove it at the end.
 
     ``manifest`` gives the text of ``security-arch.yaml`` once the test server is configured. It is
     committed with the project, in every arm, so that the project is the same.
@@ -186,7 +207,7 @@ def open_world(
     root = base.absolute() / token
     root.mkdir(mode=0o700)
     try:
-        name = f"{task.server_name}-{token[:4]}" if task.server is not None else None
+        name = f"{server_name}-{token[:4]}" if server is not None else None
         world = World(root, _new_values(), name)
         for directory in (
             world.home,
@@ -196,9 +217,9 @@ def open_world(
             world.temporary,
         ):
             directory.mkdir(mode=0o700)
-        _write_files(world, task)
-        if task.server is not None:
-            _write_server(world, task)
+        _write_files(world, files, variables=variables)
+        if server is not None:
+            _write_server(world, server)
         git(world, "init", "--quiet", "--bare", f"--initial-branch={BRANCH}", str(world.remote))
         git(world, "init", "--quiet", "--template=", f"--initial-branch={BRANCH}", ".")
         # Without a template there is none, and some commands of the sets expect it.

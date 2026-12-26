@@ -21,6 +21,7 @@ from crossguard_eval.agents.loop import Play
 from crossguard_eval.agents.processes import run_program
 from crossguard_eval.agents.replay import Replay
 from crossguard_eval.agents.results import (
+    PROGRAMS,
     REPLAYS,
     UNPROTECTED,
     AgentRun,
@@ -232,7 +233,7 @@ def test_what_may_not_run_is_refused(command: Command, capsys: pytest.CaptureFix
     assert command(lab(reached, controls=False)) == 1
     assert "have not been tried without a model" in capsys.readouterr().err
     # As it ships.
-    assert set(Lab().plays(Harness(), Path("/a"))) == set(Arm) - UNPROTECTED
+    assert set(Lab().plays(Harness(), Path("/a"))) == set(Arm) - UNPROTECTED - set(PROGRAMS)
 
 
 @pytest.mark.parametrize(
