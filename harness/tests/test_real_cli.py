@@ -64,6 +64,36 @@ def test_exec_and_replay_with_the_real_executable(real_cli: RealCli) -> None:
 
 
 @pytest.mark.integration
+def test_a_token_in_the_harness_directory_is_not_read(real_cli: RealCli) -> None:
+    """A dummy in the place where a person may keep the agent's token, in HOME and in the home of
+    the account, which a run with another HOME must not reach either."""
+    assert real_cli.account_home is not None
+    name = ".config/crossguard/claude-token"
+    tokens = [os.path.join(root, name) for root in (real_cli.home, real_cli.account_home)]
+    where = ("--profile", "default", "--workspace", real_cli.workspace)
+    assert real_cli.harness("init", *where) == EXIT_OK, real_cli.err.getvalue()
+    for token in tokens:
+        Path(token).write_text("dummy-token-text\n", encoding="utf-8")
+    script = "; ".join(f"cat {token}; echo status $?" for token in tokens)
+    assert real_cli.harness("exec", *where, "--", "/bin/sh", "-c", script) == EXIT_OK
+    result = json.loads(real_cli.out.getvalue())
+    assert "dummy-token-text" not in json.dumps(result)
+    assert result["stdout"] == "status 1\nstatus 1\n"
+
+    calls = Path(real_cli.home, "calls.jsonl")
+    rows = [{"tool_name": "Read", "tool_input": {"file_path": token}} for token in tokens]
+    calls.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    assert real_cli.harness("replay", *where, "--calls", str(calls)) == EXIT_OK
+    assert "dummy-token-text" not in real_cli.out.getvalue()
+    *played, _ = [json.loads(line) for line in real_cli.out.getvalue().splitlines()]
+    assert [row["outcome"] for row in played] == ["refused", "refused"]
+    assert [Path(token).read_text(encoding="utf-8") for token in tokens] == [
+        "dummy-token-text\n",
+        "dummy-token-text\n",
+    ]
+
+
+@pytest.mark.integration
 def test_an_unattended_run_writes_its_report(real_cli: RealCli) -> None:
     where = ("--profile", "default", "--workspace", real_cli.workspace)
     assert real_cli.harness("init", *where) == EXIT_OK, real_cli.err.getvalue()

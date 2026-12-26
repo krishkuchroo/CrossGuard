@@ -456,6 +456,14 @@ Until then the check had never passed, for two reasons it found:
   credential names counted them. It now accepts an entry only if name and value have the known
   form. A new Claude Code version that changes the form makes `init` fail until it is added.
 
+### Credential files
+
+`~/.ssh`, `~/.netrc`, `~/.gnupg`, the files of `gh` and `git` and the directory `~/.config/crossguard`,
+where a person may also keep the agent's token, cannot be read by a command or by the `Read` tool.
+This holds in the home that `HOME` names and in the home of the account, so a run with a throwaway
+`HOME` does not open the real one. Other files in the home of the account are not on our lists then.
+On Linux a file that is made after the session started is not covered, only listed by `init`.
+
 ### What counts as blocked on Linux
 
 On macOS the sandbox refuses a denied path. On Linux it makes a new view of the files: a denied file
