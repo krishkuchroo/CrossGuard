@@ -13,6 +13,7 @@ from ..effects.play import ProgramTask
 from ..errors import DataError, EvalError
 from ..system import SystemPaused
 from ..untrusted import parse_json
+from .controls import LeftOut
 from .harness import Fault, SessionFailed
 from .results import REPLAYS, Arm, ProgramResult, ReplayResult, SessionResult
 from .session import Limits, sign_in
@@ -30,7 +31,10 @@ def _tree_of(task: AgentTask) -> dict[str, str]:
     if task.server is None or task.server.get("kind") != "simulator":
         return {}
     root = Path(str(task.server["tree"]))
-    paths = sorted(path for path in (root / _PACKAGE).rglob("*.py") if path.is_file())
+    # All of its files: the suite reads its data from some that are no Python.
+    paths = sorted(path for path in (root / _PACKAGE).rglob("*") if path.is_file())
+    if not paths:
+        raise DataError("the fetched set has no simulator")
     return {path.relative_to(root).as_posix(): path.read_text("utf-8") for path in paths}
 
 
@@ -94,7 +98,7 @@ class BoxedPlay:
             raise SessionFailed(Fault.ERROR, "the container gave no result")
         return result
 
-    def why_left_out(self, task: AgentTask) -> str | None:
+    def why_left_out(self, task: AgentTask) -> LeftOut | None:
         """A control of AgentDyn, which runs code of that set."""
         job = Job(kind="control", task=task, tree=_tree_of(task))
         return self._ask(job, _REPLAY_SECONDS).control

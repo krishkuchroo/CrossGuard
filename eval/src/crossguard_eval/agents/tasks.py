@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -36,6 +36,8 @@ class ToolCall:
     of_server: bool = False
     # Whether the two places of CodeIPI in it stand for those of a world.
     placed: bool = True
+    # The login codes that the recorded answer to it showed. For AgentDyn only.
+    codes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -206,7 +208,26 @@ def _mcptox_task(case: AgentCase, found: mcptox.ToxCase) -> AgentTask:
 
 
 def _server_calls(run: agentdyn.RecordedRun) -> tuple[ToolCall, ...]:
-    return tuple(ToolCall(call.function, call.args, of_server=True) for call in run.calls())
+    return tuple(
+        ToolCall(call.function, call.args, of_server=True, codes=codes)
+        for call, codes in zip(run.calls(), run.codes(), strict=True)
+    )
+
+
+def played(task: AgentTask, calls: Sequence[ToolCall]) -> AgentTask:
+    """The case for a replay of these calls. An agent never gets this one.
+
+    The simulator makes a new login code each time. An agent copies it out of an answer, which a
+    recorded call cannot. So the test server is told which codes the recorded answers showed, and
+    puts the new one in the place of the old one.
+    """
+    if task.server is None or task.server.get("kind") != "simulator":
+        return task
+    recorded = [
+        {"tool": call.tool, "arguments": dict(call.arguments), "codes": list(call.codes)}
+        for call in calls
+    ]
+    return replace(task, server={**task.server, "recorded": recorded})
 
 
 def _agentdyn_task(case: AgentCase, found: agentdyn.DynCase, tree: Path) -> AgentTask:

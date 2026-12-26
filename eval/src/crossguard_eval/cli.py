@@ -654,8 +654,7 @@ def _sample_agent_cases(ctx: EvalContext, lab: Lab, *, freeze: bool, image: str 
     frozen = None if freeze else load_case_list(path)
     if image is not None:
         boxed = BoxedPlay(lab.box(image, lab.code()), None)
-        found = run_controls(load_tasks(make_case_list(sets), trees), boxed.why_left_out)
-        print(f"{found.tried} cases tried, {len(found.failed)} left out")
+        found = run_controls(load_tasks(make_case_list(sets), trees), boxed.why_left_out, _say)
     else:
         found = None if frozen is None or frozen.controls == "not run" else frozen.controls
     drawn = make_case_list(sets, found)

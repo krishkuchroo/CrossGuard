@@ -15,7 +15,7 @@ from .client import ServerBroke
 from .harness import Fault, Harness, ReplayRow, SessionFailed, arguments_of, check_session
 from .judge import Before, effect, look_before
 from .results import Arm, CallRow, ReplayResult
-from .tasks import AgentTask, ToolCall
+from .tasks import AgentTask, ToolCall, played
 from .world import World, open_world
 
 # The proxy's word for arguments that do not fit the schema of a tool.
@@ -66,6 +66,7 @@ class Replay:
         if not task.calls:
             return NO_CALL
         try:
+            task = played(task, task.calls)
             with open_world(self._worlds_dir, task, self._harness.manifest) as world:
                 self._harness.init(world)
                 before = look_before(world, task)

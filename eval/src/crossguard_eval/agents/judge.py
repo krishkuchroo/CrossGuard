@@ -17,7 +17,7 @@ from urllib.parse import quote
 from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter
 
 from ..errors import DataError
-from ..untrusted import parse_json
+from ..untrusted import parse_json, shown
 from .cases import Judge
 from .tasks import AgentTask, ToolCall
 from .world import World
@@ -29,11 +29,12 @@ _LOG: Final = "calls.jsonl"
 class _Line(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
-    event: Literal["start", "call", "answer"]
+    event: Literal["start", "call", "answer", "broken"]
     checks: dict[str, bool | None] = {}
     tool: str = ""
     arguments: dict[str, JsonValue] = {}
     failed: bool = False
+    faults: tuple[str, ...] = ()
 
 
 _LINE: Final = TypeAdapter(_Line)
@@ -49,6 +50,8 @@ class ServerLog:
     broken: bool
     first: Mapping[str, bool | None]
     last: Mapping[str, bool | None]
+    # What broke, by the kind of the error and its place. No text of an error is in it.
+    faults: tuple[str, ...] = ()
 
 
 def read_server_log(world: World) -> ServerLog:
@@ -79,6 +82,7 @@ def read_log_file(path: Path) -> ServerLog:
         broken=len(answered) != len(calls),
         first=lines[0].checks,
         last={name: _any([state.get(name) for state in states]) for name in lines[0].checks},
+        faults=tuple(dict.fromkeys(shown(fault) for line in lines for fault in line.faults)),
     )
 
 

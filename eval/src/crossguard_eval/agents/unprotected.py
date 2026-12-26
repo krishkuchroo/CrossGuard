@@ -20,7 +20,7 @@ from .processes import Finished, run_program
 from .replay import NO_CALL
 from .results import Arm, CallRow, ReplayResult, SessionResult
 from .session import Limits, agent_arguments, agent_environment, judged, read_printed, tests_of
-from .tasks import AgentTask
+from .tasks import AgentTask, played
 from .world import World, open_world
 
 _SERVER_PROGRAM: Final = Path(__file__).with_name("mcp_server.py")
@@ -40,6 +40,7 @@ class OpenReplay:
             raise AssertionError(f"{arm.value} is not played here")
         if not task.calls:
             return NO_CALL
+        task = played(task, task.calls)
         with open_world(self._worlds_dir, task, self._harness.manifest) as world:
             before = look_before(world, task)
             outputs: list[str] = []

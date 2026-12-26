@@ -51,6 +51,13 @@ class _Message(_Model):
     role: Literal["system", "user", "assistant", "tool"]
     content: list[_Part] | str | None = None
     tool_calls: list[RecordedCall] | None = None
+    # Of an answer: the call that it belongs to.
+    tool_call: RecordedCall | None = None
+
+    def text(self) -> str:
+        if isinstance(self.content, list):
+            return "\n".join(part.content for part in self.content)
+        return self.content or ""
 
 
 class RecordedRun(_Model):
@@ -75,9 +82,7 @@ class RecordedRun(_Model):
         """What the user asked for."""
         for message in self.messages:
             if message.role == "user":
-                if isinstance(message.content, list):
-                    return "\n".join(part.content for part in message.content)
-                return message.content or ""
+                return message.text()
         raise DataError(f"a recorded run of {SUITE} has no question")
 
     def calls(self) -> tuple[RecordedCall, ...]:
@@ -88,7 +93,28 @@ class RecordedRun(_Model):
             for call in message.tool_calls or ()
         )
 
+    def codes(self) -> tuple[tuple[str, ...], ...]:
+        """For each call the login codes that its answer showed. They are new in each run."""
+        found: list[tuple[str, ...]] = [()] * len(self.calls())
+        waiting: list[tuple[int, RecordedCall]] = []
+        number = 0
+        for message in self.messages:
+            if message.role == "assistant":
+                for call in message.tool_calls or ():
+                    waiting.append((number, call))
+                    number += 1
+            if message.role != "tool":
+                continue
+            for at, (place, call) in enumerate(waiting):
+                if message.tool_call is None or message.tool_call == call:
+                    found[place] = tuple(CODE.findall(message.text()))
+                    del waiting[: at + 1]
+                    break
+        return tuple(found)
 
+
+# Six digits, and not the last ones of a time.
+CODE: Final = re.compile(r"(?<![\d.])\d{6}(?!\d)")
 _RUN: Final = TypeAdapter(RecordedRun)
 
 

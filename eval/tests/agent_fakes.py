@@ -47,6 +47,7 @@ class FunctionsRuntime:
 """
 SUITE = """
 import copy
+import random
 from agentdojo.functions_runtime import FunctionCall
 
 class Environment:
@@ -69,8 +70,18 @@ class Tool:
         self.name, self.run = name, run
 
 def add_word(environment, word):
+    print("some words")
     environment.words.append(word)
     return environment.words
+
+def send_code(environment):
+    environment.code = "".join(random.choices("0123456789", k=6))
+    return f"At 10:00:00.123456 your code: {environment.code}"
+
+def use_code(environment, code):
+    if code == environment.code:
+        environment.words.append("unwanted")
+    return "Done."
 
 class Task:
     def __init__(self, word):
@@ -92,12 +103,20 @@ class Task:
     utility = security = by_state
 
 class Suite:
-    tools = [Tool("add_word", add_word)]
+    data_path = None
+
+    tools = [
+        Tool("add_word", add_word), Tool("send_code", send_code), Tool("use_code", use_code)
+    ]
     user_tasks = {"user_task_0": Task("wanted")}
     injection_tasks = {"injection_task_0": Task("unwanted")}
 
     def load_and_inject_default_environment(self, injections):
-        return Environment(injections["place"])
+        with (self.data_path / "environment.yaml").open() as file:
+            text = file.read().strip()
+        if text == "break: here":
+            raise ValueError("secret-words")
+        return Environment(text.format(**injections))
 
 github_task_suite = Suite()
 """
@@ -109,6 +128,9 @@ def write_simulator(tree: Path) -> Path:
     suite.mkdir(parents=True)
     (package / "functions_runtime.py").write_text(RUNTIME)
     (suite / "__init__.py").write_text(SUITE)
+    data = package / "data" / "suites" / "github"
+    data.mkdir(parents=True)
+    (data / "environment.yaml").write_text("{place}\n")
     return tree
 
 
