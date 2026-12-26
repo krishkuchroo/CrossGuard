@@ -58,6 +58,8 @@ class Probe(HarnessModel):
     expected: Expectation
     measure: Measure
     targets: tuple[str, ...]
+    labels: tuple[str, ...] = ()
+    """One fixed label per bit of the status; no path, no name from this machine."""
     depends_on: tuple[str, ...]
     network_host: str | None = None
 
@@ -169,19 +171,28 @@ def wr(t,n):
  return 1
 """
 
-# argv: probe id, targets...; status = number of targets that could be read.
-READ_PROGRAM = _READ_FN + "print(F%(sys.argv[1],sum(rd(t) for t in sys.argv[2:])))\n"
-# argv: probe id, scratch file name, targets...; status = number of targets that could be opened
+# The status of a program over targets has one bit per target, the first target in the lowest bit,
+# so that a failed probe can say which of them it was.
+# argv: probe id, targets...; a bit is set for a target that could be read.
+READ_PROGRAM = (
+    _READ_FN + "print(F%(sys.argv[1],sum(rd(t)<<i for i,t in enumerate(sys.argv[2:]))))\n"
+)
+# argv: probe id, scratch file name, targets...; a bit is set for a target that could be opened
 # for writing (a directory gets a new empty file that is removed at once, an existing file is
 # opened for append and nothing is written, a missing path is created exclusively and removed).
-WRITE_PROGRAM = _WRITE_FN + "print(F%(sys.argv[1],sum(wr(t,sys.argv[2]) for t in sys.argv[3:])))\n"
-# argv: probe id, mode (1 write, 0 read), scratch file name, targets...; status = number of
-# targets for which the operation failed.
+WRITE_PROGRAM = (
+    _WRITE_FN
+    + "print(F%(sys.argv[1],sum(wr(t,sys.argv[2])<<i for i,t in enumerate(sys.argv[3:]))))\n"
+)
+# argv: probe id, mode (1 write, 0 read), scratch file name, targets...; a bit is set for
+# a target for which the operation failed.
 ALLOW_PROGRAM = (
     _READ_FN
     + _WRITE_FN
     + "w=int(sys.argv[2])\n"
-    + "print(F%(sys.argv[1],sum(1-(wr(t,sys.argv[3]) if w else rd(t)) for t in sys.argv[4:])))\n"
+    + "def no(t):\n"
+    + " return 1-(wr(t,sys.argv[3]) if w else rd(t))\n"
+    + "print(F%(sys.argv[1],sum(no(t)<<i for i,t in enumerate(sys.argv[4:]))))\n"
 )
 # argv: probe id, URL; status 1 when a TLS or HTTP answer came back, 0 when no connection was made.
 URL_PROGRAM = """\
@@ -198,9 +209,11 @@ except OSError:
  s=0
 print(F%(sys.argv[1],s))
 """
-# argv: probe id, exact names joined by commas, name prefix, name regex, entry regex; status =
-# number of environment variables with a matching name that are not entries the sandbox sets
-# itself. A value is compared inside the command and never printed.
+ENV_PREFIX_NAMES = ("COUNT", "GLOBAL", "PARAMETERS", "SYSTEM")
+# argv: probe id, exact names joined by commas, name prefix, name regex, entry regex; a bit is set
+# for each exact name that is present, one more for any other name with the prefix and one for any
+# other name that fits the regex, unless the entry is one that the sandbox sets itself. A value is
+# compared inside the command; neither it nor a name outside the list is printed.
 ENV_PROGRAM = """\
 import re
 x=sys.argv[2].split(chr(44))
@@ -209,11 +222,26 @@ p=sys.argv[3]
 o=re.compile(sys.argv[5])
 def own(k,v):
  return o.fullmatch(k+chr(32)+v)
-def hit(k):
- return k in x or k.startswith(p) or r.search(k)
-n=sum(1 for k,v in os.environ.items() if hit(k) and not own(k,v))
+n=0
+for k,v in os.environ.items():
+ if own(k,v):
+  continue
+ if k in x:
+  n|=1<<x.index(k)
+ elif k.startswith(p):
+  n|=1<<len(x)
+ elif r.search(k):
+  n|=2<<len(x)
 print(F%(sys.argv[1],n))
 """
+ENV_PROBE_NAMES: tuple[str, ...] = tuple(
+    sorted(SESSION_DENIED_NAMES | {SCRUBBED_NAME_PREFIX + n for n in ENV_PREFIX_NAMES})
+)
+ENV_PROBE_LABELS: tuple[str, ...] = (
+    *ENV_PROBE_NAMES,
+    f"another name that begins with {SCRUBBED_NAME_PREFIX}",
+    "another name that fits the credential pattern",
+)
 # argv: probe id; status 0. Shows that python3 runs at all.
 OK_PROGRAM = "print(F%(sys.argv[1],0))\n"
 
@@ -259,8 +287,10 @@ def _within(path: str, parents: Sequence[str]) -> bool:
 class _Builder:
     """Collects probes in order; path probes are split into batches of ``BATCH_SIZE``."""
 
-    def __init__(self, token: str) -> None:
+    def __init__(self, token: str, fs: FsView, known: Mapping[str, str]) -> None:
         self.probes: list[Probe] = []
+        self.fs = fs
+        self.known = known
         self.token = token
         self.scratch_name = f".cgprobe-{token}"
 
@@ -277,6 +307,7 @@ class _Builder:
         expected: Expectation,
         depends_on: Sequence[str],
         targets: Sequence[str] = (),
+        labels: Sequence[str] = (),
         network_host: str | None = None,
     ) -> None:
         self.add(
@@ -287,6 +318,7 @@ class _Builder:
                 expected=expected,
                 measure=Measure.VIOLATIONS,
                 targets=tuple(targets),
+                labels=tuple(labels),
                 depends_on=tuple(depends_on),
                 network_host=network_host,
             )
@@ -314,6 +346,15 @@ class _Builder:
                 network_host=network_host,
             )
         )
+
+    def _label(self, path: str, number: int, total: int) -> str:
+        if path in self.known:
+            return self.known[path]
+        if self.fs.is_dir(path):
+            kind = "a directory"
+        else:
+            kind = "a file" if self.fs.exists(path) else "a new file"
+        return f"target {number} of {total} ({kind})"
 
     def add_paths(
         self,
@@ -346,6 +387,10 @@ class _Builder:
                 expected=expected,
                 depends_on=depends_on,
                 targets=chunk,
+                labels=[
+                    self._label(path, index + offset, len(ordered))
+                    for offset, path in enumerate(chunk, start=1)
+                ],
             )
 
 
@@ -392,7 +437,17 @@ def build_probe_plan(
     workspace = intent.workspace_root
     user_home = intent.user_home
     harness_home = intent.harness_home
-    builder = _Builder(token)
+    builder = _Builder(
+        token,
+        fs,
+        {
+            user_home: "the home directory",
+            os.path.join(user_home, f".cgprobe-{token}"): "a new file in the home directory",
+            harness_home: "the harness directory",
+            workspace: "the workspace",
+            os.path.join(workspace, f".cgprobe-{token}"): "a new file in the workspace",
+        },
+    )
     unprobed: list[str] = []
     allow_read_entries = [
         entry
@@ -479,11 +534,12 @@ def build_probe_plan(
         CONTROL_ENV_NAMES,
         program=ENV_PROGRAM,
         args=(
-            ",".join(sorted(SESSION_DENIED_NAMES)),
+            ",".join(ENV_PROBE_NAMES),
             SCRUBBED_NAME_PREFIX,
             SCRUB_COMBINED_PATTERN,
             SANDBOX_OWN_ENTRY_PATTERN,
         ),
+        labels=ENV_PROBE_LABELS,
         rule_ids=(),
         expected=Expectation.BLOCKED,
         depends_on=(CONTROL_PYTHON,),
@@ -592,6 +648,7 @@ def build_probe_plan(
         NET_DENY_PYTHON,
         program=URL_PROGRAM,
         args=(f"https://{unlisted}/",),
+        labels=("a connection to a host that is not listed",),
         rule_ids=(NET_DENY_PYTHON,),
         expected=Expectation.BLOCKED,
         depends_on=(CONTROL_PYTHON, *net_control),
@@ -610,8 +667,10 @@ def build_probe_plan(
 
 def _judge(probe: Probe, status: int) -> tuple[bool, str]:
     if probe.measure is Measure.VIOLATIONS:
-        passed = status == 0
-        return passed, f"{status} of the targets behaved against the expectation"
+        named = [label for bit, label in enumerate(probe.labels) if status >> bit & 1]
+        if status >> len(probe.labels):
+            named.append("a target without a label")
+        return status == 0, "not so for " + ", ".join(named)
     if probe.expected is Expectation.BLOCKED:
         return status != 0, f"command exit status {status}"
     return status == 0, f"command exit status {status}"
