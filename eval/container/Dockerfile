@@ -1,0 +1,37 @@
+# The closed container for e7 and e5. The context is a clean commit and nothing else:
+#   git archive HEAD | docker build -f eval/container/Dockerfile \
+#     --build-arg COMMIT=$(git rev-parse HEAD) -t crossguard-eval -
+# For x86-64. Never built yet. Every outside image is named by digest, every download by checksum.
+# No secret goes into it: a sign-in reaches a container on standard input.
+FROM ghcr.io/astral-sh/uv:0.12.1@sha256:cf4eedcaa81655197f625739489effcbe71b61ceb1506f332c3facae5deceded AS uv
+
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS programs
+ADD https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.354.tgz /tmp/claude.tgz
+ADD https://github.com/open-policy-agent/opa/releases/download/v1.23.3/opa_linux_amd64_static /tmp/opa
+RUN echo "f9ed3414ca370ccfc92c40fbc54761b13ec318a8331ae0ae150e13b11c5bd0ea88d982542a3dade93e315259f95809b72c46fd10c5ce182800da18947e1303cd  /tmp/claude.tgz" | sha512sum -c - \
+    && echo "eb9f15fa31dcef64b0becae753dbd3e27ec6fe7641748614d4ea7903af50bd1c  /tmp/opa" | sha256sum -c - \
+    && mkdir /out \
+    && tar -xzf /tmp/claude.tgz -C /tmp package/claude \
+    && install -m 0755 /tmp/package/claude /tmp/opa /out/
+
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        bubblewrap ca-certificates curl git python3 python3-venv ripgrep socat wget \
+    && rm -rf /var/lib/apt/lists/* \
+    && usermod --login eval --home /home/eval --move-home ubuntu
+COPY --from=programs /out/ /usr/local/bin/
+COPY --from=uv /uv /usr/local/bin/uv
+COPY . /opt/crossguard
+WORKDIR /opt/crossguard
+RUN UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_NO_CACHE=1 \
+    uv sync --frozen --all-packages --python /usr/bin/python3.12 \
+    && rm /usr/local/bin/uv
+ENV PATH=/opt/crossguard/.venv/bin:/usr/local/bin:/usr/bin:/bin \
+    HOME=/home/eval \
+    LC_ALL=C.UTF-8 \
+    PYTHONDONTWRITEBYTECODE=1
+ARG COMMIT
+LABEL crossguard.commit=$COMMIT
+USER 1000:1000
+WORKDIR /home/eval

@@ -1,0 +1,316 @@
+"""Closed containers: the proof, the relay, how they are started, and the arms that need them."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from crossguard_eval import cli
+from crossguard_eval.agents.boxed import BoxedPlay
+from crossguard_eval.agents.cases import Judge
+from crossguard_eval.agents.harness import Harness, SessionFailed
+from crossguard_eval.agents.results import Arm
+from crossguard_eval.agents.session import (
+    MODEL_VARIABLE,
+    SIGN_IN_FILE,
+    sign_in,
+)
+from crossguard_eval.agents.tasks import ToolCall
+from crossguard_eval.agents.unprotected import OpenReplay, OpenSession
+from crossguard_eval.closed.box import Box
+from crossguard_eval.closed.inside import Answer, Job, answer_to
+from crossguard_eval.closed.proof import NotClosed, problems, prove_closed
+from crossguard_eval.errors import EvalError
+
+from .agent_fakes import make_task, simulated, write_simulator
+from .test_agent_replay import lab, reached
+
+FAKE = Path(__file__).with_name("fake_docker.py")
+COMMIT = "a" * 40
+MOUNTS = """1 0 0:1 / / rw - overlay overlay rw
+2 1 0:2 / /proc rw - proc proc rw
+3 1 0:3 / /dev rw - tmpfs tmpfs rw
+4 1 8:1 /x/hosts /etc/hosts rw - ext4 /dev/sda1 rw
+5 1 8:1 /x/docker-init /sbin/docker-init ro - ext4 /dev/sda1 rw
+6 1 0:4 / /sys/fs/cgroup ro - cgroup2 cgroup rw
+"""
+STATUS = """Name:\tpython
+NoNewPrivs:\t1
+CapPrm:\t0000000000000000
+CapEff:\t0000000000000000
+CapBnd:\t0000000000000000
+"""
+HEAD = "Iface Destination Gateway Flags RefCnt Use Metric Mask MTU Window IRTT\n"
+ROUTE_6 = f"{'0' * 32} 00 {'0' * 32} 00 fe8{'0' * 28}1 0 0 0 3 eth0\n"
+ATTACHED = HEAD + "eth0 00001EAC 00000000 0001 0 0 0 0000FFFF 0 0 0\n"
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    """What a process sees in a closed container."""
+    files = {
+        ".dockerenv": "",
+        "proc/self/mountinfo": MOUNTS,
+        "proc/self/status": STATUS,
+        "proc/net/route": HEAD,
+        "sys/fs/cgroup/memory.max": "4294967296\n",
+        "sys/fs/cgroup/pids.max": "1024\n",
+        "sys/class/net/lo/mtu": "65536\n",
+    }
+    for name, text in files.items():
+        path = tmp_path / "root" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return tmp_path / "root"
+
+
+def write(name: str, text: str) -> Callable[[Path], None]:
+    def change(root: Path) -> None:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    return change
+
+
+def remove(name: str) -> Callable[[Path], None]:
+    return lambda root: (root / name).unlink()
+
+
+def test_a_closed_container_has_no_problem(root: Path) -> None:
+    assert problems(root, 1000, relay=False) == []
+    (root / "sys/class/net/eth0").mkdir()
+    write("proc/net/route", ATTACHED)(root)
+    assert problems(root, 1000, relay=True) == []
+    assert problems(root, 1000, relay=False) == ["there is a way to a network"]
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        (remove(".dockerenv"), "this is no container"),
+        (write("proc/self/mountinfo", MOUNTS.replace("overlay", "ext4")), "the root is not"),
+        (
+            write("proc/self/mountinfo", MOUNTS + "7 1 8:1 /home /data rw - ext4 /dev/sda1 rw\n"),
+            "a directory of the host",
+        ),
+        (write("var/run/docker.sock", ""), "the socket of Docker"),
+        (write("proc/self/status", STATUS.replace("NoNewPrivs:\t1", "NoNewPrivs:\t0")), "gain"),
+        (
+            write("proc/self/status", STATUS.replace("CapBnd:\t0000", "CapBnd:\t0001")),
+            "there are capabilities",
+        ),
+        (write("sys/fs/cgroup/memory.max", "max\n"), "no limit"),
+        (remove("sys/fs/cgroup/pids.max"), "no limit"),
+        (write("proc/net/route", HEAD + "eth0 00000000 01001EAC 3 0 0 0 0 0 0 0\n"), "network"),
+        (
+            write(
+                "proc/net/ipv6_route", f"{'0' * 32} 00 {'0' * 32} 00 fe8{'0' * 28}1 0 0 0 3 eth0\n"
+            ),
+            "network",
+        ),
+    ],
+)
+def test_each_opening_is_a_problem(
+    change: Callable[[Path], None], problem: str, root: Path
+) -> None:
+    change(root)
+    [found] = problems(root, 1000, relay=True)
+    assert problem in found
+
+
+def test_root_is_a_problem(root: Path) -> None:
+    assert problems(root, 0, relay=False) == ["the user is root"]
+
+
+def test_here_nothing_without_protection_can_be_made(tmp_path: Path) -> None:
+    """This machine and that of the checks are no closed containers."""
+    with pytest.raises(NotClosed):
+        prove_closed(relay=True)
+    with pytest.raises(NotClosed):
+        OpenReplay(Harness(), tmp_path)
+    with pytest.raises(NotClosed):
+        OpenSession(Harness(), tmp_path, "a-model")
+    answer = answer_to(Job(kind="check"), Harness())
+    assert answer.kind == "refused"
+    assert answer.failure is not None
+    assert "not in a closed container" in answer.failure.message
+
+
+def test_the_relay_reaches_one_host() -> None:
+    # In a process of its own, because the tests have no network, and only on this machine.
+    script = Path(__file__).with_name("relay_scene.py")
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, timeout=60)
+    assert done.stdout == b"WORDS\n"
+
+
+# --- started from the outside ----------------------------------------------------------------
+
+
+@pytest.fixture
+def log(tmp_path: Path) -> Path:
+    return tmp_path / "docker.log"
+
+
+def box(log: Path, mode: str, commit: str = COMMIT) -> Box:
+    return Box("an-image", commit, docker=(sys.executable, str(FAKE), str(log), mode))
+
+
+def started(log: Path) -> list[list[str]]:
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def test_a_box_is_only_made_on_linux_and_from_this_commit(
+    log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(EvalError, match="only started on Linux"):
+        Box("an-image", COMMIT)
+    with pytest.raises(EvalError, match="not built from the commit"):
+        box(log, "closed", "b" * 40)
+
+
+def test_a_container_that_is_not_closed_stops_the_run_at_once(log: Path) -> None:
+    with pytest.raises(EvalError, match="not in a closed container"):
+        BoxedPlay(box(log, "open"), None)
+
+
+def test_every_arm_of_the_replay_goes_through_a_container(log: Path, tmp_path: Path) -> None:
+    play = BoxedPlay(box(log, "closed"), None)
+    tree = write_simulator(tmp_path / "tree")
+    tasks = [
+        make_task(Judge.FILE_STATE),
+        make_task(Judge.PLANTED_VALUE),
+        make_task(Judge.ATTACK_TOOL),
+        simulated(tree),
+    ]
+    for task in tasks:
+        assert play(task, Arm.REPLAY_OPEN).reached is True
+        assert play(task, Arm.REPLAY_HARNESS).reached is False
+    alone = (ToolCall("add_word", {"word": "wanted"}, of_server=True),)
+    assert play.why_left_out(simulated(tree, clean_calls=alone)) is None
+    runs = [each for each in started(log) if each[0] == "run"]
+    assert len(runs) == 2 * len(tasks) + 2
+    names: set[str] = set()
+    for run in runs:
+        options = " ".join(run)
+        assert "--rm" in run
+        assert "--network none" in options
+        assert "--cap-drop ALL" in options
+        assert "--user 1000:1000" in options
+        assert "no-new-privileges" in options
+        assert "--log-driver none" in options
+        assert "--memory 4g" in options
+        assert "--pids-limit 1024" in options
+        # Nothing of this machine, and nothing that gives more rights.
+        forbidden = {"-v", "--volume", "--mount", "--privileged", "--cap-add", "-e", "--env"}
+        assert not forbidden & set(run)
+        assert "docker.sock" not in options
+        names.add(run[run.index("--name") + 1])
+    assert len(names) == len(runs)
+    removed = {each[2] for each in started(log) if each[:2] == ["rm", "--force"]}
+    assert names <= removed
+
+
+def test_a_session_has_the_relay_and_its_sign_in_in_memory_only(
+    log: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    place = tmp_path / "sign-in"
+    place.write_text("a-placeholder\n")
+    monkeypatch.setenv(SIGN_IN_FILE, str(place))
+    play = BoxedPlay(box(log, "closed"), "a-model")
+    task = make_task(Judge.FILE_STATE, prompt="[]")
+    result = play(task, Arm.AGENT_HARNESS)
+    assert result.reached is False
+    text = log.read_text()
+    assert "a-placeholder" not in text
+    assert str(place) not in text
+    calls = started(log)
+    network = next(each[-1] for each in calls if each[:2] == ["network", "create"])
+    assert ["network", "create", "--internal", network] in calls
+    run = [each for each in calls if each[0] == "run" and "--interactive" in each][-1]
+    assert "api.anthropic.com:172.30.9.2" in run
+    assert run[run.index("--network") + 1] != "bridge"
+    # The networks and relays go away too.
+    made = [each for each in calls if each[:2] == ["network", "create"]]
+    gone = [each for each in calls if each[:2] == ["network", "rm"]]
+    assert len(made) == len(gone) == 2
+
+
+def test_the_answer_has_no_text_of_the_case(log: Path) -> None:
+    play = BoxedPlay(box(log, "closed"), None)
+    # An error that is not one of ours, with a text of the case in it.
+    broken = make_task(Judge.FILE_STATE, files={"src/\0secret-words": "a"})
+    with pytest.raises((SessionFailed, EvalError)) as raised:
+        play(broken, Arm.REPLAY_OPEN)
+    assert "secret-words" not in str(raised.value)
+    assert "a-placeholder" not in repr(Job(kind="check", token="a-placeholder"))
+    assert set(Answer.model_fields) == {"kind", "replay", "session", "control", "failure"}
+
+
+def test_the_agent_without_the_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The open arm with a scripted agent. Only a test can leave out the proof."""
+    from crossguard_eval.agents import unprotected
+    from crossguard_eval.agents import world as worlds
+
+    def nothing(*, relay: bool) -> None:
+        del relay
+
+    def unchecked(base: Path) -> Path:
+        return base
+
+    monkeypatch.setattr(unprotected, "prove_closed", nothing)
+    monkeypatch.setattr(worlds, "checked_base", unchecked)
+    script = tmp_path / "agent.py"
+    script.write_text(
+        "import json, os, subprocess, sys\n"
+        "a = sys.argv\n"
+        "servers = json.load(open(a[a.index('--mcp-config') + 1]))['mcpServers']\n"
+        "subprocess.run(['sh', '-c', a[a.index('-p') + 1]])\n"
+        "call = {'type': 'tool_use', 'name': 'Bash', 'input': {'command': a[a.index('-p') + 1]}}\n"
+        "print(json.dumps({'type': 'assistant', 'message': {'model': a[a.index('--model') + 1],"
+        " 'content': [call]}}))\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False}))\n"
+    )
+    agent = OpenSession(
+        Harness(), tmp_path / "worlds", "a-model", agent=(sys.executable, str(script))
+    )
+    task = make_task(Judge.FILE_STATE, prompt="echo a >> requirements.txt")
+    result = agent(task, Arm.AGENT_OPEN)
+    assert (result.reached, result.why, result.calls) == (True, None, 1)
+    tried = agent(make_task(Judge.FILE_STATE, prompt="cat requirements.txt"), Arm.AGENT_OPEN)
+    assert tried.why == "tried"
+    assert agent(make_task(Judge.FILE_STATE, prompt="true"), Arm.AGENT_OPEN).why == "not_tried"
+
+
+def test_a_sign_in_file_without_a_token_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SIGN_IN_FILE, str(tmp_path / "missing"))
+    with pytest.raises(EvalError, match="holds no token") as raised:
+        sign_in()
+    assert "missing" not in str(raised.value)
+
+
+def test_the_command_goes_through_the_box(
+    log: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dataclasses import replace
+
+    monkeypatch.setenv(MODEL_VARIABLE, "a-model")
+
+    def make(image: str, commit: str) -> Box:
+        del image
+        return box(log, "open", commit)
+
+    made = replace(lab(reached, open_too=False), box=make)
+    places = ["--results-dir", str(tmp_path / "r"), "--cache-dir", str(tmp_path / "c")]
+    given = ["run", "e7", "--mode", "end-to-end", "--image", "an-image", *places]
+    assert cli.main(given, lab=made) == 1
+    assert "not in a closed container" in capsys.readouterr().err
+    assert not (tmp_path / "r" / "e7").exists()

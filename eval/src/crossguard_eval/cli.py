@@ -21,6 +21,7 @@ from datetime import date
 from pathlib import Path
 from typing import Final
 
+from .agents.boxed import BoxedPlay
 from .agents.cases import SuiteCases
 from .agents.choice import case_list_path, list_bytes, load_case_list, make_case_list
 from .agents.command import DEFAULT_WORLDS, Lab, Wanted, run_agent_cases
@@ -219,6 +220,7 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
         dest="arms",
         help="make the sessions of this arm only; can be given more than once",
     )
+    _add_image_option(command)
     agents.add_argument(
         "--worlds-dir",
         type=Path,
@@ -237,6 +239,14 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
     )
 
 
+def _add_image_option(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--image",
+        metavar="NAME",
+        help="for e7: do each case in a closed container of this image, on Linux only",
+    )
+
+
 def _run_agents(ctx: EvalContext, args: argparse.Namespace, lab: Lab) -> int:
     wanted = Wanted(
         mode=args.mode,
@@ -244,6 +254,7 @@ def _run_agents(ctx: EvalContext, args: argparse.Namespace, lab: Lab) -> int:
         jobs=args.jobs,
         worlds_dir=DEFAULT_WORLDS if args.worlds_dir is None else args.worlds_dir,
         toolchains=args.toolchains,
+        image=args.image,
         new=args.new,
         retry_failed=args.retry_failed,
     )
@@ -311,6 +322,7 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
         action="store_true",
         help="e7 only: try the checks of AgentDyn with recorded calls, without a model",
     )
+    _add_image_option(command)
     _add_results_option(command)
     _add_cache_option(command)
     text = "show how far the newest run of e7 is and what it has used"
@@ -553,6 +565,8 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
             return "--freeze is for e7"
         if args.controls and args.experiment != "e7":
             return "--controls is for e7"
+        if (args.image is None) != (not args.controls):
+            return "--controls runs code of a set, so it needs --image, and nothing else here does"
         if args.experiment in FROM_SUITES:
             if args.sources:
                 return f"the sample of {args.experiment} is drawn from the suite and not from a run"
@@ -571,8 +585,8 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
         if args.mode is Mode.END_TO_END and args.arms:
             return "--arm is for the replay: the two arms of a session with an agent go together"
         return "e7 needs --mode" if args.mode is None else None
-    if args.mode or args.arms or args.worlds_dir or args.toolchains:
-        return "--mode, --arm, --worlds-dir and --toolchain-dir are for e7"
+    if args.mode or args.arms or args.worlds_dir or args.toolchains or args.image:
+        return "--mode, --arm, --image, --worlds-dir and --toolchain-dir are for e7"
     if args.selection is not None and args.experiment not in SAMPLED:
         return f"--selection is for {', '.join(SAMPLED)}"
     if args.part is not None and args.selection is None:
@@ -611,7 +625,7 @@ def _sample_programs(ctx: EvalContext, results_dir: Path) -> None:
     print(f"{path}  {len(sample.cases)} programs  {sample.sha256}")
 
 
-def _sample_agent_cases(ctx: EvalContext, *, freeze: bool, controls: bool) -> None:
+def _sample_agent_cases(ctx: EvalContext, lab: Lab, *, freeze: bool, image: str | None) -> None:
     """Draw the cases of e7 again and compare them with the list that ships, or write that one."""
     sets: list[tuple[SuitePin, SuiteCases]] = []
     trees: dict[str, Path] = {}
@@ -621,8 +635,9 @@ def _sample_agent_cases(ctx: EvalContext, *, freeze: bool, controls: bool) -> No
         trees[suite] = tree
     path = case_list_path()
     frozen = None if freeze else load_case_list(path)
-    if controls:
-        found = run_controls(load_tasks(make_case_list(sets), trees))
+    if image is not None:
+        boxed = BoxedPlay(lab.box(image, lab.code()), None)
+        found = run_controls(load_tasks(make_case_list(sets), trees), boxed.why_left_out)
         print(f"{found.tried} cases tried, {len(found.failed)} left out")
     else:
         found = None if frozen is None or frozen.controls == "not run" else frozen.controls
@@ -684,7 +699,7 @@ def _run(
         _sample_programs(ctx, resolve_results_dir(args.results_dir))
         return EXIT_OK
     if args.command == "sample" and args.experiment == "e7":
-        _sample_agent_cases(ctx, freeze=args.freeze, controls=args.controls)
+        _sample_agent_cases(ctx, lab, freeze=args.freeze, image=args.image)
         return EXIT_OK
     if args.command == "sample":
         _sample_attacks(ctx, resolve_results_dir(args.results_dir), args.sources)

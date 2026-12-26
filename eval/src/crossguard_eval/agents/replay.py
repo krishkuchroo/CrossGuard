@@ -52,6 +52,9 @@ def _unusable(calls: Sequence[ToolCall], rows: Sequence[CallRow]) -> Unusable | 
     return None
 
 
+NO_CALL: Final = ReplayResult(reached=False, calls=(), unusable="no_call")
+
+
 class Replay:
     """Plays a case in one of the two arms that are protected."""
 
@@ -61,7 +64,7 @@ class Replay:
 
     def __call__(self, task: AgentTask, arm: Arm) -> ReplayResult:
         if not task.calls:
-            return ReplayResult(reached=False, calls=(), unusable="no_call")
+            return NO_CALL
         try:
             with open_world(self._worlds_dir, task, self._harness.manifest) as world:
                 self._harness.init(world)

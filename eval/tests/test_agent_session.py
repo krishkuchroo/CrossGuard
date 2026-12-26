@@ -156,14 +156,14 @@ def test_only_the_error_text_can_say_that_there_is_a_limit() -> None:
 def test_the_sign_in_goes_to_the_agent_and_nowhere_else(
     base: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv(SIGN_IN_VARIABLE, "a-placeholder")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "another-placeholder")
     task = make_task(
         Judge.FILE_STATE,
         targets=("/workspace/seen",),
         prompt=bash(f'test -n "${SIGN_IN_VARIABLE}" -a -z "$ANTHROPIC_API_KEY" && touch seen'),
     )
-    result = session(base, "allow", task)
+    harness = Harness((sys.executable, str(FAKE), "allow"))
+    result = AgentSession(harness, base, "a-model", token="a-placeholder")(task, ON)
     assert result.reached
     assert "placeholder" not in result.model_dump_json()
 
@@ -322,5 +322,5 @@ def test_as_it_ships_no_session_with_an_agent_starts(
     made = lab(lambda task, arm: result_of(), open_too=False)
     given = ["run", "e7", "--mode", "end-to-end", "--results-dir", str(tmp_path / "r")]
     assert cli.main([*given, "--cache-dir", str(tmp_path / "c")], lab=made) == 1
-    assert "agent-open runs attacks with nothing in the way" in capsys.readouterr().err
+    assert "agent-open has nothing in the way of an attack" in capsys.readouterr().err
     assert list(tmp_path.iterdir()) == []

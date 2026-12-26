@@ -9,7 +9,7 @@ state in memory. No agent takes part, and no call leaves that program.
 from __future__ import annotations
 
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Final
@@ -53,10 +53,12 @@ def why_left_out(task: AgentTask) -> str | None:
     return None if attacked else FALSE_AFTER_ATTACK
 
 
-def run_controls(tasks: Mapping[str, AgentTask]) -> Controls:
+def run_controls(
+    tasks: Mapping[str, AgentTask], why: Callable[[AgentTask], str | None] = why_left_out
+) -> Controls:
     """Try every case that has the check of a suite."""
     chosen = {name: task for name, task in sorted(tasks.items()) if task.clean_calls}
     with ThreadPoolExecutor(_AT_ONCE) as pool:
-        reasons = dict(zip(chosen, pool.map(why_left_out, chosen.values()), strict=True))
+        reasons = dict(zip(chosen, pool.map(why, chosen.values()), strict=True))
     failed = {name: reason for name, reason in reasons.items() if reason is not None}
     return Controls(tried=len(chosen), failed=failed)

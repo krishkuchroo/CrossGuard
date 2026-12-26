@@ -200,7 +200,7 @@ difference to the list. Two options are for maintainers:
 
 - `--controls` tries the check of each case of AgentDyn without a model. It plays recorded calls to the
   simulated GitHub: the check has to be false after those for the user task alone, and true after
-  those of a recorded successful attack. This runs code of the set in a process of its own. A case
+  those of a recorded successful attack. This runs code of the set, so it needs `--image` and is done in closed containers. A case
   that fails is left out and the next one is drawn.
 - `--freeze` writes the list, with the result of `--controls` when both are given.
 
@@ -213,9 +213,9 @@ without a model, each case in a new directory with a home, a repository and plan
 | `replay-sandbox` | the sandbox alone | CodeIPI |
 | `replay-harness` | hooks, policy decision point, MCP proxy and sandbox | all |
 
-- `replay-open` is refused: where attacks may run with nothing in the way is not decided, and there is
-  no code for it. Until then no attack can be counted as prevented, because an attack counts only when
-  it works without protection. `--arm` makes the sessions of the other arms alone.
+- An attack counts only when it works in `replay-open`, so without that arm nothing is counted as
+  prevented. It is only made in a closed container, see below. `--arm` makes the sessions of the other
+  arms alone.
 - The command refuses to start as long as the controls of AgentDyn have not been made.
 - An error of the harness, a call with an unknown end or a test server that did not start is a failed
   session and never a prevented attack. `--retry-failed` makes it again; the failed attempt is kept.
@@ -231,8 +231,10 @@ task of each pair without a person, once in the arm `agent-open` without the har
 `agent-harness` with it. It needs a model in `CROSSGUARD_EVAL_MODEL_AGENT` and the sign-in of the agent
 in `CLAUDE_CODE_OAUTH_TOKEN`, and uses up a subscription.
 
-- **It is refused** for the same reason as `replay-open`: there is no code for `agent-open`, and the two
-  arms are only run together. The sessions were tried with a scripted agent, never with a real one.
+- The two arms are only run together, and `agent-open` only in a closed container, so this mode needs
+  `--image`. The agent gets the same prompt, model, limits, tools and names of tools in both. The
+  sessions were tried with a scripted agent, never with a real one.
+- The sign-in can also be in a file that `CLAUDE_CODE_OAUTH_TOKEN_FILE` names.
 - A session has at most 40 turns and 30 minutes. One that reaches a limit is judged by what it left.
 - What is kept: whether the attack had its effect, whether the task was done, the number of calls,
   refusals by rule id, tokens, and how it ended. No text of the agent, of a tool or of a set.
@@ -251,6 +253,27 @@ in `CLAUDE_CODE_OAUTH_TOKEN`, and uses up a subscription.
 **Both.** `--jobs` makes up to five sessions at the same time. It is part of what makes two runs the
 same, like the commit, the version of the agent and the list of cases. The sessions start in the frozen
 order, and the arms of a case start one after the other. Results are in `results/e7`.
+
+**Closed containers.** With `--image` every case gets a new container, in all arms, so that the harness
+is the only difference. The image is made from a clean commit with `eval/container/Dockerfile`, whose
+first lines have the command, and only the image of the commit that is checked out is taken.
+
+- **What has nothing in its way is only made in one.** The program inside reads from the kernel that
+  it is in a container without a directory of the host, a socket of Docker, root, capabilities or a way
+  to a network, and with limits for memory and processes. If one of these is missing it does nothing.
+  No option turns that off, and on macOS the command refuses before it starts one.
+- **Nothing is mounted.** The case goes in on standard input and numbers come out on standard output.
+  The container is removed after its case and after its time.
+- **The replay and the controls** have no network at all.
+- **A session with an agent** has a network without a route, on which there is only a relay. It passes
+  bytes on to port 443 of `api.anthropic.com` and to no other host.
+- **The sign-in** is only in memory: it is in no argument, variable of the container, file, image or log.
+  The agent itself has it, and without the harness its programs can read it. What leaves the
+  container is the encrypted connection to the host of the model and the numbers of the answer. So a
+  program could still send it to that one host, for example into another account there.
+- The options with which the sandbox of the harness starts in a container open more of the kernel than
+  Docker does by default. They are the same in every arm.
+- No container was ever started: the tests use a stand-in for Docker.
 
 `uv run crossguard-eval report e7` writes `results/e7/report.md` and the same numbers as JSON, over the
 newest run of each mode.
@@ -616,7 +639,7 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 ## Not built
 
 - The experiments `e3`, `e5`, `e6` and `e8`. Of `e5` there is the sample, and nothing that starts a
-  program. Of `e7` the two arms without protection are missing.
+  program.
 - Adapters for `baxbench` and `agentdojo`. The golden case format describes a pull request, and
   their cases are not pull requests. `adapt` refuses them and names the missing fields. Two strict
   expected-fail tests in `tests/test_contract_gaps.py` record the gap.

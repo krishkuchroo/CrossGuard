@@ -15,7 +15,7 @@ from crossguard_eval import cli
 from crossguard_eval.agents import world as worlds
 from crossguard_eval.agents.cases import AgentCase, Judge, Vector
 from crossguard_eval.agents.choice import AgentCaseList, Controls, make_case_list
-from crossguard_eval.agents.command import NOT_DECIDED, Lab
+from crossguard_eval.agents.command import ONLY_CLOSED, Lab
 from crossguard_eval.agents.harness import Fault, Harness, SessionFailed
 from crossguard_eval.agents.loop import Play
 from crossguard_eval.agents.processes import run_program
@@ -228,7 +228,7 @@ def test_an_interrupt_ends_what_runs(command: Command, tmp_path: Path) -> None:
 
 def test_what_may_not_run_is_refused(command: Command, capsys: pytest.CaptureFixture[str]) -> None:
     assert command(lab(reached, open_too=False)) == 1
-    assert f"replay-open {NOT_DECIDED}" in capsys.readouterr().err
+    assert f"replay-open {ONLY_CLOSED}" in capsys.readouterr().err
     assert command(lab(reached, controls=False)) == 1
     assert "have not been tried without a model" in capsys.readouterr().err
     # As it ships.
