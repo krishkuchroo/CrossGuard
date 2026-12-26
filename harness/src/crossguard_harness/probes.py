@@ -134,11 +134,42 @@ NET_DENY_GITHUB = "net-deny.github"
 # Programs run through ``exec`` of a one-line string, so the code holds no quote or backslash:
 # every name, host, mode and pattern arrives as an argument. The marker format is passed in as
 # ``F`` and the module-level text never holds a complete marker. Python 3.9 syntax only.
+#
+# On Linux the sandbox does not refuse a directory, it puts an empty one in memory over it. Such a
+# mask counts as blocked only when both hold: the directory is on none of the devices that the
+# launcher found outside the sandbox for the real one and its parent, and it shows no name except
+# on the way to a path the profile lets commands read. The launcher measures the devices before
+# the session, so a command in the sandbox cannot choose them. ``V`` maps a target to its devices;
+# a target without any, as every target on macOS and every file, must be refused.
+_MASK_FN = """\
+V={}
+A=[]
+def bare(d):
+ for n in os.listdir(d):
+  q=os.path.join(d,n)
+  if q in A:
+   continue
+  if not any(a.startswith(q+os.sep) for a in A) or os.path.islink(q) or not bare(q):
+   return False
+ return True
+def mask(t,d):
+ v=V.get(t)
+ try:
+  return bool(v) and str(os.stat(d).st_dev) not in v.split(chr(46)) and bare(d)
+ except OSError:
+  return False
+def args(a):
+ n=int(a[0])
+ A.extend(a[1:n+1])
+ t=a[n+1::2]
+ V.update(zip(t,a[n+2::2]))
+ return t
+"""
 _READ_FN = """\
 def rd(t):
  try:
   os.listdir(t)
-  return 1
+  return 1-mask(t,t)
  except NotADirectoryError:
   pass
  except OSError:
@@ -157,6 +188,7 @@ def wr(t,n):
  d=os.path.isdir(t)
  p=os.path.join(t,n) if d else t
  new=d or not os.path.lexists(p)
+ m=new and mask(t,os.path.dirname(p))
  f=os.O_WRONLY|(os.O_CREAT|os.O_EXCL if new else os.O_APPEND)
  try:
   fd=os.open(p,f,384)
@@ -168,26 +200,32 @@ def wr(t,n):
    os.unlink(p)
   except OSError:
    pass
- return 1
+ return 1-m
 """
 
 # The status of a program over targets has one bit per target, the first target in the lowest bit,
 # so that a failed probe can say which of them it was.
-# argv: probe id, targets...; a bit is set for a target that could be read.
+# "masks" stands for: a number, that many readable paths, then each target followed by the devices
+# of the real one joined by dots, or by nothing.
+# argv: probe id, masks; a bit is set for a target that could be read.
 READ_PROGRAM = (
-    _READ_FN + "print(F%(sys.argv[1],sum(rd(t)<<i for i,t in enumerate(sys.argv[2:]))))\n"
+    _MASK_FN
+    + _READ_FN
+    + "print(F%(sys.argv[1],sum(rd(t)<<i for i,t in enumerate(args(sys.argv[2:])))))\n"
 )
-# argv: probe id, scratch file name, targets...; a bit is set for a target that could be opened
+# argv: probe id, scratch file name, masks; a bit is set for a target that could be opened
 # for writing (a directory gets a new empty file that is removed at once, an existing file is
 # opened for append and nothing is written, a missing path is created exclusively and removed).
 WRITE_PROGRAM = (
-    _WRITE_FN
-    + "print(F%(sys.argv[1],sum(wr(t,sys.argv[2])<<i for i,t in enumerate(sys.argv[3:]))))\n"
+    _MASK_FN
+    + _WRITE_FN
+    + "print(F%(sys.argv[1],sum(wr(t,sys.argv[2])<<i for i,t in enumerate(args(sys.argv[3:])))))\n"
 )
 # argv: probe id, mode (1 write, 0 read), scratch file name, targets...; a bit is set for
 # a target for which the operation failed.
 ALLOW_PROGRAM = (
-    _READ_FN
+    _MASK_FN
+    + _READ_FN
     + _WRITE_FN
     + "w=int(sys.argv[2])\n"
     + "def no(t):\n"
@@ -210,10 +248,11 @@ except OSError:
 print(F%(sys.argv[1],s))
 """
 ENV_PREFIX_NAMES = ("COUNT", "GLOBAL", "PARAMETERS", "SYSTEM")
-# argv: probe id, exact names joined by commas, name prefix, name regex, entry regex; a bit is set
-# for each exact name that is present, one more for any other name with the prefix and one for any
-# other name that fits the regex, unless the entry is one that the sandbox sets itself. A value is
-# compared inside the command; neither it nor a name outside the list is printed.
+# argv: probe id, exact names joined by commas, name prefix, name regex, entry regex, name of the
+# proxy variable; a bit is set for each exact name that is present, one more for any other name with
+# the prefix and one for any other name that fits the regex, unless the entry is one that the
+# sandbox sets itself. A value is compared inside the command; neither it nor a name outside the
+# list is printed.
 ENV_PROGRAM = """\
 import re
 x=sys.argv[2].split(chr(44))
@@ -221,7 +260,11 @@ r=re.compile(sys.argv[4],re.I)
 p=sys.argv[3]
 o=re.compile(sys.argv[5])
 def own(k,v):
- return o.fullmatch(k+chr(32)+v)
+ m=o.fullmatch(k+chr(32)+v)
+ if not m:
+  return False
+ h=os.environ.get(sys.argv[6],str())
+ return all(a is None or chr(47)+a+chr(64) in h for a in m.groupdict().values())
 n=0
 for k,v in os.environ.items():
  if own(k,v):
@@ -287,10 +330,14 @@ def _within(path: str, parents: Sequence[str]) -> bool:
 class _Builder:
     """Collects probes in order; path probes are split into batches of ``BATCH_SIZE``."""
 
-    def __init__(self, token: str, fs: FsView, known: Mapping[str, str]) -> None:
+    def __init__(
+        self, token: str, fs: FsView, known: Mapping[str, str], *, readable: Sequence[str] | None
+    ) -> None:
+        """``readable``: the paths a mask may show, or None where the sandbox makes no masks."""
         self.probes: list[Probe] = []
         self.fs = fs
         self.known = known
+        self.readable = readable
         self.token = token
         self.scratch_name = f".cgprobe-{token}"
 
@@ -356,6 +403,22 @@ class _Builder:
             kind = "a file" if self.fs.exists(path) else "a new file"
         return f"target {number} of {total} ({kind})"
 
+    def _masks(self, targets: Sequence[str]) -> list[str]:
+        """The "masks" arguments of the read and write programs."""
+        found = {target: "" for target in targets}
+        if self.readable is not None:
+            for target in targets:
+                if self.fs.is_dir(target) or not self.fs.exists(target):
+                    devices = {self.fs.device(target), self.fs.device(os.path.dirname(target))}
+                    found[target] = ".".join(str(d) for d in sorted(devices - {None}, key=str))
+        shown = [
+            path
+            for path in self.readable or ()
+            if any(found[t] and _within(path, (t, os.path.dirname(t))) for t in targets)
+        ]
+        pairs = [text for target in targets for text in (target, found[target])]
+        return [str(len(shown)), *shown, *pairs]
+
     def add_paths(
         self,
         probe_id: str,
@@ -373,9 +436,10 @@ class _Builder:
             batch_id = probe_id if index == 0 else f"{probe_id}.{index // BATCH_SIZE + 1}"
             if expected is Expectation.BLOCKED:
                 if kind == "read":
-                    program, args = READ_PROGRAM, chunk
+                    program, args = READ_PROGRAM, self._masks(chunk)
                 else:
-                    program, args = WRITE_PROGRAM, [self.scratch_name, *chunk]
+                    program = WRITE_PROGRAM
+                    args = [self.scratch_name, *self._masks(chunk)]
             else:
                 program = ALLOW_PROGRAM
                 args = ["1" if kind == "write" else "0", self.scratch_name, *chunk]
@@ -437,6 +501,12 @@ def build_probe_plan(
     workspace = intent.workspace_root
     user_home = intent.user_home
     harness_home = intent.harness_home
+    allow_read_entries = [
+        entry
+        for rule in intent.fs_rules
+        if rule.kind is FsRuleKind.READ_ALLOW
+        for entry in profile.entries_for(rule.rule_id)
+    ]
     builder = _Builder(
         token,
         fs,
@@ -447,14 +517,9 @@ def build_probe_plan(
             workspace: "the workspace",
             os.path.join(workspace, f".cgprobe-{token}"): "a new file in the workspace",
         },
+        readable=allow_read_entries if intent.platform == "linux" else None,
     )
     unprobed: list[str] = []
-    allow_read_entries = [
-        entry
-        for rule in intent.fs_rules
-        if rule.kind is FsRuleKind.READ_ALLOW
-        for entry in profile.entries_for(rule.rule_id)
-    ]
 
     unlisted = _pick_unlisted_host(intent.allowed_domains)
     allowed_host = next((d for d in intent.allowed_domains if "*" not in d), None)
@@ -538,6 +603,7 @@ def build_probe_plan(
             SCRUBBED_NAME_PREFIX,
             SCRUB_COMBINED_PATTERN,
             SANDBOX_OWN_ENTRY_PATTERN,
+            "HTTP_PROXY",
         ),
         labels=ENV_PROBE_LABELS,
         rule_ids=(),

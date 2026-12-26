@@ -455,6 +455,23 @@ Until then the check had never passed, for two reasons it found:
   credential names counted them. It now accepts an entry only if name and value have the known
   form. A new Claude Code version that changes the form makes `init` fail until it is added.
 
+### What counts as blocked on Linux
+
+On macOS the sandbox refuses a denied path. On Linux it makes a new view of the files: a denied file
+cannot be opened, but a denied directory is replaced by an empty one in memory. Listing it works and
+shows nothing; a file written there is gone when the command ends, and the real directory does not
+change. So on Linux a probe takes a directory for blocked only when
+
+- it is on none of the devices on which `init` found the real directory and its parent before the
+  session, and
+- it shows no name except on the way to a path that the profile lets commands read.
+
+An empty directory that is the real one counts as open. Files, and everything on macOS, must be
+refused. On Linux `GIT_SSH_COMMAND` holds the sign-in for the sandbox's own proxy on this machine.
+The probe accepts it only when `HTTP_PROXY`, which every sandboxed command has, holds the same.
+
+A program that writes into a denied directory gets no error on Linux, and its file is lost.
+
 `harness/tests/probes/test_probe_integration.py` does the same with a live model that copies the
 commands. It needs a login, is gated by `CROSSGUARD_SPIKE=1` and has not passed.
 

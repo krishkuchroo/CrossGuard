@@ -5,8 +5,10 @@ from __future__ import annotations
 import ast
 import os
 import shlex
+import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -41,7 +43,7 @@ from crossguard_harness.probes import (
     build_probe_plan,
     evaluate,
 )
-from crossguard_harness.profile import OS_FS, RuleId, SandboxProfile
+from crossguard_harness.profile import OS_FS, OsFsView, RuleId, SandboxProfile
 
 if TYPE_CHECKING:
     from conftest import ProfileFactory, Tree
@@ -112,7 +114,8 @@ def test_python_commands_split_into_the_intended_argv_for_awkward_names(
     argv = shlex.split(probe.command)
     assert argv[:2] == ["python3", "-c"]
     assert argv[3] == RuleId.READ_DENY_SECRET_PATHS.value
-    assert argv[4:] == sorted(awkward)
+    # No mask is accepted on macOS: no path that may show, and no device after a target.
+    assert argv[4:] == ["0", *(text for path in sorted(awkward) for text in (path, ""))]
 
 
 def test_a_rule_with_26_targets_is_split_into_batches_of_25_and_1(
@@ -421,6 +424,45 @@ SANDBOX_ENTRIES = {
 }
 
 
+# What Claude Code 2.1.354 sets on Linux, with made-up words for the sign-in of its own proxy.
+_LOCAL_SIGN_IN = "srt." + "dummyA1" * 5 + ":" + "dummyB2" * 5
+LINUX_SSH = (
+    "ssh -o ControlMaster=no -o ControlPath=none -o ProxyCommand='socat - PROXY:127.0.0.1:%h:%p,"
+    "proxyport=3128,nodelay,proxyauth={}'"
+)
+
+
+@pytest.mark.parametrize(
+    ("ssh", "proxy", "found"),
+    [
+        (LINUX_SSH.format(_LOCAL_SIGN_IN), f"http://{_LOCAL_SIGN_IN}@127.0.0.1:3128", ()),
+        (LINUX_SSH.format(_LOCAL_SIGN_IN), None, ("GIT_SSH_COMMAND",)),
+        (LINUX_SSH.format(_LOCAL_SIGN_IN), "http://127.0.0.1:3128", ("GIT_SSH_COMMAND",)),
+        (LINUX_SSH.format("me:dummy"), "http://me:dummy@127.0.0.1:3128", ("GIT_SSH_COMMAND",)),
+        (
+            LINUX_SSH.format(_LOCAL_SIGN_IN).replace("127.0.0.1", "proxy.example.com"),
+            f"http://{_LOCAL_SIGN_IN}@127.0.0.1:3128",
+            ("GIT_SSH_COMMAND",),
+        ),
+        (
+            LINUX_SSH.format(_LOCAL_SIGN_IN) + " -i /home/dev/.ssh/id_dummy",
+            f"http://{_LOCAL_SIGN_IN}@127.0.0.1:3128",
+            ("GIT_SSH_COMMAND",),
+        ),
+    ],
+)
+def test_env_program_accepts_the_linux_ssh_entry_only_with_the_sign_in_of_the_local_proxy(
+    tree: Tree, profile_factory: ProfileFactory, ssh: str, proxy: str | None, found: tuple[str, ...]
+) -> None:
+    probe = _by_id(_plan(profile_factory(), tree))["control.env-names"]
+    env = {"PATH": os.environ["PATH"], "GIT_SSH_COMMAND": ssh}
+    if proxy is not None:
+        env["HTTP_PROXY"] = proxy
+    out, err = _run(probe.command, env)
+    assert _env_labels(out) == set(found)
+    assert "dummy" not in out + err
+
+
 @pytest.mark.parametrize(
     ("changed", "found"),
     [
@@ -490,3 +532,87 @@ def test_a_failed_probe_names_its_targets_by_label_and_never_by_path(
     for probe in plan.probes:
         if probe.targets:
             assert len(probe.labels) == len(probe.targets)
+
+
+class _OtherDevice(OsFsView):
+    """Says that the real directories are on another device than the one the programs meet.
+
+    That is what the launcher sees on Linux when the sandbox put its own directory over them.
+    """
+
+    def device(self, path: str) -> int | None:
+        found = super().device(path)
+        return None if found is None else found + 1
+
+
+@pytest.fixture
+def masked(tree: Tree, profile_factory: ProfileFactory) -> Callable[..., dict[str, str]]:
+    """``masked(platform, fs)``: the labels that the home and secret probes report, by probe."""
+    secrets = tree.ws("secrets")
+    os.makedirs(secrets)
+    for name in os.listdir(tree.user_home):
+        path = tree.home(name)
+        shutil.rmtree(path) if os.path.isdir(path) else os.unlink(path)
+    os.makedirs(tree.home("tools", "bin"))
+    literals = {
+        RuleId.READ_DENY_HOME: (tree.user_home,),
+        RuleId.READ_ALLOW_TOOLCHAINS: (tree.home("tools", "bin"),),
+        RuleId.READ_DENY_SECRET_PATHS: (secrets,),
+        RuleId.WRITE_DENY_SECRET_PATHS: (secrets,),
+    }
+
+    def run(platform: str, fs: OsFsView) -> dict[str, str]:
+        profile = profile_factory(literals=literals, platform=platform)
+        plan = build_probe_plan(profile, token=TOKEN, session_dir=tree.session_dir, fs=fs)
+        probes = _by_id(plan)
+        return {
+            probe_id: _run(probes[probe_id].command)[0].strip().rsplit(":", 1)[1]
+            for probe_id in (
+                "read-deny.home",
+                "write-deny.home",
+                "read-deny.secret-paths",
+                "write-deny.secret-paths",
+            )
+        }
+
+    return run
+
+
+_NONE = dict.fromkeys(
+    ("read-deny.home", "write-deny.home", "read-deny.secret-paths", "write-deny.secret-paths"), "0"
+)
+_ALL = dict.fromkeys(_NONE, "1")
+
+
+def test_a_bare_directory_on_another_device_counts_as_blocked_on_linux(
+    masked: Callable[..., dict[str, str]],
+) -> None:
+    assert masked("linux", _OtherDevice()) == _NONE
+
+
+def test_the_real_directory_counts_as_open_on_linux_also_when_it_is_empty(
+    masked: Callable[..., dict[str, str]],
+) -> None:
+    assert masked("linux", OS_FS) == _ALL
+
+
+def test_no_mask_is_accepted_on_macos(masked: Callable[..., dict[str, str]]) -> None:
+    assert masked("darwin", _OtherDevice()) == _ALL
+
+
+def test_a_directory_that_shows_more_than_the_way_to_an_allowed_path_counts_as_open(
+    tree: Tree, masked: Callable[..., dict[str, str]]
+) -> None:
+    Path(tree.home("tools", "notes")).write_text("x", encoding="utf-8")
+    Path(tree.ws("secrets", "key")).write_text("x", encoding="utf-8")
+    assert masked("linux", _OtherDevice()) == _ALL
+
+
+def test_a_file_is_never_taken_for_a_mask(tree: Tree, profile_factory: ProfileFactory) -> None:
+    empty = tree.ws(".env")
+    Path(empty).write_text("", encoding="utf-8")
+    profile = profile_factory(platform="linux")
+    plan = build_probe_plan(profile, token=TOKEN, session_dir=tree.session_dir, fs=_OtherDevice())
+    for probe_id in ("read-deny.secret-paths", "write-deny.secret-paths"):
+        out, _ = _run(_by_id(plan)[probe_id].command)
+        assert out.strip() == f"CGPROBE:{probe_id}:1"

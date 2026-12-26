@@ -65,11 +65,18 @@ SANDBOX_OWN_ENTRY_PATTERN = "|".join(
         "|credential[.]http://127[.]0[.]0[.]1:[0-9]{1,5}[.]helper.). ?)+",
         "GIT_SSH_COMMAND ssh -o ControlMaster.no -o ControlPath.none -o ProxyCommand.."
         "/bin/sh -c .eval [^ ]*SRT_SSH_PROXY_COMMAND:[?].*",
+        "GIT_SSH_COMMAND ssh -o ControlMaster.no -o ControlPath.none -o ProxyCommand.."
+        "soca[t] - PROXY:127[.]0[.]0[.]1:%h:%p,proxyport.[0-9]{1,5},nodelay,proxyauth."
+        "(?P<proxy>srt[.][A-Za-z0-9]{24,}:[A-Za-z0-9]{24,}).",
     )
 )
-"""``NAME value`` entries the agent's own sandbox sets for each command (seen in 2.1.353).
+"""``NAME value`` entries the agent's own sandbox sets for each command (seen in 2.1.353
+on macOS and 2.1.354 on Linux).
 
-They carry a proxy address and git's trusted directories, no credential. Name and value are
+They carry a proxy address and git's trusted directories, no credential of the user. On Linux the
+ssh command also carries the sign-in for the sandbox's own proxy on this machine, the named group:
+the probe accepts it only when ``HTTP_PROXY``, which every sandboxed command has, holds the same.
+ Name and value are
 matched together, so a credential under one of these names is still counted. A value of another
 shape is counted too: a new sandbox version fails the probe instead of passing it.
 
