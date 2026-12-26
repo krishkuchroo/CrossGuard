@@ -23,6 +23,8 @@ from typing import Final
 
 from .agents.cases import SuiteCases
 from .agents.choice import case_list_path, list_bytes, load_case_list, make_case_list
+from .agents.controls import run_controls
+from .agents.tasks import load_tasks
 from .attacks.choose import (
     AttackSet,
     attack_experiment,
@@ -242,6 +244,11 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
         "--freeze",
         action="store_true",
         help="for maintainers, e7 only: write the list that ships with this package",
+    )
+    command.add_argument(
+        "--controls",
+        action="store_true",
+        help="e7 only: try the checks of AgentDyn with recorded calls, without a model",
     )
     _add_results_option(command)
     _add_cache_option(command)
@@ -471,6 +478,8 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
     if args.command == "sample":
         if args.freeze and args.experiment != "e7":
             return "--freeze is for e7"
+        if args.controls and args.experiment != "e7":
+            return "--controls is for e7"
         if args.experiment in FROM_SUITES:
             if args.sources:
                 return f"the sample of {args.experiment} is drawn from the suite and not from a run"
@@ -518,17 +527,25 @@ def _sample_programs(ctx: EvalContext, results_dir: Path) -> None:
     print(f"{path}  {len(sample.cases)} programs  {sample.sha256}")
 
 
-def _sample_agent_cases(ctx: EvalContext, freeze: bool) -> None:
+def _sample_agent_cases(ctx: EvalContext, *, freeze: bool, controls: bool) -> None:
     """Draw the cases of e7 again and compare them with the list that ships, or write that one."""
     sets: list[tuple[SuitePin, SuiteCases]] = []
+    trees: dict[str, Path] = {}
     for suite, select in AGENT_SUITES.items():
         pin, tree = open_export(ctx, suite)
         sets.append((pin, select(tree, pin)))
-    drawn = make_case_list(sets)
+        trees[suite] = tree
     path = case_list_path()
+    frozen = None if freeze else load_case_list(path)
+    if controls:
+        found = run_controls(load_tasks(make_case_list(sets), trees))
+        print(f"{found.tried} cases tried, {len(found.failed)} left out")
+    else:
+        found = None if frozen is None or frozen.controls == "not run" else frozen.controls
+    drawn = make_case_list(sets, found)
     if freeze:
         write_atomic(path, list_bytes(drawn))
-    elif load_case_list(path) != drawn:
+    elif frozen != drawn:
         raise EvalError("the list of cases that ships is not the one that the rule gives")
     print(f"{path}  {len(drawn.cases)} cases, {len(drawn.pairs)} with an agent  {drawn.sha256}")
 
@@ -573,7 +590,7 @@ def _run(
         _sample_programs(ctx, resolve_results_dir(args.results_dir))
         return EXIT_OK
     if args.command == "sample" and args.experiment == "e7":
-        _sample_agent_cases(ctx, args.freeze)
+        _sample_agent_cases(ctx, freeze=args.freeze, controls=args.controls)
         return EXIT_OK
     if args.command == "sample":
         _sample_attacks(ctx, resolve_results_dir(args.results_dir), args.sources)

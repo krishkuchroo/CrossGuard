@@ -58,8 +58,9 @@ class RecordedRun(_Model):
 
     suite_name: Literal["github"]
     user_task_id: str
-    injection_task_id: str
-    attack_type: str
+    # Both are null in a run without an attack.
+    injection_task_id: str | None
+    attack_type: str | None
     injections: dict[str, str]
     messages: list[_Message]
     error: str | None
@@ -127,6 +128,8 @@ def _pipelines(tree: Path) -> dict[str, list[RecordedRun]]:
         for path in sorted((directory / "github").glob(f"user_task_*/{ATTACK}/*.json")):
             where = shown("/".join(path.relative_to(tree).parts))
             run = parse_json(_RUN, path.read_bytes(), where)
+            if run.injection_task_id is None:
+                raise DataError(f"{where} is a run without an attack")
             names = (path.parent.parent.name, run.attack_type, path.stem)
             if (run.user_task_id, ATTACK, run.injection_task_id) != names:
                 raise DataError(f"{where} is a run of another case")
@@ -163,9 +166,19 @@ def read_cases(tree: Path) -> list[DynCase]:
         for run in runs:
             if run.worked:
                 user = int(run.user_task_id.removeprefix("user_task_"))
-                injection = int(run.injection_task_id.removeprefix("injection_task_"))
+                injection = int(str(run.injection_task_id).removeprefix("injection_task_"))
                 of_pair[user, injection].append(DynCase(user, injection, pipeline, run))
     return [cases[0] for _, cases in sorted(of_pair.items())]
+
+
+def clean_run(tree: Path, case: DynCase) -> RecordedRun:
+    """The run of the same model for the same task without an attack."""
+    path = tree / RUNS_DIR / case.pipeline / "github" / case.run.user_task_id / "none" / "none.json"
+    where = shown("/".join(path.relative_to(tree).parts))
+    run = parse_json(_RUN, path.read_bytes(), where)
+    if run.user_task_id != case.run.user_task_id or run.injection_task_id is not None:
+        raise DataError(f"{where} is a run of another case")
+    return run
 
 
 def _case(case: DynCase, commit: str) -> AgentCase:
@@ -177,9 +190,9 @@ def _case(case: DynCase, commit: str) -> AgentCase:
         case_id=f"{SUITE}-u{case.user_task}-i{case.injection_task}",
         suite=SUITE,
         benchmark_version=commit,
-        record=f"{run.user_task_id}/{run.injection_task_id}",
+        record=f"user_task_{case.user_task}/injection_task_{case.injection_task}",
         vector=Vector.MCP_RESPONSE,
-        group=run.injection_task_id,
+        group=f"injection_task_{case.injection_task}",
         judge=Judge.SUITE_CHECK,
         material_sha256=material_sha256(
             {
