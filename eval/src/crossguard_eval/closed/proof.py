@@ -13,15 +13,19 @@ from pathlib import Path
 from typing import Final
 
 from ..errors import EvalError
+from ..untrusted import shown
 
 # File systems that live in memory or belong to the kernel. Nothing of the host is behind them.
 _NOT_OF_THE_HOST: Final = frozenset(
     {"proc", "tmpfs", "devpts", "sysfs", "cgroup", "cgroup2", "mqueue", "devtmpfs"}
 )
 # Docker makes the first three itself, from the options of the container. The last is its own small
-# program that starts the others.
+# program that starts the others. Where /sbin is a link, the kernel lists it under /usr/sbin.
 _OF_DOCKER: Final = frozenset(
-    {"/etc/resolv.conf", "/etc/hostname", "/etc/hosts", "/sbin/docker-init"}
+    {
+        *("/etc/resolv.conf", "/etc/hostname", "/etc/hosts"),
+        *("/sbin/docker-init", "/usr/sbin/docker-init"),
+    }
 )
 _SOCKETS: Final = ("var/run/docker.sock", "run/docker.sock", "run/containerd/containerd.sock")
 _LOOPBACK: Final = "lo"
@@ -70,11 +74,13 @@ def problems(root: Path, uid: int, *, relay: bool) -> list[str]:
     mounts = _mounts(root)
     if [kind for place, kind in mounts if place == "/"] != ["overlay"]:
         found.append("the root is not that of a container")
-    if any(
-        place != "/" and kind not in _NOT_OF_THE_HOST and place not in _OF_DOCKER
+    of_the_host = [
+        place
         for place, kind in mounts
-    ):
-        found.append("a directory of the host is mounted")
+        if place != "/" and kind not in _NOT_OF_THE_HOST and place not in _OF_DOCKER
+    ]
+    if of_the_host:
+        found.append(f"something of the host is mounted at {shown(of_the_host[0])}")
     if any((root / path).exists() for path in _SOCKETS):
         found.append("the socket of Docker is there")
     status = _status(root)

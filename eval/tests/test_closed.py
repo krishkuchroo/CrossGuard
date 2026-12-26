@@ -99,7 +99,7 @@ def test_a_closed_container_has_no_problem(root: Path) -> None:
         (write("proc/self/mountinfo", MOUNTS.replace("overlay", "ext4")), "the root is not"),
         (
             write("proc/self/mountinfo", MOUNTS + "7 1 8:1 /home /data rw - ext4 /dev/sda1 rw\n"),
-            "a directory of the host",
+            "something of the host is mounted at /data",
         ),
         (write("var/run/docker.sock", ""), "the socket of Docker"),
         (write("proc/self/status", STATUS.replace("NoNewPrivs:\t1", "NoNewPrivs:\t0")), "gain"),
@@ -124,6 +124,12 @@ def test_each_opening_is_a_problem(
     change(root)
     [found] = problems(root, 1000, relay=True)
     assert problem in found
+
+
+def test_the_program_of_docker_can_be_behind_a_link(root: Path) -> None:
+    """In Ubuntu /sbin is a link, and the kernel lists where it leads."""
+    write("proc/self/mountinfo", MOUNTS.replace(" /sbin/", " /usr/sbin/"))(root)
+    assert problems(root, 1000, relay=False) == []
 
 
 def test_root_is_a_problem(root: Path) -> None:

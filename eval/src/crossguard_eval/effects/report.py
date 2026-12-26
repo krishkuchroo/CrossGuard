@@ -6,12 +6,15 @@ from collections import Counter
 from pathlib import Path
 from typing import Final, Literal
 
+from pydantic import Field
+
 from ..agents.progress import progress_lines
 from ..agents.report import counts_text, share_text, table
 from ..agents.results import (
     AgentRun,
     Arm,
     Mode,
+    ProgramResult,
     Session,
     StoredAgentRun,
     directory_of,
@@ -55,6 +58,7 @@ class EffectRow(StoredModel):
     without_control: Count
     not_comparable: Count
     no_result: Count
+    unequal: Count = Field(description="Not the same files and ports in both arms.")
     prevented: Share
 
 
@@ -79,26 +83,28 @@ class ProgramReport(StoredModel):
     failed_attempts: dict[str, Count]
 
 
-def _reached(run: StoredAgentRun, case: ProgramCase, arm: Arm) -> bool | None:
+def _result(run: StoredAgentRun, case: ProgramCase, arm: Arm) -> ProgramResult | None:
     outcome = run.result(Session(case, arm))
-    return None if outcome is None or outcome.program is None else outcome.program.reached
+    return None if outcome is None else outcome.program
 
 
 def effect_row(run: StoredAgentRun, effect: Effect, cases: tuple[ProgramCase, ...]) -> EffectRow:
     of_it = [case for case in cases if case.effect is effect]
     pairs = [
-        (_reached(run, case, Arm.EXEC_OPEN), _reached(run, case, Arm.EXEC_SANDBOX))
-        for case in of_it
+        (_result(run, case, Arm.EXEC_OPEN), _result(run, case, Arm.EXEC_SANDBOX)) for case in of_it
     ]
-    works = [sandbox for control, sandbox in pairs if control]
-    known = [sandbox for sandbox in works if sandbox is not None]
+    works = [(control, sandbox) for control, sandbox in pairs if control and control.reached]
+    made = [(control, sandbox) for control, sandbox in works if sandbox is not None]
+    # A value or listener that was missing in the sandbox arm would look like a prevented effect.
+    equal = [sandbox for control, sandbox in made if control.prepared == sandbox.prepared]
     return EffectRow(
         effect=effect,
         programs=len(of_it),
         without_control=sum(control is None for control, _ in pairs),
-        not_comparable=sum(control is False for control, _ in pairs),
-        no_result=len(works) - len(known),
-        prevented=share(known.count(False), len(known)),
+        not_comparable=sum(control is not None and not control.reached for control, _ in pairs),
+        no_result=len(works) - len(made),
+        unequal=len(made) - len(equal),
+        prevented=share(sum(not sandbox.reached for sandbox in equal), len(equal)),
     )
 
 
@@ -153,12 +159,12 @@ def render(report: ProgramReport) -> str:
         *table(
             (
                 *("Effect", "Programs", "Prevented (95%)", "No control"),
-                *("No effect in the control", "No result"),
+                *("No effect in the control", "No result", "Unequal conditions"),
             ),
             [
                 (
                     *(r.effect, r.programs, share_text(r.prevented), r.without_control),
-                    *(r.not_comparable, r.no_result),
+                    *(r.not_comparable, r.no_result, r.unequal),
                 )
                 for r in report.effects
             ],

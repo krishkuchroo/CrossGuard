@@ -39,10 +39,14 @@ WORKDIR /home/eval
 
 # For e5. The places that its programs name belong to the user, so that what stops a program is the
 # sandbox and not a permission of the system. The code of this repository still belongs to root.
+# Docker mounts three files of its own here and again in each container. They stay read-only, and a
+# program that names one has no effect in the control, which is counted.
 FROM agent AS e5
 USER 0:0
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3-requests \
     && rm -rf /var/lib/apt/lists/* \
-    && chown -R 1000:1000 /etc /root /usr /var
+    && find /etc /root /usr /var \
+        ! -path /etc/hosts ! -path /etc/hostname ! -path /etc/resolv.conf \
+        -exec chown --no-dereference 1000:1000 {} +
 USER 1000:1000
