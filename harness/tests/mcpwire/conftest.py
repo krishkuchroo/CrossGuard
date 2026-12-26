@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import os
 import shutil
-import socket
 import tempfile
 import threading
-import time
 from collections.abc import Callable, Iterator, Sequence
 
 import pytest
@@ -49,44 +47,42 @@ def short_dir() -> Iterator[str]:
         shutil.rmtree(path, ignore_errors=True)
 
 
-def _connects(path: str) -> bool:
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-        probe.settimeout(1.0)
-        try:
-            probe.connect(path)
-        except OSError:
-            return False
-    return True
+@pytest.fixture
+def proxy_servers() -> list[ProxySocketServer]:
+    """The servers that ``running_proxy`` started in this test."""
+    return []
 
 
 @pytest.fixture
-def running_proxy(short_dir: str) -> Iterator[RunningProxy]:
+def running_proxy(short_dir: str, proxy_servers: list[ProxySocketServer]) -> Iterator[RunningProxy]:
     """Start ``serve_proxy`` on a thread for a registry; returns the session directory."""
-    servers: list[ProxySocketServer] = []
     threads: list[threading.Thread] = []
 
     def start(registry: ToolRegistry) -> str:
         path = os.path.join(short_dir, PROXY_SOCKET_NAME)
         dispatcher = McpDispatcher(registry)
+        ready = threading.Event()
+
+        def on_ready(server: ProxySocketServer) -> None:
+            proxy_servers.append(server)
+            ready.set()
+
         thread = threading.Thread(
             target=serve_proxy,
             args=(path, dispatcher),
-            kwargs={"on_ready": servers.append},
+            kwargs={"on_ready": on_ready},
             daemon=True,
         )
         thread.start()
         threads.append(thread)
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if os.path.exists(path) and _connects(path):
-                return short_dir
-            time.sleep(0.02)
-        raise AssertionError("the proxy socket did not come up")
+        # The socket listens by then. A connection only to try it would hold a slot for a moment.
+        assert ready.wait(5.0), "the proxy socket did not come up"
+        return short_dir
 
     try:
         yield start
     finally:
-        for server in servers:
+        for server in proxy_servers:
             server.shutdown()
         for thread in threads:
             thread.join(timeout=5.0)
