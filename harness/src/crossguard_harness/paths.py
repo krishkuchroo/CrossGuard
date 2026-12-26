@@ -179,6 +179,17 @@ def temp_roots(environ: Mapping[str, str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(roots))
 
 
+def agent_temp_dir(environ: Mapping[str, str]) -> str | None:
+    """The directory below ``TMPDIR`` that Claude Code makes for the commands of this account.
+
+    It stays the real one in the sandbox and is writable there. None when ``TMPDIR`` does not
+    decide the place.
+    """
+    if environ.get("CLAUDE_CODE_TMPDIR") or not environ.get("TMPDIR"):
+        return None
+    return os.path.join(os.path.realpath(environ["TMPDIR"]), f"claude-{os.getuid()}")
+
+
 def check_workspace_root(path: str, *, user_home: str) -> str:
     """Refuse a workspace root that would make the generated rules meaningless or ambiguous."""
     if path == "/":

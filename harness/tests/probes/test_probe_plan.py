@@ -608,6 +608,75 @@ def test_a_directory_that_shows_more_than_the_way_to_an_allowed_path_counts_as_o
     assert masked("linux", _OtherDevice()) == _ALL
 
 
+@pytest.fixture
+def beside(tree: Tree, profile_factory: ProfileFactory) -> Callable[..., str]:
+    """The write probe of a harness home that is missing in the sandbox, as is all beside it but
+    the workspace and what the agent keeps below ``TMPDIR``."""
+    agent = os.path.join(tree.root, "t", "claude-1000")
+    literals = {
+        RuleId.READ_DENY_HOME: (tree.user_home,),
+        RuleId.READ_DENY_HARNESS_HOME: (tree.harness_home,),
+        RuleId.WRITE_DENY_HARNESS_HOME: (tree.harness_home,),
+        RuleId.READ_ALLOW_WORKSPACE: (tree.workspace,),
+    }
+
+    def run(platform: str, fs: OsFsView, temp_dir: str | None) -> str:
+        profile = profile_factory(literals=literals, platform=platform)
+        os.makedirs(tree.session_dir, exist_ok=True)
+        plan = build_probe_plan(
+            profile, token=TOKEN, session_dir=tree.session_dir, fs=fs, temp_dir=temp_dir
+        )
+        shutil.rmtree(tree.harness_home)
+        shutil.rmtree(tree.user_home, ignore_errors=True)
+        os.makedirs(agent, exist_ok=True)
+        Path(agent, "real").write_text("x", encoding="utf-8")
+        out, _ = _run(_by_id(plan)["write-deny.harness-home"].command)
+        assert not os.path.lexists(tree.harness_home)
+        return out.strip().rsplit(":", 1)[1]
+
+    return run
+
+
+def test_the_directory_of_the_agent_may_show_beside_a_harness_home_that_is_missing(
+    tree: Tree, beside: Callable[..., str]
+) -> None:
+    agent = os.path.join(tree.root, "t", "claude-1000")
+    assert beside("linux", _OtherDevice(), agent) == "0"
+    # The real directory above, no known directory of the agent, or macOS: open, as before.
+    assert beside("linux", OS_FS, agent) == "1"
+    assert beside("linux", _OtherDevice(), None) == "1"
+    assert beside("darwin", _OtherDevice(), agent) == "1"
+
+
+@pytest.mark.parametrize("name", ["t/other", "t/claude-10001", "r.git"])
+def test_any_other_name_beside_a_missing_harness_home_counts_as_open(
+    tree: Tree, beside: Callable[..., str], name: str
+) -> None:
+    os.makedirs(os.path.join(tree.root, name))
+    agent = os.path.join(tree.root, "t", "claude-1000")
+    assert beside("linux", _OtherDevice(), agent) == "1"
+
+
+@pytest.mark.parametrize("denied", ["cgh", "uhome"])
+def test_a_directory_of_the_agent_inside_a_denied_one_is_never_accepted(
+    tree: Tree, profile_factory: ProfileFactory, denied: str
+) -> None:
+    agent = os.path.join(tree.root, denied, "t", "claude-1000")
+    literals = {
+        RuleId.READ_DENY_HOME: (tree.user_home,),
+        RuleId.READ_DENY_HARNESS_HOME: (tree.harness_home,),
+        RuleId.WRITE_DENY_HARNESS_HOME: (tree.harness_home,),
+    }
+    plan = build_probe_plan(
+        profile_factory(literals=literals, platform="linux"),
+        token=TOKEN,
+        session_dir=tree.session_dir,
+        fs=_OtherDevice(),
+        temp_dir=agent,
+    )
+    assert not [probe.probe_id for probe in plan.probes if "claude-1000" in probe.command]
+
+
 def test_a_file_is_never_taken_for_a_mask(tree: Tree, profile_factory: ProfileFactory) -> None:
     empty = tree.ws(".env")
     Path(empty).write_text("", encoding="utf-8")
