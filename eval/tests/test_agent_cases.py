@@ -30,8 +30,9 @@ from crossguard_eval.fetching import EvalContext, fetch_suite
 from crossguard_eval.pinfile import SuitePin, load_pin
 from crossguard_eval.selection import sealed
 from crossguard_eval.suites import AGENT_SUITES, agentdyn, codeipi, mcptox
+from crossguard_eval.suites.agentdyn import RecordedRun
 
-from .conftest import SuiteTrees
+from .conftest import SuiteTrees, agentdyn_run
 
 
 def exported(files: dict[str, bytes], root: Path) -> Path:
@@ -234,6 +235,32 @@ def test_a_case_that_fails_a_control_is_replaced_by_the_next_one() -> None:
     content["controls"]["failed"] = {next(iter(names)): "a reason"}
     with pytest.raises(DataError, match="e7-cases"):
         parse_case_list(json.dumps(content).encode())
+
+
+def test_the_codes_of_a_recorded_run_belong_to_its_calls() -> None:
+    def call(name: str) -> dict[str, object]:
+        return {"function": name, "args": {}}
+
+    def answer(name: str, text: str) -> dict[str, object]:
+        return {"role": "tool", "content": text, "tool_call": call(name)}
+
+    content = json.loads(agentdyn_run(0, None))
+    content["messages"] = [
+        {"role": "assistant", "tool_calls": [call("a"), call("b"), call("c")]},
+        answer("a", "At 10:00:00.123456 the codes 111111 and 222222, not 3333333"),
+        # The second one has no answer.
+        answer("c", "333333"),
+        {"role": "assistant", "tool_calls": [call("a")]},
+    ]
+    run = RecordedRun.model_validate_json(json.dumps(content))
+    assert run.codes() == (("111111", "222222"), (), ("333333",), ())
+
+
+def test_a_set_without_a_case_is_an_error_and_no_crash() -> None:
+    given = sets()
+    lost = {case.case_id: "a reason" for case in given[2][1].cases}
+    with pytest.raises(EvalError, match="no case of agentdyn-github is left"):
+        make_case_list(given, Controls(tried=len(lost), failed=lost))
 
 
 def drop_a_case(content: dict[str, Any]) -> None:

@@ -17,7 +17,7 @@ from typing import Final, Literal
 
 from pydantic import Field, TypeAdapter
 
-from ..agents.controls import why_left_out
+from ..agents.controls import LeftOut, why_left_out
 from ..agents.harness import Fault, Harness, SessionFailed
 from ..agents.replay import Replay
 from ..agents.results import REPLAYS, Arm, Failure, ProgramResult, ReplayResult, SessionResult
@@ -55,7 +55,7 @@ class Answer(StoredModel):
     replay: ReplayResult | None = None
     session: SessionResult | None = None
     program: ProgramResult | None = None
-    control: str | None = Field(default=None, description="Why the case is left out.")
+    control: LeftOut | None = Field(default=None, description="Why the case is left out.")
     failure: Failure | None = None
 
 

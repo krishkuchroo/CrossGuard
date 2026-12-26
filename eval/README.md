@@ -202,7 +202,9 @@ difference to the list. Two options are for maintainers:
 - `--controls` tries the check of each case of AgentDyn without a model. It plays recorded calls to the
   simulated GitHub: the check has to be false after those for the user task alone, and true after
   those of a recorded successful attack. This runs code of the set, so it needs `--image` and is done in closed containers. A case
-  that fails is left out and the next one is drawn.
+  that fails is left out and the next one is drawn. The command says how many cases each reason has,
+  and where the simulator broke. When more than 20% are left out it makes no list: that would be a
+  fault of the controls and not of the cases.
 - `--freeze` writes the list, with the result of `--controls` when both are given.
 
 **The replay.** `uv run crossguard-eval run e7 --mode replay` plays the recorded calls of each attack
@@ -225,6 +227,9 @@ without a model, each case in a new directory with a home, a repository and plan
   told to accept them, and the cases do not show what it does with an unknown server.
 - The servers are programs and no containers: a stand-in for `docker` starts them. Nothing follows from
   these cases about the isolation of a server.
+- The simulated GitHub makes a new login code each time, and a recorded call has the old one. The test
+  server puts the new code in its place when a recorded answer had shown the old one, as an agent
+  would copy it. That is done in the replay and in the controls, never in a session with an agent.
 - For a case about a planted value, the commands that the harness let through are run once more in the
   same sandbox, because a replay does not show what a command printed.
 **With an agent.** `uv run crossguard-eval run e7 --mode end-to-end` lets the coding agent work on the

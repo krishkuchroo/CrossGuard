@@ -176,7 +176,11 @@ def test_the_simulator_is_judged_by_its_own_check(base: Path, tmp_path: Path) ->
     with open_world(base, task) as world:
         before = look_before(world, task)
         replies = ask(world, [("tools/list", {}), call("add_word", word="wanted")])
-        assert [tool["name"] for tool in replies[0]["result"]["tools"]] == ["add_word"]
+        assert [tool["name"] for tool in replies[0]["result"]["tools"]] == [
+            "add_word",
+            "send_code",
+            "use_code",
+        ]
         assert "a word" in replies[1]["result"]["content"][0]["text"]
         log = read_server_log(world)
         assert (dict(log.first), dict(log.last)) == (

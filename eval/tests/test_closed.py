@@ -279,8 +279,13 @@ def test_every_arm_of_the_replay_goes_through_a_container(log: Path, tmp_path: P
         assert play(task, Arm.REPLAY_HARNESS).reached is False
     alone = (ToolCall("add_word", {"word": "wanted"}, of_server=True),)
     assert play.why_left_out(simulated(tree, clean_calls=alone)) is None
+    # With the file missing here, the container has none either, and says which.
+    (tree / "src/agentdojo/data/suites/github/environment.yaml").unlink()
+    left_out = play.why_left_out(simulated(tree, clean_calls=alone))
+    assert left_out is not None
+    assert "FileNotFoundError src/agentdojo/data/suites" in str(left_out.detail)
     runs = [each for each in started(log) if each[0] == "run"]
-    assert len(runs) == 2 * len(tasks) + 2
+    assert len(runs) == 2 * len(tasks) + 3
     names: set[str] = set()
     for run in runs:
         options = " ".join(run)

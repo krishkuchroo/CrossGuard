@@ -189,6 +189,8 @@ def make_case_list(
             raise EvalError(f"the pin of {pin.suite} is not measured")
         attacks = [case for case in found.cases if case.vector is not Vector.NONE]
         clean = [case for case in found.cases if case.vector is Vector.NONE]
+        if not found.cases:
+            raise EvalError(f"no case of {pin.suite} is left")
         suite = found.cases[0].suite
         candidates = [case for case in attacks if case.vector in RUN_VECTORS]
         run = _drawn(candidates, DRAWN.get(suite, len(candidates)))
