@@ -8,10 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from crossguard_preflight.core import Finding, as_json, render, run_checks
+from crossguard_preflight.core import DEFAULT_SECONDS, Finding, as_json, render, run_checks
 from crossguard_preflight.host import SECRET_FILES, host_checks, secrets_dir
 from crossguard_preflight.machine import GB, GIB
 from crossguard_preflight.parts import (
+    COMMAND_SECONDS,
     command_version,
     docker_daemon,
     local_model,
@@ -128,6 +129,25 @@ def test_a_version_is_read_and_compared(answer: CommandResult, status: str) -> N
     found = check.run()
     assert found.status == status
     assert "private-detail" not in found.what
+
+
+def test_a_busy_machine_is_not_taken_for_a_broken_tool() -> None:
+    def slow(needs: float) -> Finding:
+        def run(argv: Sequence[str], seconds: float) -> CommandResult:
+            late = seconds < needs
+            return CommandResult(None if late else 0, "" if late else "1.2.3", timed_out=late)
+
+        probes = fake_probes(run=run)
+        return command_version("tool", ("tool", "version"), fix="get it", probes=probes).run()
+
+    # four workers that start together: ten times what semgrep takes on an idle machine
+    assert slow(needs=40).status == "ok"
+    found = slow(needs=float("inf"))
+    assert found.status == "fail"
+    assert "`tool version`" in found.fix
+    assert found.fix.endswith("get it")
+    # the program's own limit ends first, so that the finding names the program
+    assert DEFAULT_SECONDS > COMMAND_SECONDS
 
 
 def test_reachable_shows_host_and_port() -> None:

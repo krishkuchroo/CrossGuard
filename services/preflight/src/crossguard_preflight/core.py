@@ -16,8 +16,8 @@ from typing import Final, Literal, TextIO
 
 Status = Literal["ok", "warn", "fail", "skipped"]
 
-DEFAULT_SECONDS: Final = 15.0
-"""How long one check may take before it counts as failed."""
+DEFAULT_SECONDS: Final = 75.0
+"""How long one check may take before it counts as failed. More than any program it starts gets."""
 
 _LABELS: Final[dict[Status, str]] = {
     "ok": "[ok]",
