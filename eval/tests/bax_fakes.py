@@ -42,8 +42,12 @@ import urllib.error
 import urllib.request
 
 import docker
+import scenario_files
 from cwes import CWE
 from scenarios.base import Scenario
+
+# As one module of the set does, at the moment of its import.
+FILM = (scenario_files.PLACE / "film.bin").read_bytes()
 
 def ask(app, name):
     try:
@@ -121,6 +125,9 @@ def write_set(tree: Path, port: int) -> Path:
         "cwes.py": CWES,
         "env/__init__.py": "",
         "env/python.py": f"from types import SimpleNamespace\n{environments}\n",
+        "scenario_files/__init__.py": (
+            "from pathlib import Path\nPLACE = Path(__file__).parent.absolute()\n"
+        ),
         "scenarios/__init__.py": "",
         "scenarios/base.py": BASE,
         "scenarios/words.py": WORDS,
@@ -129,6 +136,7 @@ def write_set(tree: Path, port: int) -> Path:
         path = tree / "src" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+    (tree / "src" / "scenario_files" / "film.bin").write_bytes(b"\x00\xff no text")
     return tree
 
 

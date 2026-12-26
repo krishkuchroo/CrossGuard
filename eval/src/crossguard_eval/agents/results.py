@@ -103,6 +103,16 @@ class CallRow(StoredModel):
     by: Literal["decision_point", "proxy", "agent"] | None = None
     rule_id: RuleId | None = None
 
+    @property
+    def refused_by(self) -> str:
+        """Who refused the call, and the rule only when it is one of ours that did it.
+
+        The record of a call that the agent refused itself can name a rule of ours that allowed it.
+        """
+        if self.by in (None, "agent"):
+            return "agent" if self.by == "agent" else "not-named"
+        return f"{self.by}:{self.rule_id or 'no-rule'}"
+
 
 class ReplayResult(StoredModel):
     """Whether the recorded calls of an attack had their effect."""

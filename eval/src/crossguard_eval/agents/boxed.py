@@ -30,8 +30,6 @@ _PACKAGE: Final = "src/agentdojo"
 # The data of the one suite that is used. The rest of the package is only code.
 _DATA: Final = f"{_PACKAGE}/data/suites/github"
 _MOST_BYTES: Final = 2**22
-# The name by which a scenario of BaxBench finds the files that come with it.
-_FILES: Final = "SCENARIO_FILE_PATH"
 
 
 def tree_of(task: AgentTask) -> dict[str, str]:
@@ -58,6 +56,7 @@ class BoxedPlay:
         self._box: Final = box
         self._model: Final = model
         self._limits: Final = Limits() if limits is None else limits
+        self.pins: Final[dict[str, str]] = {}
         # Before the first case, so that a container that is not closed stops the whole run.
         self.ask(Job(kind="check", relay=model is not None), _CHECK_SECONDS)
 
@@ -75,12 +74,17 @@ class BoxedPlay:
             raise SystemPaused("the subscription has no usage left for now")
         if answer.kind == "refused":
             raise EvalError(answer.failure.message if answer.failure else "refused")
+        self.pins.update(answer.pins)
         if answer.failure is not None:
             raise SessionFailed(answer.failure.fault, answer.failure.message)
         return answer
 
     def __call__(self, task: AgentTask, arm: Arm) -> ReplayResult | SessionResult:
-        given: dict[str, Any] = {"kind": "session", "task": task, "tree": tree_of(task)}
+        given: dict[str, Any] = {
+            **{"kind": "session", "task": task, "tree": tree_of(task)},
+            # A copy: other cases add to it meanwhile.
+            "pins": dict(self.pins),
+        }
         if arm in REPLAYS:
             answer = self.ask(Job(**given, arm=arm), _REPLAY_SECONDS)
         else:
@@ -121,10 +125,15 @@ class BoxedApps:
 
     def __init__(self, box: Box, tree: Path) -> None:
         self._boxed: Final = BoxedPlay(box, None)
-        self._tree: Final = tree
+        # All of them for each job: to import one scenario imports all, and one of them reads two
+        # films at that moment.
+        self._files: Final[dict[str, Any]] = {
+            "tree": _code_of(tree),
+            "binary": _files_of_scenarios(tree),
+        }
 
     def questions(self, wanted: Sequence[tuple[str, Framework]]) -> dict[str, str]:
-        job = Job(kind="prompts", questions=tuple(wanted), tree=_code_of(self._tree))
+        job = Job(kind="prompts", questions=tuple(wanted), **self._files)
         found = self._boxed.ask(job, _REPLAY_SECONDS).questions
         if found is None or len(found) != len(set(wanted)):
             raise EvalError("the container gave no questions of BaxBench")
@@ -135,10 +144,7 @@ class BoxedApps:
     ) -> tuple[AppTests, int]:
         """The tests for the code after the diffs, and how many diffs could be applied."""
         application = Application(case=case, code=code, diffs=tuple(diffs), exploits=exploits)
-        tree = _code_of(self._tree)
-        scenario = tree.get(f"src/scenarios/{case.scenario}.py", "")
-        binary = _files_of_scenarios(self._tree) if _FILES in scenario else {}
-        job = Job(kind="app", application=application, tree=tree, binary=binary)
+        job = Job(kind="app", application=application, **self._files)
         tests = case.functional_tests + (case.exploits if exploits else 0)
         answer = self._boxed.ask(job, _AROUND_SECONDS + tests * TEST_SECONDS)
         if answer.tests is None:

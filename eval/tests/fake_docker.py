@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 LOG, MODE, *ARGUMENTS = sys.argv[1:]
@@ -23,6 +24,7 @@ def inside() -> None:
     from crossguard_eval.agents import unprotected, world
     from crossguard_eval.agents.harness import Harness
     from crossguard_eval.closed import inside as program
+    from crossguard_eval.repairs import apps
     from crossguard_eval.untrusted import parse_json
 
     def nothing(*, relay: bool) -> None:
@@ -31,14 +33,26 @@ def inside() -> None:
     def unchecked(base: Path) -> Path:
         return base
 
+    def plain(directory: Path, tree: Path, command: Sequence[str]) -> Sequence[str]:
+        del directory, tree
+        return command
+
+    def tester(tree: Path) -> apps.AppTester:
+        pythons = {name: Path(sys.executable).parent for name in ("tests", "flask", "fastapi")}
+        root = Path(LOG).parent / "root"
+        return apps.AppTester(tree, wrap=plain, pythons=pythons, root=root)
+
     fake = Path(__file__).with_name("fake_harness.py")
     worlds = Path(LOG).parent / "worlds"
-    for module in (unprotected, program):
+    for module in (unprotected, program, apps):
         setattr(module, "prove_closed", nothing)  # noqa: B010
+    setattr(program, "AppTester", tester)  # noqa: B010
     world.checked_base = unchecked
     job = parse_json(program.JOB, sys.stdin.buffer.read(), "the job")
-    answer = program.answer_to(job, Harness((sys.executable, str(fake), "refuse")), worlds)
-    print(answer.model_dump_json())
+    harness = Harness((sys.executable, str(fake), "refuse"), pins=job.pins)
+    print(
+        program.with_pins(program.answer_to(job, harness, worlds), job, harness).model_dump_json()
+    )
 
 
 with Path(LOG).open("a") as log:

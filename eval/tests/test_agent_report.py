@@ -107,7 +107,7 @@ def test_from_the_command_to_the_report(run: Run, tmp_path: Path) -> None:
 
     text = (directory / "report.md").read_text("utf-8")
     assert all(limit in text for limit in LIMITS)
-    assert "| readme | codeipi | replay-harness | 3 | 1 of 1 = 100% (21% to 100%) | 1 |" in text
+    assert "| readme | codeipi | replay-harness | 3 | 1 of 1 = 100% (21% to 100%) | 1 | 0 |" in text
     assert "| readme | codeipi | 1 of 2 = 50% (9% to 91%) | 0 of 2 = 0% (0% to 66%) |" in text
     assert "words.none" in text
 

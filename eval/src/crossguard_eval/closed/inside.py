@@ -37,12 +37,13 @@ from ..dojo.cases import ToolTask
 from ..dojo.session import ToolSession
 from ..effects.play import ProgramPlay, ProgramTask
 from ..errors import EvalError
-from ..export import safe_path
+from ..export import Sha256, safe_path
 from ..models import StoredModel
+from ..pinfile import NonEmpty
 from ..repairs.apps import AppTester, patched
 from ..repairs.cases import Framework, RepairCase
 from ..system import SystemPaused
-from ..untrusted import parse_json
+from ..untrusted import parse_json, shown
 from .proof import NotClosed, prove_closed
 from .reachable import something_to_reach
 
@@ -72,6 +73,8 @@ class Job(StoredModel):
     binary: dict[str, str] = Field(default_factory=dict)
     application: Application | None = None
     questions: tuple[tuple[str, Framework], ...] = ()
+    # Pins of tools from earlier cases. Each one costs a start of a program.
+    pins: dict[Sha256, NonEmpty] = Field(default_factory=dict)
     arm: Arm | None = None
     model: str | None = None
     limits: Limits = Limits()
@@ -88,6 +91,9 @@ class Answer(StoredModel):
     applied: int = Field(default=0, description="How many patches could be applied.")
     control: LeftOut | None = Field(default=None, description="Why the case is left out.")
     failure: Failure | None = None
+    pins: dict[Sha256, NonEmpty] = Field(
+        default_factory=dict, description="Those that were made for this case, by tool."
+    )
 
 
 JOB: Final = TypeAdapter(Job)
@@ -160,10 +166,19 @@ def answer_to(job: Job, harness: Harness, worlds: Path = WORLDS) -> Answer:
         return Answer(kind="failed", failure=Failure(fault=error.fault, message=str(error)))
     except NotClosed as error:
         return Answer(kind="refused", failure=Failure(fault=Fault.ERROR, message=str(error)))
+    except EvalError as error:
+        # Its text is ours.
+        return Answer(kind="failed", failure=Failure(fault=Fault.ERROR, message=shown(str(error))))
     except Exception as error:
         # Its text can quote anything that was in the container.
         failure = Failure(fault=Fault.ERROR, message=type(error).__name__)
         return Answer(kind="failed", failure=failure)
+
+
+def with_pins(answer: Answer, job: Job, harness: Harness) -> Answer:
+    """The answer and the pins that were new, so that the next case does not make them again."""
+    made = {tool: pin for tool, pin in harness.pins.items() if tool not in job.pins}
+    return answer.model_copy(update={"pins": made})
 
 
 def main() -> int:
@@ -171,7 +186,8 @@ def main() -> int:
         # Whatever the job turns out to be, nothing is read outside a container.
         prove_closed(relay=True)
         job = parse_json(JOB, sys.stdin.buffer.read(), "the job")
-        answer = answer_to(job, Harness(reach=something_to_reach))
+        harness = Harness(reach=something_to_reach, pins=job.pins)
+        answer = with_pins(answer_to(job, harness), job, harness)
     except EvalError as error:
         answer = Answer(kind="refused", failure=Failure(fault=Fault.ERROR, message=str(error)))
     print(answer.model_dump_json(), flush=True)

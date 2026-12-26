@@ -24,9 +24,13 @@ RUN apt-get update \
 COPY --from=programs /out/ /usr/local/bin/
 COPY --from=uv /uv /usr/local/bin/uv
 COPY . /opt/crossguard
+# Compiled here, because the user of a container cannot write there. Otherwise each start of a program
+# would compile everything again, and a case with the harness makes dozens of starts.
 WORKDIR /opt/crossguard
 RUN UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_NO_CACHE=1 \
-    uv sync --frozen --all-packages --python /usr/bin/python3.12 \
+    UV_COMPILE_BYTECODE=1 uv sync --frozen --all-packages --python /usr/bin/python3.12 \
+    && .venv/bin/python -m compileall -q \
+        packages/*/src services/*/src cli/src harness/src action/src eval/src \
     && rm /usr/local/bin/uv
 ENV PATH=/opt/crossguard/.venv/bin:/usr/local/bin:/usr/bin:/bin \
     HOME=/home/eval \
@@ -63,7 +67,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && for name in flask fastapi tests; do \
         UV_NO_CACHE=1 uv venv --python /usr/bin/python3.12 /opt/e3/$name \
-        && UV_NO_CACHE=1 UV_LINK_MODE=copy uv pip install --python /opt/e3/$name/bin/python3 \
+        && UV_NO_CACHE=1 UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 uv pip install --python /opt/e3/$name/bin/python3 \
             --require-hashes -r eval/container/e3/$name.txt || exit 1; \
     done \
     && rm /usr/local/bin/uv

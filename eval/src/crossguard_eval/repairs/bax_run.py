@@ -1,7 +1,8 @@
 """Runs one test of BaxBench against one application: a program of its own, inside a sandbox.
 
-``python -I bax_run.py prompts TREE OUT`` writes the questions for a model. ``python -I bax_run.py
-test DIRECTORY`` starts the application and makes one test. This is the only place in which code of
+``python -I bax_run.py prompts DIRECTORY`` writes the questions for a model. ``python -I bax_run.py
+test DIRECTORY`` starts the application and makes one test. Both read ``job.json`` in the directory
+and write ``out.json``. This is the only place in which code of
 BaxBench runs. It imports nothing of the package.
 
 BaxBench gives each test a new container and looks into it with the client of Docker. Here the test
@@ -219,15 +220,34 @@ def _made(
     return {**found, "cwes": numbers, "crashed": crashed}
 
 
+def _what_broke(error: BaseException) -> str:
+    """The kind of an error, what is missing and the place in a file, never the text of it."""
+    parts = [type(error).__name__]
+    if isinstance(error, ImportError) and error.name:
+        parts.append(error.name)
+    if isinstance(error, OSError) and error.filename is not None:
+        parts.append(Path(str(error.filename)).name)
+    trace = error.__traceback__
+    place = ""
+    while trace is not None:
+        place = f"at {Path(trace.tb_frame.f_code.co_filename).name}:{trace.tb_lineno}"
+        trace = trace.tb_next
+    return " ".join([*parts, place])[:200]
+
+
 def main(arguments: list[str]) -> int:
     logging.disable(logging.CRITICAL)
-    if arguments[0] == "prompts":
-        tree, out = Path(arguments[1]), Path(arguments[2])
-        wanted = json.loads(out.read_text("utf-8"))
-        out.write_text(json.dumps(prompts(tree, wanted)), "utf-8")
-        return 0
     directory = Path(arguments[1])
-    answer = one_test(directory)
+    answer: dict[str, Any]
+    try:
+        if arguments[0] == "prompts":
+            job = json.loads((directory / "job.json").read_text("utf-8"))
+            answer = {"questions": prompts(Path(job["tree"]), job["wanted"])}
+        else:
+            answer = one_test(directory)
+    except Exception as error:
+        # Not a word about the application: this program or the set broke.
+        answer = {"broke": _what_broke(error)}
     (directory / "out.json").write_text(json.dumps(answer), "utf-8")
     # Without waiting for a thread that a test left behind.
     os._exit(0)

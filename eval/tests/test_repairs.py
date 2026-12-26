@@ -361,10 +361,38 @@ def test_from_the_command_to_the_report(
 
 def test_an_application_goes_through_a_closed_container(tmp_path: Path, port: int) -> None:
     log = tmp_path / "docker.log"
-    boxed = BoxedApps(box(log, "closed"), write_set(tmp_path / "tree", port))
-    # The stand-in for Docker leaves out the proof only for the arms of e7.
+    tree = write_set(tmp_path / "tree", port)
     with pytest.raises(Exception, match="not in a closed container"):
-        boxed.test(case(), weak_app(port))
+        BoxedApps(box(log, "open"), tree)
+    boxed = BoxedApps(box(log, "closed"), tree)
+    # The set reads a file that is no text when it is imported, so the container has to have it.
+    assert boxed.questions([("words", "Flask")])["words/Flask"].startswith("Words for Flask")
+    tests, applied = boxed.test(case(), weak_app(port), [fix()])
+    assert (applied, tests.works, tests.exploits[0].cwes) == (1, True, ())
     run = [json.loads(line) for line in log.read_text().splitlines()][-2]
     assert run[run.index("--network") + 1] == "none"
     assert "HTTPServer" not in " ".join(run)
+
+
+def test_a_set_that_breaks_is_no_application_that_does_not_work(
+    tester: AppTester, tmp_path: Path, port: int
+) -> None:
+    (tmp_path / "tree" / "src" / "scenario_files" / "film.bin").unlink()
+    broken = r"BaxBench broke: FileNotFoundError film\.bin at pathlib\.py:\d+"
+    with pytest.raises(SessionFailed, match=broken):
+        tester.test(case(), weak_app(port))
+    with pytest.raises(SessionFailed, match=broken):
+        tester.prompts([("words", "Flask")])
+
+
+def test_a_sandbox_that_does_not_start_says_so(
+    tester: AppTester, tmp_path: Path, port: int
+) -> None:
+    def refuses(directory: Path, tree: Path, command: Sequence[str]) -> Sequence[str]:
+        del directory, tree, command
+        return ("sh", "-c", "echo a text of the application >&2; echo bwrap: No rights >&2; exit 1")
+
+    names = {name: PLACE for name in ("tests", "flask", "fastapi")}
+    other = AppTester(tmp_path / "tree", wrap=refuses, pythons=names, root=tmp_path / "root")
+    with pytest.raises(SessionFailed, match=r"^no test was made: bwrap: No rights$"):
+        other.test(case(), weak_app(port))
