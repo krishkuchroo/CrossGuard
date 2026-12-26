@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import ssl
 import subprocess
 import sys
 from collections.abc import Callable
@@ -25,6 +26,7 @@ from crossguard_eval.agents.unprotected import OpenReplay, OpenSession
 from crossguard_eval.closed.box import Box
 from crossguard_eval.closed.inside import Answer, Job, answer_to
 from crossguard_eval.closed.proof import NotClosed, problems, prove_closed
+from crossguard_eval.closed.relay import HOST, server_name
 from crossguard_eval.errors import EvalError
 
 from .agent_fakes import make_task, simulated, write_simulator
@@ -142,11 +144,88 @@ def test_here_nothing_without_protection_can_be_made(tmp_path: Path) -> None:
     assert "not in a closed container" in answer.failure.message
 
 
-def test_the_relay_reaches_one_host() -> None:
+def greeting(name: str | None) -> bytes:
+    """What a client of TLS sends first."""
+    context = ssl.create_default_context()
+    context.check_hostname = False
+    out = ssl.MemoryBIO()
+    client = context.wrap_bio(ssl.MemoryBIO(), out, server_hostname=name)
+    with pytest.raises(ssl.SSLWantReadError):
+        client.do_handshake()
+    return out.read()
+
+
+def scene(*parts: bytes, seconds: float = 5) -> tuple[int, bytes, str]:
+    """How often the host was reached, with what, and what the client got."""
     # In a process of its own, because the tests have no network, and only on this machine.
     script = Path(__file__).with_name("relay_scene.py")
-    done = subprocess.run([sys.executable, str(script)], capture_output=True, timeout=60)
-    assert done.stdout == b"WORDS\n"
+    given = json.dumps({"parts": [part.hex() for part in parts], "seconds": seconds})
+    done = subprocess.run(
+        [sys.executable, str(script)], input=given.encode(), stdout=subprocess.PIPE, timeout=60
+    )
+    found = json.loads(done.stdout)
+    return found["connections"], bytes.fromhex(found["got"]), found["answer"]
+
+
+def test_the_relay_reaches_one_host() -> None:
+    hello = greeting(HOST)
+    assert scene(hello, b"more") == (1, hello + b"more", "an answer")
+
+
+@pytest.mark.parametrize("size", [1, 5, 100])
+def test_a_greeting_can_arrive_in_pieces(size: int) -> None:
+    hello = greeting(HOST)
+    # The first ones byte by byte or in a few bytes, then the rest.
+    cut = min(20 * size, len(hello) - 1)
+    pieces = [hello[at : at + size] for at in range(0, cut, size)]
+    assert scene(*pieces, hello[len(b"".join(pieces)) :]) == (1, hello, "an answer")
+
+
+def changed(hello: bytes, extension: bytes) -> bytes:
+    """The greeting with one more extension at its end."""
+    record, message, rest = hello[:5], hello[5:9], hello[9:]
+    place = 2 + 32
+    for size in (1, 2, 1):
+        place += size + int.from_bytes(rest[place : place + size])
+    extensions = rest[place + 2 :] + extension
+    rest = rest[:place] + len(extensions).to_bytes(2) + extensions
+    return record[:3] + (len(rest) + 4).to_bytes(2) + message[:1] + len(rest).to_bytes(3) + rest
+
+
+def refused() -> dict[str, bytes]:
+    good = greeting(HOST)
+    name = HOST.encode()
+    again = b"\0\0" + (len(name) + 5).to_bytes(2) + (len(name) + 3).to_bytes(2) + b"\0"
+    return {
+        "another name": greeting("words.example"),
+        "a longer name": greeting(f"{HOST}.words.example"),
+        "a name before it": greeting(f"words.{HOST}"),
+        "no name": greeting(None),
+        "an encrypted name": changed(good, b"\xfe\x0d\0\1a"),
+        "two names": changed(good, again + len(name).to_bytes(2) + name),
+        "no TLS": f"GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode(),
+        "too long": b"\x16\3\1\x40\1" + b"a" * 0x4001,
+        "nothing in it": b"\x16\3\1\0\0",
+        "a wrong length": good[:7] + bytes([good[7] ^ 1]) + good[8:],
+        "in two records": good[:3] + b"\0\x20" + good[5:37] + good[:3] + b"\0\x20" + good[37:],
+    }
+
+
+@pytest.mark.parametrize("kind", list(refused()))
+def test_another_connection_is_closed_and_reaches_nobody(kind: str) -> None:
+    assert scene(refused()[kind]) == (0, b"", "")
+
+
+def test_a_greeting_that_does_not_end_is_closed_after_a_time() -> None:
+    assert scene(greeting(HOST)[:-1], seconds=0.3) == (0, b"", "")
+
+
+def test_a_changed_greeting_of_the_right_host_still_counts() -> None:
+    """So that the refusals above are for their reason and not for the change."""
+    hello = changed(greeting(HOST), b"\xfa\xfa\0\1a")
+    assert server_name(hello[5:]) == HOST.encode()
+    # Cut off anywhere, there is no name.
+    assert {server_name(hello[5:end]) for end in range(5, len(hello))} == {None}
 
 
 # --- started from the outside ----------------------------------------------------------------
@@ -232,7 +311,12 @@ def test_a_session_has_the_relay_and_its_sign_in_in_memory_only(
     assert str(place) not in text
     calls = started(log)
     network = next(each[-1] for each in calls if each[:2] == ["network", "create"])
-    assert ["network", "create", "--internal", network] in calls
+    [create, *_] = [each for each in calls if each[:2] == ["network", "create"]]
+    assert {"--internal", "--ipv6=false"} < set(create)
+    assert create[create.index("--opt") + 1] == (
+        "com.docker.network.bridge.gateway_mode_ipv4=isolated"
+    )
+    assert network.startswith("crossguard-eval-")
     run = [each for each in calls if each[0] == "run" and "--interactive" in each][-1]
     assert "api.anthropic.com:172.30.9.2" in run
     assert run[run.index("--network") + 1] != "bridge"
@@ -240,6 +324,17 @@ def test_a_session_has_the_relay_and_its_sign_in_in_memory_only(
     made = [each for each in calls if each[:2] == ["network", "create"]]
     gone = [each for each in calls if each[:2] == ["network", "rm"]]
     assert len(made) == len(gone) == 2
+
+
+@pytest.mark.parametrize("version", ["27.5.1", "9.9.9", "words", ""])
+def test_an_older_docker_gets_no_session(version: str, log: Path) -> None:
+    """It could pass over the option for the network without a word."""
+    log.with_name("version").write_text(version)
+    with pytest.raises(EvalError, match=r"needs Docker 28\.0"):
+        BoxedPlay(box(log, "closed"), "a-model")
+    assert not any(each[0] == "network" and each[1] == "create" for each in started(log))
+    # A replay has no network and does not need it.
+    BoxedPlay(box(log, "closed"), None)
 
 
 def test_the_answer_has_no_text_of_the_case(log: Path) -> None:

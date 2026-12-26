@@ -266,8 +266,11 @@ first lines have the command, and only the image of the commit that is checked o
 - **Nothing is mounted.** The case goes in on standard input and numbers come out on standard output.
   The container is removed after its case and after its time.
 - **The replay and the controls** have no network at all.
-- **A session with an agent** has a network without a route, on which there is only a relay. It passes
-  bytes on to port 443 of `api.anthropic.com` and to no other host.
+- **A session with an agent** has a network without a route, on which there is only a relay. The
+  network is isolated from the host as well, which needs Docker 28.0 or later. The relay reads the
+  first record of a connection and passes it on only when it is TLS that asks for exactly
+  `api.anthropic.com`, always to port 443 of that host. No name, an encrypted or another one: it
+  closes the connection. It decrypts nothing, so what is asked for inside a connection is not seen.
 - **The sign-in** is only in memory: it is in no argument, variable of the container, file, image or log.
   The agent itself has it, and without the harness its programs can read it. What leaves the
   container is the encrypted connection to the host of the model and the numbers of the answer. So a
