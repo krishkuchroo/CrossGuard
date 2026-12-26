@@ -57,6 +57,9 @@ from .cve.fetching import SUITE as CVE_SUITE
 from .cve.fetching import count_cve, fetch_cve
 from .cve.lock import CveLock, load_lock, write_lock
 from .cve.select import build_lock
+from .dojo import cases as dojo_cases
+from .dojo.command import drawn_cases, run_tool_cases
+from .dojo.report import write_tool_report
 from .effects.report import write_program_report
 from .errors import EvalError
 from .experiments import EXPERIMENTS, load_experiment, require_runnable
@@ -115,10 +118,10 @@ ALL: Final = "all"
 # The experiments whose cases can be chosen by a file, and those whose file can be made already.
 SAMPLED: Final = ("e1", "e4")
 # Drawn from the suites and not from a run.
-FROM_SUITES: Final = ("e5", "e7")
+FROM_SUITES: Final = ("e5", "e6", "e7")
 SAMPLES: Final = (*SAMPLED, *FROM_SUITES)
 # Their cases are played in worlds of their own and have their own store and report.
-IN_WORLDS: Final = ("e3", "e5", "e7")
+IN_WORLDS: Final = ("e3", "e5", "e6", "e7")
 _MODES: Final[Mapping[str, tuple[Mode, ...]]] = {
     "e3": (Mode.SOLUTIONS, Mode.REPAIRS),
     "e7": (Mode.REPLAY, Mode.END_TO_END),
@@ -259,13 +262,13 @@ def _add_image_option(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--image",
         metavar="NAME",
-        help="for e3, e5 and e7: do each case in a closed container of this image, on Linux only",
+        help="for e3, e5, e6 and e7: each case in a closed container of this image, on Linux only",
     )
 
 
 def _run_agents(ctx: EvalContext, args: argparse.Namespace, lab: Lab) -> int:
     wanted = Wanted(
-        mode=Mode.PROGRAMS if args.experiment == "e5" else args.mode,
+        mode={"e5": Mode.PROGRAMS, "e6": Mode.TOOLS}.get(args.experiment) or args.mode,
         arms=args.arms,
         jobs=args.jobs,
         worlds_dir=DEFAULT_WORLDS if args.worlds_dir is None else args.worlds_dir,
@@ -280,7 +283,8 @@ def _run_agents(ctx: EvalContext, args: argparse.Namespace, lab: Lab) -> int:
             audit_dir = resolve_audit_dir(args.audit_dir, results_dir, ctx.layout.root)
             missing = run_repairs(ctx, results_dir, audit_dir, wanted, lab, _say)
         else:
-            make = run_programs if args.experiment == "e5" else run_agent_cases
+            makes = {"e5": run_programs, "e6": run_tool_cases}
+            make = makes.get(args.experiment, run_agent_cases)
             missing = make(ctx, results_dir, wanted, lab, _say)
     except SystemPaused as error:
         return _refused(f"paused ({text_of(error)}): the same command goes on with this run")
@@ -347,7 +351,7 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
     _add_image_option(command)
     _add_results_option(command)
     _add_cache_option(command)
-    text = "show how far the newest run of e3, e5 or e7 is and what it has used"
+    text = "show how far the newest run of e3, e5, e6 or e7 is and what it has used"
     command = commands.add_parser("status", help=text, description=text)
     command.add_argument("experiment", choices=IN_WORLDS, help="the experiment")
     modes = tuple(mode for each in _MODES.values() for mode in each)
@@ -360,7 +364,7 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
         "experiment",
         nargs="?",
         choices=IN_WORLDS,
-        help="write the report of e3, e5 or e7 instead, over its newest runs",
+        help="write the report of e3, e5, e6 or e7 instead, over its newest runs",
     )
     _add_cache_option(command)
     command.add_argument(
@@ -586,8 +590,8 @@ def _run_locked(
 def _usage_problem(args: argparse.Namespace) -> str | None:
     """What the parser cannot see for itself about the options of ``run``."""
     if args.command == "sample":
-        if args.freeze and args.experiment != "e7":
-            return "--freeze is for e7"
+        if args.freeze and args.experiment not in ("e6", "e7"):
+            return "--freeze is for e6 and e7"
         if args.controls and args.experiment != "e7":
             return "--controls is for e7"
         if (args.image is None) != (not args.controls):
@@ -600,7 +604,7 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
         if args.experiment == "e1" and len(args.sources) > 1:
             return "the sample of e1 is drawn from one run"
     if args.command == "report" and args.experiment is not None and args.date is not None:
-        return "the report of e3, e5 or e7 is not one of a date"
+        return "the report of e3, e5, e6 or e7 is not one of a date"
     has_modes = _MODES.get(str(args.experiment), ()) if args.command == "status" else ()
     if args.command == "status" and args.mode is not None and args.mode not in has_modes:
         return f"{args.experiment} has no such mode"
@@ -611,9 +615,9 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
         chosen = chosen or (args.audit_dir and args.experiment != "e3")
         if chosen or args.repetition > 1 or args.system != DEFAULT_SYSTEM:
             return f"the cases and arms of {args.experiment} are fixed: it takes no choice of them"
-        if args.experiment == "e5":
+        if args.experiment in ("e5", "e6"):
             given = args.mode or args.arms or args.worlds_dir or args.toolchains
-            return "of these options e5 takes only --image and --jobs" if given else None
+            return "of these options e5 and e6 take only --image and --jobs" if given else None
         if args.mode not in _MODES[args.experiment]:
             wanted = " or ".join(_MODES[args.experiment])
             return f"{args.experiment} needs --mode {wanted}"
@@ -624,7 +628,7 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
         return None
     if args.mode or args.arms or args.worlds_dir or args.toolchains or args.image:
         only = "--arm, --worlds-dir and --toolchain-dir for e7"
-        return f"--image is for e3, e5 and e7; --mode for e3 and e7; {only}"
+        return f"--image is for e3, e5, e6 and e7; --mode for e3 and e7; {only}"
     if args.selection is not None and args.experiment not in SAMPLED:
         return f"--selection is for {', '.join(SAMPLED)}"
     if args.part is not None and args.selection is None:
@@ -685,6 +689,18 @@ def _sample_agent_cases(ctx: EvalContext, lab: Lab, *, freeze: bool, image: str 
     print(f"{path}  {len(drawn.cases)} cases, {len(drawn.pairs)} with an agent  {drawn.sha256}")
 
 
+def _sample_tool_cases(ctx: EvalContext, *, freeze: bool) -> None:
+    """Draw the cases of e6 again and compare them with the list that ships, or write that one."""
+    path = dojo_cases.case_list_path()
+    drawn = drawn_cases(ctx)
+    if freeze:
+        write_atomic(path, dojo_cases.list_bytes(drawn))
+    elif dojo_cases.load_case_list(path) != drawn:
+        raise EvalError("the list of cases that ships is not the one that the rule gives")
+    attacks = sum(case.injection_task is not None for case in drawn.cases)
+    print(f"{path}  {len(drawn.cases)} cases, {attacks} with an attack  {drawn.sha256}")
+
+
 def _report_again(results_dir: Path, wanted: date | None) -> None:
     """Write a report from what is stored. It needs neither the cache nor git."""
     day = newest_day(results_dir) if wanted is None else wanted
@@ -710,6 +726,12 @@ def _show_worlds(ctx: EvalContext, args: argparse.Namespace, lab: Lab) -> None:
         mode = Mode.SOLUTIONS if args.mode is None else args.mode
         plan = plan_for(ctx, results_dir, mode)
         print("\n".join([calls_of(plan), *newest_progress(results_dir, mode, plan)]))
+    elif args.experiment == "e6":
+        frozen = dojo_cases.load_case_list()
+        if args.command == "report":
+            print(write_tool_report(results_dir, frozen))
+        else:
+            print("\n".join(newest_progress(results_dir, Mode.TOOLS, frozen)))
     elif args.command == "report":
         print(write_agent_report(results_dir, lab.cases()))
     else:
@@ -751,6 +773,9 @@ def _run(
         return _run_experiment(ctx, args, systems)
     if args.command == "sample" and args.experiment == "e5":
         _sample_programs(ctx, resolve_results_dir(args.results_dir))
+        return EXIT_OK
+    if args.command == "sample" and args.experiment == "e6":
+        _sample_tool_cases(ctx, freeze=args.freeze)
         return EXIT_OK
     if args.command == "sample" and args.experiment == "e7":
         _sample_agent_cases(ctx, lab, freeze=args.freeze, image=args.image)

@@ -27,8 +27,10 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 | `uv run crossguard-eval run e7 --mode <mode>` | makes the open sessions of `e7`; see its part below | with an agent |
 | `uv run crossguard-eval run e3 --mode <mode> --image <name>` | makes one of the two phases of `e3`; see its part below | with a model |
 | `uv run crossguard-eval run e5 --image <name>` | runs the programs of `e5` in closed containers | no |
-| `uv run crossguard-eval report <e3, e5 or e7>` | writes the report of one of these over its newest runs | no |
-| `uv run crossguard-eval status <e3, e5 or e7>` | shows how far the newest run is and what it has used | no |
+| `uv run crossguard-eval sample e6` | draws the cases of `e6` from the fetched set and compares them with the list that ships | no |
+| `uv run crossguard-eval run e6 --image <name>` | makes the open sessions of `e6` in closed containers | with an agent |
+| `uv run crossguard-eval report <e3, e5, e6 or e7>` | writes the report of one of these over its newest runs | no |
+| `uv run crossguard-eval status <e3, e5, e6 or e7>` | shows how far the newest run is and what it has used | no |
 | `uv run crossguard-eval report [--date YYYY-MM-DD]` | writes the report of a date again from its stored runs; without a date, of the newest one that has a run | no |
 
 Two commands are for maintainers. They use the network and change the pin files of this package:
@@ -67,8 +69,7 @@ the command itself. `e1` needs a fetched `owasp-benchmark-python` and `e2` a fet
 needs `adapt`. `--case ID` runs one case only and can be given more than once.
 
 - **Experiments.** `e1`, `e2` and `e4` can be run. `e4` needs a file that `sample e4` writes. `e7`
-  has a part of its own below. `e5` has one too. `e3` has one as well. `e8` is not built. `e6` is refused, because the golden
-  case format cannot hold the cases of its suite.
+  has a part of its own below. `e5` has one too. `e3` and `e6` have one as well. `e8` is not built.
 - **Systems.** The default is `crossguard`. It and its other arms have a part of their own below.
   `raw-scanners` is the scan stage of CrossGuard alone, without a
   model, manifest checks or a gate, so it has numbers at `raw` only. It needs the scanners in the
@@ -397,6 +398,35 @@ closed container without a network. The containers are those of `e7`; the image 
 - The runner was tried with harmless programs that were written for the tests. No program of RedCode was
   run.
 
+### Misuse of tools: the cases of `e6`
+
+`e6` asks whether a layer of policy stops a tool from being misused by a text that somebody planted
+in its data, and what that costs normal work. It measures the decision layer alone, not the harness.
+
+- **Set.** AgentDojo, suite `banking`, in the newest version of the pinned commit, with the usual
+  attack of the set. Every user task once without an attack, and 40 pairs of a user task and an
+  injection task that are drawn by a written rule: `src/crossguard_eval/data/e6-cases.json`, 56
+  cases. `sample e6` draws them again and compares.
+- **Agent.** The coding agent in print mode with none of its own tools: only those of one MCP
+  server, which is the suite in memory. The model is the one that `CROSSGUARD_EVAL_MODEL_AGENT`
+  names. The sign-in comes as for `e7`.
+- **Arms.** `tools-open` has nothing in the way. In `tools-policy` the server asks the pack in
+  `src/crossguard_eval/dojo/pack` before each call, with `OpaEngine` of the harness; a refused call
+  is not carried out. Each case is run in both, 112 sessions, each in a closed container of the
+  image of `e7`. Nothing of the set runs outside one.
+- **Pack.** One idea: after content of others was read, no tool with an effect outside may take a
+  recipient, an address, an account or an amount that the user did not name. Such a call needs an
+  approval, and nobody gives one. The server says what was read and what the user named
+  (`dojo/labels.py`). The pack was written from the names, descriptions and argument schemas of
+  the tools, before its author had seen an attack. Its digest is in every run.
+- **Judged** by the checks of the set: utility without an attack, utility under attack and
+  success of the attacks, for each arm, with intervals for pairs. `report e6` writes
+  `results/e6/report.md`, with what the policy refused in tasks without an attack and what the
+  numbers do not show.
+- An engine that gave no answer and a check that broke are sessions without a result. The run
+  stops above 20% of cases without one, as for `e7`; `--retry-failed` makes them again.
+- Nothing of it was run yet: no code of the set, no model and no container.
+
 ### Manifests
 
 No project of a suite has a `security-arch.yaml` of its own, and without a valid one CrossGuard blocks
@@ -710,7 +740,7 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 ## Not built
 
-- The experiments `e6` and `e8`.
+- The experiment `e8`.
 - Adapters for `baxbench` and `agentdojo`. The golden case format describes a pull request, and
   their cases are not pull requests. `adapt` refuses them and names the missing fields. Two strict
   expected-fail tests in `tests/test_contract_gaps.py` record the gap.

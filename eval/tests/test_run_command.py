@@ -36,7 +36,6 @@ from crossguard_eval.pinfile import load_pin
 from crossguard_eval.report import MEASURE_TITLES, Report
 from crossguard_eval.scoring.pull_requests import CONCLUSIONS
 from crossguard_eval.scoring.rows import Level, Match, Measure, Missing, Row, Unit
-from crossguard_eval.suites import SUITES
 from crossguard_eval.system import (
     ModelIdentity,
     PullRequestMaterial,
@@ -223,7 +222,7 @@ def test_new_starts_another_run(run: Run, results: Path) -> None:
     [
         ("e1", "CROSSGUARD_EVAL_MODEL names no model"),
         ("e2", "CROSSGUARD_EVAL_MODEL names no model"),
-        ("e6", str(SUITES["agentdojo"].gap)),
+        ("e6", "tools-open has nothing in the way of an attack"),
         ("e4", "e4 needs --selection"),
     ],
 )

@@ -22,6 +22,8 @@ MAX_UNUSABLE_SHARE: Final = 0.2
 MIN_CASES: Final = FIRST_PAIRS
 # After the first pairs there is an estimate for the rest.
 FIRST_SESSIONS: Final = 2 * FIRST_PAIRS
+# The modes whose sessions use a model, so that there is something to estimate.
+WITH_AN_AGENT: Final = frozenset({Mode.END_TO_END, Mode.TOOLS})
 
 
 def _by_case(run: StoredAgentRun) -> dict[str, list[Session]]:
@@ -84,7 +86,7 @@ def progress_lines(run: StoredAgentRun) -> list[str]:
         f"used by those with a result: {_spent(seconds, given, made)}",
     ]
     left = len(run.sessions) - len(results)
-    if run.description.mode is Mode.END_TO_END and left and first_done(run):
+    if run.description.mode in WITH_AN_AGENT and left and first_done(run):
         share = left / len(results)
         hours = seconds * share / run.description.jobs / 3600
         rest = _spent(seconds * share, given * share, made * share)

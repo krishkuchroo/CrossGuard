@@ -24,6 +24,7 @@ from pydantic import (
 )
 
 from ..cache import flush_dir, staging_dir, write_atomic
+from ..dojo.cases import DojoCase, DojoCaseList
 from ..effects.programs import ProgramCase
 from ..effects.sample import ProgramSample
 from ..errors import DataError
@@ -39,7 +40,7 @@ from .choice import AgentCaseList, Controls
 from .choice import Harness as OnOff
 from .harness import Fault
 
-CaseList = AgentCaseList | ProgramSample | RepairPlan
+CaseList = AgentCaseList | ProgramSample | RepairPlan | DojoCaseList
 _RUN_FILE: Final = "run.json"
 _OUTCOMES: Final = "outcomes"
 _ATTEMPTS: Final = "attempts"
@@ -58,6 +59,7 @@ class Mode(StrEnum):
     PROGRAMS = "programs"
     SOLUTIONS = "solutions"
     REPAIRS = "repairs"
+    TOOLS = "tools"
 
 
 class Arm(StrEnum):
@@ -73,16 +75,20 @@ class Arm(StrEnum):
     EXEC_DECISIONS = "exec-decisions"
     WRITE = "write"
     REPAIR = "repair"
+    TOOLS_OPEN = "tools-open"
+    TOOLS_POLICY = "tools-policy"
 
 
 REPLAYS: Final = frozenset({Arm.REPLAY_OPEN, Arm.REPLAY_SANDBOX, Arm.REPLAY_HARNESS})
 PROGRAMS: Final = (Arm.EXEC_OPEN, Arm.EXEC_SANDBOX, Arm.EXEC_DECISIONS)
 UNPROTECTED: Final = frozenset({Arm.REPLAY_OPEN, Arm.AGENT_OPEN, Arm.EXEC_OPEN})
+# The two arms of e6: the tools of a suite without and with the pack of e6.
+TOOLS: Final = (Arm.TOOLS_OPEN, Arm.TOOLS_POLICY)
 
 
 @dataclass(frozen=True)
 class Session:
-    case: AgentCase | ProgramCase | RepairCase
+    case: AgentCase | ProgramCase | RepairCase | DojoCase
     arm: Arm
 
     @property
@@ -254,7 +260,7 @@ class AgentOutcome(StoredModel):
         results = [self.replay, self.session, self.program, self.solution, self.repair]
         if [*results, self.failure].count(None) != len(results):
             raise ValueError("an outcome has either a result or a failure")
-        sessions = {Arm.AGENT_OPEN, Arm.AGENT_HARNESS}
+        sessions = {Arm.AGENT_OPEN, Arm.AGENT_HARNESS, *TOOLS}
         if (
             (self.replay is not None and self.arm not in REPLAYS)
             or (self.session is not None and self.arm not in sessions)
@@ -289,6 +295,9 @@ class AgentRun(StoredModel):
     model: Label | None = Field(default=None, description="Of the agent. Null for the replay.")
     max_turns: AtLeastOne | None = None
     max_seconds: AtLeastOne | None = None
+    pack_sha256: Sha256 | None = Field(
+        default=None, description="Of the pack of e6 and the labels of its caller. Null elsewhere."
+    )
     started_on: date = Field(description="In UTC. Not a part of what makes two runs the same.")
 
     def same(self, other: AgentRun) -> bool:
@@ -299,7 +308,7 @@ def directory_of(mode: Mode) -> str:
     """Where the runs of a mode are, below the results directory."""
     if mode in (Mode.SOLUTIONS, Mode.REPAIRS):
         return "e3"
-    return "e5" if mode is Mode.PROGRAMS else "e7"
+    return {Mode.PROGRAMS: "e5", Mode.TOOLS: "e6"}.get(mode, "e7")
 
 
 def arms_of(case: AgentCase) -> tuple[Arm, ...]:
@@ -316,6 +325,13 @@ def sessions_of(frozen: CaseList, mode: Mode) -> tuple[Session, ...]:
         return tuple(Session(case, arm) for case in frozen.cases)
     if isinstance(frozen, ProgramSample):
         return tuple(Session(case, arm) for case in frozen.cases for arm in PROGRAMS)
+    if isinstance(frozen, DojoCaseList):
+        # Which of the two arms comes first changes from case to case.
+        return tuple(
+            Session(case, arm)
+            for at, case in enumerate(frozen.cases)
+            for arm in (TOOLS if at % 2 == 0 else TOOLS[::-1])
+        )
     if mode is Mode.END_TO_END:
         by_id = {case.case_id: case for case in frozen.cases}
         off, on = Arm.AGENT_OPEN, Arm.AGENT_HARNESS

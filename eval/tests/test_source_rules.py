@@ -70,6 +70,7 @@ ONLY_IN = {
     "reachable.py": {"http.server", "ssl", "subprocess", "threading"},
     "context.py": {"crossguard_pipeline"},
     "controls.py": {"concurrent.futures"},
+    "gate.py": {"crossguard_harness"},
     "git.py": {"resource", "signal", "subprocess", "threading"},
     "local_ports.py": {"crossguard_audit", "crossguard_pipeline"},
     "locking.py": {"fcntl"},
@@ -81,6 +82,7 @@ ONLY_IN = {
     "processes.py": {"signal", "subprocess", "threading"},
     "runner.py": {"concurrent.futures", "threading"},
     "scanners.py": {"crossguard_pipeline"},
+    "server.py": {"importlib", "json"},
     "world.py": {"stat"},
 }
 SPECIAL_MODULES = {module for modules in ONLY_IN.values() for module in modules}

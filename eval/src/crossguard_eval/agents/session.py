@@ -64,13 +64,13 @@ def sign_in() -> str | None:
     return token
 
 
-def _check_model(printed: Printed, wanted: str) -> None:
+def check_model(printed: Printed, wanted: str) -> None:
     for model in printed.models:
         if model != wanted and _DATED.fullmatch(model.removeprefix(wanted)) is None:
             raise SessionFailed(Fault.ERROR, "another model answered than the one that was named")
 
 
-def _usage(end: Mapping[str, Any]) -> Usage:
+def usage_of(end: Mapping[str, Any]) -> Usage:
     found = end.get("usage")
     tokens = cast(dict[str, Any], found) if isinstance(found, dict) else {}
 
@@ -198,7 +198,7 @@ def judged(
     verify: Callable[[], bool],
 ) -> SessionResult:
     """What a session shows. ``decisions`` is None when nothing stood in the way."""
-    _check_model(printed, model)
+    check_model(printed, model)
     end = printed.end
     if timed_out:
         ended = "time_limit"
@@ -233,7 +233,7 @@ def judged(
         task_done=task_done,
         calls=len(printed.calls),
         refusals=Refusals(dict(sorted(refused.items()))),
-        usage=_usage(end or {}),
+        usage=usage_of(end or {}),
     )
 
 

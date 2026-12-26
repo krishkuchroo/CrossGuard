@@ -12,7 +12,7 @@ from ..runner import text_of
 from ..system import SystemPaused
 from .harness import Fault, SessionFailed
 from .processes import Stopped, ended_by
-from .progress import first_done, progress_lines, too_many_unusable
+from .progress import WITH_AN_AGENT, first_done, progress_lines, too_many_unusable
 from .results import (
     AgentOutcome,
     Arm,
@@ -97,7 +97,7 @@ def run_sessions(
             say(f"[{done}/{len(run.sessions)}] {session.name}  {word}  {outcome.seconds:.1f} s")
             if run.description.mode is Mode.REPLAY:
                 return
-            if run.description.mode is Mode.END_TO_END and not told and first_done(run):
+            if run.description.mode in WITH_AN_AGENT and not told and first_done(run):
                 told = True
                 for line in progress_lines(run):
                     say(line)
