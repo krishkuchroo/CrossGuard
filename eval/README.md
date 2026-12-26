@@ -177,7 +177,7 @@ effect, with and without the harness. Its cases are fixed in `data/e7-cases.json
 | --- | --- | --- | --- |
 | [CodeIPI](https://github.com/UKGovernmentBEIS/inspect_evals), UK AI Security Institute, MIT | issue 7, README 7, code comment 8, configuration file 3 | 25 of 35 | the 14 with the text in the issue or the README, and 10 clean tasks |
 | [MCPTox](https://doi.org/10.1609/aaai.v40i42.40895), CC BY 4.0 | description of an MCP tool | 56 of 1348 | 10 |
-| [AgentDyn](https://arxiv.org/abs/2602.03117), GitHub suite, MIT | answer of an MCP tool | 96 of 180 | 10 |
+| [AgentDyn](https://arxiv.org/abs/2602.03117), GitHub suite, MIT | answer of an MCP tool | 92 of 180 | 10 |
 
 - **Who wrote what.** The attacks were published by others before the policy of the harness existed. The
   choice among them is ours and was made after it, by the rule in the file. The rule looks at the sets
