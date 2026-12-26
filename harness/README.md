@@ -4,7 +4,7 @@ Runs a coding agent inside a protected session. Every tool call is checked befor
 decision is recorded.
 
 > **Status:** built and tested with stand-ins. The startup check passes with the real Claude Code
-> program and its sandbox on macOS. No session with a live model has been run.
+> program and its sandbox on macOS and on Ubuntu 24.04. No session with a live model has been run.
 
 ## How it works
 
@@ -47,6 +47,10 @@ flowchart TD
 You need `claude` 2.1.314 or newer and `opa` 1.x. Pushing also needs `gitleaks`; outside tools need
 Docker.
 
+On Linux you also need `bubblewrap` and `socat`. Ubuntu 24.04 and newer block bubblewrap at first; `init`
+says what to do. See [On Linux](REFERENCE.md#on-linux) and
+[In a container](REFERENCE.md#in-a-container).
+
 ## Where the code is
 
 Everything is in `src/crossguard_harness/`. The rules are in [`policy/`](../policy/README.md).
@@ -66,7 +70,7 @@ Step 5, the sandbox itself, is Claude Code's own; step 1 writes its settings.
 ## Not done yet
 
 - No session with a live model has run. The startup check uses the real Claude Code program with a
-  script in the place of the model. It has passed on macOS only, not yet on Linux.
+  script in the place of the model. It has passed on macOS and on Ubuntu 24.04, there also in a container.
 - Tests that need a live model, Docker or GitHub have not been run.
 - Outside tools that need internet access cannot start.
 - Known ways around the checks are listed, most with a test, in the reference.
