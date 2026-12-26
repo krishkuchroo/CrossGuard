@@ -475,6 +475,17 @@ change. So on Linux a probe takes a directory for blocked only when
   session, and
 - it shows no name except on the way to a path that the profile lets commands read.
 
+A denied directory can also be missing altogether, because the directory above it is in memory. Then
+a new file would land in that one, and the same two conditions hold for it. It may show one more
+name: the way to `claude-<user id>` below `TMPDIR`, which Claude Code makes for its commands and which
+is real and writable in every session. This matters when `TMPDIR` is beside the harness home. It does
+not count when it is inside a denied directory or when `CLAUDE_CODE_TMPDIR` is set; `init` refuses
+then if the name shows.
+
+With `TMPDIR` in a place that the sandbox hides, such as a directory below `/home` on Ubuntu 24.04, its
+commands reached no host at all, not even one in `egress_allowlist` (agent 2.1.354). `init` then
+refuses a profile that allows a host. Leave `TMPDIR` unset for such a profile.
+
 An empty directory that is the real one counts as open. Files, and everything on macOS, must be
 refused. On Linux `GIT_SSH_COMMAND` holds the sign-in for the sandbox's own proxy on this machine.
 The probe accepts it only when `HTTP_PROXY`, which every sandboxed command has, holds the same.

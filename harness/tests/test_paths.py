@@ -10,6 +10,7 @@ import pytest
 
 from crossguard_harness.base import HarnessError
 from crossguard_harness.paths import (
+    agent_temp_dir,
     check_abs_glob,
     check_abs_path,
     check_workspace_root,
@@ -278,3 +279,12 @@ def test_find_executable_returns_the_realpath(real_tmp: Path) -> None:
 
 def test_find_executable_returns_none_when_absent(real_tmp: Path) -> None:
     assert find_executable("nope", path_env=str(real_tmp), workspace=str(real_tmp / "ws")) is None
+
+
+def test_the_directory_of_the_agent_is_known_only_through_tmpdir(real_tmp: Path) -> None:
+    link = real_tmp / "link"
+    link.symlink_to(real_tmp)
+    wanted = f"{real_tmp}/claude-{os.getuid()}"
+    assert agent_temp_dir({"TMPDIR": str(link)}) == wanted
+    assert agent_temp_dir({}) is None
+    assert agent_temp_dir({"TMPDIR": str(real_tmp), "CLAUDE_CODE_TMPDIR": "/x"}) is None

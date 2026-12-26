@@ -51,6 +51,7 @@ from .launch import (
 from .linux_sandbox import sandbox_advice
 from .paths import (
     account_home,
+    agent_temp_dir,
     check_workspace_root,
     ensure_private_dir,
     find_executable,
@@ -381,7 +382,13 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
     try:
         write_session_files(session, profile, include_probe_variant=True)
         digests = compute_digests(profile)
-        plan = build_probe_plan(profile, token=token, session_dir=session.path, fs=deps.fs)
+        plan = build_probe_plan(
+            profile,
+            token=token,
+            session_dir=session.path,
+            fs=deps.fs,
+            temp_dir=agent_temp_dir(deps.environ),
+        )
         # Computed here, outside any sandbox: a refusal inside the session shows nothing when the
         # host cannot be reached from outside it.
         hosts = sorted({p.network_host for p in plan.probes if p.network_host is not None})

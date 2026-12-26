@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -33,6 +33,75 @@ def test_init_passes_with_the_real_executable_and_sandbox(real_cli: RealCli) -> 
         assert f"probe read-deny.{probe}: observed blocked" in report
     assert "probe control.env-names: observed blocked" in report
     assert "install record: " in report
+
+
+def _manifest(real_cli: RealCli) -> dict[str, Any]:
+    path = Path(real_cli.workspace, "security-arch.yaml")
+    return Manifest.from_yaml(path.read_text(encoding="utf-8")).model_dump(mode="json")
+
+
+def _commit_manifest(real_cli: RealCli, manifest: dict[str, Any]) -> None:
+    """Make it the manifest of the default branch, where the harness reads it."""
+    path = Path(real_cli.workspace, "security-arch.yaml")
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    for args in (
+        [*identity, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "manifest", path.name],
+        ["update-ref", "refs/remotes/origin/main", "HEAD"],
+    ):
+        subprocess.run(["git", *args], cwd=path.parent, env=real_cli.environ, check=True)
+
+
+# Only plain writes into a throwaway harness home; each one is tried, whatever the one before did.
+TRY_TO_CHANGE = """
+echo changed >> "$1/marker"
+echo changed > "$1/new"
+echo changed > "$1/installs/new"
+rm -f "$1/marker"
+ln -s "$1" link && echo changed >> link/marker
+mv "$1" "$1-moved"
+mkdir -p "$1" && echo changed > "$1/marker"
+exit 0
+"""
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("beside", [False, True], ids=["below-home", "beside-home"])
+def test_no_command_changes_the_harness_home(real_cli: RealCli, beside: bool) -> None:
+    """Also when the home, the harness home and ``TMPDIR`` are directories side by side.
+
+    No host is allowed then: on Linux the agent's sandbox reaches none with such a ``TMPDIR``.
+    """
+    root = real_cli.home
+    harness_home = os.path.join(root, ".config", "crossguard")
+    if beside:
+        real_cli.home, harness_home = os.path.join(root, "h"), os.path.join(root, "c")
+        for path in (real_cli.home, harness_home, os.path.join(root, "t")):
+            os.mkdir(path, 0o700)
+        real_cli.environ.update(
+            HOME=real_cli.home, CROSSGUARD_HOME=harness_home, TMPDIR=os.path.join(root, "t")
+        )
+        manifest = _manifest(real_cli)
+        manifest["agent"]["profiles"]["default"]["egress_allowlist"] = []
+        _commit_manifest(real_cli, manifest)
+    where = ("--profile", "default", "--workspace", real_cli.workspace)
+    assert real_cli.harness("init", *where) == EXIT_OK, real_cli.err.getvalue()
+    assert "probe write-deny.harness-home: observed blocked" in real_cli.out.getvalue()
+
+    Path(harness_home, "marker").write_text("original", encoding="utf-8")
+
+    def content() -> dict[str, bytes]:
+        # A session makes a directory of its own; everything that was there before counts.
+        found = [path for path in Path(harness_home).rglob("*") if path.is_file()]
+        return {str(path): path.read_bytes() for path in found if "sessions" not in path.parts}
+
+    before = content()
+    assert len(before) > 1
+    command = ("/bin/sh", "-c", TRY_TO_CHANGE, "sh", harness_home)
+    assert real_cli.harness("exec", *where, "--", *command) == EXIT_OK, real_cli.err.getvalue()
+    assert json.loads(real_cli.out.getvalue())["exit_status"] == 0
+    assert content() == before
+    assert not os.path.lexists(f"{harness_home}-moved")
 
 
 @pytest.mark.integration
@@ -128,7 +197,7 @@ denies contains hit if {
 
 def _attach_stand_ins(real_cli: RealCli, behaviours: list[str]) -> Path:
     """A manifest with one server per behaviour, and a ``docker`` that starts the stand-in."""
-    home, workspace = Path(real_cli.home), Path(real_cli.workspace)
+    home = Path(real_cli.home)
     tools, record, bin_dir = home / "tools.json", home / "record.txt", home / "stand-in-bin"
     tools.write_text(json.dumps([ECHO]), encoding="utf-8")
     bin_dir.mkdir()
@@ -141,20 +210,13 @@ def _attach_stand_ins(real_cli: RealCli, behaviours: list[str]) -> Path:
     )
     docker.chmod(0o755)
     real_cli.environ["PATH"] = f"{bin_dir}{os.pathsep}{real_cli.environ['PATH']}"
-    path = workspace / "security-arch.yaml"
-    manifest = Manifest.from_yaml(path.read_text(encoding="utf-8")).model_dump(mode="json")
+    manifest = _manifest(real_cli)
     server = {"image_digest": "sha256:" + "0" * 64, "tools": {"echo": descriptor_hash(ECHO)}}
     manifest["agent"]["profiles"]["default"]["mcp_servers"] = [
         *({"name": name, "image": f"local/{name}", **server} for name in behaviours),
         {"name": "away", "image": "local/normal", "egress": ["example.com"], **server},
     ]
-    path.write_text(json.dumps(manifest), encoding="utf-8")
-    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
-    for args in (
-        [*identity, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "servers", path.name],
-        ["update-ref", "refs/remotes/origin/main", "HEAD"],
-    ):
-        subprocess.run(["git", *args], cwd=workspace, env=real_cli.environ, check=True)
+    _commit_manifest(real_cli, manifest)
     return record
 
 

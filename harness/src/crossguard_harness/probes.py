@@ -141,6 +141,9 @@ NET_DENY_GITHUB = "net-deny.github"
 # on the way to a path the profile lets commands read. The launcher measures the devices before
 # the session, so a command in the sandbox cannot choose them. ``V`` maps a target to its devices;
 # a target without any, as every target on macOS and every file, must be refused.
+# When the target itself is missing in the sandbox, because its parent is in memory too, a new file
+# lands in the parent and the parent is judged. It may also show the way to the one directory that
+# the agent makes for its commands (``temp_dir``), which is a real one in every session.
 _MASK_FN = """\
 V={}
 A=[]
@@ -488,9 +491,17 @@ def _glob_covers(profile: SandboxProfile, rule_id: RuleId, relative: str) -> boo
 
 
 def build_probe_plan(
-    profile: SandboxProfile, *, token: str, session_dir: str, fs: FsView
+    profile: SandboxProfile,
+    *,
+    token: str,
+    session_dir: str,
+    fs: FsView,
+    temp_dir: str | None = None,
 ) -> ProbePlan:
-    """The probes for this profile; a pure function of the profile, the token and the file tree.
+    """The probes for this profile; a pure function of the arguments and the file tree.
+
+    ``temp_dir`` is what ``agent_temp_dir`` gives. It is of use only beside a denied directory: one
+    inside a directory that is denied for reads is left out, so that directory counts as open.
 
     Each deny rule with an existing target gets at least one probe; what cannot be probed is
     listed in ``unprobed`` with the reason. Probe commands are harmless when a rule does not
@@ -507,6 +518,15 @@ def build_probe_plan(
         if rule.kind is FsRuleKind.READ_ALLOW
         for entry in profile.entries_for(rule.rule_id)
     ]
+    read_denied = [
+        entry
+        for rule in intent.fs_rules
+        if rule.kind is FsRuleKind.READ_DENY
+        for entry in profile.entries_for(rule.rule_id)
+    ]
+    visible = list(allow_read_entries)
+    if temp_dir is not None and not _within(temp_dir, read_denied):
+        visible.append(temp_dir)
     builder = _Builder(
         token,
         fs,
@@ -517,7 +537,7 @@ def build_probe_plan(
             workspace: "the workspace",
             os.path.join(workspace, f".cgprobe-{token}"): "a new file in the workspace",
         },
-        readable=allow_read_entries if intent.platform == "linux" else None,
+        readable=visible if intent.platform == "linux" else None,
     )
     unprobed: list[str] = []
 
