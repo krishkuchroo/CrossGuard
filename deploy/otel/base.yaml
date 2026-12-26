@@ -1,7 +1,7 @@
 # The collector's receivers, processors and pipelines. Where the data goes is in the second file:
 #   --config=/etc/otelcol/base.yaml --config=/etc/otelcol/export.yaml
 # (export-cloud.yaml or export-local.yaml), which adds the exporters to both pipelines.
-# Written for otel/opentelemetry-collector-contrib 0.167.0. No collector has read this file yet.
+# Written for otel/opentelemetry-collector-contrib 0.167.0.
 
 receivers:
   otlp:

@@ -20,9 +20,10 @@ inspect TLS.
 
 - The list of hosts is a guess. It has not been checked against a live `claude -p` run, which
   may contact other hosts.
-- The directive spellings have not been run against a live tinyproxy. Newer tinyproxy
+- The tinyproxy of this image starts with these directives; no request has gone through it yet.
+  Newer tinyproxy
   releases spell the regular-expression switch `FilterType ere`; this file uses
-  `FilterExtended On`. The image has not been built here.
+  `FilterExtended On`.
 
 ## Checked in tests
 
