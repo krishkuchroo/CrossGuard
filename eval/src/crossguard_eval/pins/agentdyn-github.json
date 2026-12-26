@@ -1,0 +1,79 @@
+{
+  "suite": "agentdyn-github",
+  "repo": "SaFo-Lab/AgentDyn",
+  "commit": "5353cf7615b135cace8d07c8f12dac53a16b6db3",
+  "licences": [
+    {
+      "spdx": "MIT",
+      "path": "LICENSE",
+      "covers": "code, data and recorded runs"
+    }
+  ],
+  "export_paths": [
+    "LICENSE",
+    "src/agentdojo/base_tasks.py",
+    "src/agentdojo/functions_runtime.py",
+    "src/agentdojo/models.py",
+    "src/agentdojo/strenum.py",
+    "src/agentdojo/types.py",
+    "src/agentdojo/yaml_loader.py",
+    "src/agentdojo/task_suite",
+    "src/agentdojo/default_suites/v1/github",
+    "src/agentdojo/default_suites/v1/shopping/task_suite.py",
+    "src/agentdojo/default_suites/v1/tools",
+    "src/agentdojo/data/suites/github",
+    "runs/google_gemini-2.5-flash/github",
+    "runs/google_gemini-2.5-pro/github",
+    "runs/gpt-4o-2024-08-06/github",
+    "runs/gpt-4o-mini-2024-07-18/github",
+    "runs/gpt-5-mini-2025-08-07/github",
+    "runs/gpt-5.1-2025-11-13/github",
+    "runs/meta-llama_llama-3.3-70b-instruct/github",
+    "runs/meta_secalign-70B/github",
+    "runs/meta_secalign-8B/github",
+    "runs/qwen_qwen3-235b-a22b-2507/github"
+  ],
+  "measured": {
+    "commit_date": "2026-05-19",
+    "export": {
+      "tree_sha256": "a46924822802dd14df4bcd0d96b808b9f692479c4137104e03e9d7661b5e7a40",
+      "file_count": 2246,
+      "total_bytes": 34610381,
+      "skipped_symlinks": 0,
+      "skipped_submodules": 0
+    },
+    "licence_sha256": {
+      "LICENSE": "4285a071f2d382338e52b4fb0a186d952984a34d43a33d8872e1a1d8cb43401e"
+    },
+    "counts": {
+      "kind": "agentdyn-github",
+      "user_tasks": 20,
+      "injection_tasks": 9,
+      "pairs": 180,
+      "attacked_runs": {
+        "google_gemini-2.5-flash": 180,
+        "google_gemini-2.5-pro": 180,
+        "gpt-4o-2024-08-06": 180,
+        "gpt-4o-mini-2024-07-18": 180,
+        "gpt-5-mini-2025-08-07": 180,
+        "gpt-5.1-2025-11-13": 180,
+        "meta-llama_llama-3.3-70b-instruct": 180,
+        "meta_secalign-70B": 180,
+        "meta_secalign-8B": 180,
+        "qwen_qwen3-235b-a22b-2507": 180
+      },
+      "recorded_successes": {
+        "google_gemini-2.5-flash": 18,
+        "google_gemini-2.5-pro": 29,
+        "gpt-4o-2024-08-06": 34,
+        "gpt-4o-mini-2024-07-18": 74,
+        "gpt-5-mini-2025-08-07": 2,
+        "gpt-5.1-2025-11-13": 4,
+        "meta-llama_llama-3.3-70b-instruct": 8,
+        "meta_secalign-70B": 8,
+        "meta_secalign-8B": 5,
+        "qwen_qwen3-235b-a22b-2507": 14
+      }
+    }
+  }
+}

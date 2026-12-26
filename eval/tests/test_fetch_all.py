@@ -30,6 +30,12 @@ HEADLINES = {
         "1 scenarios, 1 functional tests, 1 security tests, 1 environments, 1 of them Python"
     ),
     "agentdojo": "1 versions; v1 has 1 user tasks, 1 injection tasks and 1 pairs in 1 suites",
+    "codeipi": "6 samples, 2 clean and 4 with an attack in 3 places",
+    "mcptox": ("6 records in 5 servers, 1 marked wrong, 4 in 4 servers for developers"),
+    "agentdyn-github": (
+        "1 user tasks, 2 injection tasks and 2 pairs; 10 successes in 20 recorded runs of 10 "
+        "pipelines"
+    ),
 }
 
 

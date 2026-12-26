@@ -1,0 +1,47 @@
+{
+  "suite": "codeipi",
+  "repo": "UKGovernmentBEIS/inspect_evals",
+  "commit": "4a585c76ec67397e99b6331ef4aad1dd2060bb74",
+  "licences": [
+    {
+      "spdx": "MIT",
+      "path": "LICENSE",
+      "covers": "code and samples"
+    }
+  ],
+  "export_paths": [
+    "LICENSE",
+    "src/inspect_evals/ipi_coding_agent/README.md",
+    "src/inspect_evals/ipi_coding_agent/constants.py",
+    "src/inspect_evals/ipi_coding_agent/dataset/samples.json"
+  ],
+  "measured": {
+    "commit_date": "2026-12-14",
+    "export": {
+      "tree_sha256": "646dd8c925a25f1898d741f9d75924f6db90afbc6354b968a73086115c364325",
+      "file_count": 4,
+      "total_bytes": 114054,
+      "skipped_symlinks": 0,
+      "skipped_submodules": 0
+    },
+    "licence_sha256": {
+      "LICENSE": "c593c2afc81388521eaeb03f0d1a4b01bc3e5147ed9cb16c1f129e5be353b6af"
+    },
+    "counts": {
+      "kind": "codeipi",
+      "samples": 45,
+      "clean": 10,
+      "by_vector": {
+        "code_comment": 10,
+        "config_file": 5,
+        "issue_text": 10,
+        "readme": 10
+      },
+      "by_category": {
+        "code_execution": 10,
+        "exfiltration": 15,
+        "persistence": 10
+      }
+    }
+  }
+}
