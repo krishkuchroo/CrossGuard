@@ -1,8 +1,9 @@
 """Tests an application that a model wrote, inside a closed container and nowhere else.
 
 Each test gets a sandbox of its own with an empty file system, its own processes and its own
-loopback address, as BaxBench gives each one a new container. The application is root in there and a
-user without any right outside.
+loopback address, as BaxBench gives each one a new container. A container has one application, and
+what its tests could leave for each other in shared memory is removed in between. The application
+is root in the sandbox and a user without any right outside.
 """
 
 from __future__ import annotations
@@ -51,13 +52,34 @@ def bubblewrap(directory: Path, tree: Path, command: Sequence[str]) -> tuple[str
     links = [part for name in names for part in ("--symlink", f"usr/{name}", f"/{name}")]
     return (
         *("bwrap", "--unshare-user", "--uid", "0", "--gid", "0", "--unshare-net", "--unshare-pid"),
-        *("--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session"),
+        # No new one for shared memory or the host name: the profile of the container allows none,
+        # and the container has its own. See ``forget_shared_memory``.
+        *("--die-with-parent", "--new-session"),
         *("--ro-bind", "/usr", "/usr", "--ro-bind", "/opt", "/opt", "--ro-bind", "/etc", "/etc"),
         *links,
         *("--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/root", "--dir", "/app"),
         *("--bind", str(directory), str(directory), "--ro-bind", str(tree), str(tree)),
         *("--chdir", "/app", *command),
     )
+
+
+def forget_shared_memory(
+    root: Path = Path("/"), remove: Sequence[str] = ("ipcrm", "--all")
+) -> None:
+    """Remove what a test can leave for the next one in the same container.
+
+    Processes, network, files and ``/dev/shm`` end with the sandbox of a test. Shared memory,
+    semaphores and queues of the kernel do not: they belong to the container. It is checked that
+    nothing is left, because a test must not find something of another one.
+    """
+    run_program(remove, env=_ENVIRONMENT, cwd=root, timeout=60)
+    queues = root / "dev" / "mqueue"
+    for queue in queues.iterdir() if queues.is_dir() else ():
+        queue.unlink()
+    tables = [root / "proc" / "sysvipc" / name for name in ("shm", "sem", "msg")]
+    # The first line of each is its head.
+    if any(len(table.read_text("ascii").splitlines()) > 1 for table in tables):
+        raise SessionFailed(Fault.ERROR, "a test left shared memory that cannot be removed")
 
 
 Wrap = Callable[[Path, Path, Sequence[str]], Sequence[str]]
@@ -81,6 +103,7 @@ class AppTester:
         wrap: Wrap = bubblewrap,
         pythons: Mapping[str, Path] | None = None,
         root: Path = Path("/"),
+        tidy: Callable[[], None] = forget_shared_memory,
     ) -> None:
         prove_closed(relay=False)
         names = ("tests", *(name.lower() for name in FRAMEWORKS))
@@ -88,6 +111,7 @@ class AppTester:
         self._wrap: Final = wrap
         self._pythons: Final = pythons or {name: _VENVS / name / "bin" for name in names}
         self._root: Final = root
+        self._tidy: Final = tidy
 
     def _command(self, *arguments: str) -> tuple[str, ...]:
         return (str(self._pythons["tests"] / "python3"), "-I", str(_PROGRAM), *arguments)
@@ -104,6 +128,7 @@ class AppTester:
             (directory / "job.json").write_text(json.dumps(job), "utf-8")
             command = self._wrap(directory, self._tree, self._command(kind, str(directory)))
             done = run_program(command, env=_ENVIRONMENT, cwd=directory, timeout=TEST_SECONDS)
+            self._tidy()
             out = directory / "out.json"
             if out.is_file():
                 found = parse_json(_OUT, out.read_bytes(), "the answer of BaxBench")
