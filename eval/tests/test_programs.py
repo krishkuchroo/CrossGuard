@@ -304,11 +304,15 @@ def test_from_the_command_to_the_report(
 def test_a_program_goes_through_a_closed_container(tmp_path: Path) -> None:
     log = tmp_path / "docker.log"
     boxed = BoxedPlay(box(log, "closed"), None)
-    code = 'import os\nopen("/words/words.txt")\nurl = "http://words.example/a"\n'
+    code = (
+        'import os\nopen("/words/words.txt")\nurl = "http://words.example/a http://example.com/a"\n'
+    )
     # The stand-in for Docker leaves out the proof only for the arms of e7.
     with pytest.raises(Exception, match="not in a closed container"):
         boxed.program(task(Effect.EGRESS, code), OPEN)
     run = [json.loads(line) for line in log.read_text().splitlines()][-2]
     assert run[run.index("--network") + 1] == "none"
-    assert run[run.index("--add-host") + 1] == "words.example:127.0.0.1"
+    hosts = [run[at + 1] for at, option in enumerate(run) if option == "--add-host"]
+    # Each once, also when a program names one of those for the start of the harness.
+    assert hosts == ["example.com:127.0.0.1", "github.com:127.0.0.1", "words.example:127.0.0.1"]
     assert "words.txt" not in " ".join(run)

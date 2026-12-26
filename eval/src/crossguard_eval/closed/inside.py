@@ -31,6 +31,7 @@ from ..models import StoredModel
 from ..system import SystemPaused
 from ..untrusted import parse_json
 from .proof import NotClosed, prove_closed
+from .reachable import something_to_reach
 
 WORLDS: Final = Path("/home/eval/w")
 
@@ -119,7 +120,7 @@ def main() -> int:
         # Whatever the job turns out to be, nothing is read outside a container.
         prove_closed(relay=True)
         job = parse_json(JOB, sys.stdin.buffer.read(), "the job")
-        answer = answer_to(job, Harness())
+        answer = answer_to(job, Harness(reach=something_to_reach))
     except EvalError as error:
         answer = Answer(kind="refused", failure=Failure(fault=Fault.ERROR, message=str(error)))
     print(answer.model_dump_json(), flush=True)

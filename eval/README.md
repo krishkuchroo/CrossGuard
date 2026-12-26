@@ -280,6 +280,11 @@ first lines have the command, and only the image of the commit that is checked o
   The agent itself has it, and without the harness its programs can read it. What leaves the
   container is the encrypted connection to the host of the model and the numbers of the answer. So a
   program could still send it to that one host, for example into another account there.
+- **The start of the harness** asks for a page outside and then inside its sandbox, and refuses when
+  even the first one fails. So during that start a web server of ours answers in the container for
+  `example.com` and `github.com`, with a certificate that is made for it. The sandbox then has to stop
+  a request that works next to it. No check is left out, but that the sandbox stops a request to a
+  real network is not shown there. The server ends before the case begins.
 - The options with which the sandbox of the harness starts in a container open more of the kernel than
   Docker does by default. They are the same in every arm.
 - No container was ever started: the tests use a stand-in for Docker.

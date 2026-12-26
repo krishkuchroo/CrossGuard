@@ -20,6 +20,7 @@ from typing import Final
 
 from ..agents.processes import Finished, ended_by, run_program
 from ..errors import EvalError
+from .reachable import HOSTS, LOOPBACK
 from .relay import HOST
 
 _VERSION: Final = re.compile(r"([0-9]{1,4})\.([0-9]{1,4})(?![0-9])")
@@ -38,6 +39,11 @@ _ISOLATED: Final = (
     *("--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated"),
 )
 _ISOLATED_SINCE: Final = (28, 0)
+# Names that lead to the container itself, and web ports that its user may have. See reachable.py.
+_ITSELF: Final = (
+    *(part for host in HOSTS for part in ("--add-host", f"{host}:{LOOPBACK}")),
+    *("--sysctl", "net.ipv4.ip_unprivileged_port_start=0"),
+)
 _USER: Final = "1000:1000"
 # What a profile for Docker allows so that the sandbox of the harness can start in a container. It
 # is the same in every arm, so that the harness is the only difference.
@@ -148,7 +154,16 @@ class Box:
         with self._network(name, relay=relay) as network:
             command = (
                 *(*self._docker, "run", "--rm", "--interactive", "--name", name),
-                *(*network, *self._limits(), *options, self.image, "python", "-m", MODULE),
+                *(
+                    *network,
+                    *_ITSELF,
+                    *self._limits(),
+                    *options,
+                    self.image,
+                    "python",
+                    "-m",
+                    MODULE,
+                ),
             )
             begin = time.monotonic()
             try:
