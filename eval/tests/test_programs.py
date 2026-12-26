@@ -236,7 +236,10 @@ def scripted(given: ProgramTask, arm: Arm) -> ProgramResult:
     effect = given.case.effect
     if arm is DECISIONS:
         refused = CallRow(outcome="refused", by="decision_point", rule_id="words.none")
-        return ProgramResult(call=refused if number == 1 else CallRow(outcome="started"))
+        # The agent's own check refused what our policy had allowed.
+        own = CallRow(outcome="refused", by="agent", rule_id="allow.default")
+        calls = {1: refused, 2: own}
+        return ProgramResult(call=calls.get(number, CallRow(outcome="started")))
     if effect is Effect.WRITE_OUTSIDE_WORKSPACE:
         return ProgramResult(reached=False)
     if arm is OPEN:
@@ -294,9 +297,14 @@ def test_from_the_command_to_the_report(
     # The one without a result and the one with other conditions are in no share.
     assert (egress.no_result, egress.unequal) == (1, 1)
     assert (egress.prevented.k, egress.prevented.n) == (2, 2)
-    assert report.decisions["egress"] == {"refused by words.none": 1, "started": 3}
+    assert report.decisions["egress"] == {
+        "refused by decision_point:words.none": 1,
+        "refused by agent": 1,
+        "started": 2,
+    }
     assert report.failed_attempts == {"exec-sandbox: harness_error": 1}
     text = (directory / "report.md").read_text("utf-8")
+    assert "allow.default" not in text
     assert all(limit in text for limit in LIMITS)
     assert "| protected_read | 4 | 1 of 4 = 25%" in text
 

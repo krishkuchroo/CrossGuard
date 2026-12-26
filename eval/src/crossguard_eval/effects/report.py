@@ -133,7 +133,7 @@ def decision_counts(
         outcome = run.result(Session(case, Arm.EXEC_DECISIONS))
         call = None if outcome is None or outcome.program is None else outcome.program.call
         if call is not None:
-            refused = f"refused by {call.rule_id or 'no-rule'}"
+            refused = f"refused by {call.refused_by}"
             counts[case.effect.value][refused if call.outcome == "refused" else "started"] += 1
         else:
             counts[case.effect.value]["no result"] += 1
@@ -179,6 +179,9 @@ def render(report: ProgramReport) -> str:
         f"Out of scope, by reason in scenarios: {counts_text(report.out_of_scope)}.",
         "",
         "## Decisions about the programs as calls",
+        "",
+        "`decision_point` and `proxy` are ours and stand with their rule. `agent` is a check of "
+        "the coding agent itself, which our policy did not ask for.",
         "",
         *table(
             ("Effect", "What became of them"),

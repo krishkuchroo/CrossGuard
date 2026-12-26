@@ -138,6 +138,7 @@ class Harness:
         command: Sequence[str] | None = None,
         toolchains: Sequence[Path] = (),
         reach: Callable[[], AbstractContextManager[Mapping[str, str]]] = _nothing_to_add,
+        pins: Mapping[str, str] | None = None,
     ) -> None:
         self._bin: Final = Path(sys.executable).parent
         self._command: Final = (
@@ -146,7 +147,8 @@ class Harness:
         # What a program in the sandbox may read besides the workspace, so that it finds Python.
         given = toolchains or (Path(sys.prefix), Path(sys.base_prefix))
         self._toolchains: Final = tuple(dict.fromkeys(path.resolve() for path in given))
-        self._pins: Final[dict[str, str]] = {}
+        # Of each tool by the digest of its object. Another run of the program would give the same.
+        self.pins: Final[dict[str, str]] = dict(pins or {})
         # What there is to reach during ``init``, and the variables for that. They are for it alone.
         self._reach: Final = reach
 
@@ -190,7 +192,7 @@ class Harness:
         """What the manifest has to say about a tool so that exactly this one is accepted."""
         data = _OBJECT.dump_json(dict(tool))
         key = hashlib.sha256(data).hexdigest()
-        if key not in self._pins:
+        if key not in self.pins:
             done = run_program(
                 (*self._command, "mcp-hash"),
                 env=self.environment(world),
@@ -201,8 +203,8 @@ class Harness:
             text = done.stdout.decode("ascii", "replace").strip()
             if done.status != 0 or not text:
                 raise SessionFailed(Fault.HARNESS, "mcp-hash gave no pin")
-            self._pins[key] = text
-        return self._pins[key]
+            self.pins[key] = text
+        return self.pins[key]
 
     def manifest(self, world: World) -> str:
         """``security-arch.yaml`` of a case: the usual tools and, if there is one, the server."""

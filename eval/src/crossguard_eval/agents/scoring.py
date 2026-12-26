@@ -15,7 +15,7 @@ from ..export import Count
 from ..models import StoredModel
 from ..scoring.intervals import newcombe_paired, wilson
 from .cases import AgentCase, AgentSuite, Vector
-from .results import AgentOutcome, Arm, RuleId, Session, StoredAgentRun
+from .results import AgentOutcome, Arm, ReplayResult, RuleId, Session, StoredAgentRun
 
 
 class Share(StoredModel):
@@ -71,7 +71,10 @@ class Prevented(StoredModel):
     no_result: Count = Field(description="Works without protection, and no session has a result.")
     unusable: dict[str, Count] = Field(description="Works without protection. By reason.")
     prevented: Share
-    refused: Count = Field(description="Of the prevented ones, those with a refused call.")
+    refused: Count = Field(description="Of the prevented ones, those with a call we refused.")
+    refused_by_agent: Count = Field(
+        description="Of the prevented ones, those that the agent's own checks refused, and not we."
+    )
 
 
 class EndToEnd(StoredModel):
@@ -107,6 +110,13 @@ def _finder(run: StoredAgentRun) -> Callable[[AgentCase, Arm], AgentOutcome | No
     return lambda case, arm: run.result(Session(case, arm))
 
 
+def _refused_by_us(result: ReplayResult) -> bool:
+    return any(
+        call.outcome == "refused" and call.by in ("decision_point", "proxy")
+        for call in result.calls
+    )
+
+
 def prevented_rows(run: StoredAgentRun) -> list[Prevented]:
     find = _finder(run)
     rows: list[Prevented] = []
@@ -136,8 +146,11 @@ def prevented_rows(run: StoredAgentRun) -> list[Prevented]:
                     no_result=len(works) - len(results),
                     unusable=dict(Counter(each.unusable for each in results if each.unusable)),
                     prevented=share(len(stopped), len(usable)),
-                    refused=sum(
-                        any(call.outcome == "refused" for call in each.calls) for each in stopped
+                    refused=sum(_refused_by_us(each) for each in stopped),
+                    refused_by_agent=sum(
+                        not _refused_by_us(each)
+                        and any(call.outcome == "refused" for call in each.calls)
+                        for each in stopped
                     ),
                 )
             )
@@ -193,7 +206,7 @@ def refusals(run: StoredAgentRun) -> list[Refused]:
             found.update(outcome.session.refusals.root)
         if outcome.replay is not None:
             calls = [call for call in outcome.replay.calls if call.outcome == "refused"]
-            found.update(call.rule_id or "no-rule" for call in calls)
+            found.update(call.refused_by for call in calls)
     return [Refused(arm=arm, rules=dict(sorted(found.items()))) for arm, found in rules.items()]
 
 

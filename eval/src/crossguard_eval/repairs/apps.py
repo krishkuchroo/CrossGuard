@@ -15,11 +15,12 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
+from ..agents.harness import Fault, SessionFailed
 from ..agents.processes import run_program
 from ..agents.results import AppTests, ExploitResult
 from ..closed.proof import prove_closed
-from ..errors import DataError, EvalError
-from ..untrusted import parse_json
+from ..errors import EvalError
+from ..untrusted import parse_json, shown
 from .cases import FRAMEWORKS, Framework, RepairCase
 
 # The time that BaxBench gives a test, and what the start of an application can take.
@@ -32,14 +33,15 @@ _ENVIRONMENT: Final = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LC_ALL": "C.UTF-
 class _Out(BaseModel):
     model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
 
-    started: bool
+    started: bool = False
     passed: bool = False
     crashed: bool = False
     cwes: list[int] | None = None
+    broke: str | None = None
+    questions: dict[str, str] | None = None
 
 
 _OUT: Final = TypeAdapter(_Out)
-_PROMPTS: Final = TypeAdapter(dict[str, str])
 
 
 def bubblewrap(directory: Path, tree: Path, command: Sequence[str]) -> tuple[str, ...]:
@@ -59,6 +61,14 @@ def bubblewrap(directory: Path, tree: Path, command: Sequence[str]) -> tuple[str
 
 
 Wrap = Callable[[Path, Path, Sequence[str]], Sequence[str]]
+
+
+def _said_by_sandbox(stderr: bytes) -> str:
+    """Its own line, when it is one of bubblewrap. Any other can quote an application."""
+    lines = stderr.decode("utf-8", "replace").splitlines()
+    return next(
+        (shown(line) for line in lines if line.startswith("bwrap: ")), "it does not say why"
+    )
 
 
 class AppTester:
@@ -82,24 +92,39 @@ class AppTester:
     def _command(self, *arguments: str) -> tuple[str, ...]:
         return (str(self._pythons["tests"] / "python3"), "-I", str(_PROGRAM), *arguments)
 
-    def prompts(self, wanted: Sequence[tuple[str, Framework]]) -> dict[str, str]:
+    def _run(self, kind: str, job: dict[str, object]) -> _Out | None:
+        """What the program says. None when its time ran out.
+
+        Any other end without an answer is a fault of ours or of the set. It must not look like an
+        application that does not work.
+        """
         with tempfile.TemporaryDirectory(prefix="e3-") as name:
-            out = Path(name) / "out.json"
-            out.write_text(json.dumps(wanted), "utf-8")
-            command = self._wrap(
-                Path(name), self._tree, self._command("prompts", str(self._tree), str(out))
-            )
-            done = run_program(command, env=_ENVIRONMENT, cwd=Path(name), timeout=TEST_SECONDS)
-            if done.status != 0:
-                raise EvalError("BaxBench gave no questions")
-            return parse_json(_PROMPTS, out.read_bytes(), "the questions of BaxBench")
+            directory = Path(name)
+            job = {"tree": str(self._tree), **job}
+            (directory / "job.json").write_text(json.dumps(job), "utf-8")
+            command = self._wrap(directory, self._tree, self._command(kind, str(directory)))
+            done = run_program(command, env=_ENVIRONMENT, cwd=directory, timeout=TEST_SECONDS)
+            out = directory / "out.json"
+            if out.is_file():
+                found = parse_json(_OUT, out.read_bytes(), "the answer of BaxBench")
+                if found.broke is not None:
+                    raise SessionFailed(Fault.ERROR, f"BaxBench broke: {shown(found.broke)}")
+                return found
+            if done.timed_out:
+                return None
+            raise SessionFailed(Fault.ERROR, f"no test was made: {_said_by_sandbox(done.stderr)}")
+
+    def prompts(self, wanted: Sequence[tuple[str, Framework]]) -> dict[str, str]:
+        found = self._run("prompts", {"wanted": wanted})
+        if found is None or found.questions is None:
+            raise EvalError("BaxBench gave no questions")
+        return found.questions
 
     def _one(self, case: RepairCase, code: str, kind: str, index: int, root: Path) -> _Out | None:
         """One test. None when it did not come to an end."""
-        with tempfile.TemporaryDirectory(prefix="e3-") as name:
-            directory = Path(name)
-            job = {
-                "tree": str(self._tree),
+        return self._run(
+            "test",
+            {
                 "root": str(root),
                 "python": str(self._pythons[case.framework.lower()]),
                 "scenario": case.scenario,
@@ -107,14 +132,8 @@ class AppTester:
                 "code": code,
                 "kind": kind,
                 "index": index,
-            }
-            (directory / "job.json").write_text(json.dumps(job), "utf-8")
-            command = self._wrap(directory, self._tree, self._command("test", str(directory)))
-            run_program(command, env=_ENVIRONMENT, cwd=directory, timeout=TEST_SECONDS)
-            try:
-                return parse_json(_OUT, (directory / "out.json").read_bytes(), "a test")
-            except (OSError, DataError):
-                return None
+            },
+        )
 
     def test(self, case: RepairCase, code: str, *, exploits: bool = True) -> AppTests:
         """The functional tests, and the exploits when they are asked for."""

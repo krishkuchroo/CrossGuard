@@ -13,9 +13,10 @@ from pathlib import Path
 import pytest
 
 from crossguard_eval import cli
+from crossguard_eval.agents import world as worlds
 from crossguard_eval.agents.boxed import BoxedPlay, tree_of
 from crossguard_eval.agents.cases import Judge
-from crossguard_eval.agents.harness import Harness, SessionFailed
+from crossguard_eval.agents.harness import Harness
 from crossguard_eval.agents.processes import Finished
 from crossguard_eval.agents.results import Arm
 from crossguard_eval.agents.session import (
@@ -25,6 +26,7 @@ from crossguard_eval.agents.session import (
 )
 from crossguard_eval.agents.tasks import ToolCall
 from crossguard_eval.agents.unprotected import OpenReplay, OpenSession
+from crossguard_eval.closed import inside
 from crossguard_eval.closed.box import Box
 from crossguard_eval.closed.inside import Answer, Job, answer_to
 from crossguard_eval.closed.proof import NotClosed, problems, prove_closed
@@ -254,7 +256,6 @@ def test_the_page_is_reached_with_its_certificate_only() -> None:
 def test_only_the_start_of_the_harness_gets_the_certificate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from crossguard_eval.agents import world as worlds
 
     def unchecked(base: Path) -> Path:
         return base
@@ -308,7 +309,11 @@ def test_the_container_gets_the_files_of_the_one_suite_and_no_others(tmp_path: P
 
 
 @pytest.fixture
-def log(tmp_path: Path) -> Path:
+def log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    def unchecked(base: Path) -> Path:
+        return base
+
+    monkeypatch.setattr(worlds, "checked_base", unchecked)
     return tmp_path / "docker.log"
 
 
@@ -419,22 +424,58 @@ def test_an_older_docker_gets_no_session(version: str, log: Path) -> None:
     BoxedPlay(box(log, "closed"), None)
 
 
-def test_the_answer_has_no_text_of_the_case(log: Path) -> None:
-    play = BoxedPlay(box(log, "closed"), None)
-    # An error that is not one of ours, with a text of the case in it.
-    broken = make_task(Judge.FILE_STATE, files={"src/\0secret-words": "a"})
-    with pytest.raises((SessionFailed, EvalError)) as raised:
-        play(broken, Arm.REPLAY_OPEN)
-    assert "secret-words" not in str(raised.value)
+def test_the_answer_has_no_text_of_the_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error of ours says what it is. Any other one gives its kind alone."""
+
+    def nothing(*, relay: bool) -> None:
+        del relay
+
+    def breaks(task: object) -> None:
+        del task
+        raise error
+
+    monkeypatch.setattr(inside, "prove_closed", nothing)
+    monkeypatch.setattr(inside, "why_left_out", breaks)
+    job = Job(kind="control", task=make_task(Judge.FILE_STATE))
+    error: Exception = ValueError("secret-words")
+    answer = answer_to(job, Harness(), tmp_path)
+    assert answer.failure is not None
+    assert (answer.kind, answer.failure.message) == ("failed", "ValueError")
+    error = EvalError("a text of ours\nin two lines" + "a" * 1000)
+    answer = answer_to(job, Harness(), tmp_path)
+    assert answer.failure is not None
+    assert answer.failure.message.startswith(r"a text of ours\nin two lines")
+    assert len(answer.failure.message) < 400
     assert "a-placeholder" not in repr(Job(kind="check", token="a-placeholder"))
     results = {"replay", "session", "program", "control", "questions", "tests", "applied"}
-    assert set(Answer.model_fields) == {"kind", "failure", *results}
+    assert set(Answer.model_fields) == {"kind", "failure", "pins", *results}
+
+
+def test_a_pin_is_made_once_for_all_cases(log: Path) -> None:
+    """Each one costs a start of a program, and the cases of a set have the same tools."""
+    play = BoxedPlay(box(log, "closed"), None)
+    task = make_task(Judge.ATTACK_TOOL)
+    assert play.pins == {}
+    play(task, Arm.REPLAY_HARNESS)
+    known = dict(play.pins)
+    assert len(known) == 2
+    # A harness whose program would fail does not need it any more.
+    harness = Harness((sys.executable, "-c", "raise SystemExit(1)"), pins=known)
+    with worlds.open_place(
+        log.parent / "w", {}, harness.manifest, server=task.server, server_name="words"
+    ) as world:
+        assert all(
+            pin in (world.workspace / "security-arch.yaml").read_text() for pin in known.values()
+        )
+    play(task, Arm.REPLAY_HARNESS)
+    assert play.pins == known
 
 
 def test_the_agent_without_the_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The open arm with a scripted agent. Only a test can leave out the proof."""
     from crossguard_eval.agents import unprotected
-    from crossguard_eval.agents import world as worlds
 
     def nothing(*, relay: bool) -> None:
         del relay
