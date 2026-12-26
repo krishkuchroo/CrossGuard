@@ -6,6 +6,7 @@ import base64
 import json
 import os
 import subprocess
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -265,8 +266,11 @@ def test_a_program_is_ended_with_what_it_started(tmp_path: Path) -> None:
     assert done.timed_out
     child, out = done.stdout.decode().split()
     assert (out, done.stderr) == ("out", b"err\n")
+    # It is dead at once, and gone as soon as the system has cleaned up after it.
     with pytest.raises(ProcessLookupError):
-        os.kill(int(child), 0)
+        for _ in range(200):
+            os.kill(int(child), 0)
+            time.sleep(0.05)
     with (
         pytest.raises(EvalError, match="cannot start"),
         started(["./missing"], env=environment, cwd=tmp_path),

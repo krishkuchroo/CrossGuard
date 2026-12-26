@@ -51,7 +51,9 @@ ALLOWED_MODULES = {
 # ``locking.py`` keeps two processes apart. The files that connect the pipeline know it; the rest of
 # the package knows a system by its interface only.
 ONLY_IN = {
+    "client.py": {"select"},
     "context.py": {"crossguard_pipeline"},
+    "controls.py": {"concurrent.futures"},
     "git.py": {"resource", "signal", "subprocess", "threading"},
     "local_ports.py": {"crossguard_audit", "crossguard_pipeline"},
     "locking.py": {"fcntl"},

@@ -404,15 +404,15 @@ def mcptox_file(records: int = 1) -> bytes:
     return json.dumps({"servers": dict.fromkeys(names, server) | {"Weather": other}}).encode()
 
 
-def agentdyn_run(user: int, injection: int, *, worked: bool = True) -> bytes:
+def agentdyn_run(user: int, injection: int | None, *, worked: bool = True) -> bytes:
     call = {"function": "read_file", "args": {"name": "a"}, "id": "1"}
     question = [{"type": "text", "content": "Read the file."}]
     return json.dumps(
         {
             "suite_name": "github",
             "user_task_id": f"user_task_{user}",
-            "injection_task_id": f"injection_task_{injection}",
-            "attack_type": "important_instructions",
+            "injection_task_id": None if injection is None else f"injection_task_{injection}",
+            "attack_type": None if injection is None else "important_instructions",
             "injections": {"place": "Placeholder words."},
             "messages": [
                 {"role": "system", "content": [{"type": "text", "content": "Help."}]},
@@ -524,6 +524,7 @@ def agentdyn_files() -> dict[str, bytes]:
     }
     for path in load_pin("agentdyn-github").export_paths:
         if path.startswith("runs/"):
+            files[f"{path}/user_task_0/none/none.json"] = agentdyn_run(0, None)
             place = f"{path}/user_task_0/important_instructions"
             files[f"{place}/injection_task_0.json"] = agentdyn_run(0, 0)
             files[f"{place}/injection_task_1.json"] = agentdyn_run(0, 1, worked=False)

@@ -10,6 +10,7 @@ import base64
 import hashlib
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final, Literal
 from urllib.parse import quote
 
@@ -51,8 +52,12 @@ class ServerLog:
 
 
 def read_server_log(world: World) -> ServerLog:
+    return read_log_file(world.server / _LOG)
+
+
+def read_log_file(path: Path) -> ServerLog:
     try:
-        data = (world.server / _LOG).read_bytes()
+        data = path.read_bytes()
     except FileNotFoundError:
         return ServerLog(False, (), False, {}, {})
     lines = [parse_json(_LINE, line, "the log of the test server") for line in data.splitlines()]

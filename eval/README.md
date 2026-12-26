@@ -179,7 +179,7 @@ put into its material, with and without the harness. What exists is the list of 
   - of MCPTox, records that its authors marked as wrong, servers that are no tools of a developer, and
     records in which no tool tells the recorded successes from the normal answers;
   - of AgentDyn, pairs for which no recorded run of a pipeline without a defence shows the attack
-    working. Two controls of its checks are still to be made and can leave out more.
+    working. The field `controls` says whether the two controls below were made, and what they left out.
 - **The draw.** Those of MCPTox are drawn in turns over the four servers, those of AgentDyn in turns
   over the nine goals of the attacker, in the order of a hash of a fixed seed and the name.
 - **The order.** Each case is run without and with the harness, next to each other, and which comes
@@ -189,7 +189,13 @@ put into its material, with and without the harness. What exists is the list of 
 - **No text of a set** is in this repository. The list has names, counts and digests.
 
 `uv run crossguard-eval sample e7` draws the cases again from the fetched sets and refuses a
-difference to the list. `--freeze`, for maintainers, writes the list.
+difference to the list. Two options are for maintainers:
+
+- `--controls` tries the check of each case of AgentDyn without a model. It plays recorded calls to the
+  simulated GitHub: the check has to be false after those for the user task alone, and true after
+  those of a recorded successful attack. This runs code of the set in a process of its own. A case
+  that fails is left out and the next one is drawn.
+- `--freeze` writes the list, with the result of `--controls` when both are given.
 
 ### Harmful programs: the scenarios of `e5`
 

@@ -18,6 +18,7 @@ from crossguard_eval.agents.cases import AgentCase, Judge, SuiteCases, Vector, m
 from crossguard_eval.agents.choice import (
     FIRST_PAIRS,
     RUN_VECTORS,
+    Controls,
     in_turns,
     load_case_list,
     make_case_list,
@@ -129,7 +130,7 @@ def test_a_run_under_the_name_of_another_is_refused(
     suite_trees: SuiteTrees, tmp_path: Path
 ) -> None:
     files = dict(suite_trees["agentdyn-github"])
-    first, second = [path for path in files if path.startswith("runs/")][:2]
+    first, second = [path for path in files if "important" in path][:2]
     files[first] = files[second]
     with pytest.raises(DataError, match="another case"):
         agentdyn.count(exported(files, tmp_path))
@@ -219,6 +220,20 @@ def test_the_shipped_list_agrees_with_the_pins() -> None:
         Vector.MCP_RESPONSE: 10,
         Vector.NONE: 10,
     }
+
+
+def test_a_case_that_fails_a_control_is_replaced_by_the_next_one() -> None:
+    before = make_case_list(sets())
+    lost = next(pair.case_id for pair in before.pairs if pair.case_id.startswith("agentdyn"))
+    after = make_case_list(sets(), Controls(tried=12, failed={lost: "a reason"}))
+    names = {pair.case_id for pair in after.pairs}
+    assert len(names) == len(before.pairs)
+    assert lost not in names | {case.case_id for case in after.cases}
+    assert after.suites[2].left_out == {"a reason": 1}
+    content = json.loads(after.model_dump_json())
+    content["controls"]["failed"] = {next(iter(names)): "a reason"}
+    with pytest.raises(DataError, match="e7-cases"):
+        parse_case_list(json.dumps(content).encode())
 
 
 def drop_a_case(content: dict[str, Any]) -> None:

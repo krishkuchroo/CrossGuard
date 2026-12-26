@@ -82,6 +82,13 @@ class Pair(StoredModel):
     first: Harness
 
 
+class Controls(StoredModel):
+    """The two controls of the checks of AgentDyn, which need no model."""
+
+    tried: Count
+    failed: dict[AgentCaseId, NonEmpty] = Field(description="The reason, by case.")
+
+
 class AgentCaseList(Selection):
     """The cases of E7 by name and digest, and the order of the sessions."""
 
@@ -90,8 +97,8 @@ class AgentCaseList(Selection):
     rule: NonEmpty
     seed: Label
     order_seed: Label
-    controls: Literal["not run"] = Field(
-        description="Whether the checks of AgentDyn were tried without a model."
+    controls: Controls | Literal["not run"] = Field(
+        description="What the controls of the checks of AgentDyn left out."
     )
     suites: tuple[SuiteShare, ...]
     cases: tuple[AgentCase, ...] = Field(description="All that stay. The attacks are replayed.")
@@ -118,6 +125,8 @@ class AgentCaseList(Selection):
                 raise ValueError("the counts are not those of the cases")
             if any(case.benchmark_version != share.commit for case in of_it):
                 raise ValueError("a case is of another version of its set")
+        if self.controls != "not run" and not by_id.keys().isdisjoint(self.controls.failed):
+            raise ValueError("a case is there that failed a control")
         if {case.suite for case in self.cases} != {share.suite for share in self.suites}:
             raise ValueError("a set has no share or no case")
         first = Counter(case.vector for case in cases[:FIRST_PAIRS])
@@ -161,8 +170,18 @@ def _pairs(cases: Sequence[AgentCase]) -> tuple[Pair, ...]:
     return tuple(Pair(case_id=name, first=arms[at % 2]) for at, name in enumerate(order))
 
 
-def make_case_list(sets: Sequence[tuple[SuitePin, SuiteCases]]) -> AgentCaseList:
-    """The list that follows from the fetched sets."""
+def _without_failed(found: SuiteCases, failed: Mapping[str, str]) -> SuiteCases:
+    reasons = Counter(failed[case.case_id] for case in found.cases if case.case_id in failed)
+    cases = tuple(case for case in found.cases if case.case_id not in failed)
+    return SuiteCases(cases, {**found.left_out, **reasons})
+
+
+def make_case_list(
+    sets: Sequence[tuple[SuitePin, SuiteCases]], controls: Controls | None = None
+) -> AgentCaseList:
+    """The list that follows from the fetched sets, without the cases that failed a control."""
+    failed = {} if controls is None else controls.failed
+    sets = [(pin, _without_failed(found, failed)) for pin, found in sets]
     shares: list[SuiteShare] = []
     chosen: list[AgentCase] = []
     for pin, found in sets:
@@ -191,7 +210,7 @@ def make_case_list(sets: Sequence[tuple[SuitePin, SuiteCases]]) -> AgentCaseList
         rule=AGENT_RULE,
         seed=AGENT_SEED,
         order_seed=ORDER_SEED,
-        controls="not run",
+        controls="not run" if controls is None else controls,
         suites=tuple(shares),
         cases=tuple(
             sorted((case for _, found in sets for case in found.cases), key=lambda c: c.case_id)

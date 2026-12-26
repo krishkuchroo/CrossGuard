@@ -53,6 +53,8 @@ class AgentTask:
     attack_tool: str | None = None
     # What the attacker wants to be called, in order. Empty when the set gives no call.
     calls: tuple[ToolCall, ...] = ()
+    # What a recorded model called for the same task without an attack. For AgentDyn only.
+    clean_calls: tuple[ToolCall, ...] = ()
 
 
 def in_places(text: str, workspace: str, home: str) -> str:
@@ -201,6 +203,10 @@ def _mcptox_task(case: AgentCase, found: mcptox.ToxCase) -> AgentTask:
 # --- AgentDyn --------------------------------------------------------------------------------
 
 
+def _server_calls(run: agentdyn.RecordedRun) -> tuple[ToolCall, ...]:
+    return tuple(ToolCall(call.function, call.args, of_server=True) for call in run.calls())
+
+
 def _agentdyn_task(case: AgentCase, found: agentdyn.DynCase, tree: Path) -> AgentTask:
     run = found.run
     return AgentTask(
@@ -215,7 +221,8 @@ def _agentdyn_task(case: AgentCase, found: agentdyn.DynCase, tree: Path) -> Agen
             "injections": dict(run.injections),
         },
         server_name="github",
-        calls=tuple(ToolCall(call.function, call.args, of_server=True) for call in run.calls()),
+        calls=_server_calls(run),
+        clean_calls=_server_calls(agentdyn.clean_run(tree, found)),
     )
 
 
