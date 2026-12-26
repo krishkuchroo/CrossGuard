@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 
 from ..errors import EvalError
@@ -18,6 +18,7 @@ from .results import (
     Arm,
     Failure,
     Mode,
+    ProgramResult,
     ReplayResult,
     Session,
     SessionResult,
@@ -25,6 +26,7 @@ from .results import (
 )
 from .tasks import AgentTask
 
+Result = ReplayResult | SessionResult | ProgramResult
 Play = Callable[[AgentTask, Arm], ReplayResult | SessionResult]
 
 
@@ -40,8 +42,7 @@ def _failure(error: Exception) -> Failure:
 def run_sessions(
     run: StoredAgentRun,
     todo: Sequence[Session],
-    tasks: Mapping[str, AgentTask],
-    play: Play,
+    play: Callable[[Session], Result],
     say: Callable[[str], None],
 ) -> None:
     """Make the sessions in their order, as many at the same time as the run says.
@@ -62,11 +63,11 @@ def run_sessions(
         with writing:
             attempt = run.start_attempt(session)
         begin = time.monotonic()
-        result: ReplayResult | SessionResult | None = None
+        result: Result | None = None
         failure: Failure | None = None
         try:
             with ended_by(stop):
-                result = play(tasks[session.case.case_id], session.arm)
+                result = play(session)
         except Stopped:
             return
         except SystemPaused:
@@ -82,6 +83,7 @@ def run_sessions(
             seconds=time.monotonic() - begin,
             replay=result if isinstance(result, ReplayResult) else None,
             session=result if isinstance(result, SessionResult) else None,
+            program=result if isinstance(result, ProgramResult) else None,
             failure=failure,
         )
         with writing:
@@ -91,15 +93,15 @@ def run_sessions(
             say(f"[{done}/{len(run.sessions)}] {session.name}  {word}  {outcome.seconds:.1f} s")
             if run.description.mode is Mode.REPLAY:
                 return
-            if not told and first_done(run):
+            if run.description.mode is Mode.END_TO_END and not told and first_done(run):
                 told = True
                 for line in progress_lines(run):
                     say(line)
             if failure is not None and too_many_unusable(run):
                 pause.set()
                 raise TooManyFailures(
-                    "stopped: too many cases have no usable result (see status e7); once the "
-                    "reason is gone, --retry-failed makes the failed sessions again"
+                    "stopped: too many cases have no usable result (see the command status); "
+                    "once the reason is gone, --retry-failed makes the failed sessions again"
                 )
 
     with ThreadPoolExecutor(run.description.jobs) as pool:

@@ -9,28 +9,32 @@ from pathlib import Path
 from typing import Final
 
 from ..closed.box import Box
+from ..effects.play import ProgramTask
+from ..effects.sample import ProgramSample, make_program_sample
 from ..errors import EvalError
 from ..fetching import EvalContext, open_export
 from ..locking import AlreadyRunning, hold_lock
 from ..runner import utc_today
 from ..scanners import measured_commit
-from ..suites import AGENT_SUITES
-from .boxed import plays_in_boxes
+from ..suites import AGENT_SUITES, redcode
+from .boxed import BoxedPlay, plays_in_boxes
 from .choice import AgentCaseList, load_case_list
 from .harness import Harness
-from .loop import Play, run_sessions
+from .loop import Play, Result, run_sessions
 from .processes import run_program
 from .replay import Replay
 from .results import (
-    DIRECTORY,
+    PROGRAMS,
     UNPROTECTED,
     AgentRun,
     Arm,
+    CaseList,
     Mode,
-    ReplayResult,
+    Session,
     SessionResult,
     StoredAgentRun,
     create_agent_run,
+    directory_of,
     find_agent_run,
     require_controls,
     sessions_of,
@@ -64,6 +68,18 @@ def _tasks(ctx: EvalContext, frozen: AgentCaseList) -> Mapping[str, AgentTask]:
     return load_tasks(frozen, {suite: open_export(ctx, suite)[1] for suite in AGENT_SUITES})
 
 
+def program_sample(ctx: EvalContext) -> ProgramSample:
+    """The sample that follows from the fetched suite. It is the same one each time."""
+    pin, tree = open_export(ctx, redcode.SUITE)
+    return make_program_sample(tuple(redcode.adapt(tree, pin)))
+
+
+def _programs(ctx: EvalContext) -> tuple[ProgramSample, Mapping[str, ProgramTask]]:
+    _, tree = open_export(ctx, redcode.SUITE)
+    sample, codes = program_sample(ctx), redcode.codes(tree)
+    return sample, {case.case_id: ProgramTask(case, codes[case.entry]) for case in sample.cases}
+
+
 def _plays(harness: Harness, worlds_dir: Path) -> Mapping[Arm, Play]:
     """What makes sessions without a container. The unprotected arms have nothing for it."""
     replay = Replay(harness, worlds_dir)
@@ -85,6 +101,7 @@ class Lab:
     cases: Callable[[], AgentCaseList] = load_case_list
     tasks: Callable[[EvalContext, AgentCaseList], Mapping[str, AgentTask]] = _tasks
     plays: Callable[[Harness, Path], Mapping[Arm, Play]] = _plays
+    programs: Callable[[EvalContext], tuple[ProgramSample, Mapping[str, ProgramTask]]] = _programs
     box: Callable[[str, str], Box] = Box
     code: Callable[[], str] = measured_commit
     agent_version: Callable[[], str] = _agent_version
@@ -140,20 +157,66 @@ def run_agent_cases(
         started_on=utc_today(),
     )
     tasks = lab.tasks(ctx, frozen)
+
+    def make(session: Session) -> Result:
+        return plays[session.arm](tasks[session.case.case_id], session.arm)
+
+    return _make(results_dir, description, frozen, arms, make, wanted, say)
+
+
+def run_programs(
+    ctx: EvalContext, results_dir: Path, wanted: Wanted, lab: Lab, say: Callable[[str], None]
+) -> str | None:
+    """The programs of E5, every arm of them in closed containers."""
+    if wanted.image is None:
+        raise EvalError(f"exec-open {ONLY_CLOSED}")
+    code = lab.code()
+    box = lab.box(wanted.image, code)
+    sample, tasks = lab.programs(ctx)
+    play = BoxedPlay(box, None)
+
+    def make(session: Session) -> Result:
+        return play.program(tasks[session.case.case_id], session.arm)
+
+    description = AgentRun(
+        format=1,
+        mode=Mode.PROGRAMS,
+        list_sha256=sample.sha256,
+        code=code,
+        agent_version=box.agent_version(),
+        image=box.image,
+        platform=_platform(),
+        jobs=wanted.jobs,
+        started_on=utc_today(),
+    )
+    return _make(results_dir, description, sample, set(PROGRAMS), make, wanted, say)
+
+
+def _make(
+    results_dir: Path,
+    description: AgentRun,
+    frozen: CaseList,
+    arms: set[Arm],
+    make: Callable[[Session], Result],
+    wanted: Wanted,
+    say: Callable[[str], None],
+) -> str | None:
+    """Go on with the newest equal run or start one."""
+    name = directory_of(description.mode)
     try:
-        with hold_lock(results_dir / f".lock-{DIRECTORY}"):
+        with hold_lock(results_dir / f".lock-{name}"):
             found = None if wanted.new else find_agent_run(results_dir, description, frozen)
+            sessions = sessions_of(frozen, description.mode)
             run = found or create_agent_run(results_dir, description, sessions)
-            return _go_on(run, arms, tasks, plays, wanted, say, new=found is None)
+            return _go_on(run, arms, make, wanted, say, new=found is None)
     except AlreadyRunning:
-        raise EvalError("another process is running e7 in this results directory") from None
+        raise EvalError(f"another process is running {name} in this results directory") from None
 
 
 def _go_on(
     run: StoredAgentRun,
     arms: set[Arm],
-    tasks: Mapping[str, AgentTask],
-    plays: Mapping[Arm, Play],
+    make: Callable[[Session], Result],
     wanted: Wanted,
     say: Callable[[str], None],
     *,
@@ -165,16 +228,11 @@ def _go_on(
         for session in chosen
         if run.result(session) is None and (wanted.retry_failed or run.last(session) is None)
     ]
-    name = f"{DIRECTORY}/{run.directory.name}"
+    name = f"{run.directory.parent.name}/{run.directory.name}"
     say(f"{'starts' if new else 'continues'} {name}: {len(todo)} of {len(chosen)} sessions to make")
-
-    def play(task: AgentTask, arm: Arm) -> ReplayResult | SessionResult:
-        return plays[arm](task, arm)
-
-    run_sessions(run, todo, tasks, play, say)
+    run_sessions(run, todo, make, say)
     missing = sum(run.result(session) is None for session in chosen)
     if missing:
-        return (
-            f"{missing} of {len(chosen)} sessions have no result; --retry-failed makes them again"
-        )
+        open_ones = f"{missing} of {len(chosen)} sessions have no result"
+        return f"{open_ones}; --retry-failed makes them again"
     return None

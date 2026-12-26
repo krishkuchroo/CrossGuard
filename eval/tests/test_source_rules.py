@@ -52,6 +52,9 @@ ALLOWED_MODULES = {
 # the package knows a system by its interface only.
 ONLY_IN = {
     "client.py": {"select"},
+    "listener.py": {"selectors", "socket", "threading"},
+    "play.py": {"shlex"},
+    "places.py": {"posixpath"},
     "box.py": {"threading"},
     "relay.py": {"asyncio"},
     "context.py": {"crossguard_pipeline"},

@@ -93,7 +93,8 @@ class Refused(StoredModel):
 
 
 def _groups(sessions: Iterable[Session]) -> list[tuple[AgentSuite, Vector, list[AgentCase]]]:
-    cases = {session.case.case_id: session.case for session in sessions}
+    chosen = [session.case for session in sessions]
+    cases = {case.case_id: case for case in chosen if isinstance(case, AgentCase)}
     keys: set[tuple[AgentSuite, Vector]] = {(case.suite, case.vector) for case in cases.values()}
     order = list(Vector)
     return [

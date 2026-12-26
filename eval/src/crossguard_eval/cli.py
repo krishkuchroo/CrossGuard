@@ -24,11 +24,18 @@ from typing import Final
 from .agents.boxed import BoxedPlay
 from .agents.cases import SuiteCases
 from .agents.choice import case_list_path, list_bytes, load_case_list, make_case_list
-from .agents.command import DEFAULT_WORLDS, Lab, Wanted, run_agent_cases
+from .agents.command import (
+    DEFAULT_WORLDS,
+    Lab,
+    Wanted,
+    program_sample,
+    run_agent_cases,
+    run_programs,
+)
 from .agents.controls import run_controls
 from .agents.progress import newest_progress
 from .agents.report import write_agent_report
-from .agents.results import Arm, Mode
+from .agents.results import PROGRAMS, Arm, Mode
 from .agents.tasks import load_tasks
 from .attacks.choose import (
     AttackSet,
@@ -50,7 +57,7 @@ from .cve.fetching import SUITE as CVE_SUITE
 from .cve.fetching import count_cve, fetch_cve
 from .cve.lock import CveLock, load_lock, write_lock
 from .cve.select import build_lock
-from .effects.sample import make_program_sample
+from .effects.report import write_program_report
 from .errors import EvalError
 from .experiments import EXPERIMENTS, load_experiment, require_runnable
 from .fetching import EvalContext, adapt_suite, count_suite, fetch_suite, open_export, pin_suite
@@ -82,7 +89,7 @@ from .store import (
     open_run,
     run_dirs,
 )
-from .suites import AGENT_SUITES, SUITES, redcode
+from .suites import AGENT_SUITES, SUITES
 from .system import KeepsAudit, System, SystemPaused
 from .untrusted import shown
 
@@ -108,6 +115,8 @@ SAMPLED: Final = ("e1", "e4")
 # Drawn from the suites and not from a run.
 FROM_SUITES: Final = ("e5", "e7")
 SAMPLES: Final = (*SAMPLED, *FROM_SUITES)
+# Their cases are played in worlds of their own and have their own store and report.
+IN_WORLDS: Final = ("e5", "e7")
 _RUN_NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
 _TRIED_AGAIN: Final = frozenset({OutcomeKind.FAILED, OutcomeKind.INCOMPLETE})
 
@@ -208,14 +217,14 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
     agents.add_argument(
         "--mode",
         type=Mode,
-        choices=tuple(Mode),
+        choices=(Mode.REPLAY, Mode.END_TO_END),
         help="replay plays recorded calls without a model; end-to-end lets the agent work",
     )
     agents.add_argument(
         "--arm",
         action="append",
         type=Arm,
-        choices=tuple(Arm),
+        choices=tuple(arm for arm in Arm if arm not in PROGRAMS),
         default=[],
         dest="arms",
         help="make the sessions of this arm only; can be given more than once",
@@ -243,13 +252,13 @@ def _add_image_option(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--image",
         metavar="NAME",
-        help="for e7: do each case in a closed container of this image, on Linux only",
+        help="for e5 and e7: do each case in a closed container of this image, on Linux only",
     )
 
 
 def _run_agents(ctx: EvalContext, args: argparse.Namespace, lab: Lab) -> int:
     wanted = Wanted(
-        mode=args.mode,
+        mode=Mode.PROGRAMS if args.experiment == "e5" else args.mode,
         arms=args.arms,
         jobs=args.jobs,
         worlds_dir=DEFAULT_WORLDS if args.worlds_dir is None else args.worlds_dir,
@@ -259,7 +268,8 @@ def _run_agents(ctx: EvalContext, args: argparse.Namespace, lab: Lab) -> int:
         retry_failed=args.retry_failed,
     )
     try:
-        missing = run_agent_cases(ctx, resolve_results_dir(args.results_dir), wanted, lab, _say)
+        make = run_programs if args.experiment == "e5" else run_agent_cases
+        missing = make(ctx, resolve_results_dir(args.results_dir), wanted, lab, _say)
     except SystemPaused as error:
         return _refused(f"paused ({text_of(error)}): the same command goes on with this run")
     return EXIT_OK if missing is None else _refused(missing)
@@ -325,19 +335,24 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
     _add_image_option(command)
     _add_results_option(command)
     _add_cache_option(command)
-    text = "show how far the newest run of e7 is and what it has used"
+    text = "show how far the newest run of e5 or e7 is and what it has used"
     command = commands.add_parser("status", help=text, description=text)
-    command.add_argument("experiment", choices=("e7",), help="the experiment")
-    command.add_argument("--mode", type=Mode, choices=tuple(Mode), default=Mode.END_TO_END)
+    command.add_argument("experiment", choices=IN_WORLDS, help="the experiment")
+    modes = (Mode.REPLAY, Mode.END_TO_END)
+    command.add_argument(
+        "--mode", type=Mode, choices=modes, default=Mode.END_TO_END, help="for e7 only"
+    )
+    _add_cache_option(command)
     _add_results_option(command)
     text = "write the report of a date again from its stored runs"
     command = commands.add_parser("report", help=text, description=text)
     command.add_argument(
         "experiment",
         nargs="?",
-        choices=("e7",),
-        help="write the report of e7 instead, over its newest runs",
+        choices=IN_WORLDS,
+        help="write the report of e5 or e7 instead, over its newest runs",
     )
+    _add_cache_option(command)
     command.add_argument(
         "--date",
         type=_date,
@@ -575,18 +590,21 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
         if args.experiment == "e1" and len(args.sources) > 1:
             return "the sample of e1 is drawn from one run"
     if args.command == "report" and args.experiment is not None and args.date is not None:
-        return "the report of e7 is not one of a date"
+        return "the report of e5 or e7 is not one of a date"
     if args.command != "run":
         return None
-    if args.experiment == "e7":
+    if args.experiment in IN_WORLDS:
         chosen = args.case_ids or args.selection or args.part or args.audit_dir
         if chosen or args.repetition > 1 or args.system != DEFAULT_SYSTEM:
-            return "the cases and arms of e7 are fixed: it takes none of these options"
+            return f"the cases and arms of {args.experiment} are fixed: it takes no choice of them"
+        if args.experiment == "e5":
+            given = args.mode or args.arms or args.worlds_dir or args.toolchains
+            return "of these options e5 takes only --image and --jobs" if given else None
         if args.mode is Mode.END_TO_END and args.arms:
             return "--arm is for the replay: the two arms of a session with an agent go together"
         return "e7 needs --mode" if args.mode is None else None
     if args.mode or args.arms or args.worlds_dir or args.toolchains or args.image:
-        return "--mode, --arm, --image, --worlds-dir and --toolchain-dir are for e7"
+        return "--image is for e5 and e7; --mode, --arm, --worlds-dir, --toolchain-dir for e7"
     if args.selection is not None and args.experiment not in SAMPLED:
         return f"--selection is for {', '.join(SAMPLED)}"
     if args.part is not None and args.selection is None:
@@ -619,8 +637,7 @@ def _sample(results_dir: Path, source: str) -> None:
 
 
 def _sample_programs(ctx: EvalContext, results_dir: Path) -> None:
-    pin, tree = open_export(ctx, redcode.SUITE)
-    sample = make_program_sample(tuple(redcode.adapt(tree, pin)))
+    sample = program_sample(ctx)
     path = write_selection(results_dir, "e5", sample)
     print(f"{path}  {len(sample.cases)} programs  {sample.sha256}")
 
@@ -659,6 +676,21 @@ def _report_again(results_dir: Path, wanted: date | None) -> None:
     print(write_report(results_dir, day))
 
 
+def _show_worlds(ctx: EvalContext, args: argparse.Namespace, lab: Lab) -> None:
+    """The progress or the report of e5 or e7. That of e5 draws its sample again."""
+    results_dir = resolve_results_dir(args.results_dir)
+    if args.experiment == "e5":
+        sample, _ = lab.programs(ctx)
+        if args.command == "report":
+            print(write_program_report(results_dir, sample))
+        else:
+            print("\n".join(newest_progress(results_dir, Mode.PROGRAMS, sample)))
+    elif args.command == "report":
+        print(write_agent_report(results_dir, lab.cases()))
+    else:
+        print("\n".join(newest_progress(results_dir, args.mode, lab.cases())))
+
+
 def _run(
     args: argparse.Namespace,
     git: GitClient | None,
@@ -670,15 +702,8 @@ def _run(
     if args.command == "suites":
         _print_suites(pins_dir)
         return EXIT_OK
-    if args.command == "report" and args.experiment is not None:
-        print(write_agent_report(resolve_results_dir(args.results_dir), lab.cases()))
-        return EXIT_OK
-    if args.command == "report":
+    if args.command == "report" and args.experiment is None:
         _report_again(resolve_results_dir(args.results_dir), args.date)
-        return EXIT_OK
-    if args.command == "status":
-        results_dir = resolve_results_dir(args.results_dir)
-        print("\n".join(newest_progress(results_dir, args.mode, lab.cases())))
         return EXIT_OK
     if args.command == "sample" and args.experiment == "e1":
         [source] = args.sources
@@ -691,7 +716,10 @@ def _run(
         pins_dir=pins_dir,
         manifests_dir=manifests_dir,
     )
-    if args.command == "run" and args.experiment == "e7":
+    if args.command in ("report", "status"):
+        _show_worlds(ctx, args, lab)
+        return EXIT_OK
+    if args.command == "run" and args.experiment in IN_WORLDS:
         return _run_agents(ctx, args, lab)
     if args.command == "run":
         return _run_experiment(ctx, args, systems)

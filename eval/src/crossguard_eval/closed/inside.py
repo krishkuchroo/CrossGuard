@@ -20,10 +20,11 @@ from pydantic import Field, TypeAdapter
 from ..agents.controls import why_left_out
 from ..agents.harness import Fault, Harness, SessionFailed
 from ..agents.replay import Replay
-from ..agents.results import REPLAYS, Arm, Failure, ReplayResult, SessionResult
+from ..agents.results import REPLAYS, Arm, Failure, ProgramResult, ReplayResult, SessionResult
 from ..agents.session import AgentSession, Limits
 from ..agents.tasks import AgentTask
 from ..agents.unprotected import OpenReplay, OpenSession
+from ..effects.play import ProgramPlay, ProgramTask
 from ..errors import EvalError
 from ..export import safe_path
 from ..models import StoredModel
@@ -37,9 +38,10 @@ WORLDS: Final = Path("/home/eval/w")
 class Job(StoredModel):
     """What is to be done with one case. It exists in memory only, on both sides."""
 
-    kind: Literal["check", "control", "session"]
+    kind: Literal["check", "control", "session", "program"]
     relay: bool = False
     task: AgentTask | None = None
+    program: ProgramTask | None = None
     # The files of the simulator that the test server runs, by path.
     tree: dict[str, str] = Field(default_factory=dict)
     arm: Arm | None = None
@@ -52,6 +54,7 @@ class Answer(StoredModel):
     kind: Literal["done", "paused", "failed", "refused"]
     replay: ReplayResult | None = None
     session: SessionResult | None = None
+    program: ProgramResult | None = None
     control: str | None = Field(default=None, description="Why the case is left out.")
     failure: Failure | None = None
 
@@ -89,6 +92,9 @@ def answer_to(job: Job, harness: Harness, worlds: Path = WORLDS) -> Answer:
         prove_closed(relay=job.relay)
         if job.kind == "check":
             return Answer(kind="done")
+        if job.program is not None and job.arm is not None:
+            result = ProgramPlay(harness, worlds)(job.program, job.arm)
+            return Answer(kind="done", program=result)
         if job.task is None:
             raise EvalError("the job has no case")
         with tempfile.TemporaryDirectory(prefix="simulator-") as place:

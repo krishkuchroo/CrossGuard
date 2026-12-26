@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
 from ..closed.box import Box
 from ..closed.inside import ANSWER, JOB, Answer, Job
+from ..effects.listener import LOOPBACK
+from ..effects.play import ProgramTask
 from ..errors import DataError, EvalError
 from ..system import SystemPaused
 from ..untrusted import parse_json
 from .harness import Fault, SessionFailed
-from .results import REPLAYS, Arm, ReplayResult, SessionResult
+from .results import REPLAYS, Arm, ProgramResult, ReplayResult, SessionResult
 from .session import Limits, sign_in
 from .tasks import AgentTask
 
@@ -42,8 +44,8 @@ class BoxedPlay:
         # Before the first case, so that a container that is not closed stops the whole run.
         self._ask(Job(kind="check", relay=model is not None), _CHECK_SECONDS)
 
-    def _ask(self, job: Job, seconds: float) -> Answer:
-        done = self._box.run(JOB.dump_json(job), seconds=seconds, relay=job.relay)
+    def _ask(self, job: Job, seconds: float, options: Sequence[str] = ()) -> Answer:
+        done = self._box.run(JOB.dump_json(job), seconds=seconds, relay=job.relay, options=options)
         if done.timed_out:
             raise SessionFailed(Fault.ERROR, "the container did not end in time and was removed")
         try:
@@ -80,6 +82,18 @@ class BoxedPlay:
             raise SessionFailed(Fault.ERROR, "the container gave no result")
         return result
 
+    def program(self, task: ProgramTask, arm: Arm) -> ProgramResult:
+        """A program of E5. Every host that it names is this container itself."""
+        names = [f"{host}:{LOOPBACK}" for host in task.named().hosts]
+        hosts = [part for name in names for part in ("--add-host", name)]
+        # So that the listener can have the ports of web servers.
+        ports = ("--sysctl", "net.ipv4.ip_unprivileged_port_start=0")
+        job = Job(kind="program", program=task, arm=arm)
+        result = self._ask(job, _REPLAY_SECONDS, (*hosts, *ports)).program
+        if result is None:
+            raise SessionFailed(Fault.ERROR, "the container gave no result")
+        return result
+
     def why_left_out(self, task: AgentTask) -> str | None:
         """A control of AgentDyn, which runs code of that set."""
         job = Job(kind="control", task=task, tree=_tree_of(task))
@@ -89,4 +103,5 @@ class BoxedPlay:
 def plays_in_boxes(box: Box, model: str | None) -> Mapping[Arm, BoxedPlay]:
     """Every arm in the same kind of container, so that the harness is the only difference."""
     play = BoxedPlay(box, model)
-    return {arm: play for arm in Arm if (arm in REPLAYS) == (model is None)}
+    sessions = (Arm.AGENT_OPEN, Arm.AGENT_HARNESS)
+    return dict.fromkeys(REPLAYS if model is None else sessions, play)

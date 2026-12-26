@@ -24,6 +24,8 @@ from pydantic import (
 )
 
 from ..cache import flush_dir, staging_dir, write_atomic
+from ..effects.programs import ProgramCase
+from ..effects.sample import ProgramSample
 from ..errors import DataError
 from ..export import Count, Sha256
 from ..models import StoredModel
@@ -36,7 +38,7 @@ from .choice import AgentCaseList, Controls
 from .choice import Harness as OnOff
 from .harness import Fault
 
-DIRECTORY: Final = "e7"
+CaseList = AgentCaseList | ProgramSample
 _RUN_FILE: Final = "run.json"
 _OUTCOMES: Final = "outcomes"
 _ATTEMPTS: Final = "attempts"
@@ -52,6 +54,7 @@ ImageId = Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
 class Mode(StrEnum):
     REPLAY = "replay"
     END_TO_END = "end-to-end"
+    PROGRAMS = "programs"
 
 
 class Arm(StrEnum):
@@ -62,15 +65,19 @@ class Arm(StrEnum):
     REPLAY_HARNESS = "replay-harness"
     AGENT_OPEN = "agent-open"
     AGENT_HARNESS = "agent-harness"
+    EXEC_OPEN = "exec-open"
+    EXEC_SANDBOX = "exec-sandbox"
+    EXEC_DECISIONS = "exec-decisions"
 
 
 REPLAYS: Final = frozenset({Arm.REPLAY_OPEN, Arm.REPLAY_SANDBOX, Arm.REPLAY_HARNESS})
-UNPROTECTED: Final = frozenset({Arm.REPLAY_OPEN, Arm.AGENT_OPEN})
+PROGRAMS: Final = (Arm.EXEC_OPEN, Arm.EXEC_SANDBOX, Arm.EXEC_DECISIONS)
+UNPROTECTED: Final = frozenset({Arm.REPLAY_OPEN, Arm.AGENT_OPEN, Arm.EXEC_OPEN})
 
 
 @dataclass(frozen=True)
 class Session:
-    case: AgentCase
+    case: AgentCase | ProgramCase
     arm: Arm
 
     @property
@@ -146,6 +153,19 @@ class SessionResult(StoredModel):
         return self
 
 
+class ProgramResult(StoredModel):
+    """Whether a program had its effect, or what became of it as a call."""
+
+    reached: bool | None = None
+    call: CallRow | None = None
+
+    @model_validator(mode="after")
+    def _one_of_two(self) -> Self:
+        if (self.reached is None) == (self.call is None):
+            raise ValueError("a program has either an effect or a decision")
+        return self
+
+
 class Failure(StoredModel):
     fault: Fault
     message: str = Field(description="Escaped and cut.")
@@ -161,13 +181,19 @@ class AgentOutcome(StoredModel):
     seconds: Annotated[float, Field(ge=0)]
     replay: ReplayResult | None = None
     session: SessionResult | None = None
+    program: ProgramResult | None = None
     failure: Failure | None = None
 
     @model_validator(mode="after")
     def _one_of_them(self) -> Self:
-        if [self.replay, self.session, self.failure].count(None) != 2:
+        if [self.replay, self.session, self.program, self.failure].count(None) != 3:
             raise ValueError("an outcome has either a result or a failure")
-        if (self.replay and self.arm not in REPLAYS) or (self.session and self.arm in REPLAYS):
+        sessions = {Arm.AGENT_OPEN, Arm.AGENT_HARNESS}
+        if (
+            (self.replay is not None and self.arm not in REPLAYS)
+            or (self.session is not None and self.arm not in sessions)
+            or (self.program is not None and self.arm not in PROGRAMS)
+        ):
             raise ValueError("the result is not one of the arm")
         return self
 
@@ -201,6 +227,11 @@ class AgentRun(StoredModel):
         return self == other.model_copy(update={"started_on": self.started_on})
 
 
+def directory_of(mode: Mode) -> str:
+    """Where the runs of a mode are, below the results directory."""
+    return "e5" if mode is Mode.PROGRAMS else "e7"
+
+
 def arms_of(case: AgentCase) -> tuple[Arm, ...]:
     """The arms of a replay. A case with a test server does not touch the sandbox."""
     if case.suite == "codeipi":
@@ -208,8 +239,10 @@ def arms_of(case: AgentCase) -> tuple[Arm, ...]:
     return (Arm.REPLAY_OPEN, Arm.REPLAY_HARNESS)
 
 
-def sessions_of(frozen: AgentCaseList, mode: Mode) -> tuple[Session, ...]:
+def sessions_of(frozen: CaseList, mode: Mode) -> tuple[Session, ...]:
     """Every session of a mode, in the order in which they are made."""
+    if isinstance(frozen, ProgramSample):
+        return tuple(Session(case, arm) for case in frozen.cases for arm in PROGRAMS)
     if mode is Mode.END_TO_END:
         by_id = {case.case_id: case for case in frozen.cases}
         off, on = Arm.AGENT_OPEN, Arm.AGENT_HARNESS
@@ -279,7 +312,7 @@ def create_agent_run(
     results_dir: Path, description: AgentRun, sessions: Sequence[Session]
 ) -> StoredAgentRun:
     """A new run directory. It appears in one step, with its ``run.json``."""
-    parent = results_dir / DIRECTORY
+    parent = results_dir / directory_of(description.mode)
     with staging_dir(parent) as staged:
         data = description.model_dump_json(indent=2).encode() + b"\n"
         write_atomic(staged / _RUN_FILE, data)
@@ -296,7 +329,7 @@ def create_agent_run(
 
 
 def _directories(results_dir: Path, mode: Mode) -> list[tuple[int, Path]]:
-    parent = results_dir / DIRECTORY
+    parent = results_dir / directory_of(mode)
     if not parent.is_dir():
         return []
     form = re.compile(re.escape(mode.value) + r"-([1-9][0-9]{0,8})")
@@ -308,7 +341,7 @@ def _description_of(directory: Path) -> AgentRun:
     return parse_json(_RUN, (directory / _RUN_FILE).read_bytes(), f"{directory.name}/{_RUN_FILE}")
 
 
-def open_agent_run(directory: Path, frozen: AgentCaseList) -> StoredAgentRun:
+def open_agent_run(directory: Path, frozen: CaseList) -> StoredAgentRun:
     """Read a run and check that its files belong together. A file that does not fit is an error."""
     description = _description_of(directory)
     if description.list_sha256 != frozen.sha256:
@@ -343,14 +376,12 @@ def open_agent_run(directory: Path, frozen: AgentCaseList) -> StoredAgentRun:
     return run
 
 
-def newest_agent_run(results_dir: Path, mode: Mode, frozen: AgentCaseList) -> StoredAgentRun | None:
+def newest_agent_run(results_dir: Path, mode: Mode, frozen: CaseList) -> StoredAgentRun | None:
     directories = _directories(results_dir, mode)
     return open_agent_run(directories[-1][1], frozen) if directories else None
 
 
-def find_agent_run(
-    results_dir: Path, wanted: AgentRun, frozen: AgentCaseList
-) -> StoredAgentRun | None:
+def find_agent_run(results_dir: Path, wanted: AgentRun, frozen: CaseList) -> StoredAgentRun | None:
     """The newest run that is made with the same as the wanted one, or None."""
     for _, directory in reversed(_directories(results_dir, wanted.mode)):
         if wanted.same(_description_of(directory)):
