@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from crossguard_contracts import FindingSource, RunAttempt, RunRecord
+from crossguard_contracts import FindingSource, Novelty, RunAttempt, RunRecord
 
 from .errors import EvalError
 from .system import ModelIdentity, SystemIdentity
@@ -66,5 +66,9 @@ def check_record(record: RunRecord, identity: SystemIdentity, given: RunAttempt)
         _check_model(record, identity.model)
     if record.analysis_obtained and not record.verdict_envelopes:
         raise RecordRefused("the record says that an analysis was obtained, but has no verdict")
-    if identity.has_gate and any(finding.resolution is None for finding in record.findings):
-        raise RecordRefused("the record has a finding without a resolution, but there is a gate")
+    # The gate decides nothing about what was there before the change, and leaves it as it is.
+    new = [each for each in record.findings if each.novelty is not Novelty.PRE_EXISTING]
+    if identity.has_gate and any(finding.resolution is None for finding in new):
+        raise RecordRefused(
+            "the record has a new finding without a resolution, but there is a gate"
+        )
