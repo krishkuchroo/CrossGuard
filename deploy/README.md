@@ -1,4 +1,6 @@
-These files have been parsed, never built or started.
+Every image has been built, and the load test's variant has been started, on one Ubuntu 24.04
+machine (amd64, Docker 29.1.3, compose 2.40.3). The service itself, with the real GitHub and a
+model, has not run.
 
 # Deployment on one machine
 
@@ -104,7 +106,7 @@ The collector's files are described in `deploy/otel`, the dashboards in `deploy/
 `docker-compose.loadtest.yml` puts the service under load on this machine: a fake GitHub with
 invented repositories, a stub in place of the model, and a sender of signed webhooks. The API, the
 workflow server, the database and the scan workers are the real ones. It runs as its own project,
-`crossguard-loadtest`, with its own volumes and its own keys, and has never been run.
+`crossguard-loadtest`, with its own volumes and its own keys.
 
 What keeps it apart from real systems:
 
@@ -143,7 +145,7 @@ loadtest() {
 
 loadtest up --build -d --scale worker-scan=1
 
-loadtest run --rm loadtest loadtest run \
+loadtest run --build --rm loadtest loadtest run \
   --config /etc/crossguard/api.toml --api-url http://api:8080 \
   --count 200 --burst --deadline 3600 \
   --workers scan=1,llm=1,sandbox=1 --stub-delay 2 \
@@ -153,7 +155,8 @@ loadtest run --rm loadtest loadtest run \
 
 `--rate 0.5` in place of `--burst` sends one webhook every two seconds. Each run needs a directory
 of its own. It writes `measurement.json` and `report.md`; `crossguard loadtest report` makes the
-report again from the measurement. What the sender cannot see, it takes from you: `--workers`,
+report again from the measurement. `--build` keeps the sender's image, which `up` does not build,
+at the version of the others. What the sender cannot see, it takes from you: `--workers`,
 `--stub-delay` and `--commit` are only written down, so they have to match what is running.
 
 A run uses pull requests that no earlier run has opened; the fake has 500. For new ones, start it
@@ -198,27 +201,21 @@ another machine. Do not put a report into the repository.
 
 ## Not checked
 
-- No image has been built and no container started, on macOS or Linux.
-- `package/claude` as the path inside the npm archive; whether `claude` runs on this Python image
-  with a read-only root; which hosts it contacts.
-- The path of the build plugin inside the Docker image, and building with an empty
+- Anything on macOS or arm64.
+- `claude` in `worker-llm` beyond `claude --version`, and which hosts it contacts.
+- Whether `egress-proxy` lets the allowed host through and refuses others. It starts with its
+  configuration and a read-only root; no request was sent to it.
+- `smee` with a channel.
+- A patch test: the launcher started, but was never asked for one. So also building with an empty
   `DOCKER_CONFIG`.
-- Whether a new named volume takes the mode (checkouts) and the owner (Temporal) of the directory
-  in the image, on each platform.
-- tinyproxy's directives, its log, and its behaviour with a read-only root.
-- Temporal's development server on all addresses with a read-only root; its health command.
-- Postgres with `no-new-privileges` and a read-only root; reading secret files with mode 0600 on
-  Linux; the local Grafana image as a user other than root.
+- The dashboards: Grafana started, nobody has looked at one.
 - smee parses each delivery and writes it again before it forwards it. A delivery whose text
   changes on the way fails the signature check.
-- The scanners inside 512 MB of `/tmp` and 1792 MB of memory.
+- The scanners inside 512 MB of `/tmp` and 1792 MB of memory, on a repository of real size.
 - The model and sandbox workers mount the checkouts read-only. A check at their start must not
   ask for a writable directory there.
-- The load test as a whole: with Temporal, with Docker and with real scanners. There is no number.
-- Whether the development server fills in the backlog statistics the sender asks for.
 - The delay of the model stub: the pipeline's model stages make no call yet, so the stub is not
   asked.
 - The fake GitHub against recorded answers of the real one. It has no rate limits and is never slow.
-- semgrep and osv-scanner without a way to the internet.
-- Whether `/.dockerenv` exists in the load test's containers; the fake GitHub looks for it before
-  it listens on the container network.
+- osv-scanner without a way to the internet, on a repository with a dependency file. The load
+  test's repositories have none.

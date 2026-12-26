@@ -18,7 +18,8 @@ services:
     restart: unless-stopped
     user: "${CROSSGUARD_UID:-1000}:0"
     security_opt: ["no-new-privileges:true"]
-    tmpfs: ["/data:mode=1777,size=256m"]
+    # Tempo keeps a part of its state outside /data, where only root may make a directory
+    tmpfs: ["/data:mode=1777,size=256m", "/var/tempo:mode=1777,size=128m"]
     networks: [backend, ui]
     ports: ["127.0.0.1:3000:3000"]
     volumes:

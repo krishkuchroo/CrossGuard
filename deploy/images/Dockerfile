@@ -1,6 +1,6 @@
 # The images of every CrossGuard service. One target per service; the context is the repository.
 #   docker build -f deploy/images/Dockerfile --target api .
-# Never built. Every outside image is named by tag and digest, every download by checksum.
+# Every outside image is named by tag and digest, every download by checksum.
 # scanners.txt is made from scanners.in with the command in its first lines.
 
 # Equal to TOOL_PINS in the pipeline; a scanner that reports another version is a tool error.
@@ -12,7 +12,8 @@ FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0
 
 FROM python AS uv
 COPY --from=ghcr.io/astral-sh/uv:0.12.1@sha256:cf4eedcaa81655197f625739489effcbe71b61ceb1506f332c3facae5deceded /uv /usr/local/bin/uv
-ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_NO_CACHE=1
+# Compiled here, because the containers cannot keep what they compile: their root is read-only.
+ENV UV_PYTHON_DOWNLOADS=never UV_LINK_MODE=copy UV_NO_CACHE=1 UV_COMPILE_BYTECODE=1
 
 # The crossguard command and the packages it needs, at the versions of uv.lock.
 FROM uv AS build

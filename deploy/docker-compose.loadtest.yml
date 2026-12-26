@@ -1,4 +1,4 @@
-# The load test: the service with a fake GitHub and a stub model. Never built or started.
+# The load test: the service with a fake GitHub and a stub model.
 # Used on top of the base file and the offline file; README.md, "Load test", has the commands.
 #
 # It is a test of the service's own parts under load, not a deployment. No CrossGuard container
@@ -17,8 +17,9 @@ x-hard: &hard
   security_opt: ["no-new-privileges:true"]
   tmpfs: ["/tmp:size=64m"]
 
-x-loadtest-image: &loadtest-image
-  image: crossguard-loadtest:local
+# Each service names its own image. Compose builds services at the same time, and Docker refuses
+# the second build that writes one tag.
+x-loadtest-build: &loadtest-build
   build:
     context: ..
     dockerfile: deploy/images/Dockerfile
@@ -42,7 +43,8 @@ services:
 
   # The llm queue, answered by a stub after a fixed delay. It gets no model token.
   worker-llm:
-    <<: [*hard, *loadtest-image]
+    <<: [*hard, *loadtest-build]
+    image: crossguard-loadtest-worker-llm:local
     # the base file has these three too, and compose would add the lists up
     cap_drop: !override [ALL]
     security_opt: !override ["no-new-privileges:true"]
@@ -66,7 +68,8 @@ services:
   # It accepts any token, so it must be reachable on `backend` only. Its state is in memory: after
   # a crash it stays down, and the run says so.
   fake-github:
-    <<: [*hard, *loadtest-image]
+    <<: [*hard, *loadtest-build]
+    image: crossguard-loadtest-fake-github:local
     restart: "no"
     command:
       - loadtest
@@ -95,7 +98,8 @@ services:
 
   # Sends the webhooks and writes the report. Started by hand with `docker compose run`.
   loadtest:
-    <<: [*hard, *loadtest-image]
+    <<: [*hard, *loadtest-build]
+    image: crossguard-loadtest:local
     restart: "no"
     profiles: [run]
     command: [loadtest, run, --help]

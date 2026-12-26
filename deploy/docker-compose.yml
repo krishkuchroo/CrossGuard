@@ -1,4 +1,4 @@
-# CrossGuard on one machine. Parsed with `docker compose config`, never built or started.
+# CrossGuard on one machine. Started so far with the load test's changes only: README.md, "Not checked".
 # Setup, secret files and limits: README.md in this directory.
 # services/sandbox/tests/test_sandbox_deploy_compose.py holds the rules on ports, secrets,
 # networks and mounts, and refuses a file that breaks one.

@@ -1,5 +1,5 @@
 # Export to the local Grafana (service "lgtm" of the offline compose file); the second --config
-# file next to base.yaml. Needs no token. Never run.
+# file next to base.yaml. Needs no token.
 
 exporters:
   otlp_http/local:
