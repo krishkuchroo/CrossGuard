@@ -9,7 +9,6 @@ import stat
 import subprocess
 import sys
 import threading
-import time
 
 import pytest
 
@@ -78,26 +77,45 @@ def test_a_fifth_connection_is_closed_at_once_and_four_still_answer(
             sock.close()
 
 
-def test_a_slot_is_free_again_after_a_connection_ends(running_proxy: RunningProxy) -> None:
+def test_a_fifth_connection_that_sends_at_once_gets_no_answer(running_proxy: RunningProxy) -> None:
     session_dir = running_proxy(StaticRegistry())
     held = [_connect(session_dir) for _ in range(MAX_CONNECTIONS)]
     for sock in held:
         sock.sendall(PING)
-        sock.makefile("rb").readline()
+        assert json.loads(sock.makefile("rb").readline())["result"] == {}
+    fifth = _connect(session_dir)
+    try:
+        fifth.sendall(PING)
+        assert fifth.recv(1) == b""
+    except (ConnectionResetError, BrokenPipeError):
+        # On Linux a close with unread data resets the other side instead of ending the stream.
+        pass
+    finally:
+        for sock in (fifth, *held):
+            sock.close()
+
+
+def test_a_slot_is_free_again_after_a_connection_ends(
+    running_proxy: RunningProxy, proxy_servers: list[ProxySocketServer]
+) -> None:
+    session_dir = running_proxy(StaticRegistry())
+    held = [_connect(session_dir) for _ in range(MAX_CONNECTIONS)]
+    for sock in held:
+        sock.sendall(PING)
+        assert json.loads(sock.makefile("rb").readline())["result"] == {}
+    slots = proxy_servers[0].slots
+    assert not slots.acquire(blocking=False)
     held[0].close()
-    deadline = time.monotonic() + 5.0
-    answered = False
-    while time.monotonic() < deadline and not answered:
-        again = _connect(session_dir)
-        try:
-            again.sendall(PING)
-            answered = again.recv(1) != b""
-        finally:
-            again.close()
-        time.sleep(0.05)
-    for sock in held[1:]:
-        sock.close()
-    assert answered
+    # The server notices the end a moment later. From then on a connection has to be served.
+    assert slots.acquire(timeout=5.0)
+    slots.release()
+    again = _connect(session_dir)
+    try:
+        again.sendall(PING)
+        assert json.loads(again.makefile("rb").readline())["result"] == {}
+    finally:
+        for sock in (again, *held[1:]):
+            sock.close()
 
 
 def test_the_relay_exits_1_with_a_fixed_line_when_there_is_no_socket(short_dir: str) -> None:
