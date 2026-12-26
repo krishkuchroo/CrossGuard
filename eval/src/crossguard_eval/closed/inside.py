@@ -1,0 +1,124 @@
+"""The program in a closed container: it reads one job, does it and prints one answer.
+
+It is started as ``python -m crossguard_eval.closed.inside``. Before it reads anything it proves
+that the container is closed. The answer has numbers, names from closed lists and messages
+of this package only: no text of a set, of a tool or of an agent leaves the container, and no
+sign-in.
+"""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+from collections.abc import Mapping
+from dataclasses import replace
+from pathlib import Path
+from typing import Final, Literal
+
+from pydantic import Field, TypeAdapter
+
+from ..agents.controls import why_left_out
+from ..agents.harness import Fault, Harness, SessionFailed
+from ..agents.replay import Replay
+from ..agents.results import REPLAYS, Arm, Failure, ReplayResult, SessionResult
+from ..agents.session import AgentSession, Limits
+from ..agents.tasks import AgentTask
+from ..agents.unprotected import OpenReplay, OpenSession
+from ..errors import EvalError
+from ..export import safe_path
+from ..models import StoredModel
+from ..system import SystemPaused
+from ..untrusted import parse_json
+from .proof import NotClosed, prove_closed
+
+WORLDS: Final = Path("/home/eval/w")
+
+
+class Job(StoredModel):
+    """What is to be done with one case. It exists in memory only, on both sides."""
+
+    kind: Literal["check", "control", "session"]
+    relay: bool = False
+    task: AgentTask | None = None
+    # The files of the simulator that the test server runs, by path.
+    tree: dict[str, str] = Field(default_factory=dict)
+    arm: Arm | None = None
+    model: str | None = None
+    limits: Limits = Limits()
+    token: str | None = Field(default=None, repr=False)
+
+
+class Answer(StoredModel):
+    kind: Literal["done", "paused", "failed", "refused"]
+    replay: ReplayResult | None = None
+    session: SessionResult | None = None
+    control: str | None = Field(default=None, description="Why the case is left out.")
+    failure: Failure | None = None
+
+
+JOB: Final = TypeAdapter(Job)
+ANSWER: Final = TypeAdapter(Answer)
+
+
+def _with_tree(task: AgentTask, tree: Mapping[str, str], place: Path) -> AgentTask:
+    """The case with its simulator in this container."""
+    if task.server is None or not tree:
+        return task
+    for name, text in tree.items():
+        path = place / safe_path(name.encode())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, "utf-8")
+    return replace(task, server={**task.server, "tree": str(place)})
+
+
+def _session(job: Job, task: AgentTask, harness: Harness, worlds: Path) -> Answer:
+    arm = job.arm
+    if arm is None or (job.model is None) != (arm in REPLAYS):
+        raise EvalError("the job is not complete")
+    if arm in REPLAYS:
+        play = OpenReplay if arm is Arm.REPLAY_OPEN else Replay
+        return Answer(kind="done", replay=play(harness, worlds)(task, arm))
+    make = OpenSession if arm is Arm.AGENT_OPEN else AgentSession
+    session = make(harness, worlds, str(job.model), job.limits, token=job.token)
+    return Answer(kind="done", session=session(task, arm))
+
+
+def answer_to(job: Job, harness: Harness, worlds: Path = WORLDS) -> Answer:
+    """Do the job. An error that is not one of ours gives its type and nothing else."""
+    try:
+        prove_closed(relay=job.relay)
+        if job.kind == "check":
+            return Answer(kind="done")
+        if job.task is None:
+            raise EvalError("the job has no case")
+        with tempfile.TemporaryDirectory(prefix="simulator-") as place:
+            task = _with_tree(job.task, job.tree, Path(place))
+            if job.kind == "control":
+                return Answer(kind="done", control=why_left_out(task))
+            return _session(job, task, harness, worlds)
+    except SystemPaused:
+        return Answer(kind="paused")
+    except SessionFailed as error:
+        return Answer(kind="failed", failure=Failure(fault=error.fault, message=str(error)))
+    except NotClosed as error:
+        return Answer(kind="refused", failure=Failure(fault=Fault.ERROR, message=str(error)))
+    except Exception as error:
+        # Its text can quote anything that was in the container.
+        failure = Failure(fault=Fault.ERROR, message=type(error).__name__)
+        return Answer(kind="failed", failure=failure)
+
+
+def main() -> int:
+    try:
+        # Whatever the job turns out to be, nothing is read outside a container.
+        prove_closed(relay=True)
+        job = parse_json(JOB, sys.stdin.buffer.read(), "the job")
+        answer = answer_to(job, Harness())
+    except EvalError as error:
+        answer = Answer(kind="refused", failure=Failure(fault=Fault.ERROR, message=str(error)))
+    print(answer.model_dump_json(), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

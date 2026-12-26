@@ -52,6 +52,8 @@ ALLOWED_MODULES = {
 # the package knows a system by its interface only.
 ONLY_IN = {
     "client.py": {"select"},
+    "box.py": {"threading"},
+    "relay.py": {"asyncio"},
     "context.py": {"crossguard_pipeline"},
     "controls.py": {"concurrent.futures"},
     "git.py": {"resource", "signal", "subprocess", "threading"},

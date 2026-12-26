@@ -46,6 +46,9 @@ AtLeastOne = Annotated[int, Field(ge=1)]
 RuleId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$")]
 
 
+ImageId = Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
+
+
 class Mode(StrEnum):
     REPLAY = "replay"
     END_TO_END = "end-to-end"
@@ -182,6 +185,10 @@ class AgentRun(StoredModel):
     code: CommitId = Field(description="Of this repository, and so of the harness.")
     agent_version: Label
     platform: Label
+    image: ImageId | None = Field(
+        default=None,
+        description="Of the closed containers. Null when the sessions were made without one.",
+    )
     jobs: Annotated[int, Field(ge=1, le=MAX_JOBS)] = Field(
         description="How many sessions are made at the same time, the same in every arm."
     )

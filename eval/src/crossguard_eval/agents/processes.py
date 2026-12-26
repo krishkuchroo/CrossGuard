@@ -44,11 +44,12 @@ _LOOK_EVERY: Final = 0.2
 @contextmanager
 def ended_by(stop: threading.Event) -> Generator[None]:
     """End every program that this thread runs in the block as soon as ``stop`` is set."""
+    before: threading.Event | None = getattr(_THREAD, "stop", None)
     _THREAD.stop = stop
     try:
         yield
     finally:
-        del _THREAD.stop
+        _THREAD.stop = before
 
 
 def _wait(process: subprocess.Popen[bytes], timeout: float) -> int | None:

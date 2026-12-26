@@ -8,12 +8,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from ..closed.box import Box
 from ..errors import EvalError
 from ..fetching import EvalContext, open_export
 from ..locking import AlreadyRunning, hold_lock
 from ..runner import utc_today
 from ..scanners import measured_commit
 from ..suites import AGENT_SUITES
+from .boxed import plays_in_boxes
 from .choice import AgentCaseList, load_case_list
 from .harness import Harness
 from .loop import Play, run_sessions
@@ -33,13 +35,13 @@ from .results import (
     require_controls,
     sessions_of,
 )
-from .session import MAX_SECONDS, MAX_TURNS, AgentSession, agent_model
+from .session import MAX_SECONDS, MAX_TURNS, AgentSession, agent_model, sign_in
 from .tasks import AgentTask, load_tasks
 
 DEFAULT_WORLDS: Final = Path.home() / ".cg-e7"
-NOT_DECIDED: Final = (
-    "runs attacks with nothing in the way, and where that may be done is not decided: "
-    "it is not started on this machine"
+ONLY_CLOSED: Final = (
+    "has nothing in the way of an attack, so it is only made in a closed container on Linux: "
+    "see --image"
 )
 
 
@@ -63,11 +65,11 @@ def _tasks(ctx: EvalContext, frozen: AgentCaseList) -> Mapping[str, AgentTask]:
 
 
 def _plays(harness: Harness, worlds_dir: Path) -> Mapping[Arm, Play]:
-    """What makes the sessions of an arm. The unprotected arms have nothing that makes them."""
+    """What makes sessions without a container. The unprotected arms have nothing for it."""
     replay = Replay(harness, worlds_dir)
 
     def session(task: AgentTask, arm: Arm) -> SessionResult:
-        return AgentSession(harness, worlds_dir, agent_model())(task, arm)
+        return AgentSession(harness, worlds_dir, agent_model(), token=sign_in())(task, arm)
 
     return {
         Arm.REPLAY_SANDBOX: replay,
@@ -83,6 +85,7 @@ class Lab:
     cases: Callable[[], AgentCaseList] = load_case_list
     tasks: Callable[[EvalContext, AgentCaseList], Mapping[str, AgentTask]] = _tasks
     plays: Callable[[Harness, Path], Mapping[Arm, Play]] = _plays
+    box: Callable[[str, str], Box] = Box
     code: Callable[[], str] = measured_commit
     agent_version: Callable[[], str] = _agent_version
 
@@ -96,6 +99,7 @@ class Wanted:
     jobs: int
     worlds_dir: Path
     toolchains: Sequence[Path]
+    image: str | None
     new: bool
     retry_failed: bool
 
@@ -107,22 +111,30 @@ def run_agent_cases(
     frozen = lab.cases()
     require_controls(frozen)
     sessions = sessions_of(frozen, wanted.mode)
-    plays = lab.plays(Harness(toolchains=wanted.toolchains), wanted.worlds_dir)
+    with_agent = wanted.mode is Mode.END_TO_END
+    model = agent_model() if with_agent else None
+    code = lab.code()
+    box = None if wanted.image is None else lab.box(wanted.image, code)
+    plays: Mapping[Arm, Play] = (
+        lab.plays(Harness(toolchains=wanted.toolchains), wanted.worlds_dir)
+        if box is None
+        else plays_in_boxes(box, model)
+    )
     arms = set(wanted.arms) or {session.arm for session in sessions}
     for arm in sorted(arms):
         if arm not in plays:
-            reason = NOT_DECIDED if arm in UNPROTECTED else "cannot be run"
+            reason = ONLY_CLOSED if arm in UNPROTECTED else "cannot be run"
             raise EvalError(f"{arm.value} {reason}")
-    with_agent = wanted.mode is Mode.END_TO_END
     description = AgentRun(
         format=1,
         mode=wanted.mode,
         list_sha256=frozen.sha256,
-        code=lab.code(),
-        agent_version=lab.agent_version(),
+        code=code,
+        agent_version=lab.agent_version() if box is None else box.agent_version(),
+        image=None if box is None else box.image,
         platform=_platform(),
         jobs=wanted.jobs,
-        model=agent_model() if with_agent else None,
+        model=model,
         max_turns=MAX_TURNS if with_agent else None,
         max_seconds=MAX_SECONDS if with_agent else None,
         started_on=utc_today(),
