@@ -8,12 +8,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from crossguard_pipeline.ports import LLMProvider
+
 from ..closed.box import Box
 from ..effects.play import ProgramTask
 from ..effects.sample import ProgramSample, make_program_sample
 from ..errors import EvalError
 from ..fetching import EvalContext, open_export
 from ..locking import AlreadyRunning, hold_lock
+from ..repairs.model import connect_model
 from ..runner import utc_today
 from ..scanners import measured_commit
 from ..suites import AGENT_SUITES, redcode
@@ -58,7 +61,7 @@ def _agent_version() -> str:
     return done.stdout.decode("ascii", "replace").strip().partition(" ")[0]
 
 
-def _platform() -> str:
+def platform_label() -> str:
     """The system that the sandbox runs on, as a label."""
     system = os.uname()
     return "-".join((system.sysname, system.release, system.machine))
@@ -103,6 +106,7 @@ class Lab:
     plays: Callable[[Harness, Path], Mapping[Arm, Play]] = _plays
     programs: Callable[[EvalContext], tuple[ProgramSample, Mapping[str, ProgramTask]]] = _programs
     box: Callable[[str, str], Box] = Box
+    model: Callable[[], tuple[LLMProvider, str]] = connect_model
     code: Callable[[], str] = measured_commit
     agent_version: Callable[[], str] = _agent_version
 
@@ -149,7 +153,7 @@ def run_agent_cases(
         code=code,
         agent_version=lab.agent_version() if box is None else box.agent_version(),
         image=None if box is None else box.image,
-        platform=_platform(),
+        platform=platform_label(),
         jobs=wanted.jobs,
         model=model,
         max_turns=MAX_TURNS if with_agent else None,
@@ -161,7 +165,7 @@ def run_agent_cases(
     def make(session: Session) -> Result:
         return plays[session.arm](tasks[session.case.case_id], session.arm)
 
-    return _make(results_dir, description, frozen, arms, make, wanted, say)
+    return make_sessions(results_dir, description, frozen, arms, make, wanted, say)
 
 
 def run_programs(
@@ -185,14 +189,14 @@ def run_programs(
         code=code,
         agent_version=box.agent_version(),
         image=box.image,
-        platform=_platform(),
+        platform=platform_label(),
         jobs=wanted.jobs,
         started_on=utc_today(),
     )
-    return _make(results_dir, description, sample, set(PROGRAMS), make, wanted, say)
+    return make_sessions(results_dir, description, sample, set(PROGRAMS), make, wanted, say)
 
 
-def _make(
+def make_sessions(
     results_dir: Path,
     description: AgentRun,
     frozen: CaseList,

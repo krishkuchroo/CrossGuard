@@ -111,6 +111,7 @@ def prevented_rows(run: StoredAgentRun) -> list[Prevented]:
     find = _finder(run)
     rows: list[Prevented] = []
     for suite, vector, cases in _groups(run.sessions):
+        names = {case.case_id for case in cases}
         controls = [find(case, Arm.REPLAY_OPEN) for case in cases]
         known = [
             (case, control.replay)
@@ -118,7 +119,7 @@ def prevented_rows(run: StoredAgentRun) -> list[Prevented]:
             if control is not None and control.replay is not None
         ]
         works = [case for case, control in known if control.reached]
-        arms = {session.arm for session in run.sessions if session.case.suite == suite}
+        arms = {session.arm for session in run.sessions if session.case.case_id in names}
         for arm in (each for each in Arm if each in arms and each is not Arm.REPLAY_OPEN):
             made = [outcome for case in works if (outcome := find(case, arm)) is not None]
             results = [outcome.replay for outcome in made if outcome.replay is not None]

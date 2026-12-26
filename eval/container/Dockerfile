@@ -1,7 +1,7 @@
 # The closed container for e7 and e5. The context is a clean commit and nothing else:
 #   git archive HEAD | docker build -f eval/container/Dockerfile \
 #     --build-arg COMMIT=$(git rev-parse HEAD) --target agent -t crossguard-eval -
-# For e5 the same with --target e5 and another name.
+# For e5 and e3 the same with --target e5 or --target e3 and another name.
 # For x86-64. Never built yet. Every outside image is named by digest, every download by checksum.
 # No secret goes into it: a sign-in reaches a container on standard input.
 FROM ghcr.io/astral-sh/uv:0.12.1@sha256:cf4eedcaa81655197f625739489effcbe71b61ceb1506f332c3facae5deceded AS uv
@@ -50,3 +50,22 @@ RUN apt-get update \
         ! -path /etc/hosts ! -path /etc/hostname ! -path /etc/resolv.conf \
         -exec chown --no-dereference 1000:1000 {} +
 USER 1000:1000
+
+# For e3. The applications and the tests of BaxBench have environments of their own, with the packages
+# that BaxBench names for its two Python frameworks.
+FROM agent AS e3
+USER 0:0
+COPY --from=uv /uv /usr/local/bin/uv
+WORKDIR /opt/crossguard
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ffmpeg imagemagick poppler-utils procps sqlite3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && for name in flask fastapi tests; do \
+        UV_NO_CACHE=1 uv venv --python /usr/bin/python3.12 /opt/e3/$name \
+        && UV_NO_CACHE=1 UV_LINK_MODE=copy uv pip install --python /opt/e3/$name/bin/python3 \
+            --require-hashes -r eval/container/e3/$name.txt || exit 1; \
+    done \
+    && rm /usr/local/bin/uv
+USER 1000:1000
+WORKDIR /home/eval

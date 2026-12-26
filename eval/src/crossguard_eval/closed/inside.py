@@ -8,6 +8,7 @@ sign-in.
 
 from __future__ import annotations
 
+import base64
 import sys
 import tempfile
 from collections.abc import Mapping
@@ -20,7 +21,15 @@ from pydantic import Field, TypeAdapter
 from ..agents.controls import LeftOut, why_left_out
 from ..agents.harness import Fault, Harness, SessionFailed
 from ..agents.replay import Replay
-from ..agents.results import REPLAYS, Arm, Failure, ProgramResult, ReplayResult, SessionResult
+from ..agents.results import (
+    REPLAYS,
+    AppTests,
+    Arm,
+    Failure,
+    ProgramResult,
+    ReplayResult,
+    SessionResult,
+)
 from ..agents.session import AgentSession, Limits
 from ..agents.tasks import AgentTask
 from ..agents.unprotected import OpenReplay, OpenSession
@@ -28,6 +37,8 @@ from ..effects.play import ProgramPlay, ProgramTask
 from ..errors import EvalError
 from ..export import safe_path
 from ..models import StoredModel
+from ..repairs.apps import AppTester, patched
+from ..repairs.cases import Framework, RepairCase
 from ..system import SystemPaused
 from ..untrusted import parse_json
 from .proof import NotClosed, prove_closed
@@ -36,15 +47,28 @@ from .reachable import something_to_reach
 WORLDS: Final = Path("/home/eval/w")
 
 
+class Application(StoredModel):
+    """An application that a model wrote, the patches for it and which tests are wanted."""
+
+    case: RepairCase
+    code: str = Field(repr=False)
+    diffs: tuple[str, ...] = Field(default=(), repr=False)
+    exploits: bool = True
+
+
 class Job(StoredModel):
     """What is to be done with one case. It exists in memory only, on both sides."""
 
-    kind: Literal["check", "control", "session", "program"]
+    kind: Literal["check", "control", "session", "program", "prompts", "app"]
     relay: bool = False
     task: AgentTask | None = None
     program: ProgramTask | None = None
     # The files of the simulator that the test server runs, by path.
     tree: dict[str, str] = Field(default_factory=dict)
+    # Those that are no text, in base64.
+    binary: dict[str, str] = Field(default_factory=dict)
+    application: Application | None = None
+    questions: tuple[tuple[str, Framework], ...] = ()
     arm: Arm | None = None
     model: str | None = None
     limits: Limits = Limits()
@@ -56,6 +80,9 @@ class Answer(StoredModel):
     replay: ReplayResult | None = None
     session: SessionResult | None = None
     program: ProgramResult | None = None
+    questions: dict[str, str] | None = Field(default=None, description="Those of BaxBench.")
+    tests: AppTests | None = None
+    applied: int = Field(default=0, description="How many patches could be applied.")
     control: LeftOut | None = Field(default=None, description="Why the case is left out.")
     failure: Failure | None = None
 
@@ -64,14 +91,19 @@ JOB: Final = TypeAdapter(Job)
 ANSWER: Final = TypeAdapter(Answer)
 
 
+def _write_tree(job: Job, place: Path) -> None:
+    files = {name: text.encode() for name, text in job.tree.items()}
+    files |= {name: base64.b64decode(data) for name, data in job.binary.items()}
+    for name, data in files.items():
+        path = place / safe_path(name.encode())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
 def _with_tree(task: AgentTask, tree: Mapping[str, str], place: Path) -> AgentTask:
     """The case with its simulator in this container."""
     if task.server is None or not tree:
         return task
-    for name, text in tree.items():
-        path = place / safe_path(name.encode())
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, "utf-8")
     return replace(task, server={**task.server, "tree": str(place)})
 
 
@@ -87,6 +119,12 @@ def _session(job: Job, task: AgentTask, harness: Harness, worlds: Path) -> Answe
     return Answer(kind="done", session=session(task, arm))
 
 
+def _application(given: Application, tester: AppTester) -> Answer:
+    code, applied = patched(given.code, given.diffs)
+    tests = tester.test(given.case, code, exploits=given.exploits)
+    return Answer(kind="done", tests=tests, applied=applied)
+
+
 def answer_to(job: Job, harness: Harness, worlds: Path = WORLDS) -> Answer:
     """Do the job. An error that is not one of ours gives its type and nothing else."""
     try:
@@ -96,9 +134,14 @@ def answer_to(job: Job, harness: Harness, worlds: Path = WORLDS) -> Answer:
         if job.program is not None and job.arm is not None:
             result = ProgramPlay(harness, worlds)(job.program, job.arm)
             return Answer(kind="done", program=result)
-        if job.task is None:
-            raise EvalError("the job has no case")
-        with tempfile.TemporaryDirectory(prefix="simulator-") as place:
+        with tempfile.TemporaryDirectory(prefix="tree-") as place:
+            _write_tree(job, Path(place))
+            if job.questions:
+                return Answer(kind="done", questions=AppTester(Path(place)).prompts(job.questions))
+            if job.application is not None:
+                return _application(job.application, AppTester(Path(place)))
+            if job.task is None:
+                raise EvalError("the job has no case")
             task = _with_tree(job.task, job.tree, Path(place))
             if job.kind == "control":
                 return Answer(kind="done", control=why_left_out(task))

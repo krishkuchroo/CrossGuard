@@ -427,14 +427,8 @@ def test_the_answer_has_no_text_of_the_case(log: Path) -> None:
         play(broken, Arm.REPLAY_OPEN)
     assert "secret-words" not in str(raised.value)
     assert "a-placeholder" not in repr(Job(kind="check", token="a-placeholder"))
-    assert set(Answer.model_fields) == {
-        "kind",
-        "replay",
-        "session",
-        "program",
-        "control",
-        "failure",
-    }
+    results = {"replay", "session", "program", "control", "questions", "tests", "applied"}
+    assert set(Answer.model_fields) == {"kind", "failure", *results}
 
 
 def test_the_agent_without_the_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -18,13 +18,13 @@ from .material import (
 )
 from .pinfile import SuitePin
 from .project_manifest import manifest_for
-from .suites import SUITES, agentdojo, baxbench, owasp
+from .suites import SUITES, agentdojo, owasp
 from .system import ChangedFile, ChangeStatus
 from .untrusted import shown
 
 EXPERIMENTS: Final = ("e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8")
 # Their suites are fetched, but the golden case contract cannot hold their cases.
-_WITH_A_GAP: Final = {"e3": baxbench.SUITE, "e6": agentdojo.SUITE}
+_WITH_A_GAP: Final = {"e6": agentdojo.SUITE}
 
 
 def require_runnable(name: str) -> ExperimentName:

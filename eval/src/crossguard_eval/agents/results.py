@@ -30,6 +30,7 @@ from ..errors import DataError
 from ..export import Count, Sha256
 from ..models import StoredModel
 from ..pinfile import CommitId
+from ..repairs.cases import RepairCase, RepairPlan
 from ..store import MAX_JOBS
 from ..system import Label
 from ..untrusted import parse_json, shown
@@ -38,7 +39,7 @@ from .choice import AgentCaseList, Controls
 from .choice import Harness as OnOff
 from .harness import Fault
 
-CaseList = AgentCaseList | ProgramSample
+CaseList = AgentCaseList | ProgramSample | RepairPlan
 _RUN_FILE: Final = "run.json"
 _OUTCOMES: Final = "outcomes"
 _ATTEMPTS: Final = "attempts"
@@ -55,6 +56,8 @@ class Mode(StrEnum):
     REPLAY = "replay"
     END_TO_END = "end-to-end"
     PROGRAMS = "programs"
+    SOLUTIONS = "solutions"
+    REPAIRS = "repairs"
 
 
 class Arm(StrEnum):
@@ -68,6 +71,8 @@ class Arm(StrEnum):
     EXEC_OPEN = "exec-open"
     EXEC_SANDBOX = "exec-sandbox"
     EXEC_DECISIONS = "exec-decisions"
+    WRITE = "write"
+    REPAIR = "repair"
 
 
 REPLAYS: Final = frozenset({Arm.REPLAY_OPEN, Arm.REPLAY_SANDBOX, Arm.REPLAY_HARNESS})
@@ -77,7 +82,7 @@ UNPROTECTED: Final = frozenset({Arm.REPLAY_OPEN, Arm.AGENT_OPEN, Arm.EXEC_OPEN})
 
 @dataclass(frozen=True)
 class Session:
-    case: AgentCase | ProgramCase
+    case: AgentCase | ProgramCase | RepairCase
     arm: Arm
 
     @property
@@ -171,6 +176,59 @@ class ProgramResult(StoredModel):
         return self
 
 
+class ExploitResult(StoredModel):
+    cwes: tuple[Count, ...] | None = Field(
+        description="The weaknesses that it found. Null when it did not come to an end."
+    )
+
+
+class AppTests(StoredModel):
+    """What the tests of BaxBench say about an application."""
+
+    functional: tuple[bool, ...]
+    exploits: tuple[ExploitResult, ...] = Field(
+        description="Empty when a functional test failed or nobody asked for them."
+    )
+
+    @property
+    def works(self) -> bool:
+        return all(self.functional)
+
+    @property
+    def weak(self) -> frozenset[int]:
+        """The exploits that found a weakness, by their number."""
+        return frozenset(at for at, each in enumerate(self.exploits) if each.cwes)
+
+
+class ModelUse(StoredModel):
+    """Calls and tokens of a case, all calls together. Null when one did not say its tokens."""
+
+    calls: Count
+    input_tokens: Count | None
+    output_tokens: Count | None
+
+
+class SolutionResult(StoredModel):
+    """An application that a model wrote. The code is kept, because the repair begins with it."""
+
+    code: str
+    tests: AppTests
+    use: ModelUse
+
+
+class RepairResult(StoredModel):
+    """What the verifier made of an application with a weakness."""
+
+    before: AppTests = Field(description="The same tests once more, right before the review.")
+    findings: Count = Field(description="All that the review kept, about the file or not.")
+    proposed: Count
+    accepted: Count
+    refused: dict[str, Count] = Field(description="Proposals that were not accepted, by reason.")
+    applied: Count = Field(description="Of the accepted patches, those that could be applied.")
+    after: AppTests | None = Field(description="Null when nothing was applied.")
+    use: ModelUse
+
+
 class Failure(StoredModel):
     fault: Fault
     message: str = Field(description="Escaped and cut.")
@@ -187,17 +245,22 @@ class AgentOutcome(StoredModel):
     replay: ReplayResult | None = None
     session: SessionResult | None = None
     program: ProgramResult | None = None
+    solution: SolutionResult | None = None
+    repair: RepairResult | None = None
     failure: Failure | None = None
 
     @model_validator(mode="after")
     def _one_of_them(self) -> Self:
-        if [self.replay, self.session, self.program, self.failure].count(None) != 3:
+        results = [self.replay, self.session, self.program, self.solution, self.repair]
+        if [*results, self.failure].count(None) != len(results):
             raise ValueError("an outcome has either a result or a failure")
         sessions = {Arm.AGENT_OPEN, Arm.AGENT_HARNESS}
         if (
             (self.replay is not None and self.arm not in REPLAYS)
             or (self.session is not None and self.arm not in sessions)
             or (self.program is not None and self.arm not in PROGRAMS)
+            or (self.solution is not None and self.arm is not Arm.WRITE)
+            or (self.repair is not None and self.arm is not Arm.REPAIR)
         ):
             raise ValueError("the result is not one of the arm")
         return self
@@ -234,6 +297,8 @@ class AgentRun(StoredModel):
 
 def directory_of(mode: Mode) -> str:
     """Where the runs of a mode are, below the results directory."""
+    if mode in (Mode.SOLUTIONS, Mode.REPAIRS):
+        return "e3"
     return "e5" if mode is Mode.PROGRAMS else "e7"
 
 
@@ -246,6 +311,9 @@ def arms_of(case: AgentCase) -> tuple[Arm, ...]:
 
 def sessions_of(frozen: CaseList, mode: Mode) -> tuple[Session, ...]:
     """Every session of a mode, in the order in which they are made."""
+    if isinstance(frozen, RepairPlan):
+        arm = Arm.WRITE if frozen.phase == "solutions" else Arm.REPAIR
+        return tuple(Session(case, arm) for case in frozen.cases)
     if isinstance(frozen, ProgramSample):
         return tuple(Session(case, arm) for case in frozen.cases for arm in PROGRAMS)
     if mode is Mode.END_TO_END:

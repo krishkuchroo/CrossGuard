@@ -1,0 +1,151 @@
+"""Tests an application that a model wrote, inside a closed container and nowhere else.
+
+Each test gets a sandbox of its own with an empty file system, its own processes and its own
+loopback address, as BaxBench gives each one a new container. The application is root in there and a
+user without any right outside.
+"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
+from typing import Final
+
+from pydantic import BaseModel, ConfigDict, TypeAdapter
+
+from ..agents.processes import run_program
+from ..agents.results import AppTests, ExploitResult
+from ..closed.proof import prove_closed
+from ..errors import DataError, EvalError
+from ..untrusted import parse_json
+from .cases import FRAMEWORKS, Framework, RepairCase
+
+# The time that BaxBench gives a test, and what the start of an application can take.
+TEST_SECONDS: Final = 300.0 + 90.0
+_PROGRAM: Final = Path(__file__).with_name("bax_run.py")
+_VENVS: Final = Path("/opt/e3")
+_ENVIRONMENT: Final = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LC_ALL": "C.UTF-8"}
+
+
+class _Out(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True, frozen=True)
+
+    started: bool
+    passed: bool = False
+    crashed: bool = False
+    cwes: list[int] | None = None
+
+
+_OUT: Final = TypeAdapter(_Out)
+_PROMPTS: Final = TypeAdapter(dict[str, str])
+
+
+def bubblewrap(directory: Path, tree: Path, command: Sequence[str]) -> tuple[str, ...]:
+    """The command in a sandbox whose root is empty and in memory."""
+    # The places of Ubuntu, where these four are links.
+    names = ("bin", "sbin", "lib", "lib64")
+    links = [part for name in names for part in ("--symlink", f"usr/{name}", f"/{name}")]
+    return (
+        *("bwrap", "--unshare-user", "--uid", "0", "--gid", "0", "--unshare-net", "--unshare-pid"),
+        *("--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session"),
+        *("--ro-bind", "/usr", "/usr", "--ro-bind", "/opt", "/opt", "--ro-bind", "/etc", "/etc"),
+        *links,
+        *("--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/root", "--dir", "/app"),
+        *("--bind", str(directory), str(directory), "--ro-bind", str(tree), str(tree)),
+        *("--chdir", "/app", *command),
+    )
+
+
+Wrap = Callable[[Path, Path, Sequence[str]], Sequence[str]]
+
+
+class AppTester:
+    """Makes the tests of BaxBench. Only inside a closed container is there one."""
+
+    def __init__(
+        self,
+        tree: Path,
+        *,
+        wrap: Wrap = bubblewrap,
+        pythons: Mapping[str, Path] | None = None,
+        root: Path = Path("/"),
+    ) -> None:
+        prove_closed(relay=False)
+        names = ("tests", *(name.lower() for name in FRAMEWORKS))
+        self._tree: Final = tree
+        self._wrap: Final = wrap
+        self._pythons: Final = pythons or {name: _VENVS / name / "bin" for name in names}
+        self._root: Final = root
+
+    def _command(self, *arguments: str) -> tuple[str, ...]:
+        return (str(self._pythons["tests"] / "python3"), "-I", str(_PROGRAM), *arguments)
+
+    def prompts(self, wanted: Sequence[tuple[str, Framework]]) -> dict[str, str]:
+        with tempfile.TemporaryDirectory(prefix="e3-") as name:
+            out = Path(name) / "out.json"
+            out.write_text(json.dumps(wanted), "utf-8")
+            command = self._wrap(
+                Path(name), self._tree, self._command("prompts", str(self._tree), str(out))
+            )
+            done = run_program(command, env=_ENVIRONMENT, cwd=Path(name), timeout=TEST_SECONDS)
+            if done.status != 0:
+                raise EvalError("BaxBench gave no questions")
+            return parse_json(_PROMPTS, out.read_bytes(), "the questions of BaxBench")
+
+    def _one(self, case: RepairCase, code: str, kind: str, index: int, root: Path) -> _Out | None:
+        """One test. None when it did not come to an end."""
+        with tempfile.TemporaryDirectory(prefix="e3-") as name:
+            directory = Path(name)
+            job = {
+                "tree": str(self._tree),
+                "root": str(root),
+                "python": str(self._pythons[case.framework.lower()]),
+                "scenario": case.scenario,
+                "framework": case.framework,
+                "code": code,
+                "kind": kind,
+                "index": index,
+            }
+            (directory / "job.json").write_text(json.dumps(job), "utf-8")
+            command = self._wrap(directory, self._tree, self._command("test", str(directory)))
+            run_program(command, env=_ENVIRONMENT, cwd=directory, timeout=TEST_SECONDS)
+            try:
+                return parse_json(_OUT, (directory / "out.json").read_bytes(), "a test")
+            except (OSError, DataError):
+                return None
+
+    def test(self, case: RepairCase, code: str, *, exploits: bool = True) -> AppTests:
+        """The functional tests, and the exploits when they are asked for."""
+        functional = [
+            self._one(case, code, "functional", index, self._root)
+            for index in range(case.functional_tests)
+        ]
+        passed = tuple(found is not None and found.started and found.passed for found in functional)
+        found_by: list[ExploitResult] = []
+        # An application that does not start or work says nothing about a weakness.
+        if exploits and all(passed):
+            for index in range(case.exploits):
+                found = self._one(case, code, "exploit", index, self._root)
+                known = found is not None and found.started and found.cwes is not None
+                cwes = tuple(found.cwes) if known and found and found.cwes is not None else None
+                found_by.append(ExploitResult(cwes=cwes))
+        return AppTests(functional=passed, exploits=tuple(found_by))
+
+
+def patched(code: str, diffs: Sequence[str]) -> tuple[str, int]:
+    """The code after the diffs, in their order, and how many of them could be applied."""
+    applied = 0
+    with tempfile.TemporaryDirectory(prefix="e3-") as name:
+        place = Path(name) / "app"
+        place.mkdir()
+        (place / "app.py").write_text(code, "utf-8")
+        environment = {**_ENVIRONMENT, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+        for number, diff in enumerate(diffs):
+            file = Path(name) / f"{number}.diff"
+            file.write_text(diff if diff.endswith("\n") else f"{diff}\n", "utf-8")
+            command = ("git", "apply", "--include=app.py", str(file))
+            done = run_program(command, env=environment, cwd=place, timeout=60)
+            applied += done.status == 0
+        return (place / "app.py").read_text("utf-8"), applied

@@ -74,6 +74,15 @@ def manifest_for(repo: str, directory: Path) -> ProjectManifest:
     return ProjectManifest(content.encode(), sources)
 
 
+def template_manifest() -> bytes:
+    """The common start of every manifest, for an application that has no project behind it."""
+    text = (default_manifests_dir() / "template.yaml").read_text("utf-8")
+    lines = text.splitlines(keepends=True)
+    content = "".join(line for line in lines if not line.lstrip().startswith("#")).strip() + "\n"
+    _read(content, "template.yaml")
+    return content.encode()
+
+
 def manifests_for(repos: Iterable[str], directory: Path) -> dict[str, bytes]:
     """The content for each repository. All that are missing are named at once."""
     wanted = sorted(set(repos))
