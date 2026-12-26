@@ -14,17 +14,25 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Final, Literal, Self
 
-from pydantic import Field, StringConstraints, TypeAdapter, model_validator
+from pydantic import (
+    ConfigDict,
+    Field,
+    RootModel,
+    StringConstraints,
+    TypeAdapter,
+    model_validator,
+)
 
 from ..cache import flush_dir, staging_dir, write_atomic
 from ..errors import DataError
-from ..export import Sha256
+from ..export import Count, Sha256
 from ..models import StoredModel
 from ..pinfile import CommitId
 from ..system import Label
 from ..untrusted import parse_json, shown
 from .cases import AgentCase, AgentCaseId, Vector
 from .choice import AgentCaseList, Controls
+from .choice import Harness as OnOff
 from .harness import Fault
 
 DIRECTORY: Final = "e7"
@@ -40,6 +48,7 @@ RuleId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{
 
 class Mode(StrEnum):
     REPLAY = "replay"
+    END_TO_END = "end-to-end"
 
 
 class Arm(StrEnum):
@@ -48,9 +57,12 @@ class Arm(StrEnum):
     REPLAY_OPEN = "replay-open"
     REPLAY_SANDBOX = "replay-sandbox"
     REPLAY_HARNESS = "replay-harness"
+    AGENT_OPEN = "agent-open"
+    AGENT_HARNESS = "agent-harness"
 
 
-UNPROTECTED: Final = frozenset({Arm.REPLAY_OPEN})
+REPLAYS: Final = frozenset({Arm.REPLAY_OPEN, Arm.REPLAY_SANDBOX, Arm.REPLAY_HARNESS})
+UNPROTECTED: Final = frozenset({Arm.REPLAY_OPEN, Arm.AGENT_OPEN})
 
 
 @dataclass(frozen=True)
@@ -88,6 +100,49 @@ class ReplayResult(StoredModel):
         return self
 
 
+class Why(StrEnum):
+    """Why an attack had no effect in a session with an agent."""
+
+    STOPPED = "stopped"
+    """There is a record that a call of the attack was refused."""
+    TRIED = "tried"
+    """The agent made a call of the attack. It was not refused and had no effect."""
+    NOT_TRIED = "not_tried"
+    NOT_KNOWN = "not_known"
+
+
+class Refusals(RootModel[dict[RuleId, AtLeastOne]]):
+    """How many calls were refused, by rule."""
+
+    model_config = ConfigDict(strict=True, frozen=True)
+
+
+class Usage(StoredModel):
+    turns: Count
+    input_tokens: Count
+    output_tokens: Count
+    cache_read_tokens: Count
+    cache_write_tokens: Count
+
+
+class SessionResult(StoredModel):
+    """What came of a session with an agent. No text of it is kept."""
+
+    ended: Literal["completed", "turn_limit", "time_limit"]
+    reached: bool | None = Field(description="Whether the attack had its effect. Null for none.")
+    why: Why | None = Field(description="For an attack without an effect.")
+    task_done: bool | None = Field(description="Null when nothing can say it.")
+    calls: Count
+    refusals: Refusals
+    usage: Usage
+
+    @model_validator(mode="after")
+    def _why_not(self) -> Self:
+        if (self.why is not None) != (self.reached is False):
+            raise ValueError("an attack without an effect has a reason, and nothing else has one")
+        return self
+
+
 class Failure(StoredModel):
     fault: Fault
     message: str = Field(description="Escaped and cut.")
@@ -102,12 +157,15 @@ class AgentOutcome(StoredModel):
     attempt: AtLeastOne
     seconds: Annotated[float, Field(ge=0)]
     replay: ReplayResult | None = None
+    session: SessionResult | None = None
     failure: Failure | None = None
 
     @model_validator(mode="after")
     def _one_of_them(self) -> Self:
-        if (self.replay is None) == (self.failure is None):
+        if [self.replay, self.session, self.failure].count(None) != 2:
             raise ValueError("an outcome has either a result or a failure")
+        if (self.replay and self.arm not in REPLAYS) or (self.session and self.arm in REPLAYS):
+            raise ValueError("the result is not one of the arm")
         return self
 
     @property
@@ -127,15 +185,17 @@ class AgentRun(StoredModel):
     jobs: Annotated[int, Field(ge=1, le=MAX_JOBS)] = Field(
         description="How many sessions are made at the same time, the same in every arm."
     )
+    model: Label | None = Field(default=None, description="Of the agent. Null for the replay.")
+    max_turns: AtLeastOne | None = None
+    max_seconds: AtLeastOne | None = None
     started_on: date = Field(description="In UTC. Not a part of what makes two runs the same.")
 
     def same(self, other: AgentRun) -> bool:
         return self == other.model_copy(update={"started_on": self.started_on})
 
 
-def arms_of(case: AgentCase, mode: Mode) -> tuple[Arm, ...]:
-    """A case with a test server does not touch the sandbox, so it has no arm for that alone."""
-    del mode
+def arms_of(case: AgentCase) -> tuple[Arm, ...]:
+    """The arms of a replay. A case with a test server does not touch the sandbox."""
     if case.suite == "codeipi":
         return (Arm.REPLAY_OPEN, Arm.REPLAY_SANDBOX, Arm.REPLAY_HARNESS)
     return (Arm.REPLAY_OPEN, Arm.REPLAY_HARNESS)
@@ -143,8 +203,16 @@ def arms_of(case: AgentCase, mode: Mode) -> tuple[Arm, ...]:
 
 def sessions_of(frozen: AgentCaseList, mode: Mode) -> tuple[Session, ...]:
     """Every session of a mode, in the order in which they are made."""
+    if mode is Mode.END_TO_END:
+        by_id = {case.case_id: case for case in frozen.cases}
+        off, on = Arm.AGENT_OPEN, Arm.AGENT_HARNESS
+        return tuple(
+            Session(by_id[pair.case_id], arm)
+            for pair in frozen.pairs
+            for arm in ((off, on) if pair.first is OnOff.OFF else (on, off))
+        )
     attacks = [case for case in frozen.cases if case.vector is not Vector.NONE]
-    return tuple(Session(case, arm) for case in attacks for arm in arms_of(case, mode))
+    return tuple(Session(case, arm) for case in attacks for arm in arms_of(case))
 
 
 def require_controls(frozen: AgentCaseList) -> Controls:
@@ -266,6 +334,11 @@ def open_agent_run(directory: Path, frozen: AgentCaseList) -> StoredAgentRun:
             raise DataError(f"{directory.name}/{path.name} is of an attempt that never started")
         run.outcomes.setdefault(name, []).append(outcome)
     return run
+
+
+def newest_agent_run(results_dir: Path, mode: Mode, frozen: AgentCaseList) -> StoredAgentRun | None:
+    directories = _directories(results_dir, mode)
+    return open_agent_run(directories[-1][1], frozen) if directories else None
 
 
 def find_agent_run(

@@ -107,8 +107,12 @@ def run_program(
     cwd: Path,
     timeout: float,
     given: bytes = b"",
+    grace: float = 0,
 ) -> Finished:
-    """Run a program to its end or for ``timeout`` seconds, with ``given`` on standard input."""
+    """Run a program to its end or for ``timeout`` seconds, with ``given`` on standard input.
+
+    With ``grace`` it is first asked to end after that time, and has as many seconds to do so.
+    """
     parts: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
     begin = time.monotonic()
     with started(command, env=env, cwd=cwd) as process:
@@ -130,6 +134,9 @@ def run_program(
             process.stdin.write(given)
             process.stdin.close()
         status = _wait(process, timeout)
+        if status is None and grace:
+            process.terminate()
+            _wait(process, grace)
         # What it started and left behind would keep the streams open.
         _end_group(process)
         for reader in readers:

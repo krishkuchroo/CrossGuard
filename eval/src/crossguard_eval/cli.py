@@ -25,6 +25,7 @@ from .agents.cases import SuiteCases
 from .agents.choice import case_list_path, list_bytes, load_case_list, make_case_list
 from .agents.command import DEFAULT_WORLDS, Lab, Wanted, run_agent_cases
 from .agents.controls import run_controls
+from .agents.progress import newest_progress
 from .agents.results import MAX_JOBS, Arm, Mode
 from .agents.tasks import load_tasks
 from .attacks.choose import (
@@ -198,7 +199,7 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
         "--mode",
         type=Mode,
         choices=tuple(Mode),
-        help="what is made: replay plays recorded calls without a model",
+        help="replay plays recorded calls without a model; end-to-end lets the agent work",
     )
     agents.add_argument(
         "--arm",
@@ -310,6 +311,11 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
     )
     _add_results_option(command)
     _add_cache_option(command)
+    text = "show how far the newest run of e7 is and what it has used"
+    command = commands.add_parser("status", help=text, description=text)
+    command.add_argument("experiment", choices=("e7",), help="the experiment")
+    command.add_argument("--mode", type=Mode, choices=tuple(Mode), default=Mode.END_TO_END)
+    _add_results_option(command)
     text = "write the report of a date again from its stored runs"
     command = commands.add_parser("report", help=text, description=text)
     command.add_argument(
@@ -551,6 +557,8 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
         chosen = args.case_ids or args.selection or args.part or args.audit_dir
         if chosen or args.repetition > 1 or args.system != DEFAULT_SYSTEM:
             return "the cases and arms of e7 are fixed: it takes none of these options"
+        if args.mode is Mode.END_TO_END and args.arms:
+            return "--arm is for the replay: the two arms of a session with an agent go together"
         return "e7 needs --mode" if args.mode is None else None
     if args.mode or args.arms or args.jobs > 1 or args.worlds_dir or args.toolchains:
         return "--mode, --arm, --jobs, --worlds-dir and --toolchain-dir are for e7"
@@ -638,6 +646,10 @@ def _run(
         return EXIT_OK
     if args.command == "report":
         _report_again(resolve_results_dir(args.results_dir), args.date)
+        return EXIT_OK
+    if args.command == "status":
+        results_dir = resolve_results_dir(args.results_dir)
+        print("\n".join(newest_progress(results_dir, args.mode, lab.cases())))
         return EXIT_OK
     if args.command == "sample" and args.experiment == "e1":
         [source] = args.sources

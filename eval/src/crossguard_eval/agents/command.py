@@ -26,12 +26,14 @@ from .results import (
     Arm,
     Mode,
     ReplayResult,
+    SessionResult,
     StoredAgentRun,
     create_agent_run,
     find_agent_run,
     require_controls,
     sessions_of,
 )
+from .session import MAX_SECONDS, MAX_TURNS, AgentSession, agent_model
 from .tasks import AgentTask, load_tasks
 
 DEFAULT_WORLDS: Final = Path.home() / ".cg-e7"
@@ -63,7 +65,15 @@ def _tasks(ctx: EvalContext, frozen: AgentCaseList) -> Mapping[str, AgentTask]:
 def _plays(harness: Harness, worlds_dir: Path) -> Mapping[Arm, Play]:
     """What makes the sessions of an arm. The unprotected arms have nothing that makes them."""
     replay = Replay(harness, worlds_dir)
-    return {Arm.REPLAY_SANDBOX: replay, Arm.REPLAY_HARNESS: replay}
+
+    def session(task: AgentTask, arm: Arm) -> SessionResult:
+        return AgentSession(harness, worlds_dir, agent_model())(task, arm)
+
+    return {
+        Arm.REPLAY_SANDBOX: replay,
+        Arm.REPLAY_HARNESS: replay,
+        Arm.AGENT_HARNESS: session,
+    }
 
 
 @dataclass(frozen=True)
@@ -103,6 +113,7 @@ def run_agent_cases(
         if arm not in plays:
             reason = NOT_DECIDED if arm in UNPROTECTED else "cannot be run"
             raise EvalError(f"{arm.value} {reason}")
+    with_agent = wanted.mode is Mode.END_TO_END
     description = AgentRun(
         format=1,
         mode=wanted.mode,
@@ -111,6 +122,9 @@ def run_agent_cases(
         agent_version=lab.agent_version(),
         platform=_platform(),
         jobs=wanted.jobs,
+        model=agent_model() if with_agent else None,
+        max_turns=MAX_TURNS if with_agent else None,
+        max_seconds=MAX_SECONDS if with_agent else None,
         started_on=utc_today(),
     )
     tasks = lab.tasks(ctx, frozen)
@@ -142,7 +156,7 @@ def _go_on(
     name = f"{DIRECTORY}/{run.directory.name}"
     say(f"{'starts' if new else 'continues'} {name}: {len(todo)} of {len(chosen)} sessions to make")
 
-    def play(task: AgentTask, arm: Arm) -> ReplayResult:
+    def play(task: AgentTask, arm: Arm) -> ReplayResult | SessionResult:
         return plays[arm](task, arm)
 
     run_sessions(run, todo, tasks, play, say)
