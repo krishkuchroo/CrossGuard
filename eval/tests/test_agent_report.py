@@ -112,6 +112,24 @@ def test_from_the_command_to_the_report(run: Run, tmp_path: Path) -> None:
     assert "words.none" in text
 
 
+def test_other_tools_in_the_two_arms_are_shown(
+    run: Run, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def play(task: AgentTask, arm: Arm) -> SessionResult:
+        more = arm is Arm.AGENT_HARNESS and number(task) == 0
+        tools = ("Bash", "Read", "Task") if more else ("Bash", "Read")
+        found = play_session(task, arm) if task.case.vector is Vector.NONE else result_of()
+        return found.model_copy(update={"tools": tools})
+
+    assert run(play, "run", "e7", "--mode", "end-to-end") == 0
+    capsys.readouterr()
+    assert run(play, "status", "e7") == 0
+    out = capsys.readouterr().out
+    assert "cases in which the two arms had other tools: 7 of 29" in out
+    assert "only in agent-harness: Task" in out
+    assert "only in agent-open: none" in out
+
+
 def test_runs_of_two_commits_are_not_one_result(
     run: Run, capsys: pytest.CaptureFixture[str]
 ) -> None:

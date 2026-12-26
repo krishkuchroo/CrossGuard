@@ -71,6 +71,24 @@ def _spent(seconds: float, given: float, made: float) -> str:
     )
 
 
+def _tools_of_the_arms(results: Iterable[AgentOutcome]) -> list[str]:
+    """Whether the agent had the same tools without and with the harness, case by case."""
+    of_case: dict[str, dict[str, frozenset[str]]] = {}
+    for each in results:
+        if each.session is not None and each.session.tools:
+            of_case.setdefault(each.case_id, {})[each.arm.value] = frozenset(each.session.tools)
+    pairs = [arms for arms in of_case.values() if len(arms) == 2]
+    if not pairs:
+        return []
+    other = [arms for arms in pairs if len(set(arms.values())) > 1]
+    lines = [f"cases in which the two arms had other tools: {len(other)} of {len(pairs)}"]
+    for arm in sorted(other[0]) if other else ():
+        elsewhere = {name for each, names in other[0].items() if each != arm for name in names}
+        only = ", ".join(sorted(other[0][arm] - elsewhere)) or "none"
+        lines.append(f"  the first of them, only in {arm}: {only}")
+    return lines
+
+
 def progress_lines(run: StoredAgentRun) -> list[str]:
     results = _results(run, run.sessions)
     failed, begun = unusable_cases(run)
@@ -85,6 +103,7 @@ def progress_lines(run: StoredAgentRun) -> list[str]:
         # A failed session does not tell its tokens, so they are missing here.
         f"used by those with a result: {_spent(seconds, given, made)}",
     ]
+    lines += _tools_of_the_arms(results)
     left = len(run.sessions) - len(results)
     if run.description.mode in WITH_AN_AGENT and left and first_done(run):
         share = left / len(results)
