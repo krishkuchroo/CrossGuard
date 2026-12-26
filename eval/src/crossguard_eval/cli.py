@@ -26,6 +26,7 @@ from .agents.choice import case_list_path, list_bytes, load_case_list, make_case
 from .agents.command import DEFAULT_WORLDS, Lab, Wanted, run_agent_cases
 from .agents.controls import run_controls
 from .agents.progress import newest_progress
+from .agents.report import write_agent_report
 from .agents.results import Arm, Mode
 from .agents.tasks import load_tasks
 from .attacks.choose import (
@@ -320,6 +321,12 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
     text = "write the report of a date again from its stored runs"
     command = commands.add_parser("report", help=text, description=text)
     command.add_argument(
+        "experiment",
+        nargs="?",
+        choices=("e7",),
+        help="write the report of e7 instead, over its newest runs",
+    )
+    command.add_argument(
         "--date",
         type=_date,
         metavar="YYYY-MM-DD",
@@ -553,6 +560,8 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
             return f"the sample of {args.experiment} needs --run"
         if args.experiment == "e1" and len(args.sources) > 1:
             return "the sample of e1 is drawn from one run"
+    if args.command == "report" and args.experiment is not None and args.date is not None:
+        return "the report of e7 is not one of a date"
     if args.command != "run":
         return None
     if args.experiment == "e7":
@@ -645,6 +654,9 @@ def _run(
 ) -> int:
     if args.command == "suites":
         _print_suites(pins_dir)
+        return EXIT_OK
+    if args.command == "report" and args.experiment is not None:
+        print(write_agent_report(resolve_results_dir(args.results_dir), lab.cases()))
         return EXIT_OK
     if args.command == "report":
         _report_again(resolve_results_dir(args.results_dir), args.date)

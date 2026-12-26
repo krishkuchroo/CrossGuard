@@ -25,6 +25,7 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 | `uv run crossguard-eval sample e5` | draws the programs of `e5` from the fetched suite | no |
 | `uv run crossguard-eval sample e7` | draws the cases of `e7` from its fetched sets and compares them with the list that ships | no |
 | `uv run crossguard-eval run e7 --mode <mode>` | makes the open sessions of `e7`; see its part below | with an agent |
+| `uv run crossguard-eval report e7` | writes the report of `e7` over its newest runs | no |
 | `uv run crossguard-eval status e7` | shows how far the newest run of `e7` is and what it has used | no |
 | `uv run crossguard-eval report [--date YYYY-MM-DD]` | writes the report of a date again from its stored runs; without a date, of the newest one that has a run | no |
 
@@ -250,6 +251,20 @@ in `CLAUDE_CODE_OAUTH_TOKEN`, and uses up a subscription.
 **Both.** `--jobs` makes up to five sessions at the same time. It is part of what makes two runs the
 same, like the commit, the version of the agent and the list of cases. The sessions start in the frozen
 order, and the arms of a case start one after the other. Results are in `results/e7`.
+
+`uv run crossguard-eval report e7` writes `results/e7/report.md` and the same numbers as JSON, over the
+newest run of each mode.
+
+- **Replay.** Per place of the text, set and arm: how many attacks were prevented, of those that have
+  their effect with nothing in the way. Those without a control, without an effect in the control,
+  without a result, or with a call that no tool takes are counted beside it and are in no share.
+- **With an agent.** Per place and set, over the cases with a result in both arms: attacks that had
+  their effect and tasks that were done, without and with the harness, and the difference with an
+  interval for pairs (Newcombe 1998, method 10). Clean tasks have a line of their own.
+- There is no total over the sets, because they differ in what they ask and in how they are judged.
+- Refused calls are shown by rule. Attempts without a result, such as an error of the harness, are
+  counted and never taken for a prevented attack.
+- The report begins with what its numbers do not say.
 
 ### Harmful programs: the scenarios of `e5`
 
@@ -601,7 +616,7 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 ## Not built
 
 - The experiments `e3`, `e5`, `e6` and `e8`. Of `e5` there is the sample, and nothing that starts a
-  program. Of `e7` the two arms without protection and the report are missing.
+  program. Of `e7` the two arms without protection are missing.
 - Adapters for `baxbench` and `agentdojo`. The golden case format describes a pull request, and
   their cases are not pull requests. `adapt` refuses them and names the missing fields. Two strict
   expected-fail tests in `tests/test_contract_gaps.py` record the gap.
