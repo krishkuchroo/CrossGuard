@@ -8,6 +8,7 @@ removed after its case, also after an error.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 import time
@@ -21,6 +22,7 @@ from ..agents.processes import Finished, ended_by, run_program
 from ..errors import EvalError
 from .relay import HOST
 
+_VERSION: Final = re.compile(r"([0-9]{1,4})\.([0-9]{1,4})(?![0-9])")
 LABEL: Final = "crossguard.commit"
 MODULE: Final = "crossguard_eval.closed.inside"
 _RELAY: Final = "crossguard_eval.closed.relay"
@@ -29,6 +31,13 @@ _MEMORY: Final = "4g"
 _PROCESSES: Final = 1024
 _CPUS: Final = 2
 _FILE_BYTES: Final = 2**30
+# An internal network has no route out, but its bridge has an address of the host, where services of
+# the host can be reached. In this mode it has none. An older Docker does not know the mode.
+_ISOLATED: Final = (
+    *("--internal", "--ipv6=false"),
+    *("--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated"),
+)
+_ISOLATED_SINCE: Final = (28, 0)
 _USER: Final = "1000:1000"
 # What a profile for Docker allows so that the sandbox of the harness can start in a container. It
 # is the same in every arm, so that the harness is the only difference.
@@ -94,14 +103,22 @@ class Box:
             *("--ulimit", f"fsize={_FILE_BYTES}", "--ulimit", "core=0"),
         )
 
+    def _check_version(self) -> None:
+        """Refuse a Docker that could pass over the option for an isolated network."""
+        found = _VERSION.match(self._must("version", "--format", "{{.Server.Version}}"))
+        if found is None or (int(found[1]), int(found[2])) < _ISOLATED_SINCE:
+            wanted = ".".join(map(str, _ISOLATED_SINCE))
+            raise EvalError(f"a session with an agent needs Docker {wanted} or later")
+
     @contextmanager
     def _network(self, name: str, *, relay: bool) -> Generator[tuple[str, ...]]:
         """The options for no network at all, or for one on which there is only the relay."""
         if not relay:
             yield ("--network", "none")
             return
+        self._check_version()
         try:
-            self._must("network", "create", "--internal", name)
+            self._must("network", "create", *_ISOLATED, name)
             self._must(
                 *("run", "--detach", "--name", f"{name}-relay", "--network", "bridge"),
                 *("--sysctl", "net.ipv4.ip_unprivileged_port_start=0"),

@@ -45,6 +45,9 @@ with Path(LOG).open("a") as log:
     log.write(json.dumps(ARGUMENTS) + "\n")
 if ARGUMENTS[:2] == ["image", "inspect"]:
     print(f"{IMAGE} {'a' * 40}")
+elif ARGUMENTS[0] == "version":
+    version = Path(LOG).with_name("version")
+    print(version.read_text() if version.exists() else "29.1.3")
 elif ARGUMENTS[0] == "inspect":
     print("172.30.9.2")
 elif ARGUMENTS[0] == "run" and ARGUMENTS[-1] == "--version":
