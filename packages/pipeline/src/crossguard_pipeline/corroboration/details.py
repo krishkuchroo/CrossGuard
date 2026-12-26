@@ -23,7 +23,8 @@ class GroundingDetail(StrEnum):
     QUOTE_NOT_FOUND = "quote-not-found"
     """The quote is not in the cited lines of the head commit as written."""
     SYMBOL_NOT_FOUND = "symbol-not-found"
-    """The symbol is not in the cited lines as a whole identifier."""
+    """The symbol is not in the cited lines as a whole identifier, and it is not
+    the name of the innermost definition around them."""
     FILE_NOT_READABLE = "file-not-readable"
     """The head file could not be read as text within the size limit."""
     FINDING_NOT_HELD = "finding-not-held"

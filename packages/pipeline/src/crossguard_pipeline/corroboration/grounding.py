@@ -38,6 +38,7 @@ from crossguard_contracts import (
     VerdictEnvelope,
 )
 
+from ..analysis.pysource import enclosing_definition, safe_qualname
 from ..scanning.fs import read_regular
 from ..types import ChangedFile, ReviewContext
 from ..verifier.material import changed_windows, merge_ranges
@@ -129,6 +130,30 @@ def _symbol_found(symbol: str, cited_text: str) -> bool:
     return False
 
 
+def _names_definition(symbol: str, head: HeadFiles, file: str, cited_lines: LineRange) -> bool:
+    """Whether the symbol names the definition the cited lines belong to.
+
+    The definition is the innermost function, method or class whose own lines,
+    decorators included, hold every cited line. Code finds it in the syntax
+    tree of the head file (``HeadFiles.definitions``), so a name in a comment
+    or a string is none, and so is a lambda. Its qualified name is the names
+    of the definitions around it and its own, joined by dots
+    (``Store.load``, ``outer.inner``).
+
+    The symbol must equal that qualified name, or be a whole ending of it that
+    starts after a dot: for ``Store.load`` the symbols ``Store.load`` and
+    ``load`` count, and ``Store``, ``self.load`` and ``store.Store.load`` do
+    not. A definition further out never counts, because its other lines are
+    not what was cited. The name must be plain ASCII (``safe_qualname``), so
+    no look-alike of a name is taken for it, on either side.
+    """
+    definition = enclosing_definition(head.definitions(file), cited_lines.start, cited_lines.end)
+    name = None if definition is None else safe_qualname(definition.qualname)
+    if name is None or safe_qualname(symbol) is None:
+        return False
+    return name == symbol or name.endswith("." + symbol)
+
+
 def _text_detail(
     head: HeadFiles, file: str, cited_lines: LineRange, quote: str | None, symbol: str | None
 ) -> GroundingDetail | None:
@@ -141,7 +166,11 @@ def _text_detail(
     cited_text = "\n".join(lines[cited_lines.start - 1 : cited_lines.end])
     if quote is None or not _quote_found(quote, cited_text):
         return GroundingDetail.QUOTE_NOT_FOUND
-    if symbol is None or not _symbol_found(symbol, cited_text):
+    if symbol is None:
+        return GroundingDetail.SYMBOL_NOT_FOUND
+    if not _symbol_found(symbol, cited_text) and not _names_definition(
+        symbol, head, file, cited_lines
+    ):
         return GroundingDetail.SYMBOL_NOT_FOUND
     return None
 
@@ -174,7 +203,8 @@ def ground_verdict(
        cited line lies in its given ranges, and in the head file;
     2. the cited file is the finding's file and the cited lines overlap its lines;
     3. the quote is in the cited lines of the head file as written;
-    4. the symbol is in the cited lines as a whole identifier.
+    4. the symbol is in the cited lines as a whole identifier, or it is the
+       name of the innermost definition around them (``_names_definition``).
 
     ``finding`` is the scanner finding the run holds for the verdict's id, or
     ``None``, which fails the check before the first point.
@@ -182,10 +212,14 @@ def ground_verdict(
     Anchors: the envelope's ``given_material`` was written by code when the
     request was built; the finding is the one triage holds, written by the
     scan; the head lines are read by code, and only after the cited path was
-    found equal to a path of ``given_material``. The pull request and the
-    model can change what a verdict claims and nothing of what it is compared
-    with. The function returns a check and can only fail it: no outcome is
-    decided here.
+    found equal to a path of ``given_material``; the definition around the
+    cited lines is found by code in the syntax tree of that file. The pull
+    request writes the names in its file and can choose any name for the
+    function its code sits in. That gains it nothing here: the name says where
+    the cited lines are and is no evidence that they are harmless, which is
+    for ``c2`` and ``c3``. The model can change what a verdict claims and
+    nothing of what it is compared with. The function returns a check and can
+    only fail it: no outcome is decided here.
     """
     if verdict.disposition is Disposition.NEEDS_HUMAN:
         return None
@@ -283,7 +317,8 @@ def place_claim(
     ``given_material`` and every cited line lies in its given ranges; every
     cited line lies in the file's windows of changed head lines
     (``ChangedWindows``); the quote is in the cited lines as written; the
-    symbol is there as a whole identifier. The last two are the functions a
+    symbol is there as a whole identifier or names the innermost definition
+    around the lines. The last two are the functions a
     verdict is checked with.
 
     A file that holds a secret finding, and a file on the manifest's

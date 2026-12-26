@@ -173,7 +173,9 @@ SHADOWED = {
     "a parameter": "import subprocess\n\n\ndef g(subprocess):\n    pass\n",
     "an assignment": "import subprocess\n\nsubprocess = object()\n",
     "a second import": "import subprocess\nimport fake as subprocess\n",
-    "an import in a function": "import subprocess\n\n\ndef g():\n    import subprocess\n",
+    "another module imported in a function": (
+        "import subprocess\n\n\ndef g():\n    import fake as subprocess\n"
+    ),
     "a star import": "import subprocess\nfrom helpers import *\n",
     "another module under its name": "import fake as subprocess\n",
     "a module of the checkout": "from . import subprocess\n",

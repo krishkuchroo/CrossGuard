@@ -631,6 +631,7 @@ def _package_sources() -> list[Path]:
     sources = sorted(Path(package).parent.glob("*.py"))
     assert [source.name for source in sources] == [
         "__init__.py",
+        "bindings.py",
         "constant.py",
         "dispatch.py",
         "outcome.py",

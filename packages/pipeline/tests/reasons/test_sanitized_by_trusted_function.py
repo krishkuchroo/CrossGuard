@@ -147,6 +147,17 @@ def test_a_name_bound_once_to_the_call_and_read_only_at_the_sink_is_confirmed(
     assert _sanitized(tmp_path, _views(*body)) == CONFIRMED
 
 
+def test_a_name_bound_in_the_block_the_sink_sits_in_is_confirmed(tmp_path: Path) -> None:
+    src = _views(
+        "try:",
+        "    cmd = clean(x)",
+        "    return subprocess.call(cmd, shell=True)  # sink",
+        "except OSError:",
+        "    return None",
+    )
+    assert _sanitized(tmp_path, src) == CONFIRMED
+
+
 def test_the_form_is_confirmed_under_a_source_root_and_at_other_families(tmp_path: Path) -> None:
     src = _views(SINK)
     under = {"src/app/security.py": SECURITY}

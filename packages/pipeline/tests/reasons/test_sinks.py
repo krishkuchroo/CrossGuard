@@ -242,13 +242,12 @@ SHADOWS = {
     "an assignment in a function": "import subprocess\n\n\ndef g():\n    subprocess = 1\n",
     "a class attribute": "import subprocess\n\n\nclass K:\n    subprocess = None\n",
     "a second import": "import subprocess\nimport fake as subprocess\n",
-    "the same import twice": "import subprocess\nimport subprocess\n",
-    "an import in a function": "import subprocess\n\n\ndef g():\n    import subprocess\n",
-    "only an import in a function": "def g():\n    import subprocess\n",
+    "another import in a function": (
+        "import subprocess\n\n\ndef g():\n    import fake as subprocess\n"
+    ),
     "an import in a branch": (
         "try:\n    import subprocess\nexcept ImportError:\n    subprocess = None\n"
     ),
-    "an import under if": "if True:\n    import subprocess\n",
     "a relative import": "from . import subprocess\n",
     "a star import": "import subprocess\nfrom helpers import *\n",
     "a star import in a function": "import subprocess\n\n\ndef g():\n    from helpers import *\n",

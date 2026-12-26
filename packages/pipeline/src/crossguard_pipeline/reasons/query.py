@@ -1,37 +1,39 @@
-"""``parameterized_query``: the query is one literal and its values are passed
-apart (D-13)."""
+"""``parameterized_query``: the text of the query is fixed and its values are
+passed apart (D-13)."""
 
 from __future__ import annotations
 
 import ast
 
 from .sinks import Sink
+from .values import LiteralForm, literal_form, scope_of
 
 
 def parameterized_query(sink: Sink) -> bool:
-    """Whether the query at the sink is a single string literal with its
-    values handed over as a separate argument.
+    """Whether the query at the sink is fixed text with its values handed over
+    as a separate argument.
 
-    Confirmed when the sink argument is one string literal (adjacent parts
-    are one literal) and the call has a second positional argument or a
-    keyword argument, with no starred and no ``**`` argument anywhere in the
-    call. Nothing else is confirmed: an f-string, ``%``, ``.format`` and a
-    concatenation are not, also when every part is a literal, and neither is a
-    name bound to a literal, because the claim is about what stands at the
-    sink. The placeholders of the literal are not read: a literal is fixed
-    text whatever it holds, and what the driver does with the values is the
+    Confirmed when the sink argument is a string form built from literals
+    alone (``literal_form``, names of the function's own scope included, as
+    for ``constant_input``), and the call has a second positional argument or
+    a keyword argument, with no starred and no ``**`` argument anywhere in the
+    call. The rules that report a query fire on one that is put together, never
+    on a plain literal, so what is asked here is whether any part it is put
+    together from can vary. A parameter, a call, a name of the module and
+    anything else that is not a literal in the end is refused, and so is a
+    query of bytes. The placeholders of the text are not read: fixed text is
+    fixed whatever it holds, and what the driver does with the values is the
     driver's.
 
     Anchor: the sink is the scanner finding's own (``find_sink``), and the
     answer rests on the head file's ``ast`` alone. The pull request can change
-    that file, and with it only whether a literal stands there.
+    that file, and with it only whether fixed text stands there.
     """
-    argument = sink.argument
-    if not isinstance(argument, ast.Constant) or not isinstance(argument.value, str):
-        return False
     call = sink.call
     if any(isinstance(arg, ast.Starred) for arg in call.args):
         return False
     if any(keyword.arg is None for keyword in call.keywords):
         return False
-    return len(call.args) > 1 or bool(call.keywords)
+    if len(call.args) < 2 and not call.keywords:
+        return False
+    return literal_form(sink.argument, scope_of(sink), text=(str,)) is LiteralForm.TEXT

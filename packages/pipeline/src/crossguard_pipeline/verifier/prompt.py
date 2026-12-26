@@ -24,7 +24,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Final
 
-PROMPT_VERSION: Final = "verifier-1"
+PROMPT_VERSION: Final = "verifier-2"
 """Changes whenever ``SYSTEM_PROMPT`` or the layout of the input changes."""
 
 SYSTEM_PROMPT: Final = (
@@ -47,6 +47,11 @@ SYSTEM_PROMPT: Final = (
     "false_positive names the file, the lines and the symbol it rests on and quotes the "
     "code exactly as shown, without the line number. A false_positive also gives its "
     "reason_code; use other when no listed reason fits.\n"
+    "\n"
+    "cited_symbol is one name and nothing else: a name that stands in the lines you cite, "
+    "or the name of the innermost function, method or class those lines belong to. Write it "
+    "as the code does, for a method as method or Class.method, without brackets, arguments "
+    "or a description. The quote must stand in the lines you cite.\n"
     "\n"
     "You may report a finding of your own in net_new_findings only when you can cite its "
     "file, lines and symbol and quote the code exactly, from the lines shown. Name a "

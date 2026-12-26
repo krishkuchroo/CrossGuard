@@ -19,7 +19,7 @@ so a second call in a confirmed form cannot stand in for the reported one.
 from __future__ import annotations
 
 import ast
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
@@ -36,9 +36,15 @@ from crossguard_contracts import (
 from ..analysis.imports import package_of
 from ..conformance.pytree import STAR, BindingKind, bindings_of, import_targets, scope_bindings
 from ..scanning.model import Scanner
+from .bindings import (
+    NESTED_SCOPE,
+    FunctionNode,
+    LocalNames,
+    assigned,
+    bound_names,
+    renamed_in_a_class,
+)
 from .outcome import ReasonDetail
-
-FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 
 class SinkFamily(StrEnum):
@@ -325,60 +331,10 @@ def chain_of(expr: ast.expr) -> tuple[str, ...] | None:
     return tuple(parts)
 
 
-def _root(node: ast.expr) -> str | None:
-    while isinstance(node, ast.Attribute | ast.Subscript):
-        node = node.value
-    return node.id if isinstance(node, ast.Name) else None
-
-
-def bound_names(node: ast.AST) -> Iterator[str]:
-    """The names this one node binds, in any scope: a name that is stored or
-    deleted, a parameter, a definition, an import alias, ``except ... as``, a
-    ``match`` capture, a type parameter, and a ``global`` or ``nonlocal``
-    declaration. Storing or deleting an attribute or an item of a name
-    (``lib.f = g``, ``xs[0] = v``) counts as a binding of that name: what the
-    name stands for is no longer what its one binding gave it."""
-    if isinstance(node, ast.Name):
-        if not isinstance(node.ctx, ast.Load):
-            yield node.id
-    elif isinstance(node, ast.Attribute | ast.Subscript):
-        root = None if isinstance(node.ctx, ast.Load) else _root(node)
-        if root is not None:
-            yield root
-    elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-        yield node.name
-    elif isinstance(node, ast.arg):
-        yield node.arg
-    elif isinstance(node, ast.Import):
-        for alias in node.names:
-            yield alias.asname or alias.name.split(".")[0]
-    elif isinstance(node, ast.ImportFrom):
-        for alias in node.names:
-            if alias.name != STAR:
-                yield alias.asname or alias.name
-    elif isinstance(node, ast.ExceptHandler | ast.MatchAs | ast.MatchStar):
-        if node.name:
-            yield node.name
-    elif isinstance(node, ast.MatchMapping):
-        if node.rest:
-            yield node.rest
-    elif isinstance(node, ast.Global | ast.Nonlocal):
-        yield from node.names
-    elif isinstance(node, ast.TypeVar | ast.ParamSpec | ast.TypeVarTuple):
-        yield node.name
-
-
-def renamed_in_a_class(name: str) -> bool:
-    """Whether Python may read ``name`` as another name: ``__x`` written in the
-    body of a class ``C`` is ``_C__x``. Every name with two underscores in a row
-    is treated so, and no rule of this package reads such a name."""
-    return "__" in name
-
-
 @dataclass(frozen=True)
 class Imported:
-    """The dotted name an expression stands for through the file's one import
-    of its root name; ``relative`` when that import starts with a dot."""
+    """The dotted name an expression, or a name an import binds, stands for;
+    ``relative`` when that import starts with a dot."""
 
     name: str
     relative: bool
@@ -388,14 +344,17 @@ class ModuleNames:
     """What the names of one parsed file stand for. This is the only way this
     package decides what a call is.
 
-    A root name is read only when the whole file binds it exactly once, by one
-    import statement directly in the module body, and no star import occurs
-    anywhere in the file. The dotted name is then that import's target followed
-    by the attribute chain: ``sp.run`` is ``subprocess.run`` after
-    ``import subprocess as sp``. A builtin is read only when the whole file
-    binds its name nowhere and has no star import. Bindings are counted over
-    every scope of the file (``bound_names``), which is stricter than Python's
-    scoping: a local function, class, variable or parameter of the same name
+    A root name is a library's (``library``) only when every binding of it in
+    the whole file is an import of one and the same absolute target, wherever
+    the import stands, and no star import occurs anywhere in the file: in each
+    place the name then is that library or is not bound at all. The dotted
+    name is that target followed by the attribute chain: ``sp.run`` is
+    ``subprocess.run`` after ``import subprocess as sp``. A name that may be a
+    trust anchor's (``imported``) is held to more: one binding in the file, by
+    an import directly in the module body. A builtin is read only when the
+    whole file binds its name nowhere and has no star import. Bindings are
+    counted over every scope of the file (``bound_names``), which is stricter
+    than Python's scoping: a local function, class, variable or parameter of the same name
     anywhere would otherwise be taken for the library.
 
     Gap, with a strict expected-fail test: a name rebound without a binding
@@ -410,7 +369,7 @@ class ModuleNames:
         self.counts: dict[str, int] = {}
         self.parents: dict[ast.AST, ast.AST] = {}
         self.calls: list[ast.Call] = []
-        self._imports: dict[str, list[str]] = {}
+        self._imports: dict[str, list[Imported]] = {}
         self._body = scope_bindings(module.body, package=package)
         stack: list[ast.AST] = [module]
         while stack:
@@ -421,11 +380,12 @@ class ModuleNames:
             if isinstance(node, ast.Call):
                 self.calls.append(node)
             elif isinstance(node, ast.Import | ast.ImportFrom):
+                relative = isinstance(node, ast.ImportFrom) and node.level > 0
                 for name, target in import_targets(node, package):
                     if name == STAR:
                         self.star = True
                     else:
-                        self._imports.setdefault(name, []).append(target)
+                        self._imports.setdefault(name, []).append(Imported(target, relative))
             for name in bound_names(node):
                 self.counts[name] = self.counts.get(name, 0) + 1
 
@@ -449,10 +409,20 @@ class ModuleNames:
         return Imported(".".join((binding.target, *chain[1:])), relative)
 
     def library(self, expr: ast.expr) -> str | None:
-        """``imported`` for a library: a relative import names a module of the
-        checkout and is never a library."""
-        found = self.imported(expr)
-        return None if found is None or found.relative else found.name
+        """The dotted name of ``expr`` in a library, or None.
+
+        Every binding of the root name in the file, in any scope, is an import,
+        and all of them name one target: ``import a.b`` and ``import a.c`` both
+        bind ``a`` to the package ``a``. A second binding of any other kind, an
+        import of another target, a relative import, which names a module of
+        the checkout, and a star import give None."""
+        chain = chain_of(expr)
+        if chain is None or self.star or renamed_in_a_class(chain[0]):
+            return None
+        found = self._imports.get(chain[0], [])
+        if len(found) != self.counts.get(chain[0], 0) or len(set(found)) != 1:
+            return None
+        return None if found[0].relative else ".".join((found[0].name, *chain[1:]))
 
     def defined_once(self, name: str) -> bool:
         """Whether the whole file binds ``name`` exactly once, by a ``def`` or
@@ -499,7 +469,8 @@ class ModuleNames:
         if chain is None:
             return False
         spelled = [".".join(chain)]
-        spelled.extend(".".join((target, *chain[1:])) for target in self._imports.get(chain[0], ()))
+        found = self._imports.get(chain[0], ())
+        spelled.extend(".".join((target.name, *chain[1:])) for target in found)
         watched = [c.name for c in row.callees if c.kind is not CalleeKind.METHOD]
         watched.extend(row.also)
         return any(name == w or name.startswith(w + ".") for name in spelled for w in watched)
@@ -524,18 +495,6 @@ class Sink:
     parents: tuple[ast.AST, ...]
     """From the module down to the node that holds the call."""
     names: ModuleNames
-
-
-_NESTED_SCOPE = (
-    ast.FunctionDef,
-    ast.AsyncFunctionDef,
-    ast.Lambda,
-    ast.ClassDef,
-    ast.ListComp,
-    ast.SetComp,
-    ast.DictComp,
-    ast.GeneratorExp,
-)
 
 
 def _argument(call: ast.Call, callee: Callee) -> ast.expr | None:
@@ -568,7 +527,7 @@ def _placed(
         if isinstance(parent, ast.FunctionDef | ast.AsyncFunctionDef):
             function, below = parent, parents[index + 1 :]
     statement: ast.stmt | None = None
-    if function is not None and not any(isinstance(n, _NESTED_SCOPE) for n in below):
+    if function is not None and not any(isinstance(n, NESTED_SCOPE) for n in below):
         first = below[0] if below else None
         if isinstance(first, ast.stmt) and any(first is s for s in function.body):
             statement = first
@@ -590,10 +549,10 @@ def _on(node: ast.expr | ast.stmt, lines: tuple[int, int]) -> bool:
     return node.lineno <= last and (node.end_lineno or node.lineno) >= first
 
 
-def _holds_every_string(names: ModuleNames, call: ast.Call, lines: tuple[int, int]) -> bool:
-    """Whether every string literal on ``lines`` is part of ``call``."""
+def _holds_every_string(names: ModuleNames, holder: ast.AST, lines: tuple[int, int]) -> bool:
+    """Whether every string literal on ``lines`` is part of ``holder``."""
     inside: set[ast.AST] = set()
-    stack: list[ast.AST] = [call]
+    stack: list[ast.AST] = [holder]
     while stack:
         node = stack.pop()
         inside.add(node)
@@ -605,6 +564,83 @@ def _holds_every_string(names: ModuleNames, call: ast.Call, lines: tuple[int, in
         and _on(node, lines)
         for node in names.parents
     )
+
+
+_BUILDS_A_STRING = (
+    ast.Constant,
+    ast.Name,
+    ast.BinOp,
+    ast.JoinedStr,
+    ast.FormattedValue,
+    ast.Tuple,
+    ast.List,
+    ast.Attribute,
+    ast.Subscript,
+    ast.keyword,
+    ast.operator,
+    ast.expr_context,
+)
+
+
+def _only_builds(value: ast.expr) -> bool:
+    """Whether ``value`` does nothing with the strings in it but build its own
+    result: no call but ``format`` or ``join`` of a string literal, and no
+    ``await``, ``yield``, walrus, ``lambda`` or comprehension."""
+    stack: list[ast.AST] = [value]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, ast.Call):
+            func = node.func
+            if not isinstance(func, ast.Attribute) or func.attr not in ("format", "join"):
+                return False
+            if not isinstance(func.value, ast.Constant) or not isinstance(func.value.value, str):
+                return False
+        elif not isinstance(node, _BUILDS_A_STRING):
+            return False
+        stack.extend(ast.iter_child_nodes(node))
+    return True
+
+
+def _followed(names: ModuleNames, lines: tuple[int, int], row: SinkRow) -> Sink | None:
+    """The sink of a reported string that is bound to a name before it is run.
+
+    The lines hold one assignment to a plain name of a function's own scope;
+    every string on the lines is in it and only builds its value
+    (``_only_builds``); the function binds the name nowhere else and reads it
+    at one place only, in any scope inside it; and that place is the sink
+    argument of a call of the row's callee which the assignment always comes
+    before (``LocalNames.bound``). The string then reaches that call and
+    nothing else, so what is shown about the call holds for the string. None
+    in every other case.
+    """
+    bindings = [
+        node
+        for node in names.parents
+        if isinstance(node, ast.Assign | ast.AnnAssign) and _on(node, lines)
+    ]
+    found = assigned(bindings[0]) if len(bindings) == 1 else None
+    if found is None or not _only_builds(found[1]):
+        return None
+    if not _holds_every_string(names, bindings[0], lines):
+        return None
+    function: ast.AST = bindings[0]
+    while function in names.parents and not isinstance(function, NESTED_SCOPE):
+        function = names.parents[function]
+    if not isinstance(function, FunctionNode):
+        return None
+    local = LocalNames(function, names.parents)
+    loads = local.loads(found[0])
+    call = names.parents[loads[0]] if len(loads) == 1 else None
+    if not isinstance(call, ast.Call):
+        return None
+    callee = names.callee(call, row)
+    if callee is None or _argument(call, callee) is not loads[0]:
+        return None
+    sink = _placed(names, call, loads[0], row, callee)
+    bound = local.bound(found[0], call)
+    if bound is None or bound.statement is not bindings[0]:
+        return None
+    return sink if sink.direct and sink.function is function else None
 
 
 def find_sink(
@@ -621,6 +657,12 @@ def find_sink(
     the rule may have reported: ``sink-ambiguous``; for a rule that reports a
     string, also a string literal on the lines that is not part of the call.
 
+    A rule that reports a string reports the line it is built on, and that is
+    often not the line that runs it. A string bound to a local name is followed
+    to the one call that takes that name, on the lines or below them
+    (``_followed``); where that cannot be shown, the answer is as for any other
+    rule.
+
     Anchor: ``lines`` are the scanner finding's own, written by the scan stage,
     and ``row`` is a constant of this package chosen by the finding's tool,
     rule id and CWE. Nothing a model cited is a parameter of this function.
@@ -629,6 +671,10 @@ def find_sink(
     """
     names = ModuleNames(module, file)
     reported = [call for call in names.calls if _on(call, lines) and names.may_be(call, row)]
+    if row.any_call:
+        followed = _followed(names, lines, row)
+        if followed is not None:
+            return followed
     if not reported:
         return ReasonDetail.SINK_NOT_FOUND
     if len(reported) > 1:

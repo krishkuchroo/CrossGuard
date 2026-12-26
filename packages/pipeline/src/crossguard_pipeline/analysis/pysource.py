@@ -114,6 +114,18 @@ def _innermost(spans: Sequence[Scope], kind: ScopeKind, line: int) -> Scope | No
     return best
 
 
+def enclosing_definition(spans: Sequence[Scope], start: int, end: int) -> Scope | None:
+    """The innermost definition, of a function, a method or a class, whose own
+    lines hold every line from ``start`` to ``end``; None when none does."""
+    best: Scope | None = None
+    for span in spans:
+        if not (span.start <= start and end <= span.end):
+            continue
+        if best is None or (span.start, -span.end) > (best.start, -best.end):
+            best = span
+    return best
+
+
 MAX_QUALNAME: Final = 200
 _QUALNAME_PART: Final[re.Pattern[str]] = re.compile(r"[A-Za-z_][A-Za-z0-9_]*", re.ASCII)
 

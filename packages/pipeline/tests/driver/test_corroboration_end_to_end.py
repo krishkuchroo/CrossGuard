@@ -647,3 +647,44 @@ def test_the_stability_calls_fail_and_the_first_analysis_still_counts_as_obtaine
         ("c1", True, ""),
         ("c2", True, ""),
     ]
+
+
+# ------------------------------------------------------------------ the function as the symbol
+
+
+def _stepped(value: str, parameter: str = "") -> str:
+    return (
+        f"import subprocess\n\ndef listing({parameter}):\n    cmd = {value}\n"
+        f"    return {PARAMETER}\n\ndef safe():\n    return 1\n"
+    )
+
+
+def test_a_dismissal_that_names_the_function_and_a_value_built_in_steps_counts(
+    tmp_path: Path,
+) -> None:
+    ctx, config, finding_id = _shell(tmp_path, _stepped('"ls " + "-l"'))
+
+    run = _run(ctx, config, [_dismissal(finding_id, quote=PARAMETER, symbol="listing")] * 3)
+
+    finding = run.new()
+    assert finding.severity is Severity.HIGH
+    assert run.decided(finding).rule_id == "gate.dismissed"
+    assert run.lines(finding) == [("c1", True, ""), ("c2", True, ""), ("c3", True, "")]
+    assert run.outcome.conclusion is Conclusion.SUCCESS
+
+
+def test_a_wrong_function_name_or_a_value_from_a_parameter_still_blocks(tmp_path: Path) -> None:
+    """Three equal answers that dismiss a high finding, wrong in one point each."""
+    ctx, config, finding_id = _shell(tmp_path / "name", _stepped('"ls " + "-l"'))
+    run = _run(ctx, config, [_dismissal(finding_id, quote=PARAMETER, symbol="safe")] * 3)
+    finding = run.new()
+    assert run.lines(finding) == [("c1", False, "symbol-not-found"), ("c2", True, "")]
+    assert run.decided(finding).rule_id == "gate.sast-high-open"
+    assert run.outcome.conclusion is Conclusion.FAILURE
+
+    ctx, config, finding_id = _shell(tmp_path / "value", _stepped('"ls " + path', "path"))
+    run = _run(ctx, config, [_dismissal(finding_id, quote=PARAMETER, symbol="listing")] * 3)
+    finding = run.new()
+    assert run.lines(finding) == [("c2", False, "cannot-confirm"), ("c1", True, "")]
+    assert run.decided(finding).rule_id == "gate.sast-high-open"
+    assert run.outcome.conclusion is Conclusion.FAILURE

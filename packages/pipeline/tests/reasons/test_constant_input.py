@@ -159,7 +159,6 @@ LOOK_ALIKES = {
     "a name bound once to a list literal": _shell('cmd = ["ls"]', "cmd.append(x)", CALL),
     "a name bound once to a tuple literal": _shell('cmd = ("ls", "-l")', CALL),
     "a name bound to another name": _shell("cmd = x", CALL),
-    "a name bound to a name bound to a literal": _shell('first = "ls"', "cmd = first", CALL),
     "an annotation without a value": _shell("cmd: str", CALL),
     "an f-string that holds a name": _shell(
         'return subprocess.call(f"ls {x}", shell=True)  # sink'

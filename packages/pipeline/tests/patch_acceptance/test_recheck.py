@@ -46,6 +46,7 @@ from crossguard_testkit import examples
 
 PATH = "app/mod.py"
 SQL = ("semgrep", "crossguard.python.sql-string-build", "CWE-89")
+B608 = ("bandit", "B608", "CWE-89")
 SHELL = ("semgrep", "crossguard.python.subprocess-shell", "CWE-78")
 B602 = ("bandit", "B602", "CWE-78")
 YAML = ("semgrep", "crossguard.python.yaml-load", "CWE-502")
@@ -151,7 +152,7 @@ def _recheck(
     or with ``whole_line`` the line that holds it."""
     files = {**(others or {}), PATH: head}
     ctx = _ctx(tmp_path, files, base=base, manifest=manifest)
-    number = _line(head, sink)
+    number = _line(head, sink.splitlines()[0])
     finding = _finding(rule, number)
     after = head.replace(sink, replacement)
     if whole_line:
@@ -206,6 +207,35 @@ def test_a_sql_call_made_parameterised_is_confirmed(tmp_path: Path) -> None:
     outcome = _recheck(tmp_path, SQL, SQL_HEAD, SQL_SINK, SQL_FIXED)
     assert outcome == _confirmed(ReasonCode.PARAMETERIZED_QUERY)
     assert not outcome.suggestion_only
+
+
+SQL_STEPS = (
+    "def find(cur, name):\n"
+    '    sql = "select * from t where name = \'" + name + "\'"\n'
+    "    cur.execute(sql)\n"
+    "    return cur.fetchall()\n"
+)
+SQL_STEPS_BODY = 'sql = "select * from t where name = \'" + name + "\'"\n    cur.execute(sql)'
+
+
+@pytest.mark.parametrize(
+    ("statement", "call", "expected"),
+    [
+        ('"select * from t where name = %s"', "cur.execute(sql, (name,))", None),
+        ('"select * from t where name = %s" + name', "cur.execute(sql, (name,))", "cannot-confirm"),
+        ('f"select * from {name}"', "cur.execute(sql, (name,))", "cannot-confirm"),
+        ('"select * from t"', "cur.execute(sql)", "excluded-form"),
+    ],
+    ids=["fixed", "still-joined", "still-formatted", "hard-coded"],
+)
+def test_a_statement_built_on_a_line_of_its_own_is_confirmed_only_when_it_is_fixed(
+    tmp_path: Path, statement: str, call: str, expected: str | None
+) -> None:
+    """The rule reports the line the string is built on."""
+    fixed = f"sql = {statement}\n    {call}"
+    outcome = _recheck(tmp_path, B608, SQL_STEPS, SQL_STEPS_BODY, fixed)
+    assert outcome.passed is (expected is None)
+    assert outcome.detail == (expected or ReasonCode.PARAMETERIZED_QUERY.value)
 
 
 @pytest.mark.parametrize("rule", [SHELL, B602])

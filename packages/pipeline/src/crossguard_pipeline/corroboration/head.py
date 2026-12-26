@@ -6,7 +6,8 @@ from typing import Final
 
 from crossguard_contracts import Manifest
 
-from ..analysis.pysource import is_python_file, split_lines
+from ..analysis.pysource import Scope, is_python_file, scope_spans, split_lines
+from ..reasons.dispatch import read_module
 from ..scanning.fs import read_regular, validate_repo_path
 from ..types import ReviewContext
 
@@ -33,6 +34,7 @@ class HeadFiles:
         self._max_bytes = (ctx.manifest or Manifest()).gate.limits.max_file_bytes
         self._data: dict[str, bytes | None] = {}
         self._lines: dict[str, tuple[str, ...] | None] = {}
+        self._definitions: dict[str, tuple[Scope, ...]] = {}
 
     def _read(self, path: str) -> bytes | None:
         if self._root is None or not validate_repo_path(path):
@@ -68,6 +70,20 @@ class HeadFiles:
             python = self.python(path)
             self._lines[path] = None if data is None else _text_lines(data, python=python)
         return self._lines[path]
+
+    def definitions(self, path: str) -> tuple[Scope, ...]:
+        """Every function, method and class of a Python file, from its syntax
+        tree; empty for any other file.
+
+        Empty also for a file that ``read_module`` refuses: one CPython cannot
+        parse, one that declares another encoding than UTF-8 and one with a
+        lone carriage return. In the last two the tree could hold a definition,
+        or a line number, that the text a model was shown does not have.
+        """
+        if path not in self._definitions:
+            module = read_module(self.data(path)) if self.python(path) else None
+            self._definitions[path] = () if module is None else scope_spans(module)
+        return self._definitions[path]
 
 
 def _text_lines(data: bytes, *, python: bool) -> tuple[str, ...] | None:

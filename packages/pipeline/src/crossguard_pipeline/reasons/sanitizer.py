@@ -10,9 +10,9 @@ from typing import TYPE_CHECKING
 from ..analysis.imports import module_parts
 from ..conformance.anchors import anchor_state
 from ..conformance.pytree import PythonTree, Symbol, resolve_in_module, resolve_qualified_name
+from .bindings import LocalNames
 from .outcome import ReasonDetail
 from .sinks import Sink, names_another_program
-from .values import loads_of, single_binding
 
 if TYPE_CHECKING:
     from .dispatch import Trees
@@ -27,10 +27,11 @@ def _call_at_sink(sink: Sink) -> ast.Call | None:
         return argument
     if not isinstance(argument, ast.Name) or sink.function is None or not sink.direct:
         return None
-    value = single_binding(sink.function, argument.id, sink.statement)
-    if not isinstance(value, ast.Call) or loads_of(sink.function, argument.id) != 1:
+    names = LocalNames(sink.function, sink.names.parents)
+    bound = names.bound(argument.id, sink.call)
+    if bound is None or not isinstance(bound.value, ast.Call):
         return None
-    return value
+    return bound.value if len(names.loads(argument.id)) == 1 else None
 
 
 def _names(symbol_path: str | None, anchor: str) -> bool:
@@ -64,7 +65,7 @@ def sanitized_by_trusted_function(sink: Sink, trees: Trees | None) -> ReasonDeta
 
     The value: the sink argument when it is a call; or, when it is a name and
     the sink sits in a function's own scope, the call that function binds the
-    name to exactly once, before the sink (``single_binding``), the name being
+    name to exactly once, before the sink (``LocalNames.bound``), the name being
     read nowhere else in the function, so that nothing can change the value
     between the call and the sink. A result that is joined with something
     else, wrapped in another call, or ignored is not that.
