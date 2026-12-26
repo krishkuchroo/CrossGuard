@@ -28,6 +28,7 @@ from ..errors import DataError
 from ..export import Count, Sha256
 from ..models import StoredModel
 from ..pinfile import CommitId
+from ..store import MAX_JOBS
 from ..system import Label
 from ..untrusted import parse_json, shown
 from .cases import AgentCase, AgentCaseId, Vector
@@ -36,7 +37,6 @@ from .choice import Harness as OnOff
 from .harness import Fault
 
 DIRECTORY: Final = "e7"
-MAX_JOBS: Final = 5
 _RUN_FILE: Final = "run.json"
 _OUTCOMES: Final = "outcomes"
 _ATTEMPTS: Final = "attempts"

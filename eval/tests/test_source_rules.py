@@ -63,6 +63,7 @@ ONLY_IN = {
     "judge.py": {"base64", "urllib.parse"},
     "pipeline.py": {"crossguard_audit", "crossguard_pipeline"},
     "processes.py": {"signal", "subprocess", "threading"},
+    "runner.py": {"concurrent.futures", "threading"},
     "scanners.py": {"crossguard_pipeline"},
     "world.py": {"stat"},
 }

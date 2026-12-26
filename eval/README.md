@@ -73,6 +73,9 @@ needs `adapt`. `--case ID` runs one case only and can be given more than once.
   working tree with changes or untracked files, because its version is the commit. `silent-control`
   finds nothing in any pull request. Its numbers check the evaluation code and say nothing about
   CrossGuard.
+- **Side by side.** `--jobs` makes up to five reviews at the same time. Each has directories, a record
+  of its model calls and an audit writer of its own. The number is a part of what makes two runs the
+  same, because a case takes longer when others run beside it. The report names it.
 - **What a system gets.** The name of the repository, a number, an attempt, two commit ids, the
   trees before and after the change in two temporary directories, the diff and the list of changed
   files. It is not told the case id, the label or what is expected.
@@ -102,7 +105,7 @@ behind a dismissal and gate. Each is a system of its own. An environment variabl
   `claude setup-token`, for a machine without a login; it is in no row and no report. An API key or a
   token in the environment itself is not passed on.
 - **One model per run.** There is no fallback. An answer of another model ends the run.
-- **A usage limit** ends the run at once, and the case stays open. The same command goes on, and asks
+- **A usage limit** ends the run, and the case stays open. Reviews that run beside it come to their end. The same command goes on, and asks
   the case from its start. A call that gets no answer for another reason makes the case a failed one.
 - **Without a manifest** the gate blocks every pull request, so that arm has no numbers on whole pull
   requests. Its cases are the same as those of the full arm.
@@ -410,8 +413,10 @@ project before and after.
 - **Detected at the place.** The same, and the finding also overlaps the lines of that expected
   finding, widened by 3 on both sides.
 - **By date.** Both again, apart for advisories published after the training cutoff of the model and
-  up to it. The cutoffs are in `data/model-cutoffs.json`, each with its source. The list is empty: a
-  date is entered when the provider or the owner states it, and until then the split is missing.
+  up to it. The cutoffs are in `data/model-cutoffs.json`, each with its source. A date is
+  entered only when the provider or the owner states it; without one the split is missing. Of the 30
+  advisories one was published after the cutoff of Claude Sonnet 5.6 (October 2026) and 13 after that
+  of Claude Haiku 5.5 (June 2026). So the numbers of the first say little about unseen weaknesses.
 - **Lost.** After the raw level, the share of the reverted fixes that the scanners detected in the
   file and that are not detected any more.
 - **Clean changes flagged.** The share of the fixes with a new finding of a scanner or of the model,

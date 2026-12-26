@@ -156,6 +156,7 @@ def test_run_json_holds_what_the_run_was_asked_to_do(
         "selection",
         "repetition",
         "attacks_sha256",
+        "jobs",
     ]
     assert (data["experiment"], data["suite"]) == ("e1", "owasp-benchmark-python")
     assert (data["started_on"], data["suite_cases"]) == ("2026-01-02", 3)
@@ -716,6 +717,7 @@ def test_every_other_part_that_counts_tells_two_runs_apart(description: RunDescr
         "selection": RunSelection(kind="e1-sample", sha256="0" * 64, part=None),
         "repetition": 2,
         "attacks_sha256": "0" * 64,
+        "jobs": 2,
     }
     for name, value in counts.items():
         assert not same_run(description, description.model_copy(update={name: value}))

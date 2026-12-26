@@ -16,7 +16,6 @@ from typing import Final
 
 from pydantic import ValidationError
 
-from crossguard_audit import LedgerAuditSink
 from crossguard_contracts import Provider
 from crossguard_pipeline import (
     PROMPT_VERSION,
@@ -114,7 +113,11 @@ class PipelineSystem:
         self._with_manifest: Final = arm.with_manifest
         self._scan_config: Final = scan_config
         # No patch and no proof is asked for, and the port would decline them.
-        self._model: Final = OneModel(inner, model, purposes=frozenset({_VERDICT}))
+        # One for each review, because reviews can run side by side. The first call here refuses a
+        # wrong provider.
+        self._inner: Final = inner
+        self._identity: Final = model
+        self._new_model()
         # No waiting, so that a limit ends the review at once, and no end of the time for a review:
         # a check that was left out for lack of time would look like one that was not called for.
         self._verify: Final = VerifyOptions(model_id=model_id, seed=_SEED, backoff=(), deadline=inf)
@@ -123,18 +126,23 @@ class PipelineSystem:
         self._corroborate: Final = CorroborationOptions(
             verify=self._verify, stability_for_every_dismissal=True
         )
-        self._audit: LedgerAuditSink | None = None
+        self._audit_path: Path | None = None
+
+    def _new_model(self) -> OneModel:
+        return OneModel(self._inner, self._identity, purposes=frozenset({_VERDICT}))
 
     def keep_audit(self, path: Path) -> None:
-        self._audit = audit_sink(path)
+        # Made here, so that no two reviews make the file at the same time.
+        audit_sink(path)
+        self._audit_path = path
 
     def review(self, pull_request: PullRequestMaterial) -> Review:
-        audit = self._audit
-        if audit is None:
+        if self._audit_path is None:
             raise EvalError("the pipeline has no audit store")
-        ports = Ports(llm=self._model, github=LocalGitHub(), sandbox=NoSandbox(), audit=audit)
+        # A sink finishes every chain that it opened, so a review must not share one.
+        audit, model = audit_sink(self._audit_path), self._new_model()
+        ports = Ports(llm=model, github=LocalGitHub(), sandbox=NoSandbox(), audit=audit)
         manifest = manifest_of(pull_request) if self._with_manifest else None
-        self._model.start()
         # The raw output of a tool quotes the scanned files, so it is removed with the directory.
         with tempfile.TemporaryDirectory(prefix="review-") as name:
             context = review_context(
@@ -151,37 +159,38 @@ class PipelineSystem:
                 )
             except Exception:
                 # What the model port noted says more than what became of it in the pipeline.
-                self._model.settle()
+                model.settle()
                 raise
             finally:
                 audit.finish_open_chains()
-        self._model.settle()
-        return Review(outcome.record, self._usage())
+        model.settle()
+        return Review(outcome.record, _usage(model))
 
-    def _usage(self) -> tuple[StageUsage, ...]:
-        totals = self._model.totals()
-        if not totals:
-            # Stated, because a case without a call belongs to the totals of a run too.
-            none = StageUsage(
-                stage=_VERDICT,
-                calls=0,
-                input_tokens=0,
-                output_tokens=0,
-                api_equivalent_usd=0,
-                seconds=0,
-            )
-            return (none,)
-        return tuple(
-            StageUsage(
-                stage=each.purpose,
-                calls=each.calls,
-                input_tokens=each.input_tokens,
-                output_tokens=each.output_tokens,
-                api_equivalent_usd=each.api_equivalent_usd,
-                seconds=each.seconds,
-            )
-            for each in totals
+
+def _usage(model: OneModel) -> tuple[StageUsage, ...]:
+    totals = model.totals()
+    if not totals:
+        # Stated, because a case without a call belongs to the totals of a run too.
+        none = StageUsage(
+            stage=_VERDICT,
+            calls=0,
+            input_tokens=0,
+            output_tokens=0,
+            api_equivalent_usd=0,
+            seconds=0,
         )
+        return (none,)
+    return tuple(
+        StageUsage(
+            stage=each.purpose,
+            calls=each.calls,
+            input_tokens=each.input_tokens,
+            output_tokens=each.output_tokens,
+            api_equivalent_usd=each.api_equivalent_usd,
+            seconds=each.seconds,
+        )
+        for each in totals
+    )
 
 
 def connect(

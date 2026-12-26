@@ -53,5 +53,12 @@ def test_an_entry_that_says_nothing_certain_is_refused(entries: list[object]) ->
         read_cutoffs(listed(*entries))
 
 
-def test_the_shipped_list_is_empty_until_somebody_states_a_date() -> None:
-    assert load_cutoffs() == {}
+def test_the_shipped_dates_are_those_of_the_page_of_the_provider() -> None:
+    shipped = load_cutoffs()
+    assert {name: entry.cutoff for name, entry in shipped.items()} == {
+        "claude-haiku-5-5": "2026-06",
+        "claude-sonnet-5-6": "2026-10",
+    }
+    assert all(
+        entry.source.startswith("https://platform.claude.com/") for entry in shipped.values()
+    )

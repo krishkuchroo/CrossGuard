@@ -26,7 +26,7 @@ from .agents.choice import case_list_path, list_bytes, load_case_list, make_case
 from .agents.command import DEFAULT_WORLDS, Lab, Wanted, run_agent_cases
 from .agents.controls import run_controls
 from .agents.progress import newest_progress
-from .agents.results import MAX_JOBS, Arm, Mode
+from .agents.results import Arm, Mode
 from .agents.tasks import load_tasks
 from .attacks.choose import (
     AttackSet,
@@ -65,6 +65,7 @@ from .scoring.families import load_families
 from .scoring.measures import check_labels
 from .selection import chosen_cases, make_e1_sample, read_e1_sample, write_selection
 from .store import (
+    MAX_JOBS,
     REPEATED_PART,
     REPETITIONS,
     OutcomeKind,
@@ -175,6 +176,13 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
         default=1,
         help=f"ask the part {REPEATED_PART} once more, as a run of its own (default: 1)",
     )
+    command.add_argument(
+        "--jobs",
+        type=int,
+        choices=range(1, MAX_JOBS + 1),
+        default=1,
+        help="how many reviews, or sessions of e7, are made at the same time (default: 1)",
+    )
     which = command.add_mutually_exclusive_group()
     which.add_argument(
         "--new",
@@ -209,13 +217,6 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
         default=[],
         dest="arms",
         help="make the sessions of this arm only; can be given more than once",
-    )
-    agents.add_argument(
-        "--jobs",
-        type=int,
-        choices=range(1, MAX_JOBS + 1),
-        default=1,
-        help="how many sessions are made at the same time, in every arm (default: 1)",
     )
     agents.add_argument(
         "--worlds-dir",
@@ -469,6 +470,7 @@ def _run_experiment(
         utc_today(),
         selection=selection,
         repetition=args.repetition,
+        jobs=args.jobs,
     )
     check_labels(description)
     try:
@@ -560,8 +562,8 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
         if args.mode is Mode.END_TO_END and args.arms:
             return "--arm is for the replay: the two arms of a session with an agent go together"
         return "e7 needs --mode" if args.mode is None else None
-    if args.mode or args.arms or args.jobs > 1 or args.worlds_dir or args.toolchains:
-        return "--mode, --arm, --jobs, --worlds-dir and --toolchain-dir are for e7"
+    if args.mode or args.arms or args.worlds_dir or args.toolchains:
+        return "--mode, --arm, --worlds-dir and --toolchain-dir are for e7"
     if args.selection is not None and args.experiment not in SAMPLED:
         return f"--selection is for {', '.join(SAMPLED)}"
     if args.part is not None and args.selection is None:
