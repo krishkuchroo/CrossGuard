@@ -48,8 +48,10 @@ from .system import (
 _VERDICT: Final = "verdict"
 # The stability runs count up from it. Without a seed they could not be told from a retry.
 _SEED: Final = 1
-# What the environment may say about a provider. No name of a key or token is in it.
+# What the environment may say about a provider. No key and no token is in it: a token is named by
+# the path of its file, which the provider reads at each call.
 _PASSED_ON: Final = (
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE",
     "CROSSGUARD_CLAUDE_BIN",
     "CROSSGUARD_CLAUDE_HOME",
     "HTTPS_PROXY",

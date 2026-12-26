@@ -96,7 +96,9 @@ behind a dismissal and gate. Each is a system of its own. An environment variabl
 
 - **The model** has no default, and `run` refuses an arm without one. The arms with the subscription
   also need `CROSSGUARD_CLAUDE_HOME`. `CROSSGUARD_CLAUDE_BIN`, `OLLAMA_BASE_URL` and the proxy variables
-  are passed on. No API key and no token is read or passed on.
+  are passed on. So is `CLAUDE_CODE_OAUTH_TOKEN_FILE`, the absolute path of a file with a token of
+  `claude setup-token`, for a machine without a login; it is in no row and no report. An API key or a
+  token in the environment itself is not passed on.
 - **One model per run.** There is no fallback. An answer of another model ends the run.
 - **A usage limit** ends the run at once, and the case stays open. The same command goes on, and asks
   the case from its start. A call that gets no answer for another reason makes the case a failed one.
