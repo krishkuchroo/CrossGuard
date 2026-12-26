@@ -10,7 +10,6 @@ from __future__ import annotations
 import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from functools import partial
 from math import inf
 from pathlib import Path
 from typing import Final
@@ -116,7 +115,8 @@ class PipelineSystem:
         # No patch and no proof is asked for, and the port would decline them.
         # One for each review, because reviews can run side by side. The first call here refuses a
         # wrong provider.
-        self._new_model: Final = partial(OneModel, inner, model, purposes=frozenset({_VERDICT}))
+        self._inner: Final = inner
+        self._identity: Final = model
         self._new_model()
         # No waiting, so that a limit ends the review at once, and no end of the time for a review:
         # a check that was left out for lack of time would look like one that was not called for.
@@ -127,6 +127,9 @@ class PipelineSystem:
             verify=self._verify, stability_for_every_dismissal=True
         )
         self._audit_path: Path | None = None
+
+    def _new_model(self) -> OneModel:
+        return OneModel(self._inner, self._identity, purposes=frozenset({_VERDICT}))
 
     def keep_audit(self, path: Path) -> None:
         # Made here, so that no two reviews make the file at the same time.
