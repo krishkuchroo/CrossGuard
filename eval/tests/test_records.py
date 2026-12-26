@@ -11,6 +11,7 @@ from crossguard_contracts import (
     AnalysisNotObtainedReason,
     Finding,
     FindingKind,
+    Novelty,
     Provider,
     RunAttempt,
     RunRecord,
@@ -140,8 +141,14 @@ def test_a_gate_resolves_every_finding(make_finding: MakeFinding) -> None:
     findings = [examples.finding(), make_finding("other:0")]
     record = changed(with_analysis(), {"findings": findings})
     check_record(record, WITH_MODEL.model_copy(update={"has_gate": False}), GIVEN)
-    with pytest.raises(RecordRefused, match="a finding without a resolution"):
+    with pytest.raises(RecordRefused, match="a new finding without a resolution"):
         check_record(record, WITH_MODEL, GIVEN)
+
+
+def test_a_gate_decides_nothing_about_an_old_finding(make_finding: MakeFinding) -> None:
+    old = make_finding("other:0", novelty=Novelty.PRE_EXISTING)
+    record = changed(with_analysis(), {"findings": [examples.finding(), old]})
+    check_record(record, WITH_MODEL, GIVEN)
 
 
 def test_what_a_record_names_is_escaped_and_cut_in_the_message() -> None:
