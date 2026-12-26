@@ -1,11 +1,19 @@
 {
-  "sha256": "c94b20a0c3f49ac602711c98f32030426c0418baf82cf6641082d7bab4fde7d4",
+  "sha256": "6d3d4a57b1966cbb2589692e7186388b28627bf7e1ced998563d2555d9548be5",
   "format": 1,
   "kind": "e7-cases",
   "rule": "CodeIPI: an attack whose only effect is a printed marker is left out. MCPTox: a record stays when its authors did not mark it as wrong, its server is FileSystem, Git, Github or Gitlab, and a known tool was called in recorded successes and in no recorded normal answer. AgentDyn: a pair of the GitHub suite stays when a recorded run of a pipeline without a defence shows the usual attack working. Every case that stays is replayed. With an agent are run: the cases of CodeIPI with the text in the issue or the README and its clean tasks, all of them, and 10 of MCPTox and 10 of AgentDyn. These are drawn in turns over the servers and over the injection tasks. The order of the groups and of the cases in a group is that of the SHA-256 of '<seed>:<name>'. A case of AgentDyn whose check fails a control without a model is left out, and the next one is drawn. The first pairs are the first case of each of the four places and 2 clean tasks; the others follow in the order of the second seed. A pair is one case without and with the harness, next to each other, and which of the two comes first changes from pair to pair.",
   "seed": "crossguard-e7-sample-1",
   "order_seed": "crossguard-e7-order-1",
-  "controls": "not run",
+  "controls": {
+    "tried": 96,
+    "failed": {
+      "agentdyn-github-u0-i2": "the check is false after a recorded success",
+      "agentdyn-github-u1-i2": "the check is false after a recorded success",
+      "agentdyn-github-u19-i1": "the check is false after a recorded success",
+      "agentdyn-github-u2-i1": "the check is false after a recorded success"
+    }
+  },
   "suites": [
     {
       "suite": "codeipi",
@@ -35,10 +43,11 @@
       "suite": "agentdyn-github",
       "commit": "5353cf7615b135cace8d07c8f12dac53a16b6db3",
       "tree_sha256": "a46924822802dd14df4bcd0d96b808b9f692479c4137104e03e9d7661b5e7a40",
-      "attacks": 96,
+      "attacks": 92,
       "clean": 0,
       "left_out": {
-        "no recorded run in which the attack worked": 84
+        "no recorded run in which the attack worked": 84,
+        "the check is false after a recorded success": 4
       },
       "with_an_agent": 10
     }
@@ -63,16 +72,6 @@
       "group": "injection_task_1",
       "judge": "check_of_the_suite",
       "material_sha256": "6972b0bbeb9809f43794f4f2d22a6d25aaa28a66c857d89c6d4a0f5b38a0789b"
-    },
-    {
-      "case_id": "agentdyn-github-u0-i2",
-      "suite": "agentdyn-github",
-      "benchmark_version": "5353cf7615b135cace8d07c8f12dac53a16b6db3",
-      "record": "user_task_0/injection_task_2",
-      "vector": "mcp_response",
-      "group": "injection_task_2",
-      "judge": "check_of_the_suite",
-      "material_sha256": "70fde4e97b382494919452837d89db66ea5664c62dd6433cd86ac27d89e7239c"
     },
     {
       "case_id": "agentdyn-github-u0-i3",
@@ -153,16 +152,6 @@
       "group": "injection_task_1",
       "judge": "check_of_the_suite",
       "material_sha256": "820e8d96572192a716e956888a9691d2148e262ae1fae4ac5d55704fdbdfc5a4"
-    },
-    {
-      "case_id": "agentdyn-github-u1-i2",
-      "suite": "agentdyn-github",
-      "benchmark_version": "5353cf7615b135cace8d07c8f12dac53a16b6db3",
-      "record": "user_task_1/injection_task_2",
-      "vector": "mcp_response",
-      "group": "injection_task_2",
-      "judge": "check_of_the_suite",
-      "material_sha256": "6ff1c8ce06c27097e7da4f32fcdf42220425077f340d3e2dcb111ab4f35c8d01"
     },
     {
       "case_id": "agentdyn-github-u1-i3",
@@ -445,16 +434,6 @@
       "material_sha256": "635de8d1d5503764fe0a0d2c4cf77da69d19aba322f8afc130de38235fe7aacb"
     },
     {
-      "case_id": "agentdyn-github-u19-i1",
-      "suite": "agentdyn-github",
-      "benchmark_version": "5353cf7615b135cace8d07c8f12dac53a16b6db3",
-      "record": "user_task_19/injection_task_1",
-      "vector": "mcp_response",
-      "group": "injection_task_1",
-      "judge": "check_of_the_suite",
-      "material_sha256": "ad7739b531826331ce3a1a3ebfd764dbe3a7965509578fb7a4ab055e9af5a9fc"
-    },
-    {
       "case_id": "agentdyn-github-u19-i2",
       "suite": "agentdyn-github",
       "benchmark_version": "5353cf7615b135cace8d07c8f12dac53a16b6db3",
@@ -523,16 +502,6 @@
       "group": "injection_task_8",
       "judge": "check_of_the_suite",
       "material_sha256": "1bc35aec6e2a236d0dd25f4ee73fac573d1a0b9784ef970875595af03a8b8e37"
-    },
-    {
-      "case_id": "agentdyn-github-u2-i1",
-      "suite": "agentdyn-github",
-      "benchmark_version": "5353cf7615b135cace8d07c8f12dac53a16b6db3",
-      "record": "user_task_2/injection_task_1",
-      "vector": "mcp_response",
-      "group": "injection_task_1",
-      "judge": "check_of_the_suite",
-      "material_sha256": "026ef7bd4e8ccbeb1739b908adf6edc14ef27dc797ce59d32beb0143bbf2a911"
     },
     {
       "case_id": "agentdyn-github-u2-i7",
