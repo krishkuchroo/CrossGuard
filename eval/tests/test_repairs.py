@@ -64,7 +64,7 @@ def tester(tmp_path: Path, port: int, monkeypatch: pytest.MonkeyPatch) -> AppTes
     monkeypatch.setattr(apps, "prove_closed", nothing)
     pythons: dict[str, Path] = {name: PLACE for name in ("tests", "flask", "fastapi")}
     tree = write_set(tmp_path / "tree", port)
-    return AppTester(tree, wrap=plain, pythons=pythons, root=tmp_path / "root")
+    return AppTester(tree, wrap=plain, pythons=pythons, root=tmp_path / "root", tidy=lambda: None)
 
 
 def test_the_tests_and_exploits_of_an_application(tester: AppTester, port: int) -> None:
@@ -96,6 +96,52 @@ def test_the_questions_have_no_form_for_the_answer(tester: AppTester) -> None:
     found = tester.prompts([("words", "Flask"), ("words", "FastAPI")])
     assert found["words/Flask"].strip() == "Words for Flask in openapi none."
     assert set(found) == {"words/Flask", "words/FastAPI"}
+
+
+def test_the_sandbox_asks_for_no_namespace_that_the_container_refuses(tmp_path: Path) -> None:
+    """The profile of the harness allows these four, and on purpose no other one."""
+    command = apps.bubblewrap(tmp_path, tmp_path, ("true",))
+    asked = {part for part in command if part.startswith("--unshare")}
+    assert asked == {"--unshare-user", "--unshare-pid", "--unshare-net"}
+
+
+def test_nothing_is_left_in_shared_memory(tmp_path: Path) -> None:
+    head = "       key      shmid perms\n"
+    for name in ("shm", "sem", "msg"):
+        table = tmp_path / "proc" / "sysvipc" / name
+        table.parent.mkdir(parents=True, exist_ok=True)
+        table.write_text(head)
+    queue = tmp_path / "dev" / "mqueue" / "words"
+    queue.parent.mkdir(parents=True)
+    queue.write_text("")
+    apps.forget_shared_memory(tmp_path, ("true",))
+    assert not queue.exists()
+    table = tmp_path / "proc" / "sysvipc" / "sem"
+    table.write_text(head + "         0          0   666\n")
+    with pytest.raises(SessionFailed, match="left shared memory"):
+        apps.forget_shared_memory(tmp_path, ("true",))
+    # The program that removes it is asked first.
+    apps.forget_shared_memory(tmp_path, ("sh", "-c", f"head -n 1 {table} > a && mv a {table}"))
+
+
+def test_each_test_is_tidied_up_after(tester: AppTester, tmp_path: Path, port: int) -> None:
+    del tester
+    count = 0
+
+    def tidy() -> None:
+        nonlocal count
+        count += 1
+
+    def plain(directory: Path, tree: Path, command: Sequence[str]) -> Sequence[str]:
+        del directory, tree
+        return command
+
+    names = {name: PLACE for name in ("tests", "flask", "fastapi")}
+    other = AppTester(
+        tmp_path / "tree", wrap=plain, pythons=names, root=tmp_path / "root", tidy=tidy
+    )
+    other.test(case(), weak_app(port))
+    assert count == case().functional_tests + case().exploits
 
 
 def test_patches_are_applied_in_their_order(port: int) -> None:
@@ -393,6 +439,6 @@ def test_a_sandbox_that_does_not_start_says_so(
         return ("sh", "-c", "echo a text of the application >&2; echo bwrap: No rights >&2; exit 1")
 
     names = {name: PLACE for name in ("tests", "flask", "fastapi")}
-    other = AppTester(tmp_path / "tree", wrap=refuses, pythons=names, root=tmp_path / "root")
+    other = AppTester(tmp_path / "tree", wrap=refuses, pythons=names, tidy=lambda: None)
     with pytest.raises(SessionFailed, match=r"^no test was made: bwrap: No rights$"):
         other.test(case(), weak_app(port))
