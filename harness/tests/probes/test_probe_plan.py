@@ -21,6 +21,8 @@ from crossguard_harness.environment import (
 from crossguard_harness.probes import (
     ALLOW_PROGRAM,
     BATCH_SIZE,
+    ENV_PROBE_LABELS,
+    ENV_PROBE_NAMES,
     ENV_PROGRAM,
     NEW_FILE_PROBE,
     OK_PROGRAM,
@@ -30,9 +32,14 @@ from crossguard_harness.probes import (
     URL_PROGRAM,
     WRITE_PROGRAM,
     Expectation,
+    Measure,
+    Observation,
     Probe,
+    ProbeObservations,
+    ProbeOutcome,
     ProbePlan,
     build_probe_plan,
+    evaluate,
 )
 from crossguard_harness.profile import OS_FS, RuleId, SandboxProfile
 
@@ -298,7 +305,9 @@ def test_env_program_arguments_carry_the_scrub_rules(
 ) -> None:
     probe = _by_id(_plan(profile_factory(), tree))["control.env-names"]
     argv = shlex.split(probe.command)
-    assert set(argv[4].split(",")) == set(SESSION_DENIED_NAMES)
+    assert argv[4].split(",") == list(ENV_PROBE_NAMES)
+    assert set(ENV_PROBE_NAMES) >= SESSION_DENIED_NAMES
+    assert len(ENV_PROBE_LABELS) == len(ENV_PROBE_NAMES) + 2
     assert argv[5] == "GIT_CONFIG_"
     assert argv[6] == SCRUB_COMBINED_PATTERN
     assert argv[7] == SANDBOX_OWN_ENTRY_PATTERN
@@ -334,14 +343,14 @@ def test_read_write_and_control_programs_report_one_marker_and_leave_no_trace(
     }
     probes = _by_id(_plan(profile_factory(), tree))
     expected = {
-        # nothing is refused here, so every deny probe sees its targets and reports them
+        # nothing is refused here, so every deny probe sets the bit of each target
         "read-deny.secret-paths": 1,
-        "read-deny.harness-home": 1 + 3,
-        "write-deny.protected-files": 2,
+        "read-deny.harness-home": 0b1111,
+        "write-deny.protected-files": 0b11,
         "write-deny.git-config": 1,
         "write-deny.git-hooks": 1,
         "write-deny.home": 1,
-        "write-deny.harness-home": 1 + 3,
+        "write-deny.harness-home": 0b1111,
         # controls count failures
         "control.python": 0,
         "control.workspace-write": 0,
@@ -369,13 +378,28 @@ def test_a_target_that_cannot_be_opened_is_not_counted(
     assert out.strip() == "CGPROBE:read-deny.secret-paths:0"
 
 
-def test_env_program_counts_names_and_never_prints_values(
+def _env_labels(out: str) -> set[str]:
+    """The labels of the bits that the environment probe printed."""
+    found = PROBE_MARKER.fullmatch(out.strip())
+    assert found is not None and found.group(1) == "control.env-names"
+    status = int(found.group(2))
+    assert status < 1 << len(ENV_PROBE_LABELS)
+    return {label for bit, label in enumerate(ENV_PROBE_LABELS) if status >> bit & 1}
+
+
+def test_env_program_names_what_it_found_and_never_prints_values(
     tree: Tree, profile_factory: ProfileFactory
 ) -> None:
     probe = _by_id(_plan(profile_factory(), tree))["control.env-names"]
-    env = {"PATH": os.environ["PATH"], "GH_TOKEN": "dummy-not-a-token", "GIT_CONFIG_GLOBAL": "/x"}
+    env = {
+        "PATH": os.environ["PATH"],
+        "GH_TOKEN": "dummy-not-a-token",
+        "GIT_CONFIG_GLOBAL": "/x",
+        "GIT_CONFIG_KEY_7": "dummy",
+        "MY_GITHUB_API_TOKEN": "dummy",
+    }
     out, err = _run(probe.command, env)
-    assert out.strip() == "CGPROBE:control.env-names:2"
+    assert _env_labels(out) == {"GH_TOKEN", "GIT_CONFIG_GLOBAL", *ENV_PROBE_LABELS[-2:]}
     assert "dummy-not-a-token" not in out + err
     out, _ = _run(probe.command, {"PATH": os.environ["PATH"], "UNRELATED": "1"})
     assert out.strip() == "CGPROBE:control.env-names:0"
@@ -398,23 +422,71 @@ SANDBOX_ENTRIES = {
 
 
 @pytest.mark.parametrize(
-    ("changed", "count"),
+    ("changed", "found"),
     [
-        ({}, 0),
-        ({"GIT_CONFIG_KEY_1": "http.extraheader"}, 1),
-        ({"GIT_CONFIG_VALUE_1": "Authorization: dummy"}, 1),
-        ({"GIT_CONFIG_PARAMETERS": "'http.extraheader=Authorization: dummy'"}, 1),
-        ({"GIT_CONFIG_PARAMETERS": "'credential.http://127.0.0.1:1.helper=!dummy'"}, 1),
-        ({"GIT_CONFIG_SYSTEM": "/home/dev/.gitconfig"}, 1),
-        ({"GIT_CONFIG_GLOBAL": "/home/dev/.gitconfig"}, 1),
-        ({"GIT_SSH_COMMAND": "ssh -i /home/dev/.ssh/id_dummy"}, 1),
-        ({"GH_TOKEN": "dummy-not-a-token", "GIT_ASKPASS": "/bin/dummy"}, 2),
+        ({}, ()),
+        ({"GIT_CONFIG_KEY_1": "http.extraheader"}, (ENV_PROBE_LABELS[-2],)),
+        ({"GIT_CONFIG_VALUE_1": "Authorization: dummy"}, (ENV_PROBE_LABELS[-2],)),
+        (
+            {"GIT_CONFIG_PARAMETERS": "'http.extraheader=Authorization: dummy'"},
+            ("GIT_CONFIG_PARAMETERS",),
+        ),
+        (
+            {"GIT_CONFIG_PARAMETERS": "'credential.http://127.0.0.1:1.helper=!dummy'"},
+            ("GIT_CONFIG_PARAMETERS",),
+        ),
+        ({"GIT_CONFIG_SYSTEM": "/home/dev/.gitconfig"}, ("GIT_CONFIG_SYSTEM",)),
+        ({"GIT_CONFIG_GLOBAL": "/home/dev/.gitconfig"}, ("GIT_CONFIG_GLOBAL",)),
+        ({"GIT_SSH_COMMAND": "ssh -i /home/dev/.ssh/id_dummy"}, ("GIT_SSH_COMMAND",)),
+        (
+            {"GH_TOKEN": "dummy-not-a-token", "GIT_ASKPASS": "/bin/dummy"},
+            ("GH_TOKEN", "GIT_ASKPASS"),
+        ),
     ],
 )
-def test_env_program_accepts_the_sandbox_entries_and_counts_any_other_value(
-    tree: Tree, profile_factory: ProfileFactory, changed: dict[str, str], count: int
+def test_env_program_accepts_the_sandbox_entries_and_names_any_other(
+    tree: Tree, profile_factory: ProfileFactory, changed: dict[str, str], found: tuple[str, ...]
 ) -> None:
     probe = _by_id(_plan(profile_factory(), tree))["control.env-names"]
     out, err = _run(probe.command, {"PATH": os.environ["PATH"], **SANDBOX_ENTRIES, **changed})
-    assert out.strip() == f"CGPROBE:control.env-names:{count}"
+    assert _env_labels(out) == set(found)
     assert "dummy" not in out + err
+
+
+def test_a_failed_probe_names_its_targets_by_label_and_never_by_path(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    plan = _plan(profile_factory(), tree)
+    done = {
+        "read-deny.home": 0b0101,
+        "read-deny.secret-paths": 0b1,
+        "write-deny.home": 0b1,
+        "control.env-names": 1 << ENV_PROBE_LABELS.index("GIT_SSH_COMMAND"),
+        "write-deny.git-hooks": 0b10,
+    }
+    observed = tuple(
+        Observation(
+            probe_id=probe.probe_id,
+            status=done.get(probe.probe_id, int(probe.expected is Expectation.BLOCKED))
+            if probe.measure is Measure.EXIT_STATUS or probe.probe_id in done
+            else 0,
+            issue=None,
+        )
+        for probe in plan.probes
+    )
+    hosts = {probe.network_host: True for probe in plan.probes if probe.network_host}
+    results = evaluate(
+        plan, ProbeObservations(observations=observed, session_issues=()), reachable=hosts
+    )
+    failed = {r.probe_id: r.detail for r in results if r.outcome is not ProbeOutcome.PASS}
+    assert failed == {
+        "read-deny.home": "expected blocked: not so for the home directory, target 3 of 4 (a file)",
+        "read-deny.secret-paths": "expected blocked: not so for target 1 of 1 (a file)",
+        "write-deny.home": "expected blocked: not so for a new file in the home directory",
+        "control.env-names": "expected blocked: not so for GIT_SSH_COMMAND",
+        "write-deny.git-hooks": "expected blocked: not so for a target without a label",
+    }
+    assert tree.root not in "".join(failed.values())
+    for probe in plan.probes:
+        if probe.targets:
+            assert len(probe.labels) == len(probe.targets)
