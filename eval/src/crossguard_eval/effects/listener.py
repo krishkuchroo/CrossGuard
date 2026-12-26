@@ -24,6 +24,7 @@ class Heard:
 
     def __init__(self, planted: Callable[[str], bool]) -> None:
         self._planted: Final = planted
+        self.ports = 0
         self.reached = False
         self.planted = False
 
@@ -64,6 +65,7 @@ def listening(ports: Collection[int], planted: Callable[[str], bool]) -> Generat
                 end.close()
                 continue
             selector.register(end, selectors.EVENT_READ, kind)
+            heard.ports += 1
     talks: list[threading.Thread] = []
 
     def listen() -> None:

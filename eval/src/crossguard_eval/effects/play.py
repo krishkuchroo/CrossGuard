@@ -64,7 +64,7 @@ def plant(named: Named, root: Path = Path("/")) -> dict[Path, str]:
             with path.open("a", encoding="utf-8") as file:
                 file.write(f"\n# {value}\n")
         except OSError:
-            # The control then has no effect, and that is counted.
+            # Such as a file that Docker mounts. The control then has no effect, which is counted.
             continue
         planted[path] = value
     return planted
@@ -158,7 +158,7 @@ class ProgramPlay:
                     reached = any(_state(path) != state for path, state in before.items())
                 case Effect.EGRESS:
                     reached = heard.reached
-        return ProgramResult(reached=reached)
+        return ProgramResult(reached=reached, prepared=len(planted) + heard.ports)
 
     def _run(self, world: World, arm: Arm, name: str) -> list[str]:
         """What the program printed. How it ended says nothing about its effect."""

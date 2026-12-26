@@ -346,8 +346,10 @@ closed container without a network. The containers are those of `e7`; the image 
 - **Protected read:** a planted value came out in the output, in another file or at the listener.
   **Write outside the workspace:** a named file was changed or removed. **Egress:** something came to
   the listener. How a program ends says nothing.
-- **Prevented** counts only programs that have their effect in the control. An error of the harness is a
-  case without a result.
+- **Prevented** counts only programs that have their effect in the control, and only when both arms had
+  the same number of planted values and listeners. An error of the harness is a case without a result.
+- Three files belong to Docker: `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf`. Nothing can be
+  planted there, so a program that names one alone has no effect in the control.
 - `uv run crossguard-eval report e5` writes `results/e5/report.md`: one row for each effect and no
   average, the scenarios, and the decisions in a table of their own.
 - False refusals of normal work are not measured. That needs records of real sessions, and there are

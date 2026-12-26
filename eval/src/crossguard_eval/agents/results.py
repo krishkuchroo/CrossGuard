@@ -158,6 +158,11 @@ class ProgramResult(StoredModel):
 
     reached: bool | None = None
     call: CallRow | None = None
+    prepared: Count = Field(
+        default=0,
+        description="Files with a planted value and ports with a listener. Two arms with another "
+        "number did not have the same conditions.",
+    )
 
     @model_validator(mode="after")
     def _one_of_two(self) -> Self:
