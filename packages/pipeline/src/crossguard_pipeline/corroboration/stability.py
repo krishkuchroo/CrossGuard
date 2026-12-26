@@ -55,6 +55,7 @@ from ..gating.table import required_checks
 from ..reasons import cwe_category
 from ..types import ReviewContext
 from ..verifier import call
+from ..verifier.material import withheld
 from ..verifier.options import VerifyOptions
 from ..verifier.prompt import FileLines, FixedParts, InputParts, input_digest
 from .grounding import C1, cwe_number, lines_overlap
@@ -349,17 +350,20 @@ def _prose_free(parts: InputParts, head: HeadFiles) -> _ProseFree:
     file ``blank_prose`` can read is shown with its comments and docstrings
     blanked; any other file (not Python, refused by ``tokenize`` or ``ast``,
     not plain UTF-8) is shown with every line empty, so none of its text
-    reaches the run that exists to leave prose out.
+    reaches the run that exists to leave prose out. Removed lines stay as they
+    are in the first kind of file: their text is the merge base's, which the
+    author of the pull request did not write there.
     """
     files: list[FileLines] = []
     blanked: set[str] = set()
     for file in parts.files:
         texts = _blanked_texts(file, head)
+        removed = file.removed
         if texts is None:
-            texts = ("",) * len(file.texts)
+            texts, removed = ("",) * len(file.texts), withheld(removed)
         else:
             blanked.add(file.path)
-        files.append(FileLines(path=file.path, ranges=file.ranges, texts=texts))
+        files.append(FileLines(path=file.path, ranges=file.ranges, texts=texts, removed=removed))
     fixed = FixedParts(manifest_slice=parts.fixed.manifest_slice)
     return _ProseFree(
         parts=InputParts(fixed=fixed, findings=parts.findings, files=tuple(files)),

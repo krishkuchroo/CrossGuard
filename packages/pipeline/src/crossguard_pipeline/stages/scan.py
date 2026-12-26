@@ -448,6 +448,25 @@ def _files_not_analysed(
     return tuple(ordered)
 
 
+def _base_secret_files(runs: Sequence[ScannerRun]) -> tuple[str, ...] | None:
+    """The changed files whose merge-base version may not be shown to anyone:
+    Gitleaks found a secret in it, or did not read it. ``None`` when its
+    merge-base run is missing or did not finish.
+
+    Anchor: the bytes are the merge base's and the rules are the scanner's
+    and the default branch's; the pull request writes none of them. A secret
+    that the pull request removes is in no finding, because findings are of
+    the head.
+    """
+    run = next((run for run in runs if run.scanner is Scanner.GITLEAKS), None)
+    if run is None or run.head is None or base_failure(run):
+        return None
+    if run.base is None:
+        return ()
+    unread = (item.path for item in run.base.evidence if not item.analysed)
+    return tuple(sorted({*(result.file for result in run.base.results), *unread}))
+
+
 def assemble_scan(
     ctx: ReviewContext, runs: Sequence[ScannerRun], *, config: ScanConfig | None = None
 ) -> ScanResult:
@@ -525,4 +544,5 @@ def assemble_scan(
         ),
         sarif_refs=tuple(sorted(sarif_refs)),
         files_not_analysed=_files_not_analysed(entries, sast_gaps, gitleaks_allowlist_gaps(runs)),
+        base_secret_files=_base_secret_files(runs),
     )

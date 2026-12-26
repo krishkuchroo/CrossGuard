@@ -37,6 +37,9 @@ _NEVER_MISSING = frozenset(
     {NotSentReason.SECRET_FILE, NotSentReason.SECRET_PATH, NotSentReason.UNREADABLE_FILE}
 )
 
+_NOT_THE_HEAD = frozenset({NotSentReason.NOT_TEXT, NotSentReason.REMOVED_LINES})
+"""Reasons about a file that leave no readable line of the head unshown."""
+
 
 def _is_missing(entry: NotSent) -> bool:
     """Whether the entry means that analysis which was called for is missing.
@@ -46,11 +49,12 @@ def _is_missing(entry: NotSent) -> bool:
     no verdict for it and leaves it open. Lines of a changed production file
     that were not shown are missing analysis whatever the reason, so a pull
     request cannot take a change out of a model's sight and still have the
-    run count as obtained. The one exception is a file that is neither Python
-    nor text. Every other reason is missing analysis.
+    run count as obtained. Two reasons are exceptions: a file that is neither
+    Python nor text, and lines of the merge base that the pull request removed.
+    Every other reason is missing analysis.
     """
     if entry.finding_id is None:
-        return entry.reason is not NotSentReason.NOT_TEXT
+        return entry.reason not in _NOT_THE_HEAD
     return entry.reason not in _NEVER_MISSING
 
 

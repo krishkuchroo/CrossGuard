@@ -312,6 +312,10 @@ class ScanResult:
     coverage: tuple[CoverageEntry, ...] = ()
     sarif_refs: tuple[str, ...] = ()
     files_not_analysed: tuple[str, ...] = ()
+    base_secret_files: tuple[str, ...] | None = None
+    """The changed files, by their path at the head, whose merge-base version
+    holds a secret or was not read for one. ``None`` when the merge base was
+    not scanned for secrets, so nothing is known about any of them."""
 
 
 @dataclass(frozen=True)
@@ -324,6 +328,9 @@ class TriageResult:
     """Ids of SAST findings on a non-production surface that no production module imports."""
     escalated_finding_ids: tuple[str, ...] = ()
     triggers: tuple[EscalationTrigger, ...] = ()
+    base_secret_files: tuple[str, ...] | None = None
+    """``ScanResult.base_secret_files``, for the stages that show merge-base
+    lines to a model. ``None`` means not known, and then none is shown."""
 
     @property
     def analysis_called_for(self) -> bool:
@@ -343,6 +350,12 @@ class NotSentReason(StrEnum):
     NOT_TEXT = "not_text"
     """A changed file that is not Python and not UTF-8 text, such as an image.
     Only ever about a file's lines. It does not count as missing analysis."""
+    REMOVED_LINES = "removed_lines"
+    """The text of some lines the pull request removed from the file is not
+    shown; how many, and where they stood, is. Their old version holds a
+    secret, is not known to hold none or is not text, or they are over the
+    size limit. Only ever about a file's lines. It does not count as missing
+    analysis: every line of the head that was to be shown was."""
     FILE_OVER_LIMIT = "file_over_limit"
     """The file's lines do not fit one request, and no file is ever cut."""
     DELIMITER_COLLISION = "delimiter_collision"

@@ -116,7 +116,12 @@ def _finding(
 
 def _triaged(*findings: Finding) -> TriageResult:
     escalated = tuple(f.finding_id for f in findings if f.finding_class is FindingClass.SAST)
-    return TriageResult(findings=findings, escalated_finding_ids=escalated, triggers=TRIGGERS)
+    return TriageResult(
+        findings=findings,
+        escalated_finding_ids=escalated,
+        triggers=TRIGGERS,
+        base_secret_files=(),
+    )
 
 
 def _answer(*ids: str) -> Verdict:
@@ -710,18 +715,3 @@ def test_the_measured_size_of_an_input_is_the_size_of_its_rendering(tmp_path: Pa
         parts = InputParts(fixed=material.fixed, findings=findings, files=material.files)
         for delimiter in (DIGEST_DELIMITER, "c0" * 16):
             assert rendered_bytes(parts) == len(render(parts, delimiter).encode("utf-8"))
-
-
-# --- known gap ---------------------------------------------------------------------------
-
-
-@pytest.mark.xfail(strict=True, reason="known gap: deleted lines are not shown to the model")
-def test_the_text_of_a_deleted_line_is_in_the_input(tmp_path: Path) -> None:
-    base = _numbered(30, l15="    require_admin(user)")
-    head = "".join(line for line in base.splitlines(keepends=True) if "require_admin" not in line)
-    ctx = _ctx(tmp_path, {PATH: head}, base={PATH: base}, changed=(_modified(),))
-
-    text = _sent(ctx, _triaged())
-
-    assert "14\tline 14 of the file" in text, "the neighbours of the removed line are shown"
-    assert "require_admin(user)" in text

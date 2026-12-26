@@ -11,24 +11,36 @@ or pre-existing, and a file whose path, or whose old name when it was renamed,
 matches the manifest's ``secret_paths``. Findings in such a file are listed as
 not sent, and the gate, which gets no verdict for them, leaves them open.
 
-Only lines of the head commit are shown. The text of a removed line is not.
+Besides lines of the head commit, the lines a changed file lost are shown, at
+the place they stood and marked as removed. Their text is the merge base's. It
+is held back, and their number shown instead, when the merge-base version of
+the file holds a secret or is not known to hold none: a secret that the pull
+request removes is in no finding of the head.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
 from crossguard_contracts import Finding, FindingClass, Manifest, SurfaceClass, match_any
 
-from ..analysis.linediff import line_changes
+from ..analysis.linediff import LineChanges, line_changes
 from ..analysis.pysource import is_python_file, split_lines
 from ..conformance import MANIFEST_PATH
 from ..scanning.fs import read_regular, validate_repo_path
 from ..types import ChangedFile, NotSent, NotSentReason, ReviewContext, TriageResult
-from .prompt import AuthorText, FileLines, FindingEntry, FixedParts, fixed_bytes, json_line
+from .prompt import (
+    AuthorText,
+    FileLines,
+    FindingEntry,
+    FixedParts,
+    RemovedLines,
+    fixed_bytes,
+    json_line,
+)
 
 CONTEXT_LINES: Final = 10
 """Lines shown on each side of a finding and of a changed line."""
@@ -36,6 +48,11 @@ CONTEXT_LINES: Final = 10
 AUTHOR_TEXT_MAX_BYTES: Final = 8_000
 """The most bytes the blocks of the pull request's body and commit messages
 may take in a request. Over it they are left out whole, never cut."""
+
+REMOVED_MAX_BYTES: Final = 12_000
+"""The most bytes of removed text shown for one file. Over it whole runs of
+removed lines are held back, the largest first: a protection that goes is a
+line or a few, and a long run is mostly code that moved."""
 
 _SNIFF_BYTES: Final = 256
 
@@ -147,14 +164,62 @@ def changed_windows(
     builder shows these lines, and the corroboration stage accepts a model's
     own finding only inside them.
     """
+    changes, _ = _compared(entry, head, read_base, python=python)
+    return _windows(changes, count)
+
+
+def _compared(
+    entry: ChangedFile, head: bytes, read_base: Callable[[str], bytes | None], *, python: bool
+) -> tuple[LineChanges, bytes | None]:
+    """What changed in one file, and the merge-base bytes it was compared with."""
     base: bytes | None = None
     if entry.status != "added":
         base = read_base(entry.previous_path or entry.path)
-    changes = line_changes(base, head, python=python)
+    return line_changes(base, head, python=python), base
+
+
+def _windows(changes: LineChanges, count: int) -> list[tuple[int, int]]:
     if changes.whole_file:
         return [(1, count)] if count else []
     touched = sorted(changes.changed | changes.deletions)
     return [w for w in (_window(n, n, count) for n in touched) if w is not None]
+
+
+def withheld(removed: Iterable[RemovedLines]) -> tuple[RemovedLines, ...]:
+    """The same runs with their number and place and without their text."""
+    return tuple(replace(run, texts=None) for run in removed)
+
+
+def _removed_runs(
+    changes: LineChanges, base: bytes | None, *, python: bool, may_show: bool
+) -> tuple[RemovedLines, ...]:
+    """The lines the head lost, with their text as far as it may be shown.
+
+    A run of blank lines is left out. Without ``may_show``, or when the merge
+    base is not text, no text is shown. Runs are taken from the smallest up
+    while ``REMOVED_MAX_BYTES`` last.
+    """
+    if base is None or not changes.removed:
+        return ()
+    lines = split_lines(base, python=python)
+    held = [(run, lines[run.first - 1 : run.last]) for run in changes.removed]
+    held = [(run, data) for run, data in held if any(line.strip() for line in data)]
+    counted = [RemovedLines(run.at, len(data), None) for run, data in held]
+    if not may_show or b"\x00" in base:
+        return tuple(counted)
+    try:
+        base.decode("utf-8")
+    except UnicodeDecodeError:
+        return tuple(counted)
+    left = REMOVED_MAX_BYTES
+    sizes = [sum(len(line) + 1 for line in data) for _, data in held]
+    for index in sorted(range(len(held)), key=lambda i: (sizes[i], i)):
+        left -= sizes[index]
+        if left < 0:
+            break
+        texts = tuple(line.decode("utf-8") for line in held[index][1])
+        counted[index] = replace(counted[index], texts=texts)
+    return tuple(counted)
 
 
 def _old_names(changed_files: Sequence[ChangedFile]) -> dict[str, tuple[str | None, ...]]:
@@ -229,6 +294,8 @@ class _Builder:
         self._old_names = _old_names(ctx.changed_files)
         self._heads: dict[str, _Head | None] = {}
         self._ranges: dict[str, list[tuple[int, int]]] = {}
+        self._removed: dict[str, tuple[RemovedLines, ...]] = {}
+        self._base_secret_files = triaged.base_secret_files
         self._entries: list[FindingEntry] = []
         self._not_sent: list[NotSent] = []
 
@@ -302,7 +369,8 @@ class _Builder:
         """The changed head lines of one changed file on a production surface.
 
         Anchor: the surface is the default branch manifest's, and which lines
-        changed is computed from the merge base's and the head's bytes. A
+        changed is computed from the merge base's and the head's bytes. Which
+        merge-base files hold a secret comes from the scan of the merge base. A
         file that cannot be compared counts as changed throughout. A file
         whose lines cannot be shown is listed, never skipped in silence.
         """
@@ -322,15 +390,23 @@ class _Builder:
             reason = NotSentReason.NOT_TEXT if binary else NotSentReason.UNREADABLE_FILE
             self._not_sent.append(NotSent(None, reason, path))
             return
-        windows = changed_windows(
+        changes, base = _compared(
             entry,
             head.data,
             lambda name: self._reader.read(self._ctx.merge_base_dir, name),
             python=head.python,
-            count=len(head.lines),
         )
-        if windows:
-            self._ranges.setdefault(path, []).extend(windows)
+        windows = _windows(changes, len(head.lines))
+        if not windows:
+            return
+        self._ranges.setdefault(path, []).extend(windows)
+        known = self._base_secret_files
+        removed = _removed_runs(
+            changes, base, python=head.python, may_show=known is not None and path not in known
+        )
+        self._removed[path] = removed
+        if any(run.texts is None for run in removed):
+            self._not_sent.append(NotSent(None, NotSentReason.REMOVED_LINES, path))
 
     def add_changes(self) -> None:
         """Every changed file once; a removed file has no head lines."""
@@ -347,7 +423,8 @@ class _Builder:
             text = () if head is None or head.lines is None else head.lines
             ranges = merge_ranges(self._ranges[path])
             texts = tuple(line for start, end in ranges for line in text[start - 1 : end])
-            files.append(FileLines(path=path, ranges=ranges, texts=texts))
+            removed = self._removed.get(path, ())
+            files.append(FileLines(path=path, ranges=ranges, texts=texts, removed=removed))
         return tuple(files)
 
     def result(self, fixed: FixedParts) -> Material:
@@ -365,8 +442,9 @@ def build_material(
     """Everything one run would show a model, and what it leaves out.
 
     The escalated findings with their head lines, the changed lines of changed
-    files on production surfaces, the manifest slice, and the pull request's
-    body and commit messages unless ``include_author_text`` is false.
+    files on production surfaces with the lines removed there, the manifest
+    slice, and the pull request's body and commit messages unless
+    ``include_author_text`` is false.
     """
     builder = _Builder(ctx, triaged)
     builder.add_findings(triaged)

@@ -7,9 +7,9 @@ parts. A file whose own lines do not fit a request is left out whole.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from .material import Material
+from .material import Material, withheld
 from .prompt import (
     FileLines,
     FindingEntry,
@@ -32,10 +32,12 @@ class Chunk:
 @dataclass(frozen=True)
 class ChunkPlan:
     """``chunks`` in sending order. ``left_out`` has one entry for each file
-    that does not fit a request alone, with the findings in it."""
+    that does not fit a request alone, with the findings in it. ``cut`` names the
+    files that fit only without the text of their removed lines."""
 
     chunks: tuple[Chunk, ...]
     left_out: tuple[Chunk, ...]
+    cut: tuple[str, ...] = ()
 
 
 class _Open:
@@ -79,25 +81,33 @@ def plan_chunks(material: Material, limit: int) -> ChunkPlan:
 
     Files are taken in sorted path order and a chunk is filled until the next
     file does not fit. A file is left out when the fixed parts, its findings
-    and its lines alone are over ``limit``. Sizes are measured with the
-    placeholder delimiter, which is as long as a real one.
+    and its lines alone are over ``limit``; before that, the text of its
+    removed lines is held back, so that they never cost a line of the head.
+    Sizes are measured with the placeholder delimiter, which is as long as a
+    real one.
 
     Anchor: the caller's ``limit`` is the default branch manifest's (the
     contract's default without one), and the order is the sorted path. Nothing
     in a pull request chooses which chunk a file lands in except the file's
-    own path and size, and no file content is cut to make it fit.
+    own path and size, and no line of the head is cut to make it fit.
     """
     by_file: dict[str, list[FindingEntry]] = {}
     for entry in material.findings:
         by_file.setdefault(entry.file, []).append(entry)
     chunks: list[Chunk] = []
     left_out: list[Chunk] = []
+    cut: list[str] = []
     current = _Open(material)
     alone = _Open(material)
     for file in material.files:
         findings = by_file.get(file.path, [])
         file_size = file_bytes(file)
         entry_sizes = [entry_bytes(entry) for entry in findings]
+        shows_removed = any(run.texts is not None for run in file.removed)
+        if shows_removed and alone.size_with(file_size, entry_sizes) > limit:
+            file = replace(file, removed=withheld(file.removed))
+            file_size = file_bytes(file)
+            cut.append(file.path)
         if alone.size_with(file_size, entry_sizes) > limit:
             alone.add(file, findings, file_size, entry_sizes)
             left_out.append(alone.close())
@@ -107,4 +117,4 @@ def plan_chunks(material: Material, limit: int) -> ChunkPlan:
         current.add(file, findings, file_size, entry_sizes)
     if current.files:
         chunks.append(current.close())
-    return ChunkPlan(chunks=tuple(chunks), left_out=tuple(left_out))
+    return ChunkPlan(chunks=tuple(chunks), left_out=tuple(left_out), cut=tuple(cut))

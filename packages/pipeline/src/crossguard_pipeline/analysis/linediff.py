@@ -22,6 +22,17 @@ DEFAULT_MAX_PAIRS = 5_000_000
 
 
 @dataclass(frozen=True)
+class RemovedRun:
+    """Neighbouring merge-base lines that the head does not have at this place."""
+
+    first: int
+    last: int
+    """The first and last of them, 1-based lines of the merge base."""
+    at: int
+    """The head line they stood before; one past the last line for the end."""
+
+
+@dataclass(frozen=True)
 class LineChanges:
     """Changed head lines (1-based).
 
@@ -29,11 +40,14 @@ class LineChanges:
     each place where merge-base lines vanished, the head line at that place.
     ``whole_file`` means every line counts as changed (an added file, or a
     file over the line guard).
+    ``removed`` holds the merge-base lines behind ``deletions``, in order; it is
+    empty with ``whole_file``.
     """
 
     changed: frozenset[int]
     deletions: frozenset[int]
     whole_file: bool = False
+    removed: tuple[RemovedRun, ...] = ()
 
     # The ``touches_*`` methods count deletion points as well as changed lines:
     # removing a line from a scope touches that scope.
@@ -90,10 +104,12 @@ def line_changes(
         return LineChanges(frozenset(), frozenset(), whole_file=True)
     changed: set[int] = set()
     deletions: set[int] = set()
+    removed: list[RemovedRun] = []
     matcher = difflib.SequenceMatcher(None, base_mid, head_mid, autojunk=False)
-    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag in ("replace", "insert"):
             changed.update(range(prefix + j1 + 1, prefix + j2 + 1))
         if tag in ("replace", "delete"):
             deletions.add(max(1, min(prefix + j1 + 1, len(head_lines))))
-    return LineChanges(frozenset(changed), frozenset(deletions))
+            removed.append(RemovedRun(prefix + i1 + 1, prefix + i2, prefix + j1 + 1))
+    return LineChanges(frozenset(changed), frozenset(deletions), removed=tuple(removed))

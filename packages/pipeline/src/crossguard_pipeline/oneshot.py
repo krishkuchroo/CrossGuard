@@ -225,7 +225,9 @@ def run_review(
     mark("scan")
     policy_findings = stages.manifest_checks(ctx)
     mark("manifest_checks")
-    triaged = stages.triage(ctx, scanned.findings + policy_findings)
+    triaged = stages.triage(
+        ctx, scanned.findings + policy_findings, base_secret_files=scanned.base_secret_files
+    )
     mark("triage")
     verified = stages.verify(ctx, triaged, eligibility, ports.llm, options=verify_options)
     mark("verify")

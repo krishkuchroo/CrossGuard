@@ -117,6 +117,10 @@ def run_chunks(
     material = build_material(ctx, triaged, include_author_text=options.include_author_text)
     plan = plan_chunks(material, byte_limit(ctx.manifest or Manifest(), llm, options))
     not_sent = list(material.not_sent)
+    listed = {entry.file for entry in not_sent if entry.reason is NotSentReason.REMOVED_LINES}
+    not_sent.extend(
+        NotSent(None, NotSentReason.REMOVED_LINES, path) for path in plan.cut if path not in listed
+    )
     for chunk in plan.left_out:
         not_sent.extend(unsent(chunk.parts, NotSentReason.FILE_OVER_LIMIT))
     if not material.files:
