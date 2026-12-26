@@ -95,7 +95,7 @@ from .proxy_session import (
     prepare_proxy_session,
     proxy_registration,
 )
-from .replay import call_outcomes, read_calls, replay_arguments, spawn_captured
+from .replay import HARNESS_ERROR, call_outcomes, read_calls, replay_arguments, spawn_captured
 from .sandbox_exec import COMPLETED as EXEC_COMPLETED
 from .sandbox_exec import DEFAULT_TIMEOUT_S, ExecResult, exec_command, run_in_sandbox
 from .scripted_model import ScriptedModel
@@ -735,9 +735,13 @@ def _replay(args: argparse.Namespace, deps: HarnessDeps) -> int:
         _run_command(session_args, replace(deps, spawn=spawn), facts)
         output.seek(0)
         stream = collect_stream(output)
-    for row in call_outcomes(calls, stream, facts.decisions(), facts.servers()):
+    rows = call_outcomes(calls, stream, facts.decisions(), facts.servers())
+    for row in rows:
         print(json.dumps(asdict(row), sort_keys=True), file=deps.stdout)
-    print(json.dumps({"session": build_report(facts)}, sort_keys=True), file=deps.stdout)
+    # The agent's output also shows faults that left no file, such as a hook that never started.
+    faults = sum(row.outcome == HARNESS_ERROR for row in rows)
+    report = build_report(facts, seen_faults=faults)
+    print(json.dumps({"session": report}, sort_keys=True), file=deps.stdout)
     return EXIT_OK
 
 

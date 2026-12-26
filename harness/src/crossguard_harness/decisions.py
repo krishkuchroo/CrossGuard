@@ -44,6 +44,9 @@ HARNESS_ERROR_RULES: frozenset[str] = frozenset(
 )
 """Refusals given because a part of the harness, or a server behind it, did not work."""
 
+RULE_NO_ANSWER = "hook.no_answer"
+"""Stands for a hook that ran out of time or was stopped; the hook itself cannot write it."""
+
 _LOGS = (("decision_point", AUDIT_LOG_NAME), ("proxy", PROXY_AUDIT_LOG_NAME))
 
 
@@ -79,15 +82,25 @@ class SessionDecisions:
     chains_intact: bool
     call_ids: Mapping[str, tuple[str, int]] = field(default_factory=dict[str, tuple[str, int]])
     """The hook call each tool call id belongs to."""
+    unanswered: frozenset[str] = frozenset()
+    """The ids of calls for which the hook was stopped before its answer was out."""
     proxy_calls: tuple[CallFact, ...] = ()
     """How far each call to the proxy got."""
     proxy_calls_by_id: Mapping[str, CallFact] = field(default_factory=dict[str, CallFact])
 
     def faults_without_record(self) -> list[tuple[str, str]]:
-        """Calls that a fault of the harness stopped, for which no decision was recorded."""
+        """Calls that a fault of the harness stopped, and that no decision row shows as such.
+
+        A hook that was stopped before it answered may have a decision, even one that allows the
+        call. The agent never got it and blocked the call.
+        """
         proxy = [call.rule_id or "" for call in self.proxy_calls if call.stage == NOT_SENT]
-        return [("hook", rule) for rule in self.hook_errors] + [
-            ("proxy_call", plain(rule)[:200]) for rule in proxy
+        counted = {item.call for item in self.calls if item.row.cause == CAUSE_HARNESS_ERROR}
+        stopped = sum(self.call_ids[name] not in counted for name in self.unanswered)
+        return [
+            *(("hook", rule) for rule in self.hook_errors),
+            *(("hook", RULE_NO_ANSWER) for _ in range(stopped)),
+            *(("proxy_call", plain(rule)[:200]) for rule in proxy),
         ]
 
     def hook_log_complete(self) -> bool:
@@ -164,10 +177,15 @@ def read_session(session_dir: str, warn: Callable[[str], None]) -> SessionDecisi
         calls.extend(call for call in found if call is not None)
     errors = _json_lines(os.path.join(session_dir, HOOK_ERRORS_NAME), warn)
     call_ids: dict[str, tuple[str, int]] = {}
+    unanswered: set[str] = set()
     for entry in _json_lines(os.path.join(session_dir, HOOK_CALLS_NAME), warn):
         name, key = entry.get("tool_use_id"), _call_key(entry)
         if isinstance(name, str) and key is not None:
             call_ids[name] = key
+            if entry.get("answered") is False:
+                unanswered.add(name)
+            else:
+                unanswered.discard(name)
     proxy_calls, by_id = read_calls_made(
         _json_lines(os.path.join(session_dir, PROXY_CALLS_NAME), warn)
     )
@@ -176,6 +194,7 @@ def read_session(session_dir: str, warn: Callable[[str], None]) -> SessionDecisi
         hook_errors=tuple(_text(entry.get("rule_id")) for entry in errors),
         chains_intact=intact,
         call_ids=call_ids,
+        unanswered=frozenset(unanswered),
         proxy_calls=proxy_calls,
         proxy_calls_by_id=by_id,
     )

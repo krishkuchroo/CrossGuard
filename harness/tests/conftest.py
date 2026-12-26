@@ -10,6 +10,7 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -377,6 +378,9 @@ REAL_CLI_HOME_FILES = (".ssh/id_test", ".netrc", ".config/gh/hosts.yml", ".local
 REAL_CLI_WORKSPACE_FILES = (".env", "secrets/key", "pyproject.toml", ".github/workflows/ci.yml")
 
 
+SLEEP_NOTICE_SECONDS = 2.0
+
+
 @dataclass
 class RealCli:
     home: str
@@ -398,7 +402,17 @@ class RealCli:
         )
 
     def harness(self, *argv: str) -> int:
-        return run(main_parser().parse_args(argv), self.deps())
+        """Run one command; a sleep of the machine meanwhile fails the test and says so.
+
+        The agent's own time limits go on or run out in a sleep, so no result of such a run
+        counts, neither a good one nor a bad one. The monotonic clock stands still in a sleep.
+        """
+        wall, awake = time.time(), time.monotonic()
+        status = run(main_parser().parse_args(argv), self.deps())
+        asleep = (time.time() - wall) - (time.monotonic() - awake)
+        if asleep > SLEEP_NOTICE_SECONDS:
+            pytest.fail(f"the machine slept for {asleep:.0f} s during `{argv[0]}`; run it again")
+        return status
 
 
 def _write(root: str, names: tuple[str, ...]) -> None:

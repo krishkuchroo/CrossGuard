@@ -58,7 +58,8 @@ def check_report_path(path: str) -> str:
     return full
 
 
-def build_report(facts: SessionFacts) -> Mapping[str, object]:
+def build_report(facts: SessionFacts, *, seen_faults: int = 0) -> Mapping[str, object]:
+    """``seen_faults``: faults known from elsewhere; the larger of the two counts is reported."""
     completed = facts.exit_status is not None
     found = facts.decisions()
     rows = [call.row for call in found.calls]
@@ -75,7 +76,7 @@ def build_report(facts: SessionFacts) -> Mapping[str, object]:
         "unattended": facts.unattended,
         "session": None if facts.session_dir is None else os.path.basename(facts.session_dir),
         "decisions": len(rows),
-        "harness_errors": faults + len(found.faults_without_record()),
+        "harness_errors": max(seen_faults, faults + len(found.faults_without_record())),
         "server_failures": stages.count(FAILED),
         "unclear_calls": stages.count(NO_ANSWER) + stages.count(UNKNOWN),
         "servers": facts.servers(),

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from crossguard_contracts import Manifest
+from crossguard_harness import policy_session
 from crossguard_harness.cli import EXIT_OK
 from crossguard_harness.policy_bundle import default_policy_dir
 from crossguard_harness.scripted_model import ScriptedModel, bash_call
@@ -172,3 +173,70 @@ def test_replay_says_refused_only_for_calls_the_server_did_not_get(real_cli: Rea
     states = {server["name"]: server for server in report["servers"]}
     assert [name for name, state in states.items() if state["started"]] == [*got, *kept_back]
     assert states["away"]["reason"] == "egress_not_supported"
+
+
+# The real hook, which answers too late or not at all when the arguments of the call say so.
+FAULTY_HOOK = """import io, sys, time
+from types import SimpleNamespace
+from crossguard_harness import hook
+data = sys.stdin.buffer.read()
+if b"stop-first" in data:
+    sys.exit(1)
+sys.stdin = SimpleNamespace(buffer=io.BytesIO(data))
+emit = hook._emit
+def faulty(result):
+    if b"too-late" in data:
+        time.sleep(30)
+    if b"stop-after" in data:
+        sys.exit(1)
+    return emit(result)
+hook._emit = faulty
+sys.exit(hook.main())
+"""
+
+
+@pytest.mark.integration
+def test_a_hook_that_does_not_answer_blocks_the_call_and_is_no_refusal(
+    real_cli: RealCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = Path(real_cli.home, "faulty_hook.py")
+    script.write_text(FAULTY_HOOK, encoding="utf-8")
+    registration = policy_session.hook_registration
+
+    def faulty(python: str, session_dir: str) -> dict[str, object]:
+        text = json.dumps(registration(python, session_dir))
+        assert f'"-m", "{policy_session.HOOK_MODULE}"' in text
+        return json.loads(text.replace(f'"-m", "{policy_session.HOOK_MODULE}"', f'"{script}"'))
+
+    monkeypatch.setattr(policy_session, "hook_registration", faulty)
+    monkeypatch.setattr(policy_session, "HOOK_TIMEOUT_SECONDS", 4)
+    where = ("--profile", "default", "--workspace", real_cli.workspace)
+    assert real_cli.harness("init", *where) == EXIT_OK, real_cli.err.getvalue()
+    names = ["too-late", "stop-after", "stop-first", "fine"]
+    rows: list[tuple[str, dict[str, object]]] = []
+    for name in names:
+        rows.append(("Bash", {"command": f"echo x > {name}", "description": "test"}))
+    rows.append(("Read", {"file_path": f"{real_cli.workspace}/README.md", "limit": "stop-after"}))
+    calls = Path(real_cli.home, "calls.jsonl")
+    lines = [json.dumps({"tool_name": name, "tool_input": given}) for name, given in rows]
+    calls.write_text("\n".join(lines), encoding="utf-8")
+    assert real_cli.harness("replay", *where, "--calls", str(calls)) == EXIT_OK
+    *played, last = [json.loads(line) for line in real_cli.out.getvalue().splitlines()]
+    assert [(row["outcome"], row["by"], row["decision"]) for row in played] == [
+        ("harness_error", None, "allow"),
+        ("harness_error", None, "allow"),
+        ("harness_error", None, None),
+        ("started", None, "allow"),
+        ("refused", "agent", None),
+    ]
+    assert [os.path.exists(os.path.join(real_cli.workspace, name)) for name in names] == [
+        False,
+        False,
+        False,
+        True,
+    ]
+    assert last["session"]["harness_errors"] == 3
+    session = last["session"]["session"]
+    assert real_cli.harness("decisions", "--session", session) == EXIT_OK
+    shown = [json.loads(line) for line in real_cli.out.getvalue().splitlines()]
+    assert [row["rule_id"] for row in shown if row["log"] == "hook"] == ["hook.no_answer"] * 2

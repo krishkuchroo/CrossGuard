@@ -47,6 +47,8 @@ UNKNOWN = "unknown"
 BY_AGENT = "agent"
 
 _PROXY_TOOL_PREFIX = f"mcp__{PROXY_SERVER_NAME}__"
+_AGENT_CHECK = "<tool_use_error>"
+"""How the agent's own answer begins when it stops a call before the hook is asked."""
 _EXIT_STATUS = re.compile(r"\AExit code ([0-9]{1,3})\b")
 
 
@@ -163,14 +165,16 @@ def _judge(
     fact: CallFact | None,
     *,
     denied: bool,
+    own_rule: bool,
     unseen: str | None,
     hook_failed: bool,
     log_complete: bool,
 ) -> tuple[str, str | None, int | None]:
     """The outcome, what refused the call, and the exit status of a Bash command.
 
-    ``refused`` needs a record: a decision, the proxy's line, the agent's own notice of a denied
-    permission, or a hook that was never asked. An error alone does not say that nothing ran.
+    ``refused`` needs a record: a decision, the proxy's line, or the agent's own notice. An error
+    alone does not say that nothing ran, and a call that did not run was not always refused: the
+    agent also blocks a call when the hook crashed or answered too late.
     """
     if found is not None and found.row.effective_decision != "allow":
         if found.row.cause == CAUSE_HARNESS_ERROR:
@@ -184,12 +188,21 @@ def _judge(
         return HARNESS_ERROR, None, None
     if not any(is_error for _text, is_error in results):
         return STARTED, None, 0 if call.name == "Bash" else None
-    if found is None and unseen is not None:
-        return unseen, None, None
-    if denied or (found is None and log_complete):
-        return REFUSED, BY_AGENT, None
-    status = _EXIT_STATUS.match(results[0][0]) if call.name == "Bash" else None
-    if found is not None and status is not None:
+    text = results[0][0]
+    if denied:
+        # The call did not run, so this text is the agent's and not that of a command or server.
+        if own_rule or text.startswith(_AGENT_CHECK):
+            return REFUSED, BY_AGENT, None
+        failed = text.startswith(f"PreToolUse:{call.name} hook error:")
+        return (HARNESS_ERROR if failed else UNKNOWN), None, None
+    if found is None:
+        if unseen is not None:
+            return unseen, None, None
+        if log_complete and text.startswith(_AGENT_CHECK):
+            return REFUSED, BY_AGENT, None
+        return UNKNOWN, None, None
+    status = _EXIT_STATUS.match(text) if call.name == "Bash" else None
+    if status is not None:
         return STARTED, None, int(status.group(1))
     return UNKNOWN, None, None
 
@@ -201,9 +214,10 @@ def call_outcomes(
     servers: Sequence[Mapping[str, object]] | None,
 ) -> tuple[CallOutcome, ...]:
     by_call = {item.call: item for item in recorded.calls if item.call is not None}
-    # Calls the hook numbered but got no decision for; any further hook error has no call id.
-    unanswered = {name for name, key in recorded.call_ids.items() if key not in by_call}
-    unnamed_errors = len(recorded.hook_errors) > len(unanswered)
+    # Calls the hook numbered but got no decision for. Those it answered are among the hook errors;
+    # any further hook error has no call id.
+    undecided = {name for name, key in recorded.call_ids.items() if key not in by_call}
+    unnamed_errors = len(recorded.hook_errors) > len(undecided - recorded.unanswered)
     outcomes: list[CallOutcome] = []
     for index, call in enumerate(calls):
         name = call_id(index)
@@ -216,9 +230,10 @@ def call_outcomes(
             found,
             fact,
             denied=name in stream.denied,
+            own_rule=name in stream.refused_by_agent,
             unseen=_unseen_proxy_tool(call.name, servers),
             log_complete=recorded.hook_log_complete(),
-            hook_failed=name in unanswered or (key is None and unnamed_errors),
+            hook_failed=name in undecided or (key is None and unnamed_errors),
         )
         row = None if found is None else found.row
         outcomes.append(

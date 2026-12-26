@@ -100,6 +100,13 @@ class StreamFacts:
         self.calls: dict[str, dict[str, object]] = {}
         self.results: dict[str, list[tuple[str, bool]]] = {}
         self.denied: dict[str, str] = {}
+        """Calls that the agent did not run, with a reason for people to read."""
+        self.refused_by_agent: set[str] = set()
+        """The calls among them for which the agent gave notice of a permission rule of its own.
+
+        A call that a hook blocked, or that was blocked because the hook failed, is only listed
+        in the closing ``permission_denials``.
+        """
         self.init: _Line | None = None
         self.result: _Line | None = None
 
@@ -129,6 +136,8 @@ def collect_stream(lines: Iterable[str]) -> StreamFacts:
                     if line.decision_reason_type
                     else "no reason was given"
                 )
+                if line.decision_reason_type != "hook":
+                    found.refused_by_agent.add(line.tool_use_id)
         elif line.type == "result" and found.result is None:
             found.result = line
             for denial in line.permission_denials or []:
