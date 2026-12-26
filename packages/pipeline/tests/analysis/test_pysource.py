@@ -16,6 +16,7 @@ from crossguard_pipeline.analysis import (
     scope_spans,
     split_lines,
 )
+from crossguard_pipeline.analysis.pysource import MAX_SCOPE_NAME
 
 SOURCE = b"""import functools
 
@@ -144,6 +145,8 @@ def test_scope_spans_on_a_deep_chain_does_not_recurse() -> None:
     assert len(spans) == depth
     innermost = max(spans, key=lambda span: span.start).qualname
     assert innermost.endswith(".f1000")
-    assert innermost.count(".") == depth - 1
+    assert len({span.qualname for span in spans}) == depth
+    # The full name would be nearly 5,000 characters; its start is held as a hash.
+    assert innermost.startswith("#") and max(len(s.qualname) for s in spans) <= MAX_SCOPE_NAME
     # Longer than 200 characters: never reported as an enclosing function.
     assert enclosing_function(spans, depth + 1) is None

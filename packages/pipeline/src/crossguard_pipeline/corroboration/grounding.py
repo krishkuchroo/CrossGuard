@@ -23,6 +23,7 @@ Nothing here logs, and no exception text holds a value of a verdict or a claim.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from typing import Final, NamedTuple
 
 from crossguard_contracts import (
@@ -43,7 +44,7 @@ from ..scanning.fs import read_regular
 from ..types import ChangedFile, ReviewContext
 from ..verifier.material import changed_windows, merge_ranges
 from .details import GroundingDetail
-from .head import HeadFiles
+from .head import HeadFiles, Spans
 
 C1: Final = CorroborationCheck.C1_GROUNDING.value
 
@@ -96,12 +97,30 @@ def lines_overlap(a: LineRange, b: LineRange) -> bool:
     return a.start <= b.end and b.start <= a.end
 
 
-def _quote_found(quote: str, cited_text: str) -> bool:
-    """Whether the quote is in the cited text as written (see the module's text)."""
+def _wanted(quote: str) -> str:
+    """The quote as it is searched for (see the module's text); empty when it is
+    blank or over the length bound."""
     if len(quote) > MAX_QUOTE_CHARS:
-        return False
-    wanted = quote.replace("\r\n", "\n").replace("\r", "\n").strip()
-    return bool(wanted) and wanted in cited_text
+        return ""
+    return quote.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
+def _holds_code(wanted: str, cited_text: str, offset: int, code: Spans) -> bool:
+    """Whether the quote, at one of its places in the cited text, holds a whole
+    name or literal of the code.
+
+    ``offset`` is where the cited text starts in the file's text, and ``code``
+    are the places of ``HeadFiles.code``. A bracket, a part of a word, a
+    keyword, a comment and a docstring say nothing about what the code does,
+    so a quote of nothing else is no evidence for a verdict.
+    """
+    place = cited_text.find(wanted)
+    while place >= 0:
+        first = bisect_left(code, (offset + place, 0))
+        if first < len(code) and code[first][1] <= offset + place + len(wanted):
+            return True
+        place = cited_text.find(wanted, place + 1)
+    return False
 
 
 def _continues_identifier(char: str) -> bool:
@@ -144,8 +163,15 @@ def _names_definition(symbol: str, head: HeadFiles, file: str, cited_lines: Line
     starts after a dot: for ``Store.load`` the symbols ``Store.load`` and
     ``load`` count, and ``Store``, ``self.load`` and ``store.Store.load`` do
     not. A definition further out never counts, because its other lines are
-    not what was cited. The name must be plain ASCII (``safe_qualname``), so
-    no look-alike of a name is taken for it, on either side.
+    not what was cited.
+
+    Both names must be plain ASCII (``safe_qualname``), so a letter of another
+    script that looks the same is never taken for it. Python itself reads the
+    compatibility forms of a letter as that letter: a definition written with
+    the ligature ``\ufb01`` is the function ``fix`` to Python and to this check.
+    That is harmless, because it is not another function that looks alike but
+    the same name: a second definition written plainly would replace it. The
+    symbol gets no such reading and must be the plain form.
     """
     definition = enclosing_definition(head.definitions(file), cited_lines.start, cited_lines.end)
     name = None if definition is None else safe_qualname(definition.qualname)
@@ -164,8 +190,12 @@ def _text_detail(
     if cited_lines.end > len(lines):
         return GroundingDetail.OUTSIDE_GIVEN_MATERIAL
     cited_text = "\n".join(lines[cited_lines.start - 1 : cited_lines.end])
-    if quote is None or not _quote_found(quote, cited_text):
+    wanted = "" if quote is None else _wanted(quote)
+    if not wanted or wanted not in cited_text:
         return GroundingDetail.QUOTE_NOT_FOUND
+    offset = sum(len(line) + 1 for line in lines[: cited_lines.start - 1])
+    if not _holds_code(wanted, cited_text, offset, head.code(file)):
+        return GroundingDetail.QUOTE_WITHOUT_CODE
     if symbol is None:
         return GroundingDetail.SYMBOL_NOT_FOUND
     if not _symbol_found(symbol, cited_text) and not _names_definition(
@@ -202,7 +232,8 @@ def ground_verdict(
     1. the cited file is a file of the envelope's ``given_material`` and every
        cited line lies in its given ranges, and in the head file;
     2. the cited file is the finding's file and the cited lines overlap its lines;
-    3. the quote is in the cited lines of the head file as written;
+    3. the quote is in the cited lines of the head file as written, and holds
+       a whole name or literal of the code there (``_holds_code``);
     4. the symbol is in the cited lines as a whole identifier, or it is the
        name of the innermost definition around them (``_names_definition``).
 
@@ -316,7 +347,8 @@ def place_claim(
     takes (``cwe_number``); the cited file is a file of the envelope's
     ``given_material`` and every cited line lies in its given ranges; every
     cited line lies in the file's windows of changed head lines
-    (``ChangedWindows``); the quote is in the cited lines as written; the
+    (``ChangedWindows``); the quote is in the cited lines as written and holds
+    a whole name or literal of the code; the
     symbol is there as a whole identifier or names the innermost definition
     around the lines. The last two are the functions a
     verdict is checked with.

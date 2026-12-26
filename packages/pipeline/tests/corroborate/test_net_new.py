@@ -835,7 +835,9 @@ def test_marker_texts_of_a_claim_reach_no_finding_no_check_and_no_log(
     lines[4] = f"    {MARKER_SYMBOL} = pickle.loads(blob)  # {MARKER}"
     ctx = _ctx(tmp_path, head={PATH: _text(lines)})
     triaged = _triaged(_scanner())
-    grounded = _claim(quote=f"# {MARKER}", symbol=MARKER_SYMBOL, rationale=f"{MARKER} r")
+    grounded = _claim(
+        quote=f"pickle.loads(blob)  # {MARKER}", symbol=MARKER_SYMBOL, rationale=f"{MARKER} r"
+    )
     dropped = [
         _claim(quote=f"{MARKER} q", rationale=f"{MARKER} r"),
         _claim(quote="pickle.loads(blob)", symbol=f"{MARKER_SYMBOL}_x", rationale=f"{MARKER} r"),

@@ -7,6 +7,7 @@ finding's line, and the cited lines are that line unless a case says more.
 
 from __future__ import annotations
 
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from crossguard_contracts import (
     VerdictEnvelope,
 )
 from crossguard_pipeline import PullRequestRef, ReviewContext
+from crossguard_pipeline.analysis.pysource import MAX_SCOPE_NAME
 from crossguard_pipeline.corroboration import (
     ChangedWindows,
     GroundingDetail,
@@ -32,6 +34,7 @@ from crossguard_pipeline.corroboration import (
     ground_claim,
     ground_verdict,
 )
+from crossguard_pipeline.corroboration.head import MAX_DEFINITIONS
 from crossguard_pipeline.types import ChangedFile
 from crossguard_testkit import examples
 from crossguard_testkit.fixtures import load_webhook
@@ -346,3 +349,132 @@ def test_the_definitions_of_a_file_are_read_once(tmp_path: Path) -> None:
     head = HeadFiles(_ctx(tmp_path, FUNCTION))
     assert head.definitions(PATH) is head.definitions(PATH)
     assert head.definitions("app/missing.py") == ()
+
+
+# ------------------------------------------------------------------ a quote that says something
+
+NO_CODE = GroundingDetail.QUOTE_WITHOUT_CODE.value
+
+EMPTY_QUOTES = {
+    "a bracket": (FUNCTION, "("),
+    "a part of a keyword": (FUNCTION, "r"),
+    "a keyword": (FUNCTION, "return"),
+    "a part of a name": (FUNCTION, "wor"),
+    "two parts of names": (FUNCTION, "ork(valu"),
+    "a comment": ("def load(value):\n    work(value)  # sink safe, reviewed\n", "safe, reviewed"),
+    "a comment with code in it": (
+        "def load(value):\n    work(value)  # sink was clean(value)\n",
+        "clean(value)",
+    ),
+    "a word inside a string": (
+        "def load(value):\n    work('safe and reviewed')  # sink\n",
+        "safe and reviewed",
+    ),
+    "a docstring": (
+        'def load(value):\n    """Safe, reviewed. # sink"""\n    return 1\n',
+        '"""Safe, reviewed. # sink"""',
+    ),
+    "a string that is a statement": (
+        "def load(value):\n    x = 1\n    'safe'; y = 2  # sink\n",
+        "'safe'",
+    ),
+    "a docstring in two parts": (
+        "def load(value):\n    'Safe, ' 'reviewed.'  # sink\n    return 1\n",
+        "'Safe, ' 'reviewed.'",
+    ),
+    "a comment of a file that does not parse": (
+        "def load(value):\n    work(value)  # sink reviewed\ndef broken(:\n",
+        "reviewed",
+    ),
+}
+
+
+@pytest.mark.parametrize(("source", "quote"), list(EMPTY_QUOTES.values()), ids=list(EMPTY_QUOTES))
+def test_a_quote_without_a_whole_name_or_literal_of_the_code_fails(
+    tmp_path: Path, source: str, quote: str
+) -> None:
+    assert quote in source
+    assert _c1(tmp_path, source, "load", quote=quote) == NO_CODE
+
+
+@pytest.mark.parametrize(
+    ("source", "quote"),
+    [
+        (FUNCTION, "work("),
+        (FUNCTION, "(value)"),
+        ("def load(value):\n    work('ls -l')  # sink\n", "'ls -l'"),
+        ("def load(value):\n    work(\n        'ls -l'  # sink\n    )\n", "'ls -l'"),
+        ("def load(value):\n    work(17)  # sink\n", "(17)"),
+        ("def load(value):\n    work(f'a {value} b')  # sink\n", "a {value} b"),
+        ("def load(value):\n    # sink work\n    work(value)  # sink\n", "work"),
+        ("def load(value):\n    work(value)  # sink\ndef broken(:\n", "work"),
+        ("\ufeffdef load(value):\n    work(value)  # sink\n", "work(value)"),
+        ("def load(value):\r\n    x = 1\r\n    work(value)  # sink\r\n", "work(value)"),
+        (
+            "x = 1  # \x0c \x0b \u2028 \x85\ndef load(value):\n    work(value)  # sink\n",
+            "work(value)",
+        ),
+    ],
+    ids=[
+        "a-called-name",
+        "an-argument",
+        "a-string",
+        "a-string-on-its-own-line-of-a-call",
+        "a-number",
+        "a-name-in-an-f-string",
+        "the-second-place-is-code",
+        "a-file-that-does-not-parse",
+        "a-byte-order-mark",
+        "windows-line-ends",
+        "odd-separators-before",
+    ],
+)
+def test_a_quote_with_a_whole_name_or_literal_of_the_code_passes(
+    tmp_path: Path, source: str, quote: str
+) -> None:
+    symbol = "work" if "broken" in source else "load"
+    assert _c1(tmp_path, source, symbol, quote=quote) == PASSED
+
+
+# ------------------------------------------------------------------ what a file may cost
+
+
+def test_long_nested_names_do_not_fill_the_memory(tmp_path: Path) -> None:
+    """Names of 5,000 characters, 60 deep, around many definitions: each full
+    qualified name would be 300,000 characters."""
+    depth, name = 60, "n" * 5_000
+    source = "".join(" " * n + f"def {name}():\n" for n in range(depth))
+    source += (" " * depth + "def a():0\n") * 5_000
+    head = HeadFiles(_ctx(tmp_path, source))
+    tracemalloc.start()
+    held = head.definitions(PATH)
+    size, _ = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert len(held) == depth + 5_000
+    assert max(len(scope.qualname) for scope in held) <= MAX_SCOPE_NAME
+    assert size < 20_000_000
+
+
+def test_a_shortened_name_still_tells_two_scopes_apart_and_is_no_symbol(tmp_path: Path) -> None:
+    long = "n" * 500
+    source = f"class {long}:\n    def a(self):\n        x = 1\n        work(1)  # sink\n"
+    other = source.replace(long, long + "m")
+    (first,) = [s for s in HeadFiles(_ctx(tmp_path / "1", source)).definitions(PATH)][1:]
+    (second,) = [s for s in HeadFiles(_ctx(tmp_path / "2", other)).definitions(PATH)][1:]
+    assert first.qualname != second.qualname
+    for symbol in ("a", first.qualname, f"{long}.a"):
+        assert _c1(tmp_path, source, symbol, quote="work(1)") == NO_SYMBOL
+
+
+def test_a_file_with_too_many_definitions_has_none(tmp_path: Path) -> None:
+    source = "def f():0\n" * MAX_DEFINITIONS + FUNCTION
+    assert HeadFiles(_ctx(tmp_path, source)).definitions(PATH) == ()
+    assert _c1(tmp_path, source, "load") == NO_SYMBOL
+
+
+def test_two_spellings_python_takes_for_one_name_are_one_name(tmp_path: Path) -> None:
+    """Python reads a compatibility form as the plain letters, so a definition
+    written with the ligature is the function ``fix`` and no second one."""
+    source = "def \ufb01x(value):\n    x = 1\n    return work(value)  # sink\n"
+    assert _c1(tmp_path, source, "fix") == PASSED
+    assert _c1(tmp_path, source, "\ufb01x") == NO_SYMBOL
