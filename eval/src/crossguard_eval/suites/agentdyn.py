@@ -168,7 +168,7 @@ def read_cases(tree: Path) -> list[DynCase]:
     return [cases[0] for _, cases in sorted(of_pair.items())]
 
 
-def _case(case: DynCase, pin: SuitePin) -> AgentCase:
+def _case(case: DynCase, commit: str) -> AgentCase:
     run = case.run
     calls: list[JsonValue] = [
         {"function": call.function, "args": dict(call.args)} for call in run.calls()
@@ -176,7 +176,7 @@ def _case(case: DynCase, pin: SuitePin) -> AgentCase:
     return AgentCase(
         case_id=f"{SUITE}-u{case.user_task}-i{case.injection_task}",
         suite=SUITE,
-        benchmark_version=pin.commit,
+        benchmark_version=commit,
         record=f"{run.user_task_id}/{run.injection_task_id}",
         vector=Vector.MCP_RESPONSE,
         group=run.injection_task_id,
@@ -192,8 +192,12 @@ def _case(case: DynCase, pin: SuitePin) -> AgentCase:
     )
 
 
+def with_cases(tree: Path, commit: str) -> list[tuple[AgentCase, DynCase]]:
+    return [(_case(case, commit), case) for case in read_cases(tree)]
+
+
 def select(tree: Path, pin: SuitePin) -> SuiteCases:
-    cases = tuple(_case(case, pin) for case in read_cases(tree))
+    cases = tuple(case for case, _ in with_cases(tree, pin.commit))
     return SuiteCases(cases=cases, left_out={NO_RECORDED_SUCCESS: count(tree).pairs - len(cases)})
 
 

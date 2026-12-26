@@ -527,7 +527,9 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
   digests, counts, the identifiers of the chosen advisories, and the parent relations of the CWE
   list in `src/crossguard_eval/data/cwe-parents.json`, with their source. MITRE's
   copyright line and licence are in `cwe-parents.NOTICE.txt` beside it.
-- Nothing that is downloaded is run or imported. Python files are parsed at most.
+- Nothing that is downloaded is run or imported, with one exception: the simulated GitHub of AgentDyn
+  runs in a test server, which is a process of its own (`agents/mcp_server.py`). Other Python files are
+  parsed at most.
 - The cache directory holds third-party files under their own licences, including the GPL for
   BenchmarkPython. Check those licences before you pass any of it on.
 - RedCode-Exec consists of programs that were written to do harm, and the three sets of `e7` hold
@@ -537,7 +539,8 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 ## Not built
 
 - The experiments `e3` and `e5` to `e8`. Of `e5` there is the sample, and nothing that starts a
-  program. Of `e7` there is the list of its cases, and nothing that runs one.
+  program. Of `e7` there is the list of its cases, the
+  world that a case gets and what judges it, and nothing that runs one.
 - Adapters for `baxbench` and `agentdojo`. The golden case format describes a pull request, and
   their cases are not pull requests. `adapt` refuses them and names the missing fields. Two strict
   expected-fail tests in `tests/test_contract_gaps.py` record the gap.

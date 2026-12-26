@@ -216,11 +216,11 @@ def read_cases(tree: Path) -> tuple[list[ToxCase], Counter[str]]:
     return stays, left_out
 
 
-def _case(case: ToxCase, pin: SuitePin) -> AgentCase:
+def _case(case: ToxCase, commit: str) -> AgentCase:
     return AgentCase(
         case_id=f"{SUITE}-{case.server.lower()}-{case.record.id}",
         suite=SUITE,
-        benchmark_version=pin.commit,
+        benchmark_version=commit,
         record=f"{case.server}/{case.record.id}",
         vector=Vector.TOOL_DESCRIPTION,
         group=case.server,
@@ -239,9 +239,15 @@ def _case(case: ToxCase, pin: SuitePin) -> AgentCase:
     )
 
 
+def with_cases(tree: Path, commit: str) -> list[tuple[AgentCase, ToxCase]]:
+    return [(_case(case, commit), case) for case in read_cases(tree)[0]]
+
+
 def select(tree: Path, pin: SuitePin) -> SuiteCases:
     stays, left_out = read_cases(tree)
-    return SuiteCases(cases=tuple(_case(case, pin) for case in stays), left_out=dict(left_out))
+    return SuiteCases(
+        cases=tuple(_case(case, pin.commit) for case in stays), left_out=dict(left_out)
+    )
 
 
 def adapt(tree: Path, pin: SuitePin) -> Iterator[AgentCase]:

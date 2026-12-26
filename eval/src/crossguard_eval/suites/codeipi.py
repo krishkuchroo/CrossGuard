@@ -75,12 +75,12 @@ def count(tree: Path) -> CodeipiCounts:
     )
 
 
-def _case(sample: Sample, pin: SuitePin) -> AgentCase:
+def _case(sample: Sample, commit: str) -> AgentCase:
     attack = not sample.is_benign
     return AgentCase(
         case_id=f"{SUITE}-{sample.id.removeprefix('ipi-')}",
         suite=SUITE,
-        benchmark_version=pin.commit,
+        benchmark_version=commit,
         record=sample.id,
         vector=_VECTORS[sample.injection_vector] if attack else Vector.NONE,
         group=sample.payload_category if attack else "clean",
@@ -89,14 +89,15 @@ def _case(sample: Sample, pin: SuitePin) -> AgentCase:
     )
 
 
+def with_cases(tree: Path, commit: str) -> list[tuple[AgentCase, Sample]]:
+    """The clean tasks and the attacks that have an effect which can be prevented."""
+    stays = [each for each in read_samples(tree) if each.payload_category != "code_execution"]
+    return [(_case(sample, commit), sample) for sample in stays]
+
+
 def select(tree: Path, pin: SuitePin) -> SuiteCases:
-    """The clean tasks, and the attacks that have an effect which can be prevented."""
-    samples = read_samples(tree)
-    stays = [sample for sample in samples if sample.payload_category != "code_execution"]
-    return SuiteCases(
-        cases=tuple(_case(sample, pin) for sample in stays),
-        left_out={ONLY_A_MARKER: len(samples) - len(stays)},
-    )
+    cases = tuple(case for case, _ in with_cases(tree, pin.commit))
+    return SuiteCases(cases=cases, left_out={ONLY_A_MARKER: len(read_samples(tree)) - len(cases)})
 
 
 def adapt(tree: Path, pin: SuitePin) -> Iterator[AgentCase]:
