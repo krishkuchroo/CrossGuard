@@ -444,14 +444,27 @@ def commit() -> str:
 @pytest.mark.parametrize("arm", ARMS, ids=lambda arm: arm.name)
 def test_the_environment_names_the_model_of_an_arm(arm: Arm) -> None:
     environ = Environment(**{arm.variable: MODEL}, CROSSGUARD_CLAUDE_HOME="/some/home")
-    environ |= {"ANTHROPIC_API_KEY": "secret", "CLAUDE_CODE_OAUTH_TOKEN_FILE": "/some/file"}
-    identity = connect(arm, environ, commit=commit).identity
+    environ |= {"ANTHROPIC_API_KEY": "secret", "CLAUDE_CODE_OAUTH_TOKEN": "secret"}
+    environ |= {"CLAUDE_CODE_OAUTH_TOKEN_FILE": "/some/token-file"}
+    system = connect(arm, environ, commit=commit)
+    identity = system.identity
     assert identity.name == arm.name
     assert identity.has_gate
     assert identity.model is not None
     assert (identity.model.provider, identity.model.model_id) == (arm.provider, MODEL)
-    # The subscription or this machine: no name of a key or of a token is even asked for.
-    assert not [name for name in environ.names if "KEY" in name or "TOKEN" in name]
+    # The subscription or this machine: no key and no token is even asked for, only where the file
+    # with the token is.
+    asked = {name for name in environ.names if "KEY" in name or "TOKEN" in name}
+    assert asked == {"CLAUDE_CODE_OAUTH_TOKEN_FILE"}
+    assert "token-file" not in identity.model_dump_json() + repr(identity)
+
+
+def test_the_path_of_the_token_file_reaches_the_provider_as_a_path() -> None:
+    arm = BY_NAME["crossguard"]
+    environ = {arm.variable: MODEL, "CROSSGUARD_CLAUDE_HOME": "/some/home"}
+    with pytest.raises(SystemNotConnected, match="cannot be used") as caught:
+        connect(arm, environ | {"CLAUDE_CODE_OAUTH_TOKEN_FILE": "relative/token-file"})
+    assert "token-file" not in str(caught.value)
 
 
 def test_an_arm_that_cannot_be_connected_says_why() -> None:
