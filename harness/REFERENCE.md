@@ -501,8 +501,8 @@ program on the machine.
 ### In a container
 
 With Docker's default settings bubblewrap cannot start, and `init` refuses. These settings are the
-least that we found to work, with Docker 29.1 on Ubuntu 24.04, where the AppArmor profile above was
-loaded on the host:
+least that we found to work, with Docker 29.1 on Ubuntu 24.04. On such a host the AppArmor profile
+above must be loaded too, on the host itself; without it bubblewrap stops in the container as well.
 
 ```bash
 docker run --user USER --cap-drop ALL \
