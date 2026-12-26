@@ -57,6 +57,7 @@ ONLY_IN = {
     "git.py": {"resource", "signal", "subprocess", "threading"},
     "local_ports.py": {"crossguard_audit", "crossguard_pipeline"},
     "locking.py": {"fcntl"},
+    "loop.py": {"concurrent.futures", "threading"},
     "mcp_server.py": {"importlib", "json", "types"},
     "model_port.py": {"crossguard_pipeline"},
     "judge.py": {"base64", "urllib.parse"},

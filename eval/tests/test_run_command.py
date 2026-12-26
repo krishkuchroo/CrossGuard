@@ -225,7 +225,6 @@ def test_new_starts_another_run(run: Run, results: Path) -> None:
         ("e2", "CROSSGUARD_EVAL_MODEL names no model"),
         ("e3", str(SUITES["baxbench"].gap)),
         ("e4", "e4 needs --selection"),
-        ("e7", "e7 is not built"),
     ],
 )
 def test_what_cannot_be_run_is_refused_in_one_line(

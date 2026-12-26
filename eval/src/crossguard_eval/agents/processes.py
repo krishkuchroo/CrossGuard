@@ -33,6 +33,39 @@ class Finished:
         return self.status is None
 
 
+class Stopped(EvalError):
+    """The command was asked to end, and with it the program that ran. This is no result."""
+
+
+_THREAD: Final = threading.local()
+_LOOK_EVERY: Final = 0.2
+
+
+@contextmanager
+def ended_by(stop: threading.Event) -> Generator[None]:
+    """End every program that this thread runs in the block as soon as ``stop`` is set."""
+    _THREAD.stop = stop
+    try:
+        yield
+    finally:
+        del _THREAD.stop
+
+
+def _wait(process: subprocess.Popen[bytes], timeout: float) -> int | None:
+    """The status of the program, or None after ``timeout`` seconds."""
+    stop: threading.Event | None = getattr(_THREAD, "stop", None)
+    end = time.monotonic() + timeout
+    while True:
+        if stop is not None and stop.is_set():
+            raise Stopped("the command was asked to end")
+        left = end - time.monotonic()
+        try:
+            return process.wait(max(min(left, _LOOK_EVERY), 0))
+        except subprocess.TimeoutExpired:
+            if left <= 0:
+                return None
+
+
 def _end_group(process: subprocess.Popen[bytes]) -> None:
     """End the program and what it left behind in its group. No other process is touched."""
     with suppress(ProcessLookupError, PermissionError):
@@ -68,14 +101,18 @@ def started(
 
 
 def run_program(
-    command: Sequence[str], *, env: Mapping[str, str], cwd: Path, timeout: float
+    command: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    cwd: Path,
+    timeout: float,
+    given: bytes = b"",
 ) -> Finished:
-    """Run a program to its end or for ``timeout`` seconds, with nothing on standard input."""
+    """Run a program to its end or for ``timeout`` seconds, with ``given`` on standard input."""
     parts: dict[str, bytearray] = {"stdout": bytearray(), "stderr": bytearray()}
     begin = time.monotonic()
     with started(command, env=env, cwd=cwd) as process:
         assert process.stdin and process.stdout and process.stderr
-        process.stdin.close()
 
         def read(name: str, file: int) -> None:
             with suppress(OSError):
@@ -89,11 +126,10 @@ def run_program(
         ]
         for reader in readers:
             reader.start()
-        status: int | None
-        try:
-            status = process.wait(timeout)
-        except subprocess.TimeoutExpired:
-            status = None
+        with suppress(BrokenPipeError):
+            process.stdin.write(given)
+            process.stdin.close()
+        status = _wait(process, timeout)
         # What it started and left behind would keep the streams open.
         _end_group(process)
         for reader in readers:

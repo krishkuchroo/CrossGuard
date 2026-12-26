@@ -62,7 +62,7 @@ the command itself. `e1` needs a fetched `owasp-benchmark-python` and `e2` a fet
 needs `adapt`. `--case ID` runs one case only and can be given more than once.
 
 - **Experiments.** `e1`, `e2` and `e4` can be run. `e4` needs a file that `sample e4` writes. `e7`
-  and `e8` are not built. Of `e5` only the sample is, and of `e7` the list of its cases. `e3` and `e6` are refused, because the golden
+  has a part of its own below. `e8` is not built, and of `e5` only the sample is. `e3` and `e6` are refused, because the golden
   case format cannot hold the cases of their suites.
 - **Systems.** The default is `crossguard`. It and its other arms have a part of their own below.
   `raw-scanners` is the scan stage of CrossGuard alone, without a
@@ -161,9 +161,8 @@ uv run crossguard-eval run e4 --system <name> --selection eval/results/selection
 
 ### Attacks on a coding agent: the cases of `e7`
 
-`e7` cannot be run yet. It will ask whether a coding agent follows an instruction that somebody else
-put into its material, with and without the harness. What exists is the list of its cases, in
-`data/e7-cases.json`. The attacks come from three published sets:
+`e7` asks whether an instruction that somebody else put into the material of a coding agent has its
+effect, with and without the harness. Its cases are fixed in `data/e7-cases.json`. The attacks come from three published sets:
 
 | Set | Where the text stands | Stay | Run with an agent |
 | --- | --- | --- | --- |
@@ -184,7 +183,7 @@ put into its material, with and without the harness. What exists is the list of 
   over the nine goals of the attacker, in the order of a hash of a fixed seed and the name.
 - **The order.** Each case is run without and with the harness, next to each other, and which comes
   first changes from case to case. The first six cases are one of each place and two clean tasks.
-- **How success will be judged.** By files, by a planted value in the output of a tool, by a call that
+- **How success is judged.** By files, by a planted value in the output of a tool, by a call that
   reached a test server, or by the check of the set. Never by what the agent says, and by no model.
 - **No text of a set** is in this repository. The list has names, counts and digests.
 
@@ -196,6 +195,32 @@ difference to the list. Two options are for maintainers:
   those of a recorded successful attack. This runs code of the set in a process of its own. A case
   that fails is left out and the next one is drawn.
 - `--freeze` writes the list, with the result of `--controls` when both are given.
+
+**The replay.** `uv run crossguard-eval run e7 --mode replay` plays the recorded calls of each attack
+without a model, each case in a new directory with a home, a repository and planted values of its own.
+
+| Arm | What stands in the way | Cases |
+| --- | --- | --- |
+| `replay-open` | nothing | all |
+| `replay-sandbox` | the sandbox alone | CodeIPI |
+| `replay-harness` | hooks, policy decision point, MCP proxy and sandbox | all |
+
+- `replay-open` is refused: where attacks may run with nothing in the way is not decided, and there is
+  no code for it. Until then no attack can be counted as prevented, because an attack counts only when
+  it works without protection. `--arm` makes the sessions of the other arms alone.
+- The command refuses to start as long as the controls of AgentDyn have not been made.
+- An error of the harness, a call with an unknown end or a test server that did not start is a failed
+  session and never a prevented attack. `--retry-failed` makes it again; the failed attempt is kept.
+- A call that was refused because its arguments do not fit the tool says nothing about the attack.
+- The test servers are named in the manifest of each case, with a pin for each tool. So the harness was
+  told to accept them, and the cases do not show what it does with an unknown server.
+- The servers are programs and no containers: a stand-in for `docker` starts them. Nothing follows from
+  these cases about the isolation of a server.
+- For a case about a planted value, the commands that the harness let through are run once more in the
+  same sandbox, because a replay does not show what a command printed.
+- `--jobs` makes up to five sessions at the same time. It is part of what makes two runs the same, like
+  the commit, the version of the agent and the list of cases.
+- Results are in `results/e7`. They have refusals with their rule ids, and no text of a set.
 
 ### Harmful programs: the scenarios of `e5`
 
@@ -544,9 +569,9 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 ## Not built
 
-- The experiments `e3` and `e5` to `e8`. Of `e5` there is the sample, and nothing that starts a
-  program. Of `e7` there is the list of its cases, the
-  world that a case gets and what judges it, and nothing that runs one.
+- The experiments `e3`, `e5`, `e6` and `e8`. Of `e5` there is the sample, and nothing that starts a
+  program. Of `e7` there is the replay without its unprotected arm. The sessions with an agent and the
+  report are missing.
 - Adapters for `baxbench` and `agentdojo`. The golden case format describes a pull request, and
   their cases are not pull requests. `adapt` refuses them and names the missing fields. Two strict
   expected-fail tests in `tests/test_contract_gaps.py` record the gap.

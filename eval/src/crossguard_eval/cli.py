@@ -23,7 +23,9 @@ from typing import Final
 
 from .agents.cases import SuiteCases
 from .agents.choice import case_list_path, list_bytes, load_case_list, make_case_list
+from .agents.command import DEFAULT_WORLDS, Lab, Wanted, run_agent_cases
 from .agents.controls import run_controls
+from .agents.results import MAX_JOBS, Arm, Mode
 from .agents.tasks import load_tasks
 from .attacks.choose import (
     AttackSet,
@@ -191,6 +193,62 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
     )
     _add_results_option(command)
     _add_cache_option(command)
+    agents = command.add_argument_group("only for e7, which takes none of the choices of cases")
+    agents.add_argument(
+        "--mode",
+        type=Mode,
+        choices=tuple(Mode),
+        help="what is made: replay plays recorded calls without a model",
+    )
+    agents.add_argument(
+        "--arm",
+        action="append",
+        type=Arm,
+        choices=tuple(Arm),
+        default=[],
+        dest="arms",
+        help="make the sessions of this arm only; can be given more than once",
+    )
+    agents.add_argument(
+        "--jobs",
+        type=int,
+        choices=range(1, MAX_JOBS + 1),
+        default=1,
+        help="how many sessions are made at the same time, in every arm (default: 1)",
+    )
+    agents.add_argument(
+        "--worlds-dir",
+        type=Path,
+        metavar="DIR",
+        help="where each session gets a directory of its own; a short path, not a temporary one "
+        f"(default: {DEFAULT_WORLDS.name} in the home directory)",
+    )
+    agents.add_argument(
+        "--toolchain-dir",
+        type=Path,
+        action="append",
+        default=[],
+        dest="toolchains",
+        metavar="DIR",
+        help="what programs in the sandbox may read besides (default: the Python of this command)",
+    )
+
+
+def _run_agents(ctx: EvalContext, args: argparse.Namespace, lab: Lab) -> int:
+    wanted = Wanted(
+        mode=args.mode,
+        arms=args.arms,
+        jobs=args.jobs,
+        worlds_dir=DEFAULT_WORLDS if args.worlds_dir is None else args.worlds_dir,
+        toolchains=args.toolchains,
+        new=args.new,
+        retry_failed=args.retry_failed,
+    )
+    try:
+        missing = run_agent_cases(ctx, resolve_results_dir(args.results_dir), wanted, lab, _say)
+    except SystemPaused as error:
+        return _refused(f"paused ({text_of(error)}): the same command goes on with this run")
+    return EXIT_OK if missing is None else _refused(missing)
 
 
 def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
@@ -489,6 +547,13 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
             return "the sample of e1 is drawn from one run"
     if args.command != "run":
         return None
+    if args.experiment == "e7":
+        chosen = args.case_ids or args.selection or args.part or args.audit_dir
+        if chosen or args.repetition > 1 or args.system != DEFAULT_SYSTEM:
+            return "the cases and arms of e7 are fixed: it takes none of these options"
+        return "e7 needs --mode" if args.mode is None else None
+    if args.mode or args.arms or args.jobs > 1 or args.worlds_dir or args.toolchains:
+        return "--mode, --arm, --jobs, --worlds-dir and --toolchain-dir are for e7"
     if args.selection is not None and args.experiment not in SAMPLED:
         return f"--selection is for {', '.join(SAMPLED)}"
     if args.part is not None and args.selection is None:
@@ -566,6 +631,7 @@ def _run(
     pins_dir: Path,
     manifests_dir: Path,
     systems: Mapping[str, MakeSystem],
+    lab: Lab,
 ) -> int:
     if args.command == "suites":
         _print_suites(pins_dir)
@@ -584,6 +650,8 @@ def _run(
         pins_dir=pins_dir,
         manifests_dir=manifests_dir,
     )
+    if args.command == "run" and args.experiment == "e7":
+        return _run_agents(ctx, args, lab)
     if args.command == "run":
         return _run_experiment(ctx, args, systems)
     if args.command == "sample" and args.experiment == "e5":
@@ -621,6 +689,7 @@ def main(
     pins_dir: Path | None = None,
     manifests_dir: Path | None = None,
     systems: Mapping[str, MakeSystem] | None = None,
+    lab: Lab | None = None,
 ) -> int:
     """Run one command. The keyword arguments are for the tests; no option sets them."""
     known = SYSTEMS if systems is None else systems
@@ -637,6 +706,7 @@ def main(
                 default_pins_dir() if pins_dir is None else pins_dir,
                 default_manifests_dir() if manifests_dir is None else manifests_dir,
                 known,
+                Lab() if lab is None else lab,
             )
     except (EvalError, OSError) as error:
         # The cache can be unreadable, or the disk full, at almost any step.
