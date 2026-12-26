@@ -392,7 +392,7 @@ are pinned, not yet confirmed.
 | 3. `denyWrite` inside the workspace | `test_spike_workspace_deny_write.py::test_deny_write_bites_inside_the_workspace` | `test_spike_unit.py::test_item3_...` | no: written, not run |
 | 4. `PreToolUse` fires on MCP tool calls | `test_spike_mcp_hook.py::test_the_hook_runs_for_an_mcp_tool_call`, `::test_a_blocking_hook_stops_an_mcp_tool_call` | `test_spike_unit.py::test_item4_...` (matcher `*`) | no: written, not run |
 | 5. auto-memory is off | `test_spike_auto_memory.py::test_no_memory_file_appears` | `test_spike_unit.py::test_item5_...` | no: written, not run |
-| 6. the sandbox inside a Linux container | `test_spike_linux_container.py::test_init_probes_pass_inside_a_linux_container` | `test_spike_unit.py::test_item6_...` | no: written, not run |
+| 6. the sandbox inside a Linux container | `test_spike_linux_container.py::test_init_probes_pass_inside_a_linux_container` | `test_spike_unit.py::test_item6_...` | this test: no. `init` with a script in the place of the model: yes, see "In a container" |
 
 Rows of the spec's Appendix D that the owner's spike confirmed on 2026-12-19 are pinned in
 `test_spike_confirmed_rows.py`: `test_egress_allowlist_holds_for_curl_and_python`,
@@ -445,7 +445,8 @@ so a megabyte brace pattern is denied within a memory and time bound the test st
 `harness/tests/test_real_cli.py` runs `init`, `exec`, `replay` and an unattended `run` with the real
 `claude` executable and the real sandbox in a throwaway home. It needs no login and contacts no model.
 One test plays calls to MCP servers; a program named `docker` starts a local stand-in there, so no
-container runs. The module is marked `integration` and runs with `CROSSGUARD_REAL_CLI=1`. It passed on macOS with Claude Code 2.1.353; it has not run on Linux.
+container runs. The module is marked `integration` and runs with `CROSSGUARD_REAL_CLI=1`. It passed on macOS
+with Claude Code 2.1.353 and on Ubuntu 24.04 (x86-64) with 2.1.354.
 
 Until then the check had never passed, for two reasons it found:
 
@@ -471,6 +472,60 @@ refused. On Linux `GIT_SSH_COMMAND` holds the sign-in for the sandbox's own prox
 The probe accepts it only when `HTTP_PROXY`, which every sandboxed command has, holds the same.
 
 A program that writes into a denied directory gets no error on Linux, and its file is lost.
+
+### On Linux
+
+The sandbox needs the packages `bubblewrap` and `socat`. When `init` fails, it tries bubblewrap once
+outside any session and says what is missing. It changes nothing itself.
+
+Ubuntu 24.04 and newer stop bubblewrap with AppArmor (`loopback: Failed RTM_NEWADDR`). Allow that one
+program, then run `init` again:
+
+```bash
+sudo tee /etc/apparmor.d/bwrap <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+
+  include if exists <local/bwrap>
+}
+EOF
+sudo systemctl reload apparmor
+```
+
+Do not set `kernel.apparmor_restrict_unprivileged_userns` to 0: that lifts the restriction for every
+program on the machine.
+
+### In a container
+
+With Docker's default settings bubblewrap cannot start, and `init` refuses. These settings are the
+least that we found to work, with Docker 29.1 on Ubuntu 24.04, where the AppArmor profile above was
+loaded on the host:
+
+```bash
+docker run --user USER --cap-drop ALL \
+  --security-opt no-new-privileges \
+  --security-opt seccomp=harness/container/seccomp.json \
+  --security-opt apparmor=unconfined \
+  --security-opt systempaths=unconfined \
+  IMAGE
+```
+
+`USER` is not root. The image needs `bubblewrap`, `socat`, `git`, `curl`, `python3`, `claude` and `opa`.
+
+| Opening | Why it is needed | What it gives up |
+| --- | --- | --- |
+| our seccomp profile: Docker's default plus `clone` and `unshare` for new user, process, network and mount namespaces, `mount`, `umount2` and `pivot_root` | without any one of them bubblewrap stops | programs in the container reach more of the kernel: a fault in its namespace or mount code can be tried from there. New cgroup, host name and IPC namespaces stay refused |
+| `apparmor=unconfined` | Docker's own profile refuses the mounts | AppArmor no longer limits the container |
+| `systempaths=unconfined` | the kernel lets the sandbox have its own `/proc` only when nothing in the container's `/proc` is covered | paths such as `/proc/keys` and `/proc/interrupts` can be read; `/proc/kcore` and writing under `/proc/sys` were still refused to a user who is not root and has no capabilities |
+
+Never add `--privileged` or a capability; neither is needed. Claude Code's setting
+`enableWeakerNestedSandbox` is not needed either, and the harness does not set it.
+
+The profile is `seccomp/default.json` of [moby/profiles](https://github.com/moby/profiles) at
+`9ee3204f0d0c` (Apache-2.0) with two rules added at its end; a test compares it with the original.
 
 `harness/tests/probes/test_probe_integration.py` does the same with a live model that copies the
 commands. It needs a login, is gated by `CROSSGUARD_SPIKE=1` and has not passed.
