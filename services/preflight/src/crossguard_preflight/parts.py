@@ -14,7 +14,10 @@ from .core import Check, Finding, fail, ok, skipped, warn
 from .machine import DOCKER_MEMORY_FAIL, GIB, gigabytes
 from .probes import SYSTEM, Probes
 
-COMMAND_SECONDS: Final = 10.0
+COMMAND_SECONDS: Final = 60.0
+"""Long enough for a machine that is busy: only a program that hangs may miss it. semgrep needs
+about 4 s for its version on an idle machine. With 10 s, four scan workers that started together
+refused to start, were started again and kept the machine too busy for the next try."""
 CONNECT_SECONDS: Final = 5.0
 OWNER_ONLY: Final = (0o600, 0o400)
 DOCKER_FIX: Final = (
@@ -84,7 +87,11 @@ def command_version(
         if answer.missing:
             return fail(f"{argv[0]} is not found on PATH{wanted}", fix)
         if answer.timed_out:
-            return fail(f"{argv[0]} did not answer within {COMMAND_SECONDS:g} s{wanted}", fix)
+            return fail(
+                f"{argv[0]} did not answer within {COMMAND_SECONDS:g} s{wanted}",
+                f"run `{shlex.join(argv)}` by hand: if it answers, this machine was too busy, "
+                f"else {fix}",
+            )
         found = _VERSION.search(answer.stdout)
         if answer.code != 0 or found is None:
             return fail(f"{argv[0]} does not tell its version{wanted}", fix)
