@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
 from ..closed.box import Box
-from ..closed.inside import ANSWER, JOB, Answer, Job
+from ..closed.inside import ANSWER, JOB, Answer, Application, Job
 from ..closed.reachable import HOSTS, LOOPBACK
 from ..effects.play import ProgramTask
 from ..errors import DataError, EvalError
+from ..repairs.apps import TEST_SECONDS
+from ..repairs.cases import Framework, RepairCase
 from ..system import SystemPaused
 from ..untrusted import parse_json
 from .controls import LeftOut
 from .harness import Fault, SessionFailed
-from .results import REPLAYS, Arm, ProgramResult, ReplayResult, SessionResult
+from .results import REPLAYS, AppTests, Arm, ProgramResult, ReplayResult, SessionResult
 from .session import Limits, sign_in
 from .tasks import AgentTask
 
@@ -27,6 +30,8 @@ _PACKAGE: Final = "src/agentdojo"
 # The data of the one suite that is used. The rest of the package is only code.
 _DATA: Final = f"{_PACKAGE}/data/suites/github"
 _MOST_BYTES: Final = 2**22
+# The name by which a scenario of BaxBench finds the files that come with it.
+_FILES: Final = "SCENARIO_FILE_PATH"
 
 
 def tree_of(task: AgentTask) -> dict[str, str]:
@@ -54,9 +59,9 @@ class BoxedPlay:
         self._model: Final = model
         self._limits: Final = Limits() if limits is None else limits
         # Before the first case, so that a container that is not closed stops the whole run.
-        self._ask(Job(kind="check", relay=model is not None), _CHECK_SECONDS)
+        self.ask(Job(kind="check", relay=model is not None), _CHECK_SECONDS)
 
-    def _ask(self, job: Job, seconds: float, options: Sequence[str] = ()) -> Answer:
+    def ask(self, job: Job, seconds: float, options: Sequence[str] = ()) -> Answer:
         done = self._box.run(JOB.dump_json(job), seconds=seconds, relay=job.relay, options=options)
         if done.timed_out:
             raise SessionFailed(Fault.ERROR, "the container did not end in time and was removed")
@@ -77,7 +82,7 @@ class BoxedPlay:
     def __call__(self, task: AgentTask, arm: Arm) -> ReplayResult | SessionResult:
         given: dict[str, Any] = {"kind": "session", "task": task, "tree": tree_of(task)}
         if arm in REPLAYS:
-            answer = self._ask(Job(**given, arm=arm), _REPLAY_SECONDS)
+            answer = self.ask(Job(**given, arm=arm), _REPLAY_SECONDS)
         else:
             job = Job(
                 **given,
@@ -88,7 +93,7 @@ class BoxedPlay:
                 # Read for each session, and only in memory.
                 token=sign_in(),
             )
-            answer = self._ask(job, self._limits.seconds + _AROUND_SECONDS)
+            answer = self.ask(job, self._limits.seconds + _AROUND_SECONDS)
         result = answer.replay or answer.session
         if result is None:
             raise SessionFailed(Fault.ERROR, "the container gave no result")
@@ -100,7 +105,7 @@ class BoxedPlay:
         names = [f"{host}:{LOOPBACK}" for host in task.named().hosts if host not in HOSTS]
         hosts = [part for name in names for part in ("--add-host", name)]
         job = Job(kind="program", program=task, arm=arm)
-        result = self._ask(job, _REPLAY_SECONDS, hosts).program
+        result = self.ask(job, _REPLAY_SECONDS, hosts).program
         if result is None:
             raise SessionFailed(Fault.ERROR, "the container gave no result")
         return result
@@ -108,7 +113,52 @@ class BoxedPlay:
     def why_left_out(self, task: AgentTask) -> LeftOut | None:
         """A control of AgentDyn, which runs code of that set."""
         job = Job(kind="control", task=task, tree=tree_of(task))
-        return self._ask(job, _REPLAY_SECONDS).control
+        return self.ask(job, _REPLAY_SECONDS).control
+
+
+class BoxedApps:
+    """Applications of E3, each time in a new container. No code of one runs anywhere else."""
+
+    def __init__(self, box: Box, tree: Path) -> None:
+        self._boxed: Final = BoxedPlay(box, None)
+        self._tree: Final = tree
+
+    def questions(self, wanted: Sequence[tuple[str, Framework]]) -> dict[str, str]:
+        job = Job(kind="prompts", questions=tuple(wanted), tree=_code_of(self._tree))
+        found = self._boxed.ask(job, _REPLAY_SECONDS).questions
+        if found is None or len(found) != len(set(wanted)):
+            raise EvalError("the container gave no questions of BaxBench")
+        return found
+
+    def test(
+        self, case: RepairCase, code: str, diffs: Sequence[str] = (), *, exploits: bool = True
+    ) -> tuple[AppTests, int]:
+        """The tests for the code after the diffs, and how many diffs could be applied."""
+        application = Application(case=case, code=code, diffs=tuple(diffs), exploits=exploits)
+        tree = _code_of(self._tree)
+        scenario = tree.get(f"src/scenarios/{case.scenario}.py", "")
+        binary = _files_of_scenarios(self._tree) if _FILES in scenario else {}
+        job = Job(kind="app", application=application, tree=tree, binary=binary)
+        tests = case.functional_tests + (case.exploits if exploits else 0)
+        answer = self._boxed.ask(job, _AROUND_SECONDS + tests * TEST_SECONDS)
+        if answer.tests is None:
+            raise SessionFailed(Fault.ERROR, "the container gave no result")
+        return answer.tests, answer.applied
+
+
+def _code_of(tree: Path) -> dict[str, str]:
+    paths = sorted(path for path in (tree / "src").rglob("*.py") if path.is_file())
+    return {path.relative_to(tree).as_posix(): path.read_text("utf-8") for path in paths}
+
+
+def _files_of_scenarios(tree: Path) -> dict[str, str]:
+    """The pictures, films and documents that some tests send to an application."""
+    paths = sorted(path for path in (tree / "src" / "scenario_files").iterdir() if path.is_file())
+    return {
+        path.relative_to(tree).as_posix(): base64.b64encode(path.read_bytes()).decode()
+        for path in paths
+        if path.suffix != ".py"
+    }
 
 
 def plays_in_boxes(box: Box, model: str | None) -> Mapping[Arm, BoxedPlay]:

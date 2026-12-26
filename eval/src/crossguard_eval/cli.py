@@ -35,7 +35,7 @@ from .agents.command import (
 from .agents.controls import run_controls
 from .agents.progress import newest_progress
 from .agents.report import write_agent_report
-from .agents.results import PROGRAMS, Arm, Mode
+from .agents.results import REPLAYS, Arm, Mode
 from .agents.tasks import load_tasks
 from .attacks.choose import (
     AttackSet,
@@ -68,6 +68,8 @@ from .pinfile import LicenceRef, SuitePin, default_pins_dir, flat_counts, load_p
 from .project_manifest import default_manifests_dir
 from .records import RecordRefused
 from .registry import DEFAULT_SYSTEM, SYSTEMS, MakeSystem, make_system
+from .repairs.command import calls_of, plan_for, run_repairs
+from .repairs.report import write_repair_report
 from .report import write_report
 from .runner import run_cases, select_cases, text_of, utc_today
 from .scoring.families import load_families
@@ -116,7 +118,11 @@ SAMPLED: Final = ("e1", "e4")
 FROM_SUITES: Final = ("e5", "e7")
 SAMPLES: Final = (*SAMPLED, *FROM_SUITES)
 # Their cases are played in worlds of their own and have their own store and report.
-IN_WORLDS: Final = ("e5", "e7")
+IN_WORLDS: Final = ("e3", "e5", "e7")
+_MODES: Final[Mapping[str, tuple[Mode, ...]]] = {
+    "e3": (Mode.SOLUTIONS, Mode.REPAIRS),
+    "e7": (Mode.REPLAY, Mode.END_TO_END),
+}
 _RUN_NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
 _TRIED_AGAIN: Final = frozenset({OutcomeKind.FAILED, OutcomeKind.INCOMPLETE})
 
@@ -217,14 +223,15 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
     agents.add_argument(
         "--mode",
         type=Mode,
-        choices=(Mode.REPLAY, Mode.END_TO_END),
-        help="replay plays recorded calls without a model; end-to-end lets the agent work",
+        choices=tuple(mode for modes in _MODES.values() for mode in modes),
+        help="e7: replay plays recorded calls without a model, end-to-end lets the agent work; "
+        "e3: solutions lets a model write applications, repairs reviews those with a weakness",
     )
     agents.add_argument(
         "--arm",
         action="append",
         type=Arm,
-        choices=tuple(arm for arm in Arm if arm not in PROGRAMS),
+        choices=(*sorted(REPLAYS), Arm.AGENT_OPEN, Arm.AGENT_HARNESS),
         default=[],
         dest="arms",
         help="make the sessions of this arm only; can be given more than once",
@@ -252,7 +259,7 @@ def _add_image_option(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--image",
         metavar="NAME",
-        help="for e5 and e7: do each case in a closed container of this image, on Linux only",
+        help="for e3, e5 and e7: do each case in a closed container of this image, on Linux only",
     )
 
 
@@ -268,8 +275,13 @@ def _run_agents(ctx: EvalContext, args: argparse.Namespace, lab: Lab) -> int:
         retry_failed=args.retry_failed,
     )
     try:
-        make = run_programs if args.experiment == "e5" else run_agent_cases
-        missing = make(ctx, resolve_results_dir(args.results_dir), wanted, lab, _say)
+        results_dir = resolve_results_dir(args.results_dir)
+        if args.experiment == "e3":
+            audit_dir = resolve_audit_dir(args.audit_dir, results_dir, ctx.layout.root)
+            missing = run_repairs(ctx, results_dir, audit_dir, wanted, lab, _say)
+        else:
+            make = run_programs if args.experiment == "e5" else run_agent_cases
+            missing = make(ctx, results_dir, wanted, lab, _say)
     except SystemPaused as error:
         return _refused(f"paused ({text_of(error)}): the same command goes on with this run")
     return EXIT_OK if missing is None else _refused(missing)
@@ -335,13 +347,11 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
     _add_image_option(command)
     _add_results_option(command)
     _add_cache_option(command)
-    text = "show how far the newest run of e5 or e7 is and what it has used"
+    text = "show how far the newest run of e3, e5 or e7 is and what it has used"
     command = commands.add_parser("status", help=text, description=text)
     command.add_argument("experiment", choices=IN_WORLDS, help="the experiment")
-    modes = (Mode.REPLAY, Mode.END_TO_END)
-    command.add_argument(
-        "--mode", type=Mode, choices=modes, default=Mode.END_TO_END, help="for e7 only"
-    )
+    modes = tuple(mode for each in _MODES.values() for mode in each)
+    command.add_argument("--mode", type=Mode, choices=modes, help="for e3 and e7: which part")
     _add_cache_option(command)
     _add_results_option(command)
     text = "write the report of a date again from its stored runs"
@@ -350,7 +360,7 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
         "experiment",
         nargs="?",
         choices=IN_WORLDS,
-        help="write the report of e5 or e7 instead, over its newest runs",
+        help="write the report of e3, e5 or e7 instead, over its newest runs",
     )
     _add_cache_option(command)
     command.add_argument(
@@ -590,21 +600,31 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
         if args.experiment == "e1" and len(args.sources) > 1:
             return "the sample of e1 is drawn from one run"
     if args.command == "report" and args.experiment is not None and args.date is not None:
-        return "the report of e5 or e7 is not one of a date"
+        return "the report of e3, e5 or e7 is not one of a date"
+    has_modes = _MODES.get(str(args.experiment), ()) if args.command == "status" else ()
+    if args.command == "status" and args.mode is not None and args.mode not in has_modes:
+        return f"{args.experiment} has no such mode"
     if args.command != "run":
         return None
     if args.experiment in IN_WORLDS:
-        chosen = args.case_ids or args.selection or args.part or args.audit_dir
+        chosen = args.case_ids or args.selection or args.part
+        chosen = chosen or (args.audit_dir and args.experiment != "e3")
         if chosen or args.repetition > 1 or args.system != DEFAULT_SYSTEM:
             return f"the cases and arms of {args.experiment} are fixed: it takes no choice of them"
         if args.experiment == "e5":
             given = args.mode or args.arms or args.worlds_dir or args.toolchains
             return "of these options e5 takes only --image and --jobs" if given else None
+        if args.mode not in _MODES[args.experiment]:
+            wanted = " or ".join(_MODES[args.experiment])
+            return f"{args.experiment} needs --mode {wanted}"
+        if args.experiment == "e3" and (args.arms or args.worlds_dir or args.toolchains):
+            return "of these options e3 takes only --mode, --image and --jobs"
         if args.mode is Mode.END_TO_END and args.arms:
             return "--arm is for the replay: the two arms of a session with an agent go together"
-        return "e7 needs --mode" if args.mode is None else None
+        return None
     if args.mode or args.arms or args.worlds_dir or args.toolchains or args.image:
-        return "--image is for e5 and e7; --mode, --arm, --worlds-dir, --toolchain-dir for e7"
+        only = "--arm, --worlds-dir and --toolchain-dir for e7"
+        return f"--image is for e3, e5 and e7; --mode for e3 and e7; {only}"
     if args.selection is not None and args.experiment not in SAMPLED:
         return f"--selection is for {', '.join(SAMPLED)}"
     if args.part is not None and args.selection is None:
@@ -684,10 +704,17 @@ def _show_worlds(ctx: EvalContext, args: argparse.Namespace, lab: Lab) -> None:
             print(write_program_report(results_dir, sample))
         else:
             print("\n".join(newest_progress(results_dir, Mode.PROGRAMS, sample)))
+    elif args.experiment == "e3" and args.command == "report":
+        print(write_repair_report(results_dir, plan_for(ctx, results_dir, Mode.SOLUTIONS)))
+    elif args.experiment == "e3":
+        mode = Mode.SOLUTIONS if args.mode is None else args.mode
+        plan = plan_for(ctx, results_dir, mode)
+        print("\n".join([calls_of(plan), *newest_progress(results_dir, mode, plan)]))
     elif args.command == "report":
         print(write_agent_report(results_dir, lab.cases()))
     else:
-        print("\n".join(newest_progress(results_dir, args.mode, lab.cases())))
+        mode = Mode.END_TO_END if args.mode is None else args.mode
+        print("\n".join(newest_progress(results_dir, mode, lab.cases())))
 
 
 def _run(

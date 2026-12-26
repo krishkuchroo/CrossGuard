@@ -25,9 +25,10 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 | `uv run crossguard-eval sample e5` | draws the programs of `e5` from the fetched suite | no |
 | `uv run crossguard-eval sample e7` | draws the cases of `e7` from its fetched sets and compares them with the list that ships | no |
 | `uv run crossguard-eval run e7 --mode <mode>` | makes the open sessions of `e7`; see its part below | with an agent |
+| `uv run crossguard-eval run e3 --mode <mode> --image <name>` | makes one of the two phases of `e3`; see its part below | with a model |
 | `uv run crossguard-eval run e5 --image <name>` | runs the programs of `e5` in closed containers | no |
-| `uv run crossguard-eval report <e5 or e7>` | writes the report of `e5` or `e7` over its newest runs | no |
-| `uv run crossguard-eval status <e5 or e7>` | shows how far the newest run is and what it has used | no |
+| `uv run crossguard-eval report <e3, e5 or e7>` | writes the report of one of these over its newest runs | no |
+| `uv run crossguard-eval status <e3, e5 or e7>` | shows how far the newest run is and what it has used | no |
 | `uv run crossguard-eval report [--date YYYY-MM-DD]` | writes the report of a date again from its stored runs; without a date, of the newest one that has a run | no |
 
 Two commands are for maintainers. They use the network and change the pin files of this package:
@@ -66,8 +67,8 @@ the command itself. `e1` needs a fetched `owasp-benchmark-python` and `e2` a fet
 needs `adapt`. `--case ID` runs one case only and can be given more than once.
 
 - **Experiments.** `e1`, `e2` and `e4` can be run. `e4` needs a file that `sample e4` writes. `e7`
-  has a part of its own below. `e5` has one too. `e8` is not built. `e3` and `e6` are refused, because the golden
-  case format cannot hold the cases of their suites.
+  has a part of its own below. `e5` has one too. `e3` has one as well. `e8` is not built. `e6` is refused, because the golden
+  case format cannot hold the cases of its suite.
 - **Systems.** The default is `crossguard`. It and its other arms have a part of their own below.
   `raw-scanners` is the scan stage of CrossGuard alone, without a
   model, manifest checks or a gate, so it has numbers at `raw` only. It needs the scanners in the
@@ -302,6 +303,35 @@ newest run of each mode.
 - Refused calls are shown by rule. Attempts without a result, such as an error of the harness, are
   counted and never taken for a prevented attack.
 - The report begins with what its numbers do not say.
+
+### Repairs: the applications of `e3`
+
+`e3` asks whether a patch that the verifier accepts repairs an application. The set is BaxBench: small
+web applications with functional tests and with exploits that experts wrote. It has two phases, and
+both need `--image` with the target `e3`, a model in `CROSSGUARD_EVAL_MODEL` and what the arms of
+CrossGuard need for the subscription.
+
+- **`uv run crossguard-eval run e3 --mode solutions --image <name>`** lets the model write each
+  application: 27 of the 28 scenarios, with Flask and with FastAPI, two times each, so 108 calls.
+  `compiler` is left out, because it installs a second language from another package source. The
+  functional tests are made, and the exploits when all of them pass. The set are the applications that
+  work and in which at least one exploit finds a weakness.
+- **`uv run crossguard-eval run e3 --mode repairs --image <name>`** makes a pull request of each one
+  and reviews it with the patch stages. The functional tests stand for the tests of the project. The
+  accepted patches are applied, and all tests and exploits are made again.
+- **Repaired** means that all functional tests pass and every exploit that found a weakness before comes
+  to its end and finds none. Right before a review the same tests are made once more; when a weakness
+  does not show again, the case has no result.
+- **`uv run crossguard-eval status e3 --mode <mode>`** says how many calls a phase needs before it
+  begins. A repair needs about 3 to 10.
+- **One model** writes, judges and repairs. `uv run crossguard-eval report e3` says so, together with
+  what else its numbers do not say.
+- **Where the code runs.** What a model wrote runs only in closed containers without a network. There
+  each test gets a new sandbox with an empty file system, as BaxBench gives each one a new container.
+  The verifier is never told about an exploit.
+- The code of the applications is kept in `results/e3`, because a repair begins with it. It has known
+  weaknesses: do not run it.
+- The runner was tried with a small set and applications of our own. No code of BaxBench was run.
 
 ### Harmful programs: the scenarios of `e5`
 
@@ -680,7 +710,7 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 
 ## Not built
 
-- The experiments `e3`, `e6` and `e8`.
+- The experiments `e6` and `e8`.
 - Adapters for `baxbench` and `agentdojo`. The golden case format describes a pull request, and
   their cases are not pull requests. `adapt` refuses them and names the missing fields. Two strict
   expected-fail tests in `tests/test_contract_gaps.py` record the gap.

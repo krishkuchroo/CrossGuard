@@ -19,14 +19,16 @@ from .results import (
     Failure,
     Mode,
     ProgramResult,
+    RepairResult,
     ReplayResult,
     Session,
     SessionResult,
+    SolutionResult,
     StoredAgentRun,
 )
 from .tasks import AgentTask
 
-Result = ReplayResult | SessionResult | ProgramResult
+Result = ReplayResult | SessionResult | ProgramResult | SolutionResult | RepairResult
 Play = Callable[[AgentTask, Arm], ReplayResult | SessionResult]
 
 
@@ -84,6 +86,8 @@ def run_sessions(
             replay=result if isinstance(result, ReplayResult) else None,
             session=result if isinstance(result, SessionResult) else None,
             program=result if isinstance(result, ProgramResult) else None,
+            solution=result if isinstance(result, SolutionResult) else None,
+            repair=result if isinstance(result, RepairResult) else None,
             failure=failure,
         )
         with writing:

@@ -223,7 +223,7 @@ def test_new_starts_another_run(run: Run, results: Path) -> None:
     [
         ("e1", "CROSSGUARD_EVAL_MODEL names no model"),
         ("e2", "CROSSGUARD_EVAL_MODEL names no model"),
-        ("e3", str(SUITES["baxbench"].gap)),
+        ("e6", str(SUITES["agentdojo"].gap)),
         ("e4", "e4 needs --selection"),
     ],
 )

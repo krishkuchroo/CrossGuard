@@ -49,7 +49,7 @@ _VERDICT: Final = "verdict"
 _SEED: Final = 1
 # What the environment may say about a provider. No key and no token is in it: a token is named by
 # the path of its file, which the provider reads at each call.
-_PASSED_ON: Final = (
+PASSED_ON: Final = (
     "CLAUDE_CODE_OAUTH_TOKEN_FILE",
     "CROSSGUARD_CLAUDE_BIN",
     "CROSSGUARD_CLAUDE_HOME",
@@ -197,7 +197,7 @@ def connect(
     arm: Arm, environ: Mapping[str, str], *, commit: Callable[[], str] = measured_commit
 ) -> PipelineSystem:
     """The arm with the model that the environment names for it."""
-    config = {name: environ[name] for name in _PASSED_ON if name in environ}
+    config = {name: environ[name] for name in PASSED_ON if name in environ}
     config |= {"LLM_PROVIDER": arm.provider.value, "LLM_MODEL_ID": environ.get(arm.variable, "")}
     if not config["LLM_MODEL_ID"]:
         raise SystemNotConnected(f"{arm.name} cannot be run: {arm.variable} names no model")

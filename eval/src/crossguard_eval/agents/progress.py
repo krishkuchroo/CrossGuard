@@ -50,11 +50,17 @@ def _results(run: StoredAgentRun, sessions: Iterable[Session]) -> list[AgentOutc
 
 def _tokens(outcomes: Iterable[AgentOutcome]) -> tuple[int, int]:
     """Tokens that went in, those of the cache included, and tokens that came out."""
+    outcomes = list(outcomes)
     usages = [outcome.session.usage for outcome in outcomes if outcome.session is not None]
+    uses = [each.use for outcome in outcomes if (each := outcome.solution or outcome.repair)]
     given = sum(
         each.input_tokens + each.cache_read_tokens + each.cache_write_tokens for each in usages
     )
-    return given, sum(each.output_tokens for each in usages)
+    given += sum(each.input_tokens or 0 for each in uses)
+    made = sum(each.output_tokens for each in usages) + sum(
+        each.output_tokens or 0 for each in uses
+    )
+    return given, made
 
 
 def _spent(seconds: float, given: float, made: float) -> str:
