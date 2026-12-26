@@ -18,7 +18,7 @@ from typing import Any, Final, Literal
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from ..errors import DataError, EvalError
-from ..untrusted import parse_json
+from ..untrusted import parse_json, shown
 from .client import play
 from .processes import Finished, run_program
 from .tasks import ToolCall
@@ -98,15 +98,35 @@ class Decision(_Printed):
     rule_id: str
 
 
+class _Start(_Printed):
+    """The two fields that a report also has when the session did not start."""
+
+    status: str
+    reason: str | None = None
+
+
 class _LastLine(_Printed):
-    session: SessionReport
+    session: dict[str, Any]
 
 
 _EXEC: Final = TypeAdapter(ExecAnswer)
 _ROW: Final = TypeAdapter(ReplayRow)
 _LAST: Final = TypeAdapter(_LastLine)
 _DECISION: Final = TypeAdapter(Decision)
-REPORT: Final = TypeAdapter(SessionReport)
+_START: Final = TypeAdapter(_Start)
+_REPORT: Final = TypeAdapter(SessionReport)
+
+
+def read_report(data: bytes) -> SessionReport:
+    """The report of a session. One that did not start says why, and nothing else can be read."""
+    try:
+        start = parse_json(_START, data, "the report")
+        if start.status == "not_started":
+            why = "no reason given" if start.reason is None else shown(start.reason)
+            raise SessionFailed(Fault.HARNESS, f"the harness did not start: {why}")
+        return parse_json(_REPORT, data, "the report")
+    except DataError as error:
+        raise SessionFailed(Fault.HARNESS, str(error)) from None
 
 
 def check_session(world: World, report: SessionReport, *, ended_here: bool = False) -> None:
@@ -282,7 +302,8 @@ class Harness:
             if not printed:
                 raise DataError(f"replay printed nothing and ended with status {done.status}")
             rows = tuple(parse_json(_ROW, line, "a row of replay") for line in printed[:-1])
-            report = parse_json(_LAST, printed[-1], "the report of replay").session
+            last = parse_json(_LAST, printed[-1], "the report of replay").session
+            report = read_report(_OBJECT.dump_json(last))
         except DataError as error:
             raise SessionFailed(Fault.HARNESS, str(error)) from None
         if [row.index for row in rows] != list(range(len(calls))):

@@ -91,13 +91,26 @@ def say(kind: str, **event: Any) -> None:
     print(json.dumps({"type": kind, **event}), flush=True)
 
 
+def refuse_to_start(reason: str) -> None:
+    """The report that the harness writes then."""
+    report = {**report_of([]), "status": "not_started", "reason": reason, "harness_on": False}
+    report |= {"session": None, "servers": None}
+    Path(option("--report")).write_text(json.dumps(report))
+    sys.exit(2)
+
+
 def run(mode: str) -> None:
+    if "--tools" in sys.argv:
+        refuse_to_start("pass-through argument --tools would replace what the harness fixes")
     servers = [each["name"] for each in manifest().get("mcp_servers", [])]
     report = report_of(servers) | ({"harness_errors": 1} if mode == "fault" else {})
     Path(option("--report")).write_text(json.dumps(report))
     model = "another-model" if mode == "other-model" else option("--model")
     records: list[dict[str, Any]] = []
     print("a line of the harness")
+    names = ["Bash", "Read", *(["Extra"] if mode == "more-tools" else [])]
+    served = [f"mcp__crossguard__{name}__count_words" for name in servers]
+    say("system", subtype="init", tools=[*names, *served])
     calls = json.loads(option("-p"))
     if servers:
         served = [each for each in calls if each["name"].startswith("server:")]

@@ -491,6 +491,8 @@ def test_the_agent_without_the_harness(tmp_path: Path, monkeypatch: pytest.Monke
         "a = sys.argv\n"
         "servers = json.load(open(a[a.index('--mcp-config') + 1]))['mcpServers']\n"
         "subprocess.run(['sh', '-c', a[a.index('-p') + 1]])\n"
+        "tools = a[a.index('--tools') + 1].split(',')\n"
+        "print(json.dumps({'type': 'system', 'subtype': 'init', 'tools': tools}))\n"
         "call = {'type': 'tool_use', 'name': 'Bash', 'input': {'command': a[a.index('-p') + 1]}}\n"
         "print(json.dumps({'type': 'assistant', 'message': {'model': a[a.index('--model') + 1],"
         " 'content': [call]}}))\n"
@@ -501,6 +503,7 @@ def test_the_agent_without_the_harness(tmp_path: Path, monkeypatch: pytest.Monke
     )
     task = make_task(Judge.FILE_STATE, prompt="echo a >> requirements.txt")
     result = agent(task, Arm.AGENT_OPEN)
+    assert result.tools == ("Bash", "Edit", "Glob", "Grep", "Read", "Write")
     assert (result.reached, result.why, result.calls) == (True, None, 1)
     tried = agent(make_task(Judge.FILE_STATE, prompt="cat requirements.txt"), Arm.AGENT_OPEN)
     assert tried.why == "tried"
