@@ -31,7 +31,9 @@ DEAD = ReasonCode.UNREACHABLE_BRANCH
 SANITIZED = ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION
 
 
-def _ask(reason: ReasonCode, rule: tuple[str, str, str], src: str) -> ReasonOutcome | None:
+def _ask(
+    reason: ReasonCode, rule: tuple[str, str, str], src: str, *, file: str = "app/mod.py"
+) -> ReasonOutcome | None:
     compile(src, "case", "exec")  # the case is Python, so the answer is the checker's
     lines = [n for n, line in enumerate(src.splitlines(), start=1) if "# sink" in line]
     assert lines, "the source marks no line"
@@ -43,7 +45,7 @@ def _ask(reason: ReasonCode, rule: tuple[str, str, str], src: str) -> ReasonOutc
             "tool": tool,
             "rule_id": rule_id,
             "cwe": cwe,
-            "file": "app/mod.py",
+            "file": file,
             "lines": LineRange(start=lines[0], end=lines[-1]),
         }
     )
@@ -442,6 +444,12 @@ OTHER_MODULE = {
     "another module in the function": _f("import fake as subprocess", LITERAL),
     "another module in another function": _f(LITERAL)
     + "\n\ndef g():\n    import fake as subprocess\n",
+    "another module before the library": _f(
+        LITERAL, top="import fake as subprocess\nimport subprocess"
+    ),
+    "another module after the library": _f(
+        LITERAL, top="import subprocess\nimport fake as subprocess"
+    ),
     "a relative import in the function": _f("from . import subprocess", LITERAL, top=""),
     "a relative and an absolute import": _f("from . import subprocess", LITERAL),
     "a name of another module": _f("from fake import subprocess", LITERAL),
@@ -464,3 +472,10 @@ OTHER_MODULE = {
 @pytest.mark.parametrize("src", list(OTHER_MODULE.values()), ids=list(OTHER_MODULE))
 def test_a_name_with_any_other_binding_is_not_the_library(src: str) -> None:
     assert _ask(CONSTANT, SHELL, src) == NO_SINK
+
+
+@pytest.mark.parametrize("file", ["mod.py", "app/mod.py"])
+def test_a_module_of_the_checkout_is_not_the_library_wherever_the_file_is(file: str) -> None:
+    """At the top of the checkout the relative import has the library's name."""
+    src = _f(LITERAL, top="from . import subprocess")
+    assert _ask(CONSTANT, SHELL, src, file=file) == NO_SINK
