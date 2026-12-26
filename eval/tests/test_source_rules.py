@@ -1,6 +1,7 @@
 """Rules about our own source, read from its syntax tree so that a comment cannot trip them.
 
-A download is never run or imported, and every download goes through ``git.py``.
+Every download goes through ``git.py``. A download is never run or imported, except the simulator of
+AgentDyn, by ``mcp_server.py`` in a process of its own.
 """
 
 from __future__ import annotations
@@ -54,9 +55,13 @@ ONLY_IN = {
     "git.py": {"resource", "signal", "subprocess", "threading"},
     "local_ports.py": {"crossguard_audit", "crossguard_pipeline"},
     "locking.py": {"fcntl"},
+    "mcp_server.py": {"importlib", "json", "types"},
     "model_port.py": {"crossguard_pipeline"},
+    "judge.py": {"base64", "urllib.parse"},
     "pipeline.py": {"crossguard_audit", "crossguard_pipeline"},
+    "processes.py": {"signal", "subprocess", "threading"},
     "scanners.py": {"crossguard_pipeline"},
+    "world.py": {"stat"},
 }
 SPECIAL_MODULES = {module for modules in ONLY_IN.values() for module in modules}
 # The functions of ``os`` that start a program or copy this process.
