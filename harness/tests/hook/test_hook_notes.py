@@ -50,9 +50,30 @@ def test_a_call_id_is_kept_with_the_number_the_decision_point_records(
         )
     assert [request.seq for request, _ in pdp.calls] == [0, 1, 2]
     assert _lines(hook_config, hook.HOOK_CALLS_NAME) == [
-        {"seq": 0, "session_id": "session-1", "tool_use_id": "call-a"},
-        {"seq": 2, "session_id": "session-1", "tool_use_id": "call-c"},
+        {"answered": False, "seq": 0, "session_id": "session-1", "tool_use_id": "call-a"},
+        {"answered": False, "seq": 2, "session_id": "session-1", "tool_use_id": "call-c"},
     ]
+
+
+def test_the_answer_is_noted_after_it_is_out_and_not_when_it_is_not(
+    hook_config: HookConfig, event_bytes: EventFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def answered() -> list[object]:
+        return [line["answered"] for line in _lines(hook_config, hook.HOOK_CALLS_NAME)]
+
+    event = event_bytes("Bash", {"command": "ls"}, tool_use_id="call-a")
+    assert _main(hook_config, event, monkeypatch) == 2
+    assert answered() == [False, True]
+
+    def stopped(_result: object) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(hook, "_emit", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        _main(hook_config, event_bytes("Bash", {}, tool_use_id="call-b"), monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        _main(hook_config, event, monkeypatch)
+    assert answered() == [False, True, False]
 
 
 def test_without_a_decision_point_a_deny_and_a_passed_read_both_leave_a_line(

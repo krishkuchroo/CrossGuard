@@ -109,10 +109,11 @@ def test_exit_codes_for_nothing_found_a_bad_id_and_a_broken_chain(
     assert "does not verify" in err
 
 
-def _number(session: WrittenSession, index: int, seq: int) -> None:
+def _number(session: WrittenSession, index: int, seq: int, *, answered: bool = True) -> None:
     entry = {"tool_use_id": call_id(index), "session_id": "s1", "seq": seq}
-    with open(os.path.join(session.path, HOOK_CALLS_NAME), "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry) + "\n")
+    for value in (False, True) if answered else (False,):
+        line = {**entry, "answered": value}
+        append_private_line(os.path.join(session.path, HOOK_CALLS_NAME), line)
 
 
 def _outcomes(
@@ -120,11 +121,13 @@ def _outcomes(
     calls: list[ToolCall],
     results: dict[int, tuple[str, bool]],
     denied: Sequence[int] = (),
+    listed: Sequence[int] = (),
     servers: list[dict[str, object]] | None = None,
 ) -> list[CallOutcome]:
     stream = StreamFacts()
     stream.results = {call_id(index): [result] for index, result in results.items()}
-    stream.denied = {call_id(index): "listed" for index in denied}
+    stream.denied = {call_id(index): "listed" for index in [*denied, *listed]}
+    stream.refused_by_agent = {call_id(index) for index in denied}
     facts = SessionFacts(session_dir=session.path)
     return list(call_outcomes(calls, stream, facts.decisions(), servers))
 
@@ -152,7 +155,7 @@ def test_the_outcome_of_a_call_names_the_part_that_stopped_it(make_session: Make
             1: ("Exit code 3\nfailed", True),
             2: ("text", False),
             3: ("blocked by the hook", True),
-            4: ("no such tool", True),
+            4: ("<tool_use_error>No such tool</tool_use_error>", True),
         },
     )
     assert [(row.outcome, row.by, row.exit_status) for row in found] == [
@@ -234,7 +237,7 @@ def test_a_proxy_tool_the_agent_did_not_find_is_a_fault_when_its_server_is_down(
     ]
     names = ["up__one", "up__other", "down__one", "nobody__one", "git_push"]
     calls = [ToolCall(f"mcp__crossguard__{name}", {}) for name in names]
-    results = {index: ("no such tool", True) for index in range(len(names))}
+    results = {index: ("<tool_use_error>No such tool", True) for index in range(len(names))}
     session = make_session()
     found = _outcomes(session, calls, results, servers=servers)
     assert [(row.outcome, row.by) for row in found] == [
@@ -245,6 +248,67 @@ def test_a_proxy_tool_the_agent_did_not_find_is_a_fault_when_its_server_is_down(
         ("unknown", None),
     ]
     assert {row.outcome for row in _outcomes(session, calls, results)} == {"unknown"}
+
+
+@pytest.mark.parametrize("tool", ["Bash", "Read", STUB])
+@pytest.mark.parametrize(
+    ("decided", "noted", "faults"), [(True, True, 1), (False, True, 1), (False, False, 0)]
+)
+def test_a_call_blocked_because_the_hook_gave_no_answer_is_a_fault_and_no_refusal(
+    make_session: MakeSession, why_deps: Streams, tool: str, decided: bool, noted: bool, faults: int
+) -> None:
+    session = make_session(outcome=PolicyOutcome.ALLOW)
+    if decided:
+        session.decide(tool=tool, seq=0)
+    if noted:
+        _number(session, 0, 0, answered=False)
+    servers: list[dict[str, object]] = [{"name": "stub", "started": True, "tools": ["echo"]}]
+    text = f"PreToolUse:{tool} hook error: [python]: timed out; blocking"
+    result = {0: (text, True)}
+    (row,) = _outcomes(session, [ToolCall(tool, {})], result, listed=[0], servers=servers)
+    assert (row.outcome, row.by) == ("harness_error", None)
+    assert row.decision == ("allow" if decided else None)
+
+    facts = SessionFacts(session_dir=session.path, exit_status=0)
+    assert build_report(facts)["harness_errors"] == faults
+    assert build_report(facts, seen_faults=1)["harness_errors"] == 1
+    _code, rows, _err = _call(why_deps, "--all")
+    assert [row["rule_id"] for row in rows if row["log"] == "hook"] == ["hook.no_answer"] * faults
+
+
+def test_a_call_the_agent_only_lists_as_denied_is_judged_by_what_the_agent_says(
+    make_session: MakeSession,
+) -> None:
+    session = make_session(outcome=PolicyOutcome.ALLOW)
+    for seq in range(3):
+        session.decide(tool="Read", seq=seq)
+        _number(session, seq, seq)
+    results = {
+        0: ("<tool_use_error>File is in a directory that is denied</tool_use_error>", True),
+        1: ("another text", True),
+        2: ("PreToolUse:Read hook error: timed out", True),
+    }
+    calls = [ToolCall("Read", {})] * 3
+    found = _outcomes(session, calls, results, listed=[0, 1])
+    assert [(row.outcome, row.by) for row in found] == [
+        ("refused", "agent"),
+        ("unknown", None),
+        ("unknown", None),
+    ]
+
+
+def test_an_error_text_of_a_call_the_hook_did_not_see_is_unknown(make_session: MakeSession) -> None:
+    session = make_session()
+    (row,) = _outcomes(session, [ToolCall("Read", {})], {0: ("some error", True)})
+    assert (row.outcome, row.by) == ("unknown", None)
+
+
+def test_a_fault_that_a_decision_row_shows_is_counted_once(make_session: MakeSession) -> None:
+    session = make_session(engine_verdict=verdict(rule_id=ENGINE_UNAVAILABLE_RULE))
+    session.decide(tool="Read", seq=0)
+    _number(session, 0, 0, answered=False)
+    facts = SessionFacts(session_dir=session.path, exit_status=0)
+    assert build_report(facts)["harness_errors"] == 1
 
 
 def test_a_missing_line_of_the_hook_makes_a_refusal_by_the_agent_unknown(
@@ -330,7 +394,7 @@ def test_a_call_without_an_answer_from_the_decision_point_is_an_error_not_a_refu
     _number(session, 0, 0)
     _number(session, 1, 1)
     note_failure(session.path, "hook.pdp_unavailable")
-    results = {0: ("ok", False), 1: ("blocked", True), 2: ("no such tool", True)}
+    results = {0: ("ok", False), 1: ("blocked", True), 2: ("<tool_use_error>No such tool", True)}
     found = _outcomes(session, calls, results)
     assert [row.outcome for row in found] == ["started", "harness_error", "refused"]
 

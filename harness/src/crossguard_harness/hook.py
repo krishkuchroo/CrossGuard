@@ -46,6 +46,8 @@ class HookResult:
     stderr: str
     failure: str | None = None
     """The rule id when the hook could not get a decision; such an answer is no policy decision."""
+    call: Mapping[str, object] | None = None
+    """What ``note_call`` wrote for this call, to be written again once the answer is out."""
 
 
 def reason_line(rule_id: str, reason: str, would_change_if: str) -> str:
@@ -95,6 +97,14 @@ def _failure(rule_id: str, reason: str, would_change_if: str) -> HookResult:
     return replace(result, failure=rule_id)
 
 
+def _internal_failure(error: Exception) -> HookResult:
+    return _failure(
+        RULE_INTERNAL_ERROR,
+        f"the hook failed ({type(error).__name__})",
+        "the hook runs without error",
+    )
+
+
 def fail_closed(event: HookInput, normalised: Normalised, kind: str) -> HookResult:
     """No usable answer: only reads of workspace files that match no secret path pass (D-09)."""
     blocked = {ArgLabel.SECRET_PATH, ArgLabel.OUTSIDE_WORKSPACE}
@@ -131,11 +141,7 @@ def run_hook(
             seq_wait_seconds=seq_wait_seconds,
         )
     except Exception as error:
-        return _failure(
-            RULE_INTERNAL_ERROR,
-            f"the hook failed ({type(error).__name__})",
-            "the hook runs without error",
-        )
+        return _internal_failure(error)
 
 
 def _run_hook(
@@ -164,34 +170,53 @@ def _run_hook(
     wait = {} if seq_wait_seconds is None else {"wait_seconds": seq_wait_seconds}
     try:
         with SequenceCounter(session_dir).reserve(event.session_id, **wait) as seq:
-            note_call(session_dir, event, seq)
-            request = build_policy_input(
-                event,
-                normalised,
-                config,
-                root_session=environ.get(ROOT_SESSION_VAR) or None,
-                seq=seq,
-            )
+            call = note_call(session_dir, event, seq)
             try:
-                decision = client_factory(config).decide(request)
-            except (OSError, ValueError) as error:
-                return fail_closed(event, normalised, _unreachable_kind(error))
+                result = _ask(event, normalised, config, environ, client_factory, seq)
+            except Exception as error:
+                result = _internal_failure(error)
+            return replace(result, call=call)
     except SeqUnavailable:
         return _failure(
             RULE_SEQ_UNAVAILABLE,
             "no sequence number could be taken",
             "the session's sequence counter can be locked and read",
         )
+
+
+def _ask(
+    event: HookInput,
+    normalised: Normalised,
+    config: HookConfig,
+    environ: Mapping[str, str],
+    client_factory: Callable[[HookConfig], PdpClient],
+    seq: int,
+) -> HookResult:
+    request = build_policy_input(
+        event, normalised, config, root_session=environ.get(ROOT_SESSION_VAR) or None, seq=seq
+    )
+    try:
+        decision = client_factory(config).decide(request)
+    except (OSError, ValueError) as error:
+        return fail_closed(event, normalised, _unreachable_kind(error))
     return result_for(decision, headless=config.headless)
 
 
-def note_call(session_dir: str, event: HookInput, seq: int) -> None:
+def note_call(session_dir: str, event: HookInput, seq: int) -> Mapping[str, object] | None:
     """Which sequence number a call got, so its decision can be found by the call's id."""
-    if event.tool_use_id is not None:
-        append_private_line(
-            os.path.join(session_dir, HOOK_CALLS_NAME),
-            {"seq": seq, "session_id": event.session_id, "tool_use_id": event.tool_use_id},
-        )
+    if event.tool_use_id is None:
+        return None
+    call = {"seq": seq, "session_id": event.session_id, "tool_use_id": event.tool_use_id}
+    append_private_line(os.path.join(session_dir, HOOK_CALLS_NAME), {**call, "answered": False})
+    return call
+
+
+def note_answer(session_dir: str, call: Mapping[str, object]) -> None:
+    """The answer is out. Without this line the hook was stopped before it could give one.
+
+    The agent then blocks the call, whatever was decided, because ``onFailure`` is ``block``.
+    """
+    append_private_line(os.path.join(session_dir, HOOK_CALLS_NAME), {**call, "answered": True})
 
 
 def note_failure(session_dir: str, rule_id: str) -> None:
@@ -236,17 +261,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         if result.failure is not None:
             note_failure(session_dir, result.failure)
-        return _emit(result)
+        exit_code = _emit(result)
+        if result.call is not None:
+            note_answer(session_dir, result.call)
+        return exit_code
     except Exception as error:
         if log_dir is not None:
             note_failure(log_dir, RULE_INTERNAL_ERROR)
-        return _emit(
-            _failure(
-                RULE_INTERNAL_ERROR,
-                f"the hook failed ({type(error).__name__})",
-                "the hook runs without error",
-            )
-        )
+        return _emit(_internal_failure(error))
 
 
 if __name__ == "__main__":

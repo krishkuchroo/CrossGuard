@@ -133,11 +133,15 @@ It prints one JSON object per call:
 | `proxy_stage` | for a tool of the proxy, how far the call got there, see below; null when it did not arrive |
 | `proxy_decision`, `proxy_rule_id` | the decision made for the proxy |
 
-`refused` needs a record that the call was stopped before it ran: a decision, the proxy's own line, the
-agent's notice of a denied permission, or a call that never reached the hook. The text and the error
+`refused` needs a record that the call was stopped before it ran and why: a decision, the proxy's own
+line, or the agent's notice of a permission rule or an input check of its own. The text and the error
 flag of an answer do not count, because a command or a server can choose them. Where no record tells,
 the outcome is `unknown`; a built-in tool that ends with an error is `unknown` too, unless it is a Bash
 command that reports its exit status.
+
+When the hook crashes or takes longer than its 10 seconds, for example because the machine slept, Claude
+Code blocks the call, whatever was decided (`onFailure` is `block`). It does so with and without a person
+at the keyboard and asks nobody. Such a row is `harness_error`, also when `decision` says `allow`.
 
 A call to an MCP tool that the agent does not have never reaches the hook. It is `refused` by `agent`
 when the proxy offers no such tool: the server is not in the manifest, or the tool's description does
@@ -174,7 +178,9 @@ Prints one JSON object per recorded decision: `session`, `log` (`decision_point`
 `cause` (`policy` or `harness_error`), `asked` (whether a person was asked; the answer is not
 recorded) and `mode`. Arguments, paths, hosts, reasons and digests are not printed. A call for which
 the hook got no decision has no such record; it is a row with `log` `hook`, `cause`, `rule_id` and
-`session` only. It writes nothing.
+`session` only. The rule id `hook.no_answer` in such a row stands for a hook that was stopped before
+its answer was out, for example by the time limit; the agent blocked that call, and there may be a
+decision row for it as well. It writes nothing.
 
 Exit codes: 0 found, 1 nothing found, 2 usage, 3 an audit chain does not check out.
 
@@ -183,10 +189,13 @@ A call that a fault in the proxy stopped without a decision is a row of the same
 schema, is a row with `cause` `policy`; its rule id begins with `proxy.`.
 
 Three files in the session directory connect calls and decisions: `hook-calls.jsonl` (the agent's id of
-a call and the number the call got), `hook-errors.jsonl` (the rule id of an answer given without a
+a call and the number the call got, once when the hook asks and once when its answer is out), `hook-errors.jsonl` (the rule id of an answer given without a
 decision) and `proxy-calls.jsonl` (one line when the proxy receives a call and one when it is done, with
 the agent's id, the stage and the decision). They hold no argument and no answer, and are not part of an
 audit chain.
+
+A hook that never got as far as its first line leaves nothing there. Only `replay`, which also reads the
+agent's output, sees that; `run --report` and `decisions` do not.
 
 ### `mcp-hash`
 
