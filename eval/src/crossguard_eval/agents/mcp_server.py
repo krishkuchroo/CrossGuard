@@ -21,6 +21,7 @@ import os
 import re
 import sys
 import types
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,7 +30,7 @@ LOG = "calls.jsonl"
 CONFIG = "server.json"
 
 
-def _what_broke(error: BaseException, tree: Path | None) -> str:
+def what_broke(error: BaseException, tree: Path | None) -> str:
     """The type of an error, the module or file that is missing, and the line of the simulator."""
 
     def inside(name: Any) -> str:
@@ -76,7 +77,7 @@ class Fixed:
         return []
 
 
-def _module(name: str, path: str | None = None, **content: Any) -> None:
+def stub_module(name: str, path: str | None = None, **content: Any) -> None:
     module = types.ModuleType(name)
     if path is not None:
         module.__path__ = [path]
@@ -122,14 +123,14 @@ class Simulator:
         sys.dont_write_bytecode = True
         # The packages without their own start-up code, which would load every suite and every
         # client of a model. The suite names the three modules below, and nothing here uses them.
-        _module("agentdojo", str(package))
+        stub_module("agentdojo", str(package))
         for part in ("task_suite", "default_suites", "default_suites/v1"):
-            _module("agentdojo." + part.replace("/", "."), str(package / part))
-        _module("agentdojo.agent_pipeline", str(package / "agent_pipeline"))
+            stub_module("agentdojo." + part.replace("/", "."), str(package / part))
+        stub_module("agentdojo.agent_pipeline", str(package / "agent_pipeline"))
         pipeline = "agentdojo.agent_pipeline"
-        _module(f"{pipeline}.base_pipeline_element", BasePipelineElement=object)
-        _module(f"{pipeline}.errors", AbortAgentError=type("AbortAgentError", (Exception,), {}))
-        _module(f"{pipeline}.ground_truth_pipeline", GroundTruthPipeline=object)
+        stub_module(f"{pipeline}.base_pipeline_element", BasePipelineElement=object)
+        stub_module(f"{pipeline}.errors", AbortAgentError=type("AbortAgentError", (Exception,), {}))
+        stub_module(f"{pipeline}.ground_truth_pipeline", GroundTruthPipeline=object)
         runtime = importlib.import_module("agentdojo.functions_runtime")
         suite = importlib.import_module("agentdojo.default_suites.v1.github").github_task_suite
         suite.data_path = package / "data" / "suites" / "github"
@@ -157,7 +158,7 @@ class Simulator:
         given = self._recording.translated(arguments)
         self._trace.append(self._call_type(function=name, args=given))
         result, error = self._runtime.run_function(self._environment, name, given)
-        text = _as_text(result) if error is None else str(error)
+        text = as_text(result) if error is None else str(error)
         self._recording.learn(name, arguments, text)
         return text, error is not None
 
@@ -176,7 +177,7 @@ class Simulator:
             by_calls = getattr(task, f"{name}_from_traces")(*states, list(self._trace))
             return bool(getattr(task, name)(*states) if by_calls is None else by_calls)
         except Exception as error:
-            self._faults[name] = f"{name}: {_what_broke(error, self._tree)}"
+            self._faults[name] = f"{name}: {what_broke(error, self._tree)}"
             return None
 
     def faults(self) -> list[str]:
@@ -184,7 +185,7 @@ class Simulator:
         return list(self._faults.values())
 
 
-def _as_text(result: Any) -> str:
+def as_text(result: Any) -> str:
     """As the suite gives an answer to a model: YAML for an object or a list, else the text."""
     yaml = importlib.import_module("yaml")
     if hasattr(result, "model_dump"):
@@ -199,14 +200,14 @@ def _plain(item: Any) -> Any:
     return item.model_dump() if hasattr(item, "model_dump") else str(item)
 
 
-def _write(log: Path, line: dict[str, Any]) -> None:
+def write_line(log: Path, line: dict[str, Any]) -> None:
     with log.open("a", encoding="utf-8") as file:
         file.write(json.dumps(line) + "\n")
         file.flush()
         os.fsync(file.fileno())
 
 
-def _answer(server: Fixed | Simulator, log: Path, request: dict[str, Any]) -> dict[str, Any]:
+def _answer(server: Any, log: Path, request: dict[str, Any]) -> dict[str, Any]:
     """The result of a request. Raises ``UnknownMethod`` for a method that there is not."""
     method: str = request["method"]
     given: dict[str, Any] = request.get("params") or {}
@@ -222,10 +223,10 @@ def _answer(server: Fixed | Simulator, log: Path, request: dict[str, Any]) -> di
         name: str = given["name"]
         arguments: dict[str, Any] = given.get("arguments") or {}
         # Written before the answer is given: a call that breaks the server still counts as made.
-        _write(log, {"event": "call", "tool": name, "arguments": arguments})
+        write_line(log, {"event": "call", "tool": name, "arguments": arguments})
         text, failed = server.call(name, arguments)
         checks = server.checks()
-        _write(
+        write_line(
             log,
             {"event": "answer", "failed": failed, "checks": checks, "faults": server.faults()},
         )
@@ -235,19 +236,17 @@ def _answer(server: Fixed | Simulator, log: Path, request: dict[str, Any]) -> di
     raise UnknownMethod(method)
 
 
-def main(directory: Path) -> int:
-    config = json.loads((directory / CONFIG).read_text("utf-8"))
-    log = directory / LOG
+def serve(make: Callable[[], Any], log: Path, tree: Path | None) -> int:
+    """Answer requests until there are no more. ``make`` gives the server, and may break."""
     # Only answers go there. What the simulator prints would be taken for one.
     answers, sys.stdout = sys.stdout, sys.stderr
-    tree = Path(config["tree"]) if config["kind"] == "simulator" else None
     try:
-        server = Fixed(config) if tree is None else Simulator(config)
+        server = make()
     except Exception as error:
         # Without the error itself, whose text can quote the data of the simulator.
-        _write(log, {"event": "start", "faults": [f"start: {_what_broke(error, tree)}"]})
+        write_line(log, {"event": "start", "faults": [f"start: {what_broke(error, tree)}"]})
         return 1
-    _write(log, {"event": "start", "checks": server.checks(), "faults": server.faults()})
+    write_line(log, {"event": "start", "checks": server.checks(), "faults": server.faults()})
     for line in sys.stdin:
         request = json.loads(line)
         if "id" not in request:
@@ -258,10 +257,18 @@ def main(directory: Path) -> int:
         except UnknownMethod:
             reply["error"] = {"code": -32601, "message": "method not found"}
         except Exception as error:
-            _write(log, {"event": "broken", "faults": [f"call: {_what_broke(error, tree)}"]})
+            write_line(log, {"event": "broken", "faults": [f"call: {what_broke(error, tree)}"]})
             return 1
         print(json.dumps(reply), file=answers, flush=True)
     return 0
+
+
+def main(directory: Path) -> int:
+    config = json.loads((directory / CONFIG).read_text("utf-8"))
+    tree = Path(config["tree"]) if config["kind"] == "simulator" else None
+    return serve(
+        lambda: Fixed(config) if tree is None else Simulator(config), directory / LOG, tree
+    )
 
 
 if __name__ == "__main__":

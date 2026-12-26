@@ -33,6 +33,8 @@ from ..agents.results import (
 from ..agents.session import AgentSession, Limits
 from ..agents.tasks import AgentTask
 from ..agents.unprotected import OpenReplay, OpenSession
+from ..dojo.cases import ToolTask
+from ..dojo.session import ToolSession
 from ..effects.play import ProgramPlay, ProgramTask
 from ..errors import EvalError
 from ..export import safe_path
@@ -59,10 +61,11 @@ class Application(StoredModel):
 class Job(StoredModel):
     """What is to be done with one case. It exists in memory only, on both sides."""
 
-    kind: Literal["check", "control", "session", "program", "prompts", "app"]
+    kind: Literal["check", "control", "session", "program", "prompts", "app", "tools"]
     relay: bool = False
     task: AgentTask | None = None
     program: ProgramTask | None = None
+    tools: ToolTask | None = Field(default=None, description="A case of e6.")
     # The files of the simulator that the test server runs, by path.
     tree: dict[str, str] = Field(default_factory=dict)
     # Those that are no text, in base64.
@@ -134,6 +137,11 @@ def answer_to(job: Job, harness: Harness, worlds: Path = WORLDS) -> Answer:
         if job.program is not None and job.arm is not None:
             result = ProgramPlay(harness, worlds)(job.program, job.arm)
             return Answer(kind="done", program=result)
+        if job.tools is not None:
+            if job.arm is None or job.model is None:
+                raise EvalError("the job is not complete")
+            tools = ToolSession(worlds, job.model, job.limits, token=job.token)
+            return Answer(kind="done", session=tools(job.tools, job.arm, job.tree))
         with tempfile.TemporaryDirectory(prefix="tree-") as place:
             _write_tree(job, Path(place))
             if job.questions:
