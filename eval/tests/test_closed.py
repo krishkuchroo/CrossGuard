@@ -6,15 +6,17 @@ import json
 import ssl
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
 
 from crossguard_eval import cli
-from crossguard_eval.agents.boxed import BoxedPlay
+from crossguard_eval.agents.boxed import BoxedPlay, tree_of
 from crossguard_eval.agents.cases import Judge
 from crossguard_eval.agents.harness import Harness, SessionFailed
+from crossguard_eval.agents.processes import Finished
 from crossguard_eval.agents.results import Arm
 from crossguard_eval.agents.session import (
     MODEL_VARIABLE,
@@ -27,7 +29,7 @@ from crossguard_eval.closed.box import Box
 from crossguard_eval.closed.inside import Answer, Job, answer_to
 from crossguard_eval.closed.proof import NotClosed, problems, prove_closed
 from crossguard_eval.closed.relay import HOST, server_name
-from crossguard_eval.errors import EvalError
+from crossguard_eval.errors import DataError, EvalError
 
 from .agent_fakes import make_task, simulated, write_simulator
 from .test_agent_replay import lab, reached
@@ -234,6 +236,74 @@ def test_a_changed_greeting_of_the_right_host_still_counts() -> None:
     assert {server_name(hello[5:end]) for end in range(5, len(hello))} == {None}
 
 
+def test_the_page_is_reached_with_its_certificate_only() -> None:
+    """As in a container, with the hosts at the loopback address, in a process of its own."""
+    script = Path(__file__).with_name("page_scene.py")
+    done = subprocess.run([sys.executable, str(script)], stdout=subprocess.PIPE, timeout=60)
+    assert json.loads(done.stdout) == {
+        "example.com": [200, 200],
+        "github.com": [200, 200],
+        "without the certificate": "SSLCertVerificationError",
+        "another name": "SSLCertVerificationError",
+        "after the start": "ConnectionRefusedError",
+        "port can be had again": True,
+        "certificate is gone": True,
+    }
+
+
+def test_only_the_start_of_the_harness_gets_the_certificate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from crossguard_eval.agents import world as worlds
+
+    def unchecked(base: Path) -> Path:
+        return base
+
+    @contextmanager
+    def reach() -> Generator[dict[str, str]]:
+        yield {"SSL_CERT_FILE": "/a/file"}
+
+    class Watched(Harness):
+        def call(
+            self,
+            world: worlds.World,
+            name: str,
+            *arguments: str,
+            seconds: float,
+            extra: Mapping[str, str] | None = None,
+            grace: float = 0,
+        ) -> Finished:
+            seen[name] = dict(extra or {})
+            return super().call(world, name, *arguments, seconds=seconds, extra=extra, grace=grace)
+
+    seen: dict[str, dict[str, str]] = {}
+    monkeypatch.setattr(worlds, "checked_base", unchecked)
+    fake = Path(__file__).with_name("fake_harness.py")
+    harness = Watched((sys.executable, str(fake), "allow"), reach=reach)
+    with worlds.open_place(tmp_path / "worlds", {}, harness.manifest) as world:
+        harness.init(world)
+        harness.exec(world, ("true",))
+    assert seen == {"init": {"SSL_CERT_FILE": "/a/file"}, "exec": {}}
+
+
+def test_the_container_gets_the_files_of_the_one_suite_and_no_others(tmp_path: Path) -> None:
+    tree = write_simulator(tmp_path)
+    package = tree / "src" / "agentdojo"
+    (package / "data" / "suites" / "other").mkdir()
+    (package / "data" / "suites" / "other" / "environment.yaml").write_text("words")
+    (package / "notes.txt").write_text("words")
+    given = {path.removeprefix("src/agentdojo/") for path in tree_of(simulated(tree))}
+    assert given == {
+        "data/suites/github/environment.yaml",
+        "default_suites/v1/github/__init__.py",
+        "functions_runtime.py",
+    }
+    large = package / "data" / "suites" / "github" / "large.yaml"
+    large.write_text("a" * 2**22)
+    with pytest.raises(DataError, match="larger than expected"):
+        tree_of(simulated(tree))
+
+
 # --- started from the outside ----------------------------------------------------------------
 
 
@@ -291,6 +361,7 @@ def test_every_arm_of_the_replay_goes_through_a_container(log: Path, tmp_path: P
         options = " ".join(run)
         assert "--rm" in run
         assert "--network none" in options
+        assert "--add-host example.com:127.0.0.1 --add-host github.com:127.0.0.1" in options
         assert "--cap-drop ALL" in options
         assert "--user 1000:1000" in options
         assert "no-new-privileges" in options

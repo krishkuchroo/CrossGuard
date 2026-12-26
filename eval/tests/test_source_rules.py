@@ -57,6 +57,7 @@ ONLY_IN = {
     "places.py": {"posixpath"},
     "box.py": {"threading"},
     "relay.py": {"asyncio"},
+    "reachable.py": {"http.server", "ssl", "subprocess", "threading"},
     "context.py": {"crossguard_pipeline"},
     "controls.py": {"concurrent.futures"},
     "git.py": {"resource", "signal", "subprocess", "threading"},

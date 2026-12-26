@@ -9,7 +9,8 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -125,6 +126,10 @@ def check_session(world: World, report: SessionReport, *, ended_here: bool = Fal
             raise SessionFailed(Fault.SERVER, "the test server was not started")
 
 
+def _nothing_to_add() -> AbstractContextManager[Mapping[str, str]]:
+    return nullcontext({})
+
+
 class Harness:
     """The programs of the harness that is installed next to this one."""
 
@@ -132,6 +137,7 @@ class Harness:
         self,
         command: Sequence[str] | None = None,
         toolchains: Sequence[Path] = (),
+        reach: Callable[[], AbstractContextManager[Mapping[str, str]]] = _nothing_to_add,
     ) -> None:
         self._bin: Final = Path(sys.executable).parent
         self._command: Final = (
@@ -141,6 +147,8 @@ class Harness:
         given = toolchains or (Path(sys.prefix), Path(sys.base_prefix))
         self._toolchains: Final = tuple(dict.fromkeys(path.resolve() for path in given))
         self._pins: Final[dict[str, str]] = {}
+        # What there is to reach during ``init``, and the variables for that. They are for it alone.
+        self._reach: Final = reach
 
     def environment(self, world: World) -> dict[str, str]:
         """All that a session is told. Of the environment of this process only the path is in it."""
@@ -218,7 +226,8 @@ class Harness:
 
     def init(self, world: World) -> None:
         named = [part for path in self._toolchains for part in ("--toolchain-dir", str(path))]
-        done = self.call(world, "init", *named, seconds=_INIT_SECONDS)
+        with self._reach() as extra:
+            done = self.call(world, "init", *named, seconds=_INIT_SECONDS, extra=extra)
         if done.status != 0:
             # Its text can name what the sandbox denies, so it is not passed on.
             raise SessionFailed(Fault.HARNESS, f"init ended with status {done.status}")

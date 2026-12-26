@@ -18,7 +18,7 @@ RUN echo "f9ed3414ca370ccfc92c40fbc54761b13ec318a8331ae0ae150e13b11c5bd0ea88d982
 FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS agent
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        bubblewrap ca-certificates curl git python3 python3-venv ripgrep socat wget \
+        bubblewrap ca-certificates curl git openssl python3 python3-venv ripgrep socat wget \
     && rm -rf /var/lib/apt/lists/* \
     && usermod --login eval --home /home/eval --move-home ubuntu
 COPY --from=programs /out/ /usr/local/bin/
