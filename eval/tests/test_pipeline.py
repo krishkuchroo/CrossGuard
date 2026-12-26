@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections.abc import Callable, Mapping
 from datetime import date
 from pathlib import Path
@@ -284,6 +285,40 @@ def test_every_run_has_an_audit_store_with_a_name_that_says_nothing(
         sink = LedgerAuditSink(SqliteChainStore(path))
         assert len(sink.chain_ids()) == 2
         assert len(sink.ledger_stored()) == 2
+        assert sink.chain_is_intact()
+
+
+def test_two_reviews_side_by_side_come_out_as_one_after_the_other(
+    make_arm: MakeArm, run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A constant is dismissed after three calls, and a true positive needs one.
+    alone, _ = make_arm(CONSTANT, TRUE)
+    assert run(alone) == 0
+    system, model = make_arm(CONSTANT, TRUE)
+    together, answer = threading.Barrier(2, timeout=30), model.complete
+
+    def complete(request: LLMRequest) -> LLMResponse:
+        if request.seed == 1:
+            # Both reviews are at their first call now.
+            together.wait()
+        return answer(request)
+
+    monkeypatch.setattr(model, "complete", complete)
+    assert run(system, "--jobs", "2") == 0
+    first, second = stored(tmp_path), stored(tmp_path, "e1-crossguard-2")
+    assert (first.description.jobs, second.description.jobs) == (1, 2)
+    for case_id, calls in ((ONE, 3), (TWO, 1)):
+        one, other = first.outcomes[case_id].review, second.outcomes[case_id].review
+        assert one is not None
+        assert other is not None
+        assert [each.calls for each in other.usage] == [calls]
+        assert [each.input_tokens for each in other.usage] == [100 * calls]
+        assert checks_of(first, case_id) == checks_of(second, case_id)
+        assert one.record.published_conclusion == other.record.published_conclusion
+        assert one.record.findings == other.record.findings
+    for path in (tmp_path / "audit").glob("*.sqlite"):
+        sink = LedgerAuditSink(SqliteChainStore(path))
+        assert len(sink.chain_ids()) == len(sink.ledger_stored()) == 2
         assert sink.chain_is_intact()
 
 

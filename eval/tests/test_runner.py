@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 import time
 from asyncio import CancelledError
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,6 +46,7 @@ type Answer = Callable[[RunRecord], Any]
 
 ROWS = ((1, "cmdi", True, 78), (2, "hash", False, 328), (3, "hash", True, 328))
 ONE, TWO, THREE = (f"owasp-bp-benchmarktest0000{number}" for number in (1, 2, 3))
+ONE_FILE = "BenchmarkTest00001"
 DAY = date(2026, 1, 2)
 
 
@@ -294,6 +297,84 @@ def test_a_record_of_another_provider_ends_the_run(
     assert names_in(run.directory / "outcomes") == [f"{ONE}.json"]
     assert names_in(run.directory / "attempts") == [f"{ONE}.1", f"{TWO}.1"]
     assert open_run(run.directory) == run
+
+
+def side_by_side(run: StoredRun, jobs: int = 3) -> StoredRun:
+    return replace(run, description=run.description.model_copy(update={"jobs": jobs}))
+
+
+def test_reviews_run_side_by_side_and_each_answer_stays_with_its_case(
+    cases: ExperimentCases,
+    new_run: Callable[[System], StoredRun],
+    make_record: MakeRecord,
+    make_scripted: MakeScripted,
+) -> None:
+    together = threading.Barrier(3, timeout=20)
+
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        # Nobody gets on before all three are here, so one after the other would fail.
+        together.wait()
+        return Review(make_record(pull_request))
+
+    system = make_scripted(answer)
+    run = side_by_side(new_run(system))
+    lines: list[str] = []
+    run_cases(run, cases, system, lines.append)
+    assert len(lines) == 3
+    assert [each.review.record.run.pr_number for each in run.completed()] == [
+        planned.number for planned in cases.cases
+    ]
+    assert open_run(run.directory).outcomes == run.outcomes
+
+
+def test_a_pause_lets_the_reviews_beside_it_end_and_starts_no_other(
+    cases: ExperimentCases,
+    new_run: Callable[[System], StoredRun],
+    make_record: MakeRecord,
+    make_scripted: MakeScripted,
+) -> None:
+    together, paused = threading.Barrier(2, timeout=20), threading.Event()
+
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        together.wait()
+        if ONE_FILE in pull_request.changed_files[0].path:
+            paused.set()
+            raise SystemPaused("the limit is reached")
+        assert paused.wait(20)
+        time.sleep(0.2)
+        return Review(make_record(pull_request))
+
+    system = make_scripted(answer)
+    run = side_by_side(new_run(system), jobs=2)
+    with pytest.raises(SystemPaused):
+        run_cases(run, cases, system, silent)
+    assert [run.kind(each) for each in (ONE, TWO, THREE)] == [None, OutcomeKind.COMPLETED, None]
+    assert names_in(run.directory / "attempts") == [f"{ONE}.1", f"{TWO}.1"]
+
+
+def test_a_refused_record_stops_the_reviews_beside_it_without_storing_them(
+    cases: ExperimentCases,
+    new_run: Callable[[System], StoredRun],
+    make_record: MakeRecord,
+    make_scripted: MakeScripted,
+) -> None:
+    together, refused = threading.Barrier(2, timeout=20), threading.Event()
+
+    def answer(pull_request: PullRequestMaterial) -> Review:
+        together.wait()
+        if ONE_FILE in pull_request.changed_files[0].path:
+            refused.set()
+            raise RecordRefused("another model answered")
+        assert refused.wait(20)
+        time.sleep(0.5)
+        return Review(make_record(pull_request))
+
+    system = make_scripted(answer)
+    run = side_by_side(new_run(system), jobs=2)
+    with pytest.raises(RecordRefused, match=rf"^{ONE}: another model answered"):
+        run_cases(run, cases, system, silent)
+    assert run.outcomes == {}
+    assert names_in(run.directory / "outcomes") == []
 
 
 def test_the_text_of_an_exception_is_read_with_care() -> None:

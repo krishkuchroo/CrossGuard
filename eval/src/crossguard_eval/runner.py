@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable, Collection, Sequence
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from datetime import UTC, date, datetime
+from typing import Final
 
 from .errors import EvalError
 from .git import SignalExit
@@ -55,10 +58,24 @@ def _failure(error: BaseException) -> StoredFailure:
     return StoredFailure(error=shown(type(error).__name__), message=text_of(error))
 
 
-def _review(planned: PlannedCase, run: StoredRun, system: System) -> Outcome:
-    """Ask the system once, check its answer and store what came of it."""
+class _Turns:
+    """Lets reviews that run side by side write to their run one after the other."""
+
+    def __init__(self) -> None:
+        self.writing: Final = threading.Lock()
+        # No new review starts after a pause. After a stop none is stored either.
+        self.paused: Final = threading.Event()
+        self.stopped: Final = threading.Event()
+
+
+def _review(planned: PlannedCase, run: StoredRun, system: System, turns: _Turns) -> Outcome | None:
+    """Ask the system once, check its answer and store what came of it.
+
+    None when the loop was stopped meanwhile. The case stays open then.
+    """
     case_id = planned.case.case_id
-    attempt = run.start_attempt(case_id)
+    with turns.writing:
+        attempt = run.start_attempt(case_id)
     answer: object = None
     review: StoredReview | None = None
     failure: StoredFailure | None = None
@@ -97,8 +114,11 @@ def _review(planned: PlannedCase, run: StoredRun, system: System) -> Outcome:
             review=review,
             failure=failure,
         )
-        # Before the directories are removed: if that fails, the review is not lost.
-        run.store(outcome)
+        with turns.writing:
+            if turns.stopped.is_set():
+                return None
+            # Before the directories are removed: if that fails, the review is not lost.
+            run.store(outcome)
     return outcome
 
 
@@ -110,21 +130,58 @@ def run_cases(
     *,
     again: Collection[str] = (),
 ) -> None:
-    """Review the open cases one after the other, in the order of their ids.
+    """Review the open cases in the order of their ids, as many at the same time as the run says.
 
     ``again`` names failed and incomplete cases that are tried once more. A completed case is never
     asked again.
 
     An exception of the system and an answer that cannot be stored are the outcome of their case,
     and the loop goes on. A pause, a record that is refused, a signal and an error of our own end it
-    and leave the case open.
+    and leave the case open. After a pause the reviews that run come to their end and are stored.
+    After any other end they are not, and their cases stay open too.
     """
     planned = {each.case.case_id: each for each in cases.cases}
     selected = run.description.cases
+    todo: list[tuple[int, str]] = []
     for position, stored in enumerate(selected, start=1):
         case_id = stored.case.case_id
         kind = run.kind(case_id)
-        if kind is OutcomeKind.COMPLETED or (kind is not None and case_id not in again):
-            continue
-        outcome = _review(planned[case_id], run, system)
-        say(f"[{position}/{len(selected)}] {case_id}  {run.kind(case_id)}  {outcome.seconds:.1f} s")
+        if kind is None or (kind is not OutcomeKind.COMPLETED and case_id in again):
+            todo.append((position, case_id))
+    turns = _Turns()
+
+    def make(position: int, case_id: str) -> None:
+        if turns.paused.is_set() or turns.stopped.is_set():
+            return
+        try:
+            outcome = _review(planned[case_id], run, system, turns)
+        except SystemPaused:
+            turns.paused.set()
+            raise
+        if outcome is None:
+            return
+        with turns.writing:
+            kind = run.kind(case_id)
+            say(f"[{position}/{len(selected)}] {case_id}  {kind}  {outcome.seconds:.1f} s")
+
+    if run.description.jobs == 1:
+        for each in todo:
+            make(*each)
+        return
+    with ThreadPoolExecutor(run.description.jobs) as pool:
+        try:
+            # The pool takes them in this order.
+            futures = [pool.submit(make, *each) for each in todo]
+            finished, running = wait(futures, return_when=FIRST_EXCEPTION)
+            errors = [error for each in finished if (error := each.exception()) is not None]
+            if errors and all(isinstance(error, SystemPaused) for error in errors):
+                finished, _ = wait(running)
+                late = [error for each in finished if (error := each.exception()) is not None]
+                # What refuses a record says more than a pause.
+
+                errors = [e for e in late if not isinstance(e, SystemPaused)] + errors
+            if errors:
+                raise errors[0]
+        except BaseException:
+            turns.stopped.set()
+            raise

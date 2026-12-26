@@ -241,7 +241,6 @@ def test_what_may_not_run_is_refused(command: Command, capsys: pytest.CaptureFix
         ("e7",),
         ("e7", "--mode", "replay", "--case", "a"),
         ("e7", "--mode", "replay", "--jobs", "6"),
-        ("e1", "--jobs", "2"),
     ],
 )
 def test_options_that_do_not_fit(options: tuple[str, ...]) -> None:

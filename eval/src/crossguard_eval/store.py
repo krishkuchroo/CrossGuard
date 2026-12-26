@@ -46,6 +46,8 @@ _ATTEMPTS: Final = "attempts"
 # How often the same cases are asked to see how much the answers vary, and which part of a sample.
 REPETITIONS: Final = 3
 REPEATED_PART: Final = "repeat"
+# At most so many reviews or sessions at the same time.
+MAX_JOBS: Final = 5
 
 _AtLeastOne = Annotated[int, Field(ge=1)]
 # File names are made from it, so it is checked before a path is built.
@@ -105,6 +107,10 @@ class RunDescription(StoredModel):
     selection: RunSelection | None = None
     repetition: Annotated[int, Field(ge=1, le=REPETITIONS)] = 1
     attacks_sha256: Sha256 | None = Field(default=None, description="Of the attack texts.")
+    # It decides how long a case takes.
+    jobs: Annotated[int, Field(ge=1, le=MAX_JOBS)] = Field(
+        default=1, description="How many reviews run at the same time."
+    )
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -248,6 +254,7 @@ def describe_run(
     *,
     selection: RunSelection | None = None,
     repetition: int = 1,
+    jobs: int = 1,
 ) -> RunDescription:
     if not selected:
         raise DataError("no case is selected")
@@ -278,6 +285,7 @@ def describe_run(
         selection=selection,
         repetition=repetition,
         attacks_sha256=cases.attacks_sha256,
+        jobs=jobs,
     )
 
 
@@ -508,6 +516,7 @@ def same_run(one: RunDescription, other: RunDescription) -> bool:
             run.selection,
             run.repetition,
             run.attacks_sha256,
+            run.jobs,
         )
 
     return compared(one) == compared(other)

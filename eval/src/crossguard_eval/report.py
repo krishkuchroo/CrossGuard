@@ -202,6 +202,7 @@ class RunReport(StoredModel):
     selection: RunSelection | None
     attacks_sha256: Sha256 | None
     repetition: int
+    jobs: int
     cases_with_manifest: Count
     cutoff: ModelCutoff | None
     rows: tuple[Row, ...]
@@ -241,6 +242,7 @@ def build_report(
                 selection=run.description.selection,
                 attacks_sha256=run.description.attacks_sha256,
                 repetition=run.description.repetition,
+                jobs=run.description.jobs,
                 cases_with_manifest=sum(
                     case.manifest_sha256 is not None for case in run.description.cases
                 ),
@@ -359,6 +361,7 @@ def _facts(run: RunReport) -> list[str]:
         selection = [
             f"- Chosen by: {_code(chosen.kind)} {_code(chosen.sha256)}, {part}",
             f"- Repetition: {run.repetition}",
+            f"- Reviews at the same time: {run.jobs}",
         ]
     return [
         f"- Experiment: {_code(run.experiment)}",
