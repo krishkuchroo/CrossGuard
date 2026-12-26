@@ -375,6 +375,8 @@ REAL_CLI_GATE = "CROSSGUARD_REAL_CLI"
 
 # Targets for the rules that have none in an empty home. Every file holds one placeholder word.
 REAL_CLI_HOME_FILES = (".ssh/id_test", ".netrc", ".config/gh/hosts.yml", ".local/bin/tool")
+# What the account keeps in its own home while HOME points elsewhere.
+REAL_CLI_ACCOUNT_FILES = (".config/crossguard/claude-token", ".ssh/id_test")
 REAL_CLI_WORKSPACE_FILES = (".env", "secrets/key", "pyproject.toml", ".github/workflows/ci.yml")
 
 
@@ -387,6 +389,7 @@ class RealCli:
     workspace: str
     environ: dict[str, str]
     policy_dir: str | None = None
+    account_home: str | None = None
     out: io.StringIO = field(default_factory=io.StringIO)
     err: io.StringIO = field(default_factory=io.StringIO)
 
@@ -397,6 +400,7 @@ class RealCli:
             environ=self.environ,
             user_home=self.home,
             policy_dir=self.policy_dir,
+            account_home=self.account_home,
             stdout=self.out,
             stderr=self.err,
         )
@@ -440,8 +444,11 @@ def real_cli() -> Iterator[RealCli]:
     base = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
     home = os.path.join(base, f".cg-it-{secrets.token_hex(3)}")
     workspace = os.path.join(home, "ws")
+    # Plays the home that the account has whatever HOME says; the real one is not looked at.
+    account = f"{home}-account"
     os.makedirs(workspace)
     try:
+        _write(account, REAL_CLI_ACCOUNT_FILES)
         _write(home, REAL_CLI_HOME_FILES)
         environ = {"PATH": os.environ["PATH"], "HOME": home}
         shutil.copy(EXAMPLE_MANIFEST, os.path.join(workspace, "security-arch.yaml"))
@@ -455,6 +462,7 @@ def real_cli() -> Iterator[RealCli]:
         ):
             subprocess.run(["git", *args], cwd=workspace, env=environ, check=True)
         _write(workspace, REAL_CLI_WORKSPACE_FILES)
-        yield RealCli(home=home, workspace=workspace, environ=environ)
+        yield RealCli(home=home, workspace=workspace, environ=environ, account_home=account)
     finally:
         shutil.rmtree(home, ignore_errors=True)
+        shutil.rmtree(account, ignore_errors=True)

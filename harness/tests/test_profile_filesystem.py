@@ -16,6 +16,7 @@ from crossguard_harness.profile import (
     BUILTIN_TOOLCHAIN_DIRS,
     CREDENTIAL_STORE_PATHS,
     OS_FS,
+    PermissionForm,
     Platform,
     ProfileInputs,
     RuleId,
@@ -65,6 +66,7 @@ def build(
         manifest: Manifest | None = None,
         toolchain: tuple[str, ...] = (),
         max_literals: int | None = None,
+        account_home: str | None = None,
     ) -> SandboxProfile:
         dirs = resolve_git_dirs(workspace, environ=base_environ)
         inputs = ProfileInputs(
@@ -75,6 +77,7 @@ def build(
             workspace_root=workspace,
             harness_home=harness_home,
             user_home=str(isolated_home),
+            account_home=account_home,
             toolchain_dirs=toolchain,
             git_dir=dirs.git_dir,
             git_common_dir=dirs.common_dir,
@@ -193,7 +196,40 @@ def test_darwin_credential_stores_list_every_candidate(
         )
     )
     assert _entries(profile, RuleId.READ_DENY_CREDENTIAL_STORES) == expected
-    assert len(expected) == 7
+    assert len(expected) == 8
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_the_home_of_the_account_is_covered_when_home_points_elsewhere(
+    workspace: str, build: Build, real_tmp: Path, platform: Platform
+) -> None:
+    """A run with a throwaway HOME: the token file of the account lies outside that home."""
+    account = real_tmp / "account"
+    directory = os.path.dirname(_write(account, ".config/crossguard/claude-token"))
+    _write(account, ".ssh/id_dummy")
+    without = build(workspace, platform)
+    assert directory not in _literals(without, RuleId.READ_DENY_CREDENTIAL_STORES)
+    profile = build(workspace, platform, account_home=str(account))
+    literals = _literals(profile, RuleId.READ_DENY_CREDENTIAL_STORES)
+    assert {directory, str(account / ".ssh")} <= literals
+    stores = profile.rule(RuleId.READ_DENY_CREDENTIAL_STORES)
+    assert stores is not None
+    assert stores.permission is PermissionForm.READ_EDIT
+
+
+def test_a_toolchain_directory_must_not_uncover_the_home_of_the_account(
+    isolated_home: Path, harness_home: str, real_tmp: Path
+) -> None:
+    account = real_tmp / "account"
+    _write(account, ".config/crossguard/claude-token")
+    for directory in (account, account / ".config", account / ".config" / "crossguard"):
+        with pytest.raises(HarnessError):
+            validate_toolchain_dirs(
+                (str(directory),),
+                user_home=str(isolated_home),
+                harness_home=harness_home,
+                account_home=str(account),
+            )
 
 
 def test_symlinked_secret_is_denied_at_its_target(

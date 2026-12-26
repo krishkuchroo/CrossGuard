@@ -50,6 +50,7 @@ from .launch import (
 )
 from .linux_sandbox import sandbox_advice
 from .paths import (
+    account_home,
     check_workspace_root,
     ensure_private_dir,
     find_executable,
@@ -130,6 +131,8 @@ class HarnessDeps:
 
     environ: Mapping[str, str]
     user_home: str
+    account_home: str | None = None
+    """The home of the account itself, which ``HOME`` may differ from."""
     harness_home: str | None = None
     allow_temp_home: bool = False
     platform: Platform | None = None
@@ -156,6 +159,7 @@ def default_deps() -> HarnessDeps:
     return HarnessDeps(
         environ=dict(os.environ),
         user_home=os.path.realpath(Path.home()),
+        account_home=account_home(),
         probe_runner=ScriptedProbeRunner(),
         locate_claude=locate_claude,
         reachability=HttpsReachability(),
@@ -333,6 +337,9 @@ def _generate(
             workspace_root=where.workspace,
             harness_home=where.home,
             user_home=where.user_home,
+            account_home=(
+                os.path.realpath(deps.account_home) if deps.account_home is not None else None
+            ),
             toolchain_dirs=toolchain,
             git_dir=git_dirs.git_dir,
             git_common_dir=git_dirs.common_dir,

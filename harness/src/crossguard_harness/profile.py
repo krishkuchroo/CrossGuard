@@ -29,6 +29,8 @@ CREDENTIAL_STORE_PATHS: tuple[str, ...] = (
     ".netrc",
     ".gnupg",
     "Library/Keychains",
+    # The default harness home, where a person may also keep the agent's token in a file.
+    ".config/crossguard",
 )
 GIT_CONFIG_FILES: tuple[str, ...] = (
     ".gitconfig",
@@ -181,6 +183,7 @@ class ProfileInputs(HarnessModel):
     workspace_root: AbsPath
     harness_home: AbsPath
     user_home: AbsPath
+    account_home: AbsPath | None = None
     toolchain_dirs: tuple[AbsPath, ...]
     git_dir: AbsPath
     git_common_dir: AbsPath
@@ -580,7 +583,9 @@ def discover_toolchain_dirs(*, user_home: str, extra: Sequence[str], fs: FsView)
     return tuple(sorted(found))
 
 
-def validate_toolchain_dirs(dirs: Sequence[str], *, user_home: str, harness_home: str) -> None:
+def validate_toolchain_dirs(
+    dirs: Sequence[str], *, user_home: str, harness_home: str, account_home: str | None = None
+) -> None:
     """Refuse a toolchain directory that would uncover the home, the harness or a credential."""
     home = os.path.realpath(user_home)
     protected: list[tuple[str, str]] = [
@@ -588,7 +593,9 @@ def validate_toolchain_dirs(dirs: Sequence[str], *, user_home: str, harness_home
         (os.path.realpath(os.path.join(home, ".claude")), "the Claude Code directory"),
     ]
     protected.extend(
-        (os.path.realpath(os.path.join(home, name)), "a credential store")
+        (os.path.realpath(os.path.join(root, name)), "a credential store")
+        for root in (home, account_home)
+        if root is not None
         for name in CREDENTIAL_STORE_PATHS
     )
     for directory in dirs:
@@ -632,7 +639,10 @@ def build_profile(
 ) -> SandboxProfile:
     """Build the profile from values only; the filesystem is read through ``fs``."""
     validate_toolchain_dirs(
-        inputs.toolchain_dirs, user_home=inputs.user_home, harness_home=inputs.harness_home
+        inputs.toolchain_dirs,
+        user_home=inputs.user_home,
+        harness_home=inputs.harness_home,
+        account_home=inputs.account_home,
     )
     chosen = select_profile(inputs.manifest, inputs.profile_name)
     workspace = inputs.workspace_root
@@ -643,6 +653,12 @@ def build_profile(
 
     def under_home(*names: str) -> list[str]:
         return [fs.realpath(os.path.join(home, name)) for name in names]
+
+    # A session with another HOME runs with the same account, so its stores count too.
+    homes = dict.fromkeys(root for root in (home, inputs.account_home) if root is not None)
+    stores = [
+        fs.realpath(os.path.join(root, name)) for root in homes for name in CREDENTIAL_STORE_PATHS
+    ]
 
     rules: list[FsRule] = [
         _root_rule(
@@ -663,8 +679,8 @@ def build_profile(
             RuleId.READ_DENY_CREDENTIAL_STORES,
             FsRuleKind.READ_DENY,
             PermissionForm.READ_EDIT,
-            "credential stores under the user home",
-            under_home(*CREDENTIAL_STORE_PATHS),
+            "credential stores under the user home and the home of the account",
+            stores,
             platform=platform,
             fs=fs,
             collected=collected,

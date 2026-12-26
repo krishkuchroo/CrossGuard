@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import pwd
 import re
 import tempfile
 from collections.abc import Mapping
@@ -99,6 +100,15 @@ def is_within(child: str, parent: str) -> bool:
         return os.path.commonpath([c, p]) == p
     except ValueError:
         return False
+
+
+def account_home() -> str | None:
+    """The home directory in the account database, whatever ``HOME`` says; None without one."""
+    try:
+        home = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return None
+    return os.path.realpath(home) if os.path.isabs(home) else None
 
 
 def resolve_harness_home(
