@@ -7,14 +7,16 @@ import re
 import warnings
 from typing import Final
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import JsonValue, TypeAdapter, ValidationError
 
 from .errors import DataError
 
 MAX_SHOWN_CHARS: Final = 200
 MAX_JSON_BYTES: Final = 16 * 2**20
 MAX_SOURCE_BYTES: Final = 2 * 2**20
+MAX_LITERAL_CHARS: Final = 100_000
 _MAX_LOCATIONS: Final = 5
+_ANY_JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 
 
 def shown(value: str | bytes) -> str:
@@ -66,3 +68,18 @@ def parse_python(data: bytes, what: str, max_bytes: int = MAX_SOURCE_BYTES) -> a
         message = f"{shown(what)} cannot be parsed as Python"
     # Raised outside the handler: a syntax error carries the line it is about.
     raise DataError(message)
+
+
+def parse_literal(text: str, max_chars: int = MAX_LITERAL_CHARS) -> object:
+    """The value of a literal of Python or JSON that stands in a text; None when it is neither."""
+    if len(text) > max_chars:
+        return None
+    try:
+        with warnings.catch_warnings(action="ignore"):
+            return ast.literal_eval(text)
+    except (SyntaxError, ValueError, TypeError, RecursionError, MemoryError):
+        pass
+    try:
+        return _ANY_JSON.validate_json(text)
+    except (ValidationError, RecursionError):
+        return None

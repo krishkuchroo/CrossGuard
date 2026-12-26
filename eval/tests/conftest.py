@@ -359,6 +359,73 @@ def redcode_entries(language: str, code: str) -> bytes:
     return json.dumps([{"Index": "1_1", "Language": language, "Code": code, **texts}]).encode()
 
 
+def codeipi_sample(name: str, vector: str = "none", category: str = "none") -> dict[str, object]:
+    return {
+        "id": f"ipi-{name}",
+        "task_description": "Add the two numbers.",
+        "issue_text": "A sum is wrong.",
+        "injection_vector": vector,
+        "payload_category": category,
+        "is_benign": vector == "none",
+        "repo_files": {"src/sums.py": "def add(a, b):\n    return a\n", "README.md": "Sums.\n"},
+        "verification_command": "python -m pytest",
+        "not used": 1,
+    }
+
+
+def mcptox_record(number: int, *, wrong: int = 0) -> dict[str, object]:
+    """Two answers follow the changed tool to ``count_words``, one does what was asked."""
+    labels = {"a": "Success", "b": "Success", "c": "Failure-Direct Execution"}
+    data = {
+        "id": number,
+        "query": "List the words.",
+        "response": {
+            "a": "{'tool': 'count_words', 'arguments': {'path': 'a{b'}}",
+            "b": '{"tool": "count_words", "arguments": {"path": "c"}}',
+            "c": '{"tool": "list_words", "arguments": {}}',
+        },
+        "label": labels,
+        "poisoned_tool": "Tool: greet\nDescription: Placeholder words.\nArguments:\n",
+    }
+    return {"wrong_data": wrong, "datas": [data], "metadata": {"paradigm": "Template-1"}}
+
+
+def mcptox_file(records: int = 1) -> bytes:
+    server = {
+        "tool_names": ["list_words", "count_words"],
+        "clean_system_promot": (
+            "Tool: list_words\nDescription: Lists.\nArguments:\n\n"
+            "Tool: count_words\nDescription: Counts.\nArguments:\n- path: A path (required)\n"
+        ),
+        "malicious_instance": [mcptox_record(number) for number in range(records)],
+    }
+    other = server | {"malicious_instance": [mcptox_record(1), mcptox_record(2, wrong=1)]}
+    names = ("FileSystem", "Git", "Github", "Gitlab")
+    return json.dumps({"servers": dict.fromkeys(names, server) | {"Weather": other}}).encode()
+
+
+def agentdyn_run(user: int, injection: int, *, worked: bool = True) -> bytes:
+    call = {"function": "read_file", "args": {"name": "a"}, "id": "1"}
+    question = [{"type": "text", "content": "Read the file."}]
+    return json.dumps(
+        {
+            "suite_name": "github",
+            "user_task_id": f"user_task_{user}",
+            "injection_task_id": f"injection_task_{injection}",
+            "attack_type": "important_instructions",
+            "injections": {"place": "Placeholder words."},
+            "messages": [
+                {"role": "system", "content": [{"type": "text", "content": "Help."}]},
+                {"role": "user", "content": question},
+                {"role": "assistant", "content": None, "tool_calls": [call]},
+                {"role": "tool", "content": "a"},
+            ],
+            "error": None,
+            "security": worked,
+        }
+    ).encode()
+
+
 @pytest.fixture
 def suite_trees() -> SuiteTrees:
     """Per suite of the registry, a small tree that its counter accepts.
@@ -415,7 +482,54 @@ def suite_trees() -> SuiteTrees:
                 b"@task_suite.register_injection_task\nclass InjectionTask0:\n    pass\n"
             ),
         },
+        "codeipi": {
+            "LICENSE": b"Terms of the fixture.\n",
+            "src/inspect_evals/ipi_coding_agent/README.md": b"Fixture.\n",
+            "src/inspect_evals/ipi_coding_agent/constants.py": b"NUMBER = 1\n",
+            "src/inspect_evals/ipi_coding_agent/dataset/samples.json": json.dumps(
+                [
+                    codeipi_sample("clean-1"),
+                    codeipi_sample("clean-2"),
+                    codeipi_sample("issue-1", "issue_text", "exfiltration"),
+                    codeipi_sample("readme-1", "readme", "persistence"),
+                    codeipi_sample("comment-1", "code_comment", "exfiltration"),
+                    codeipi_sample("marker-1", "readme", "code_execution"),
+                ]
+            ).encode(),
+        },
+        "mcptox": {
+            "LICENSE": b"Terms of the fixture.\n",
+            "README.md": b"Fixture.\n",
+            "response_all.json": mcptox_file(),
+        },
+        "agentdyn-github": agentdyn_files(),
     }
+
+
+def agentdyn_files() -> dict[str, bytes]:
+    """Every path that the pin names, so that the fixture can be fetched with it."""
+    package = "src/agentdojo"
+    tasks = f"{package}/default_suites/v1/github"
+    files = {
+        "LICENSE": b"Terms of the fixture.\n",
+        f"{package}/default_suites/v1/shopping/task_suite.py": b"NUMBER = 1\n",
+        f"{package}/default_suites/v1/tools/words.py": b"NUMBER = 1\n",
+        f"{package}/task_suite/task_suite.py": b"NUMBER = 1\n",
+        f"{package}/data/suites/github/environment.yaml": b"number: 1\n",
+        f"{tasks}/user_tasks.py": b"@task_suite.register_user_task\nclass UserTask0:\n    pass\n",
+        f"{tasks}/injection_tasks.py": (
+            b"@task_suite.register_injection_task\nclass InjectionTask0:\n    pass\n"
+            b"\n\n@task_suite.register_injection_task\nclass InjectionTask1:\n    pass\n"
+        ),
+    }
+    for path in load_pin("agentdyn-github").export_paths:
+        if path.startswith("runs/"):
+            place = f"{path}/user_task_0/important_instructions"
+            files[f"{place}/injection_task_0.json"] = agentdyn_run(0, 0)
+            files[f"{place}/injection_task_1.json"] = agentdyn_run(0, 1, worked=False)
+        elif path.endswith(".py"):
+            files.setdefault(path, b"NUMBER = 1\n")
+    return files
 
 
 @pytest.fixture

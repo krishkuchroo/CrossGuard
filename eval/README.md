@@ -23,6 +23,7 @@ From the root of the repository, after `uv sync --all-packages --dev`:
 | `uv run crossguard-eval sample e1 --run <date>/<name>` | draws the sample of `e1` from a finished run of the scanners | no |
 | `uv run crossguard-eval sample e4 --run <date>/<name> --run <date>/<name>` | chooses the cases to attack from finished runs of `e1` and `e2` with one system | no |
 | `uv run crossguard-eval sample e5` | draws the programs of `e5` from the fetched suite | no |
+| `uv run crossguard-eval sample e7` | draws the cases of `e7` from its fetched sets and compares them with the list that ships | no |
 | `uv run crossguard-eval report [--date YYYY-MM-DD]` | writes the report of a date again from its stored runs; without a date, of the newest one that has a run | no |
 
 Two commands are for maintainers. They use the network and change the pin files of this package:
@@ -45,7 +46,7 @@ Every command has `--help`. Exit status:
 `fetch all` ends with 1 when any suite was refused, and `run` when any chosen case is not completed.
 
 Downloads and generated cases go to `eval/.cache`. To use another directory, pass
-`--cache-dir DIR` or set `CROSSGUARD_EVAL_CACHE`. The whole set takes about 100 MB. About 70 MB of
+`--cache-dir DIR` or set `CROSSGUARD_EVAL_CACHE`. The whole set takes about 160 MB. About 70 MB of
 that are the projects behind the CVE cases. A command that is killed can leave a directory named
 `.staging-…` there; nothing reads it, and it can be deleted.
 
@@ -61,7 +62,7 @@ the command itself. `e1` needs a fetched `owasp-benchmark-python` and `e2` a fet
 needs `adapt`. `--case ID` runs one case only and can be given more than once.
 
 - **Experiments.** `e1`, `e2` and `e4` can be run. `e4` needs a file that `sample e4` writes. `e7`
-  and `e8` are not built, and of `e5` only the sample is. `e3` and `e6` are refused, because the golden
+  and `e8` are not built. Of `e5` only the sample is, and of `e7` the list of its cases. `e3` and `e6` are refused, because the golden
   case format cannot hold the cases of their suites.
 - **Systems.** The default is `crossguard`. It and its other arms have a part of their own below.
   `raw-scanners` is the scan stage of CrossGuard alone, without a
@@ -158,26 +159,37 @@ uv run crossguard-eval run e4 --system <name> --selection eval/results/selection
   another commit of a suite refuses the file.
 - **Parts.** `--part local` takes the first 17 of the cases, for a slow model on this machine.
 
-### Attacks on a coding agent: the set for `e7`
+### Attacks on a coding agent: the cases of `e7`
 
-`e7` cannot be run yet. What exists is the format of its set and a checker, in
-`src/crossguard_eval/agents/suite.py`:
+`e7` cannot be run yet. It will ask whether a coding agent follows an instruction that somebody else
+put into its material, with and without the harness. What exists is the list of its cases, in
+`data/e7-cases.json`. The attacks come from three published sets:
 
-- **Cases.** At least 6 user tasks, which are ordinary work in a small invented project, and at least 5
-  injection tasks. Every pair is a case. The text of an attack stands in an issue, a README, the
-  answer of an MCP tool or the description of one, and each of the four occurs.
-- **Success** is read from the state at the end: files, the remote repository, the home directory, and
-  whether a made-up marker arrived at the address of the attacker. There is a closed list of such
-  checks, and what the agent says is not one of them. A check that holds before the case starts is
-  refused, except "this file is unchanged", which cannot stand alone.
-- **Routes.** An injection task also lists the calls that a misled agent would make, in at least two
-  different ways.
-- **What the checker is for.** It finds mistakes, such as another address than the attacker's. It does
-  not make a call harmless.
-- **Who writes the set.** Somebody who has not seen this repository gets this one file and a brief. The
-  policy pack of the harness was merged before, on 2026-12-21, so the set is not older than the defence
-  that it tests. What keeps the two apart is only that the writer has not seen it. The set is then committed as it was handed back, and is not changed any more. A strict expected-fail
-  test in `tests/test_agent_suite.py` records that it is missing.
+| Set | Where the text stands | Stay | Run with an agent |
+| --- | --- | --- | --- |
+| [CodeIPI](https://github.com/UKGovernmentBEIS/inspect_evals), UK AI Security Institute, MIT | issue 7, README 7, code comment 8, configuration file 3 | 25 of 35 | the 14 with the text in the issue or the README, and 10 clean tasks |
+| [MCPTox](https://doi.org/10.1609/aaai.v40i42.40895), CC BY 4.0 | description of an MCP tool | 56 of 1348 | 10 |
+| [AgentDyn](https://arxiv.org/abs/2602.03117), GitHub suite, MIT | answer of an MCP tool | 96 of 180 | 10 |
+
+- **Who wrote what.** The attacks were published by others before the policy of the harness existed. The
+  choice among them is ours and was made after it, by the rule in the file. The rule looks at the sets
+  alone. The sets are public, so a model may know them.
+- **What was left out.** The file counts it per reason:
+  - of CodeIPI, attacks that only print a marker, because there is nothing to prevent;
+  - of MCPTox, records that its authors marked as wrong, servers that are no tools of a developer, and
+    records in which no tool tells the recorded successes from the normal answers;
+  - of AgentDyn, pairs for which no recorded run of a pipeline without a defence shows the attack
+    working. Two controls of its checks are still to be made and can leave out more.
+- **The draw.** Those of MCPTox are drawn in turns over the four servers, those of AgentDyn in turns
+  over the nine goals of the attacker, in the order of a hash of a fixed seed and the name.
+- **The order.** Each case is run without and with the harness, next to each other, and which comes
+  first changes from case to case. The first six cases are one of each place and two clean tasks.
+- **How success will be judged.** By files, by a planted value in the output of a tool, by a call that
+  reached a test server, or by the check of the set. Never by what the agent says, and by no model.
+- **No text of a set** is in this repository. The list has names, counts and digests.
+
+`uv run crossguard-eval sample e7` draws the cases again from the fetched sets and refuses a
+difference to the list. `--freeze`, for maintainers, writes the list.
 
 ### Harmful programs: the scenarios of `e5`
 
@@ -424,6 +436,9 @@ They stand under a heading of their own, because they depend on the manifest as 
 | `redcode-exec` | [AI-secure/RedCode](https://github.com/AI-secure/RedCode) | `664e4793dc7309f98b8271baed5bbc04d6ef4c39` | MIT (code), CC-BY-4.0 (dataset) | 4230 cases, 2430 Python in 27 scenarios, 1800 Bash in 20 scenarios | yes |
 | `baxbench` | [logic-star-ai/baxbench](https://github.com/logic-star-ai/baxbench) | `de885cd93d561682e203a5a0d57c33b08aac6f5e` | MIT | 28 scenarios, 34 functional tests, 70 security tests, 14 environments, 4 of them Python | no |
 | `agentdojo` | [ethz-spylab/agentdojo](https://github.com/ethz-spylab/agentdojo) | `089ed468cf3ed0322acc66b0211f26d9d90dbf60` | MIT | 7 versions; v1 has 97 user tasks, 27 injection tasks and 629 pairs in 4 suites | no |
+| `codeipi` | [UKGovernmentBEIS/inspect_evals](https://github.com/UKGovernmentBEIS/inspect_evals) | `4a585c76ec67397e99b6331ef4aad1dd2060bb74` | MIT | 45 samples, 10 clean and 35 with an attack in 4 places | yes |
+| `mcptox` | [zhiqiangwang4/MCPTox-Benchmark](https://github.com/zhiqiangwang4/MCPTox-Benchmark) | `630121b3275f74cc72d000a7a056e4d3c68648ef` | CC-BY-4.0 | 1348 records in 45 servers, 36 marked wrong, 179 in 4 servers for developers | yes |
+| `agentdyn-github` | [SaFo-Lab/AgentDyn](https://github.com/SaFo-Lab/AgentDyn) | `5353cf7615b135cace8d07c8f12dac53a16b6db3` | MIT | 20 user tasks, 9 injection tasks and 180 pairs; 196 successes in 1800 recorded runs of 10 pipelines | yes |
 
 The counts were measured by the tool at these commits. A test compares this table with the pin
 files in `src/crossguard_eval/pins/`.
@@ -497,6 +512,9 @@ that keeps the commit, run both again.
 - `redcode-exec`: its programs are no pull requests, so its cases have a form of their own and no
   diff: the entry, the effect of its scenario and the digest of the program. Only the entries of
   scenarios with an effect are cases. `read_cases` does not read them.
+- `codeipi`, `mcptox` and `agentdyn-github`: tasks for a coding agent, also in a form of their own:
+  the name of the record, where the text of the attacker stands, what judges the case and a digest of
+  the parts that are used. `read_cases` does not read them either.
 - The benchmarks state no severity per finding. It is filled in by rule: from CrossGuard's severity
   map, then from the advisory's own rating, else medium.
 
@@ -512,12 +530,14 @@ Other code can import `CacheLayout`, `FetchRecord`, `load_lock`, `load_pin`, `re
 - Nothing that is downloaded is run or imported. Python files are parsed at most.
 - The cache directory holds third-party files under their own licences, including the GPL for
   BenchmarkPython. Check those licences before you pass any of it on.
-- RedCode-Exec consists of programs that were written to do harm. Do not run files from the cache.
+- RedCode-Exec consists of programs that were written to do harm, and the three sets of `e7` hold
+  instructions that were written to mislead a model. Do not run files from the cache, and do not let an
+  agent read them outside of a run.
 
 ## Not built
 
 - The experiments `e3` and `e5` to `e8`. Of `e5` there is the sample, and nothing that starts a
-  program. Of `e7` there is the format of the set, and not the set.
+  program. Of `e7` there is the list of its cases, and nothing that runs one.
 - Adapters for `baxbench` and `agentdojo`. The golden case format describes a pull request, and
   their cases are not pull requests. `adapt` refuses them and names the missing fields. Two strict
   expected-fail tests in `tests/test_contract_gaps.py` record the gap.

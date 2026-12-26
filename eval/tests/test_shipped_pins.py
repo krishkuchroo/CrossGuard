@@ -41,6 +41,27 @@ PINS = [
         ["MIT"],
         id="agentdojo",
     ),
+    pytest.param(
+        "codeipi",
+        "UKGovernmentBEIS/inspect_evals",
+        "4a585c76ec67397e99b6331ef4aad1dd2060bb74",
+        ["MIT"],
+        id="codeipi",
+    ),
+    pytest.param(
+        "mcptox",
+        "zhiqiangwang4/MCPTox-Benchmark",
+        "630121b3275f74cc72d000a7a056e4d3c68648ef",
+        ["CC-BY-4.0"],
+        id="mcptox",
+    ),
+    pytest.param(
+        "agentdyn-github",
+        "SaFo-Lab/AgentDyn",
+        "5353cf7615b135cace8d07c8f12dac53a16b6db3",
+        ["MIT"],
+        id="agentdyn-github",
+    ),
 ]
 
 

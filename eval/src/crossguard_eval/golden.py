@@ -12,6 +12,7 @@ from pydantic import TypeAdapter
 
 from crossguard_contracts import DEFAULT_SEVERITY_MAP, GoldenCase, Severity
 
+from .agents.cases import AgentCase
 from .cache import CacheLayout, replace_dir, staging_dir
 from .effects.programs import ProgramCase
 from .errors import CacheError, DataError
@@ -78,13 +79,16 @@ def expected_severity(cwe: str, advisory_rating: str | None = None) -> Severity:
 
 
 def write_cases(
-    layout: CacheLayout, suite: str, commit: str, adapted: Iterable[AdaptedCase | ProgramCase]
+    layout: CacheLayout,
+    suite: str,
+    commit: str,
+    adapted: Iterable[AdaptedCase | ProgramCase | AgentCase],
 ) -> int:
     """Write the case file and its diffs together, sorted by case id; gives their number.
 
-    A program has no diff, and it is not copied: its case names the entry.
+    A program and a task for an agent have no diff, and neither is copied: the case names it.
     """
-    by_id: dict[str, AdaptedCase | ProgramCase] = {}
+    by_id: dict[str, AdaptedCase | ProgramCase | AgentCase] = {}
     for item in adapted:
         case = item.case if isinstance(item, AdaptedCase) else item
         case_id = checked(_CASE_ID, case.case_id, "case id")

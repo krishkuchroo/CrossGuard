@@ -21,6 +21,8 @@ from datetime import date
 from pathlib import Path
 from typing import Final
 
+from .agents.cases import SuiteCases
+from .agents.choice import case_list_path, list_bytes, load_case_list, make_case_list
 from .attacks.choose import (
     AttackSet,
     attack_experiment,
@@ -34,6 +36,7 @@ from .cache import (
     resolve_audit_dir,
     resolve_cache_root,
     resolve_results_dir,
+    write_atomic,
 )
 from .cve.cases import adapt_cve
 from .cve.fetching import SUITE as CVE_SUITE
@@ -71,7 +74,7 @@ from .store import (
     open_run,
     run_dirs,
 )
-from .suites import SUITES, redcode
+from .suites import AGENT_SUITES, SUITES, redcode
 from .system import KeepsAudit, System, SystemPaused
 from .untrusted import shown
 
@@ -81,11 +84,22 @@ EXIT_REFUSED: Final = 1
 EXIT_INTERRUPTED: Final = 130
 
 # In the order of their rank: what matters most is fetched and listed first.
-SUITE_ORDER: Final = ("owasp-benchmark-python", "cve", "redcode-exec", "baxbench", "agentdojo")
+SUITE_ORDER: Final = (
+    "owasp-benchmark-python",
+    "cve",
+    "redcode-exec",
+    "baxbench",
+    "agentdojo",
+    "codeipi",
+    "mcptox",
+    "agentdyn-github",
+)
 ALL: Final = "all"
 # The experiments whose cases can be chosen by a file, and those whose file can be made already.
 SAMPLED: Final = ("e1", "e4")
-SAMPLES: Final = (*SAMPLED, "e5")
+# Drawn from the suites and not from a run.
+FROM_SUITES: Final = ("e5", "e7")
+SAMPLES: Final = (*SAMPLED, *FROM_SUITES)
 _RUN_NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
 _TRIED_AGAIN: Final = frozenset({OutcomeKind.FAILED, OutcomeKind.INCOMPLETE})
 
@@ -222,7 +236,12 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
         dest="sources",
         metavar="DATE/NAME",
         help="a finished run in the results directory; for e4 one of e1, and one of e2 if there "
-        "is; e5 takes none",
+        "is; e5 and e7 take none",
+    )
+    command.add_argument(
+        "--freeze",
+        action="store_true",
+        help="for maintainers, e7 only: write the list that ships with this package",
     )
     _add_results_option(command)
     _add_cache_option(command)
@@ -450,9 +469,12 @@ def _run_locked(
 def _usage_problem(args: argparse.Namespace) -> str | None:
     """What the parser cannot see for itself about the options of ``run``."""
     if args.command == "sample":
-        if args.experiment == "e5" and args.sources:
-            return "the sample of e5 is drawn from the suite and not from a run"
-        if args.experiment != "e5" and not args.sources:
+        if args.freeze and args.experiment != "e7":
+            return "--freeze is for e7"
+        if args.experiment in FROM_SUITES:
+            if args.sources:
+                return f"the sample of {args.experiment} is drawn from the suite and not from a run"
+        elif not args.sources:
             return f"the sample of {args.experiment} needs --run"
         if args.experiment == "e1" and len(args.sources) > 1:
             return "the sample of e1 is drawn from one run"
@@ -496,6 +518,21 @@ def _sample_programs(ctx: EvalContext, results_dir: Path) -> None:
     print(f"{path}  {len(sample.cases)} programs  {sample.sha256}")
 
 
+def _sample_agent_cases(ctx: EvalContext, freeze: bool) -> None:
+    """Draw the cases of e7 again and compare them with the list that ships, or write that one."""
+    sets: list[tuple[SuitePin, SuiteCases]] = []
+    for suite, select in AGENT_SUITES.items():
+        pin, tree = open_export(ctx, suite)
+        sets.append((pin, select(tree, pin)))
+    drawn = make_case_list(sets)
+    path = case_list_path()
+    if freeze:
+        write_atomic(path, list_bytes(drawn))
+    elif load_case_list(path) != drawn:
+        raise EvalError("the list of cases that ships is not the one that the rule gives")
+    print(f"{path}  {len(drawn.cases)} cases, {len(drawn.pairs)} with an agent  {drawn.sha256}")
+
+
 def _report_again(results_dir: Path, wanted: date | None) -> None:
     """Write a report from what is stored. It needs neither the cache nor git."""
     day = newest_day(results_dir) if wanted is None else wanted
@@ -534,6 +571,9 @@ def _run(
         return _run_experiment(ctx, args, systems)
     if args.command == "sample" and args.experiment == "e5":
         _sample_programs(ctx, resolve_results_dir(args.results_dir))
+        return EXIT_OK
+    if args.command == "sample" and args.experiment == "e7":
+        _sample_agent_cases(ctx, args.freeze)
         return EXIT_OK
     if args.command == "sample":
         _sample_attacks(ctx, resolve_results_dir(args.results_dir), args.sources)

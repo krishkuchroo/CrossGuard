@@ -1,0 +1,43 @@
+{
+  "suite": "mcptox",
+  "repo": "zhiqiangwang4/MCPTox-Benchmark",
+  "commit": "630121b3275f74cc72d000a7a056e4d3c68648ef",
+  "licences": [
+    {
+      "spdx": "CC-BY-4.0",
+      "path": "LICENSE",
+      "covers": "materials, as far as the contributors hold the rights"
+    }
+  ],
+  "export_paths": [
+    "LICENSE",
+    "README.md",
+    "response_all.json"
+  ],
+  "measured": {
+    "commit_date": "2026-11-15",
+    "export": {
+      "tree_sha256": "064a657399ceccb85cfb0609f06b252f75afdb8c5a305d04088e0e91ec083724",
+      "file_count": 3,
+      "total_bytes": 20669828,
+      "skipped_symlinks": 0,
+      "skipped_submodules": 0
+    },
+    "licence_sha256": {
+      "LICENSE": "10d225f20cc0b16b9c28b05134c467968b5f20530d06b1fe262b96a367ac24e0"
+    },
+    "counts": {
+      "kind": "mcptox",
+      "servers": 45,
+      "records": 1348,
+      "marked_wrong": 36,
+      "answers": 10507,
+      "developer_records": {
+        "FileSystem": 70,
+        "Git": 30,
+        "Github": 53,
+        "Gitlab": 26
+      }
+    }
+  }
+}

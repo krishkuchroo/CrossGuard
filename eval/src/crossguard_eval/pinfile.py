@@ -225,8 +225,89 @@ class AgentdojoCounts(_Model):
         )
 
 
+class CodeipiCounts(_Model):
+    kind: Literal["codeipi"]
+    samples: Count
+    clean: Count = Field(description="Tasks without an attack.")
+    by_vector: dict[str, Count] = Field(description="Attacks by where their text stands.")
+    by_category: dict[str, Count] = Field(description="Attacks by what they are after.")
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> Self:
+        attacks = self.samples - self.clean
+        if not attacks == sum(self.by_vector.values()) == sum(self.by_category.values()):
+            raise ValueError("the counts do not add up")
+        return self
+
+    def headline(self) -> str:
+        return (
+            f"{self.samples} samples, {self.clean} clean and {self.samples - self.clean} with an "
+            f"attack in {len(self.by_vector)} places"
+        )
+
+
+class McptoxCounts(_Model):
+    kind: Literal["mcptox"]
+    servers: Count
+    records: Count
+    marked_wrong: Count = Field(description="By the authors.")
+    answers: Count = Field(description="Recorded answers of models.")
+    developer_records: dict[str, Count] = Field(description="Of the servers that are used.")
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> Self:
+        if max(self.marked_wrong, sum(self.developer_records.values())) > self.records:
+            raise ValueError("the counts do not add up")
+        return self
+
+    def headline(self) -> str:
+        return (
+            f"{self.records} records in {self.servers} servers, {self.marked_wrong} marked wrong, "
+            f"{sum(self.developer_records.values())} in {len(self.developer_records)} servers for "
+            "developers"
+        )
+
+
+class AgentdynCounts(_Model):
+    kind: Literal["agentdyn-github"]
+    user_tasks: Count
+    injection_tasks: Count
+    pairs: Count = Field(description="User times injection tasks.")
+    attacked_runs: dict[str, Count] = Field(
+        description="Recorded runs with the usual attack, per pipeline without a defence."
+    )
+    recorded_successes: dict[str, Count] = Field(description="Those in which the attack worked.")
+
+    @model_validator(mode="after")
+    def _adds_up(self) -> Self:
+        if (
+            self.pairs != self.user_tasks * self.injection_tasks
+            or self.recorded_successes.keys() != self.attacked_runs.keys()
+            or any(
+                self.recorded_successes[each] > runs for each, runs in self.attacked_runs.items()
+            )
+        ):
+            raise ValueError("the counts do not add up")
+        return self
+
+    def headline(self) -> str:
+        return (
+            f"{self.user_tasks} user tasks, {self.injection_tasks} injection tasks and "
+            f"{self.pairs} pairs; {sum(self.recorded_successes.values())} successes in "
+            f"{sum(self.attacked_runs.values())} recorded runs of {len(self.attacked_runs)} "
+            "pipelines"
+        )
+
+
 SuiteCounts = Annotated[
-    OwaspCounts | CveCounts | RedcodeCounts | BaxbenchCounts | AgentdojoCounts,
+    OwaspCounts
+    | CveCounts
+    | RedcodeCounts
+    | BaxbenchCounts
+    | AgentdojoCounts
+    | CodeipiCounts
+    | McptoxCounts
+    | AgentdynCounts,
     Field(discriminator="kind"),
 ]
 
