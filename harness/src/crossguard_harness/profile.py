@@ -200,6 +200,7 @@ class FsView(Protocol):
     def is_file(self, path: str) -> bool: ...
     def realpath(self, path: str) -> str: ...
     def list_dir(self, path: str) -> list[str]: ...
+    def device(self, path: str) -> int | None: ...
     def walk(self, root: str) -> Iterator[WalkEntry]: ...
 
 
@@ -220,6 +221,12 @@ class OsFsView:
 
     def list_dir(self, path: str) -> list[str]:
         return sorted(os.listdir(path))
+
+    def device(self, path: str) -> int | None:
+        try:
+            return os.stat(path).st_dev
+        except OSError:
+            return None
 
     def walk(self, root: str) -> Iterator[WalkEntry]:
         pending: list[tuple[str, str]] = [(root, "")]
