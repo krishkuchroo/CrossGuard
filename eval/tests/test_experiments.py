@@ -50,7 +50,7 @@ def test_a_suite_with_a_contract_gap_is_refused_with_its_text(name: str, suite: 
     assert str(caught.value) == SUITES[suite].gap
 
 
-@pytest.mark.parametrize("name", ["e5", "e7", "e8"])
+@pytest.mark.parametrize("name", ["e5", "e8"])
 def test_what_is_not_built_is_refused_by_name(name: str) -> None:
     with pytest.raises(NotBuilt, match=f"^{name} is not built"):
         require_runnable(name)

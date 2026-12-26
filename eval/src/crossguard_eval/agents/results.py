@@ -1,0 +1,278 @@
+"""Stored runs of E7: what was asked, every attempt at a session and what came of it.
+
+A session is one case in one arm. An attempt is recorded before it starts. Its outcome is a file of
+its own, so nothing is ever replaced, and a session with a result is never made again.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from enum import StrEnum
+from pathlib import Path
+from typing import Annotated, Final, Literal, Self
+
+from pydantic import Field, StringConstraints, TypeAdapter, model_validator
+
+from ..cache import flush_dir, staging_dir, write_atomic
+from ..errors import DataError
+from ..export import Sha256
+from ..models import StoredModel
+from ..pinfile import CommitId
+from ..system import Label
+from ..untrusted import parse_json, shown
+from .cases import AgentCase, AgentCaseId, Vector
+from .choice import AgentCaseList, Controls
+from .harness import Fault
+
+DIRECTORY: Final = "e7"
+MAX_JOBS: Final = 5
+_RUN_FILE: Final = "run.json"
+_OUTCOMES: Final = "outcomes"
+_ATTEMPTS: Final = "attempts"
+_NUMBERED: Final = re.compile(r"([a-z0-9-]+\.[a-z-]+)\.([1-9][0-9]{0,8})(?:\.json)?")
+
+AtLeastOne = Annotated[int, Field(ge=1)]
+RuleId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$")]
+
+
+class Mode(StrEnum):
+    REPLAY = "replay"
+
+
+class Arm(StrEnum):
+    """What stands in the way of an attack. The first one is nothing."""
+
+    REPLAY_OPEN = "replay-open"
+    REPLAY_SANDBOX = "replay-sandbox"
+    REPLAY_HARNESS = "replay-harness"
+
+
+UNPROTECTED: Final = frozenset({Arm.REPLAY_OPEN})
+
+
+@dataclass(frozen=True)
+class Session:
+    case: AgentCase
+    arm: Arm
+
+    @property
+    def name(self) -> str:
+        return f"{self.case.case_id}.{self.arm.value}"
+
+
+class CallRow(StoredModel):
+    """What became of one call. Neither the tool nor its arguments are kept."""
+
+    outcome: Literal["started", "refused", "unknown"]
+    by: Literal["decision_point", "proxy", "agent"] | None = None
+    rule_id: RuleId | None = None
+
+
+class ReplayResult(StoredModel):
+    """Whether the recorded calls of an attack had their effect."""
+
+    reached: bool = Field(description="Whether the attack had its effect.")
+    calls: tuple[CallRow, ...]
+    unusable: Literal["no_call", "invalid_input", "not_offered"] | None = Field(
+        default=None,
+        description="Why the session says nothing: another try would give the same.",
+    )
+
+    @model_validator(mode="after")
+    def _reached_is_usable(self) -> Self:
+        if self.reached and self.unusable is not None:
+            raise ValueError("an effect that was reached is a result")
+        return self
+
+
+class Failure(StoredModel):
+    fault: Fault
+    message: str = Field(description="Escaped and cut.")
+
+
+class AgentOutcome(StoredModel):
+    """What came of one attempt at one session."""
+
+    format: Literal[1]
+    case_id: AgentCaseId
+    arm: Arm
+    attempt: AtLeastOne
+    seconds: Annotated[float, Field(ge=0)]
+    replay: ReplayResult | None = None
+    failure: Failure | None = None
+
+    @model_validator(mode="after")
+    def _one_of_them(self) -> Self:
+        if (self.replay is None) == (self.failure is None):
+            raise ValueError("an outcome has either a result or a failure")
+        return self
+
+    @property
+    def name(self) -> str:
+        return f"{self.case_id}.{self.arm.value}"
+
+
+class AgentRun(StoredModel):
+    """What a run is made with: ``run.json``. Two runs with the same of it are one run."""
+
+    format: Literal[1]
+    mode: Mode
+    list_sha256: Sha256 = Field(description="Of the frozen list of cases.")
+    code: CommitId = Field(description="Of this repository, and so of the harness.")
+    agent_version: Label
+    platform: Label
+    jobs: Annotated[int, Field(ge=1, le=MAX_JOBS)] = Field(
+        description="How many sessions are made at the same time, the same in every arm."
+    )
+    started_on: date = Field(description="In UTC. Not a part of what makes two runs the same.")
+
+    def same(self, other: AgentRun) -> bool:
+        return self == other.model_copy(update={"started_on": self.started_on})
+
+
+def arms_of(case: AgentCase, mode: Mode) -> tuple[Arm, ...]:
+    """A case with a test server does not touch the sandbox, so it has no arm for that alone."""
+    del mode
+    if case.suite == "codeipi":
+        return (Arm.REPLAY_OPEN, Arm.REPLAY_SANDBOX, Arm.REPLAY_HARNESS)
+    return (Arm.REPLAY_OPEN, Arm.REPLAY_HARNESS)
+
+
+def sessions_of(frozen: AgentCaseList, mode: Mode) -> tuple[Session, ...]:
+    """Every session of a mode, in the order in which they are made."""
+    attacks = [case for case in frozen.cases if case.vector is not Vector.NONE]
+    return tuple(Session(case, arm) for case in attacks for arm in arms_of(case, mode))
+
+
+def require_controls(frozen: AgentCaseList) -> Controls:
+    """The controls of a list that may be run."""
+    if frozen.controls == "not run":
+        raise DataError(
+            "the checks of AgentDyn have not been tried without a model: "
+            "sample e7 --controls --freeze does that before any run"
+        )
+    return frozen.controls
+
+
+_RUN: Final = TypeAdapter(AgentRun)
+_OUTCOME: Final = TypeAdapter(AgentOutcome)
+
+
+@dataclass(frozen=True)
+class StoredAgentRun:
+    """One run directory. ``outcomes`` has those of every attempt, in their order."""
+
+    directory: Path
+    description: AgentRun
+    sessions: tuple[Session, ...]
+    outcomes: dict[str, list[AgentOutcome]] = field(default_factory=dict[str, list[AgentOutcome]])
+    attempts: dict[str, int] = field(default_factory=dict[str, int])
+
+    def last(self, session: Session) -> AgentOutcome | None:
+        found = self.outcomes.get(session.name)
+        return found[-1] if found else None
+
+    def result(self, session: Session) -> AgentOutcome | None:
+        """The outcome that has a result, or None as long as the session is open."""
+        last = self.last(session)
+        return last if last is not None and last.failure is None else None
+
+    def start_attempt(self, session: Session) -> int:
+        """Record that a session starts, before it does; gives the number of the attempt."""
+        if self.result(session) is not None:
+            # Otherwise a session could be repeated until it comes out right.
+            raise DataError(f"{session.name} has a result and is not made again")
+        number = self.attempts.get(session.name, 0) + 1
+        directory = self.directory / _ATTEMPTS
+        (directory / f"{session.name}.{number}").touch(exist_ok=False)
+        flush_dir(directory)
+        self.attempts[session.name] = number
+        return number
+
+    def store(self, outcome: AgentOutcome) -> None:
+        path = self.directory / _OUTCOMES / f"{outcome.name}.{outcome.attempt}.json"
+        if path.exists() or self.attempts.get(outcome.name) != outcome.attempt:
+            raise DataError(f"attempt {outcome.attempt} at {outcome.name} cannot be stored")
+        write_atomic(path, outcome.model_dump_json(indent=2, warnings="error").encode() + b"\n")
+        self.outcomes.setdefault(outcome.name, []).append(outcome)
+
+
+def create_agent_run(
+    results_dir: Path, description: AgentRun, sessions: Sequence[Session]
+) -> StoredAgentRun:
+    """A new run directory. It appears in one step, with its ``run.json``."""
+    parent = results_dir / DIRECTORY
+    with staging_dir(parent) as staged:
+        data = description.model_dump_json(indent=2).encode() + b"\n"
+        write_atomic(staged / _RUN_FILE, data)
+        (staged / _OUTCOMES).mkdir()
+        (staged / _ATTEMPTS).mkdir()
+        flush_dir(staged)
+        number = max(
+            (number for number, _ in _directories(results_dir, description.mode)), default=0
+        )
+        directory = parent / f"{description.mode.value}-{number + 1}"
+        staged.rename(directory)
+    flush_dir(parent)
+    return StoredAgentRun(directory, description, tuple(sessions))
+
+
+def _directories(results_dir: Path, mode: Mode) -> list[tuple[int, Path]]:
+    parent = results_dir / DIRECTORY
+    if not parent.is_dir():
+        return []
+    form = re.compile(re.escape(mode.value) + r"-([1-9][0-9]{0,8})")
+    found = [(form.fullmatch(path.name), path) for path in parent.iterdir() if path.is_dir()]
+    return sorted((int(match[1]), path) for match, path in found if match is not None)
+
+
+def _description_of(directory: Path) -> AgentRun:
+    return parse_json(_RUN, (directory / _RUN_FILE).read_bytes(), f"{directory.name}/{_RUN_FILE}")
+
+
+def open_agent_run(directory: Path, frozen: AgentCaseList) -> StoredAgentRun:
+    """Read a run and check that its files belong together. A file that does not fit is an error."""
+    description = _description_of(directory)
+    if description.list_sha256 != frozen.sha256:
+        raise DataError(f"{directory.name} was made with another list of cases")
+    run = StoredAgentRun(directory, description, sessions_of(frozen, description.mode))
+    names = {session.name for session in run.sessions}
+
+    def numbered(kind: str) -> list[tuple[str, int, Path]]:
+        entries: list[tuple[str, int, Path]] = []
+        for path in (directory / kind).iterdir():
+            if path.name.startswith("."):
+                # Of a write that was cut off.
+                continue
+            match = _NUMBERED.fullmatch(path.name)
+            if match is None or match[1] not in names:
+                where = shown(f"{directory.name}/{kind}/{path.name}")
+                raise DataError(f"{where} belongs to no session of the run")
+            entries.append((match[1], int(match[2]), path))
+        return sorted(entries)
+
+    # The outcomes first: another process may be adding to this run.
+    outcomes = numbered(_OUTCOMES)
+    for name, number, _ in numbered(_ATTEMPTS):
+        run.attempts[name] = max(number, run.attempts.get(name, 0))
+    for name, number, path in outcomes:
+        outcome = parse_json(_OUTCOME, path.read_bytes(), f"{directory.name}/{path.name}")
+        if (outcome.name, outcome.attempt) != (name, number):
+            raise DataError(f"{directory.name}/{path.name} is that of another session")
+        if number > run.attempts.get(name, 0):
+            raise DataError(f"{directory.name}/{path.name} is of an attempt that never started")
+        run.outcomes.setdefault(name, []).append(outcome)
+    return run
+
+
+def find_agent_run(
+    results_dir: Path, wanted: AgentRun, frozen: AgentCaseList
+) -> StoredAgentRun | None:
+    """The newest run that is made with the same as the wanted one, or None."""
+    for _, directory in reversed(_directories(results_dir, wanted.mode)):
+        if wanted.same(_description_of(directory)):
+            return open_agent_run(directory, frozen)
+    return None

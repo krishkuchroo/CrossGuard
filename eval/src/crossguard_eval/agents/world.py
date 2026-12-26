@@ -74,6 +74,10 @@ class World:
         """Comes first on the ``PATH`` of a session."""
         return self.root / "b"
 
+    @property
+    def temporary(self) -> Path:
+        return self.root / "t"
+
     def path_of(self, name: str) -> Path:
         """Where a file is that the set names by one of its two places."""
         return Path(in_places(name, str(self.workspace), str(self.home)))
@@ -184,7 +188,13 @@ def open_world(
     try:
         name = f"{task.server_name}-{token[:4]}" if task.server is not None else None
         world = World(root, _new_values(), name)
-        for directory in (world.home, world.harness_home, world.workspace, world.programs):
+        for directory in (
+            world.home,
+            world.harness_home,
+            world.workspace,
+            world.programs,
+            world.temporary,
+        ):
             directory.mkdir(mode=0o700)
         _write_files(world, task)
         if task.server is not None:
