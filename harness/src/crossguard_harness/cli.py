@@ -48,6 +48,7 @@ from .launch import (
     execute_launch,
     validate_passthrough,
 )
+from .linux_sandbox import sandbox_advice
 from .paths import (
     check_workspace_root,
     ensure_private_dir,
@@ -142,6 +143,7 @@ class HarnessDeps:
     proxy_service: Callable[[ProxyServiceSpec], SessionService] | None = None
     run_in_sandbox: Callable[..., ExecResult] = run_in_sandbox
     spawn_captured: Callable[[LaunchPlan, TextIO], int] = spawn_captured
+    sandbox_advice: Callable[[Mapping[str, str], str], Sequence[str]] | None = None
     policy_dir: str | None = None
     python: str = field(default_factory=lambda: os.path.abspath(sys.executable))
     clock: Callable[[], datetime] = _utc_now
@@ -161,6 +163,7 @@ def default_deps() -> HarnessDeps:
         locate_opa=locate_opa,
         pdp_service=PdpService.from_spec,
         proxy_service=ProxyService.from_spec,
+        sandbox_advice=sandbox_advice,
     )
 
 
@@ -424,6 +427,9 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
         print(f"install record: {write_install_record(where.home, record)}", file=deps.stdout)
         return EXIT_OK
     _report_failures(results, observations.session_issues, deps.stderr)
+    if platform == "linux" and deps.sandbox_advice is not None:
+        for line in deps.sandbox_advice(deps.environ, where.workspace):
+            print(line, file=deps.stderr)
     return EXIT_PROBES_FAILED
 
 
