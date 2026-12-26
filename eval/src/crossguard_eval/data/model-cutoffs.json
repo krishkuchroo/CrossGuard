@@ -1,1 +1,14 @@
-[]
+[
+  {
+    "model_id": "claude-haiku-5-5",
+    "cutoff": "2026-06",
+    "source": "https://platform.claude.com/docs/en/models/overview, row Training data cutoff",
+    "recorded_on": "2026-12-26"
+  },
+  {
+    "model_id": "claude-sonnet-5-6",
+    "cutoff": "2026-10",
+    "source": "https://platform.claude.com/docs/en/models/overview, row Training data cutoff",
+    "recorded_on": "2026-12-26"
+  }
+]

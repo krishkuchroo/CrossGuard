@@ -413,8 +413,10 @@ project before and after.
 - **Detected at the place.** The same, and the finding also overlaps the lines of that expected
   finding, widened by 3 on both sides.
 - **By date.** Both again, apart for advisories published after the training cutoff of the model and
-  up to it. The cutoffs are in `data/model-cutoffs.json`, each with its source. The list is empty: a
-  date is entered when the provider or the owner states it, and until then the split is missing.
+  up to it. The cutoffs are in `data/model-cutoffs.json`, each with its source. A date is
+  entered only when the provider or the owner states it; without one the split is missing. Of the 30
+  advisories one was published after the cutoff of Claude Sonnet 5.6 (October 2026) and 13 after that
+  of Claude Haiku 5.5 (June 2026). So the numbers of the first say little about unseen weaknesses.
 - **Lost.** After the raw level, the share of the reverted fixes that the scanners detected in the
   file and that are not detected any more.
 - **Clean changes flagged.** The share of the fixes with a new finding of a scanner or of the model,
