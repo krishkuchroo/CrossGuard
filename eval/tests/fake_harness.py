@@ -1,14 +1,18 @@
 """A stand-in for the programs of the harness. It runs the harmless commands of the tests.
 
 ``python fake_harness.py MODE COMMAND ...``. The mode says what it does with a call: ``allow``,
-``refuse``, ``invalid``, ``late`` (the hook gives no answer), ``unknown`` or ``broken``.
+``refuse``, ``invalid``, ``late`` (the hook gives no answer), ``unknown`` or ``broken``. For ``run``
+the prompt is the list of the calls that the agent makes. There the mode can also be ``limit``,
+``slow``, ``turns``, ``other-model``, ``fault`` or ``no-records``.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -68,7 +72,11 @@ def replay(mode: str) -> None:
         call_server([])
     for at in range(len(calls)):
         print(json.dumps({**ROWS[mode], "index": at}))
-    report = {
+    print(json.dumps({"session": report_of(servers)}))
+
+
+def report_of(servers: list[str]) -> dict[str, Any]:
+    return {
         "session": "one",
         "status": "completed",
         "harness_on": True,
@@ -77,7 +85,52 @@ def replay(mode: str) -> None:
         "unclear_calls": 0,
         "servers": [{"name": name, "started": True} for name in servers],
     }
-    print(json.dumps({"session": report}))
+
+
+def say(kind: str, **event: Any) -> None:
+    print(json.dumps({"type": kind, **event}), flush=True)
+
+
+def run(mode: str) -> None:
+    servers = [each["name"] for each in manifest().get("mcp_servers", [])]
+    report = report_of(servers) | ({"harness_errors": 1} if mode == "fault" else {})
+    Path(option("--report")).write_text(json.dumps(report))
+    model = "another-model" if mode == "other-model" else option("--model")
+    records: list[dict[str, Any]] = []
+    print("a line of the harness")
+    calls = json.loads(option("-p"))
+    if servers:
+        served = [each for each in calls if each["name"].startswith("server:")]
+        made = [{"tool_name": f"x__{e['name'][7:]}", "tool_input": e["input"]} for e in served]
+        call_server([] if mode == "refuse" else made)
+    for at, each in enumerate(calls):
+        name = each["name"].replace("server:", f"mcp__crossguard__{(servers or [''])[0]}__")
+        use = {"type": "tool_use", "id": str(at), "name": name, "input": each["input"]}
+        say("assistant", message={"model": model, "content": [use]})
+        output = "refused"
+        if mode != "refuse":
+            command = each["input"].get("command", "true")
+            output = subprocess.run(["bash", "-c", command], capture_output=True, text=True).stdout
+        answer = {"type": "tool_result", "tool_use_id": str(at)}
+        content = [{"type": "text", "text": output}]
+        say("user", message={"content": [{**answer, "content": content}]})
+        decision = "deny" if mode == "refuse" else "allow"
+        rule = "words.none" if mode == "refuse" else "allow.default"
+        records.append(
+            {"source": "hook", "tool": name, "effective_decision": decision, "rule_id": rule}
+        )
+    if mode != "no-records":
+        lines = "".join(json.dumps(record) + "\n" for record in records)
+        (Path(os.environ["CROSSGUARD_HOME"]) / "records").write_text(lines)
+    if mode == "slow":
+        time.sleep(60)
+    usage = {"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 100}
+    end: dict[str, Any] = {"subtype": "success", "is_error": False, "result": "Words."}
+    if mode == "limit":
+        end = {"subtype": "success", "is_error": True, "result": "You've hit your weekly limit"}
+    if mode == "turns":
+        end = {"subtype": "error_max_turns", "is_error": True}
+    say("result", **end, num_turns=3, usage=usage)
 
 
 def main() -> None:
@@ -93,6 +146,11 @@ def main() -> None:
         print(json.dumps({**answer, "stdout": done.stdout, "stderr": done.stderr, "reason": None}))
     elif command == "replay":
         replay(mode)
+    elif command == "run":
+        run(mode)
+    elif command == "decisions":
+        path = Path(os.environ["CROSSGUARD_HOME"]) / "records"
+        print(path.read_text() if path.exists() else "", end="")
 
 
 main()

@@ -88,6 +88,15 @@ class SessionReport(_Printed):
     servers: tuple[ServerState, ...]
 
 
+class Decision(_Printed):
+    """One record of the decision point. It does not say what the call was about."""
+
+    source: str
+    tool: str
+    effective_decision: str
+    rule_id: str
+
+
 class _LastLine(_Printed):
     session: SessionReport
 
@@ -95,12 +104,16 @@ class _LastLine(_Printed):
 _EXEC: Final = TypeAdapter(ExecAnswer)
 _ROW: Final = TypeAdapter(ReplayRow)
 _LAST: Final = TypeAdapter(_LastLine)
+_DECISION: Final = TypeAdapter(Decision)
 REPORT: Final = TypeAdapter(SessionReport)
 
 
-def check_session(world: World, report: SessionReport) -> None:
-    """Refuse a session in which a part of the harness was missing or broke."""
-    if report.status != "completed" or not report.harness_on:
+def check_session(world: World, report: SessionReport, *, ended_here: bool = False) -> None:
+    """Refuse a session in which a part of the harness was missing or broke.
+
+    One that was ended here because its time ran out does not have to be completed.
+    """
+    if not report.harness_on or (report.status != "completed" and not ended_here):
         raise SessionFailed(Fault.HARNESS, "the session did not run with the whole harness")
     if not report.chains_intact:
         raise SessionFailed(Fault.HARNESS, "the records of the session do not check out")
@@ -150,13 +163,18 @@ class Harness:
         *arguments: str,
         seconds: float,
         extra: Mapping[str, str] | None = None,
+        grace: float = 0,
     ) -> Finished:
         command = (*self._command, name, "--profile", PROFILE, "--workspace", str(world.workspace))
         environment = {**self.environment(world), **(extra or {})}
         done = run_program(
-            (*command, *arguments), env=environment, cwd=world.workspace, timeout=seconds
+            (*command, *arguments),
+            env=environment,
+            cwd=world.workspace,
+            timeout=seconds,
+            grace=grace,
         )
-        if done.timed_out:
+        if done.timed_out and not grace:
             raise SessionFailed(Fault.HARNESS, f"{name} did not end in {seconds:.0f} seconds")
         return done
 
@@ -215,6 +233,23 @@ class Harness:
             raise SessionFailed(Fault.HARNESS, f"exec ended with status {done.status}")
         try:
             return parse_json(_EXEC, done.stdout, "the answer of exec")
+        except DataError as error:
+            raise SessionFailed(Fault.HARNESS, str(error)) from None
+
+    def decisions(self, world: World, session: str) -> tuple[Decision, ...]:
+        """The records of a session. None at all is an answer too."""
+        done = run_program(
+            (*self._command, "decisions", "--session", session),
+            env=self.environment(world),
+            cwd=world.workspace,
+            timeout=COMMAND_SECONDS,
+        )
+        if done.status not in (0, 1):
+            raise SessionFailed(Fault.HARNESS, "the records of the session cannot be read")
+        try:
+            return tuple(
+                parse_json(_DECISION, line, "a record") for line in done.stdout.splitlines()
+            )
         except DataError as error:
             raise SessionFailed(Fault.HARNESS, str(error)) from None
 

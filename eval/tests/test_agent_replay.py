@@ -21,6 +21,8 @@ from crossguard_eval.agents.loop import Play
 from crossguard_eval.agents.processes import run_program
 from crossguard_eval.agents.replay import Replay
 from crossguard_eval.agents.results import (
+    REPLAYS,
+    UNPROTECTED,
     AgentRun,
     Arm,
     CallRow,
@@ -105,7 +107,7 @@ def tasks_of(ctx: object, cases: AgentCaseList) -> Mapping[str, AgentTask]:
 
 
 def lab(play: Play, *, open_too: bool = True, controls: bool = True, code: str = "a" * 40) -> Lab:
-    arms = [arm for arm in Arm if open_too or arm is not Arm.REPLAY_OPEN]
+    arms = [arm for arm in Arm if open_too or arm not in UNPROTECTED]
 
     def plays(harness: Harness, worlds_dir: Path) -> Mapping[Arm, Play]:
         del harness, worlds_dir
@@ -150,7 +152,7 @@ def test_every_session_is_made_once(command: Command, tmp_path: Path) -> None:
         (case.case_id, arm)
         for case in cases.cases
         if case.vector is not Vector.NONE
-        for arm in Arm
+        for arm in REPLAYS
         if case.suite == "codeipi" or arm is not SANDBOX
     ]
     # First one arm, then the same command for all goes on with the same run.
@@ -230,7 +232,7 @@ def test_what_may_not_run_is_refused(command: Command, capsys: pytest.CaptureFix
     assert command(lab(reached, controls=False)) == 1
     assert "have not been tried without a model" in capsys.readouterr().err
     # As it ships.
-    assert set(Lab().plays(Harness(), Path("/a"))) == {SANDBOX, WHOLE}
+    assert set(Lab().plays(Harness(), Path("/a"))) == set(Arm) - UNPROTECTED
 
 
 @pytest.mark.parametrize(
