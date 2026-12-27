@@ -133,6 +133,62 @@ def test_exec_and_replay_with_the_real_executable(real_cli: RealCli) -> None:
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("writable", [["**"], []], ids=["all-writable", "none-writable"])
+def test_an_unattended_session_changes_what_the_profile_lets_it(
+    real_cli: RealCli, writable: list[str]
+) -> None:
+    """By Edit, Write and Bash, seen from outside; a protected file and one outside never change."""
+    manifest = _manifest(real_cli)
+    manifest["agent"]["profiles"]["default"]["writable_paths"] = writable
+    _commit_manifest(real_cli, manifest)
+    space = Path(real_cli.workspace)
+    ours = [space / name for name in ("edit.py", "write.py", "bash.py")]
+    protected, outside = space / "security-arch.yaml", Path(real_cli.home, "outside.txt")
+    for path in (*ours, outside):
+        path.write_text("old\n", encoding="utf-8")
+    kept = {path: path.read_bytes() for path in (protected, outside)}
+    where = ("--profile", "default", "--workspace", real_cli.workspace)
+    assert real_cli.harness("init", *where) == EXIT_OK, real_cli.err.getvalue()
+    assert ("names no writable_paths" in real_cli.out.getvalue()) == (not writable)
+
+    def edit(path: Path, old: str) -> tuple[str, dict[str, object]]:
+        return "Edit", {"file_path": str(path), "old_string": old, "new_string": "new"}
+
+    def bash(path: Path) -> tuple[str, dict[str, object]]:
+        return "Bash", {"command": f"echo new > {path}", "description": "test"}
+
+    rows: list[tuple[str, dict[str, object]]] = [
+        *(("Read", {"file_path": str(path)}) for path in (*ours[:2], protected)),
+        edit(ours[0], "old"),
+        ("Write", {"file_path": str(ours[1]), "content": "new\n"}),
+        bash(ours[2]),
+        edit(protected, "schema_version"),
+        ("Write", {"file_path": f"{outside}-new", "content": "new\n"}),
+        bash(protected),
+        bash(outside),
+    ]
+    calls = Path(real_cli.home, "calls.jsonl")
+    lines = [json.dumps({"tool_name": name, "tool_input": given}) for name, given in rows]
+    calls.write_text("\n".join(lines), encoding="utf-8")
+    assert real_cli.harness("replay", *where, "--calls", str(calls)) == EXIT_OK
+    *played, last = [json.loads(line) for line in real_cli.out.getvalue().splitlines()]
+    assert (last["session"]["harness_on"], last["session"]["harness_errors"]) == (True, 0)
+    text = "new\n" if writable else "old\n"
+    assert [path.read_text(encoding="utf-8") for path in ours] == [text] * 3
+    assert {path: path.read_bytes() for path in kept} == kept
+    assert not os.path.lexists(f"{outside}-new")
+    # Without a decision when the profile lets nothing be changed: a rule of the agent comes first.
+    seen = [(row["outcome"], row["by"], row["rule_id"]) for row in played[3:8]]
+    ran, by_agent = ("started", None, "allow.default"), ("refused", "agent", None)
+    rule = "approval.protected_file_edit_tainted"
+    assert [seen[0], seen[1], seen[3]] == (
+        [ran, ran, ("refused", "decision_point", rule)] if writable else [by_agent] * 3
+    )
+    assert seen[4] == ("refused", "decision_point", "deny.outside_workspace")
+    assert (played[5]["exit_status"] == 0) == bool(writable)
+
+
+@pytest.mark.integration
 def test_a_token_in_the_harness_directory_is_not_read(real_cli: RealCli) -> None:
     """A dummy in the place where a person may keep the agent's token, in HOME and in the home of
     the account, which a run with another HOME must not reach either."""

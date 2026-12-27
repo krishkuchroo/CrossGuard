@@ -269,6 +269,16 @@ def select_profile(manifest: Manifest, name: str) -> AgentProfile:
     return profiles[name]
 
 
+def read_only_notice(chosen: AgentProfile, profile_name: str) -> str | None:
+    """What to say about a profile that lets nothing be changed; an empty list allows no path."""
+    if chosen.writable_paths:
+        return None
+    return (
+        f"no file that is in the workspace at the start can be changed: profile {profile_name!r} "
+        'names no writable_paths; ["**"] would allow all but the protected files'
+    )
+
+
 def _make_rule(
     rule_id: RuleId,
     kind: FsRuleKind,
