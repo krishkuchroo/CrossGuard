@@ -691,3 +691,51 @@ def test_a_wrong_function_name_or_a_value_from_a_parameter_still_blocks(tmp_path
     assert run.lines(finding) == [("c2", False, "cannot-confirm"), ("c1", True, "")]
     assert run.decided(finding).rule_id == "gate.sast-high-open"
     assert run.outcome.conclusion is Conclusion.FAILURE
+
+
+# ------------------------------------------------------------------ a text over a cap
+
+
+def _long_function() -> str:
+    steps = "".join(f"    v{n} = step(blob, {n}, '{'a' * 26}')\n" for n in range(50))
+    return f"def load(blob):\n{steps}    return eval(blob)\n"
+
+
+def _about(symbol: str, source: str, quote: str) -> Verdict:
+    claim = NetNewFinding(
+        cwe="CWE-95",
+        cited_file=LEDGER,
+        cited_lines=LineRange(start=1, end=len(source.splitlines())),
+        cited_symbol=symbol,
+        evidence_quote=quote,
+        rationale="The caller's text is run.",
+        manifest_rule=BLOCK_RULE,
+    )
+    return Verdict(net_new_findings=[claim])
+
+
+def test_a_claim_that_quotes_a_whole_long_function_blocks(tmp_path: Path) -> None:
+    source = _long_function()
+    assert len(source.strip()) > 2_000
+    run = _run(
+        _ctx(tmp_path, {LEDGER: source}), _config(), [_about("load", source, source.strip())] * 3
+    )
+
+    assert run.requests == 3
+    finding = run.new(FindingKind.LLM_NET_NEW)
+    assert run.decided(finding).rule_id == "gate.net-new-blocking"
+    assert run.outcome.conclusion is Conclusion.FAILURE
+
+
+def test_a_claim_with_a_name_over_the_cap_is_never_a_success(tmp_path: Path) -> None:
+    name = "f" * 513
+    source = f"def {name}(blob):\n    return eval(blob)\n"
+    answers = [_about(name, source, "eval(blob)")] * 3
+    run = _run(_ctx(tmp_path / "plain", {LEDGER: source}), _config(), answers)
+    assert run.outcome.conclusion is Conclusion.NEUTRAL
+    assert run.outcome.record.analysis_obtained is False
+    assert "a part of a model&#x27;s answer was too long to be read" in run.summary
+
+    manifest = MANIFEST.model_copy(update={"human_approval_paths": ["app/ser/**"]})
+    ctx = _ctx(tmp_path / "approval", {LEDGER: source}, manifest=manifest)
+    assert _run(ctx, _config(), answers).outcome.conclusion is Conclusion.ACTION_REQUIRED

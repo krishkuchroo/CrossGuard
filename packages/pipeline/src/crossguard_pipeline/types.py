@@ -355,6 +355,9 @@ class NotSentReason(StrEnum):
     """Its request was made, and every provider that was asked failed."""
     FALLBACK_OVER_CAP = "fallback_over_cap"
     """As ``no_answer``, and the fallback was not asked: the request is over its byte cap."""
+    ANSWER_OVER_CAP = "answer_over_cap"
+    """Its request was answered, and an entry of the answer was dropped because
+    a text of it is over a cap. Names neither a finding nor a file."""
     NOTHING_TO_SEND = "nothing_to_send"
     """The run had no line of any file to show. Names neither a finding nor a file."""
 

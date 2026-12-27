@@ -33,10 +33,13 @@ MAX_CITED_FILE_CHARS: Final = 1_024
 MAX_MANIFEST_RULE_CHARS: Final = 256
 """Caps of this package on one answer, beyond what the contract checks. An
 answer over one of the first three is not a valid answer, however well it is
-formed. A verdict or a finding of the model's own with a text over one of the
-others is dropped by itself, so one long name does not cost the whole answer.
-A request that asks about more than ``MAX_VERDICTS`` findings can therefore
-get no valid answer, and all of its findings end as ``needs_human``."""
+formed. The quote of a finding of the model's own is cut at its cap
+(``cut_quotes``). A verdict or finding with any other text over a cap is asked
+for again, and dropped by itself and counted when it comes back so
+(``Settled.over_cap``): one long name does not cost the other entries, and no
+entry disappears without a trace. A request that asks about more than
+``MAX_VERDICTS`` findings can therefore get no valid answer, and all of its
+findings end as ``needs_human``."""
 
 
 def _length(text: str | None) -> int:
@@ -57,6 +60,28 @@ def within_caps(claim: FindingVerdict | NetNewFinding) -> bool:
     )
 
 
+def cut_quotes(verdict: Verdict) -> Verdict:
+    """``verdict`` with the quote of every finding of the model's own cut at
+    ``MAX_EVIDENCE_QUOTE_CHARS``.
+
+    The start of a true quote is a true quote, and grounding compares it like
+    any other. Only for such a finding, which can only add one: a verdict that
+    dismisses must be true in the whole of what it quotes.
+    """
+    findings = [
+        finding.model_copy(
+            update={"evidence_quote": finding.evidence_quote[:MAX_EVIDENCE_QUOTE_CHARS]}
+        )
+        for finding in verdict.net_new_findings
+    ]
+    return verdict.model_copy(update={"net_new_findings": findings})
+
+
+def over_caps(verdict: Verdict) -> int:
+    """How many entries of an answer hold a text over a cap."""
+    return sum(not within_caps(v) for v in (*verdict.verdicts, *verdict.net_new_findings))
+
+
 def parse_verdict(raw: str) -> Verdict | None:
     """The answer as a ``Verdict``, or ``None`` when it is not exactly one.
 
@@ -64,8 +89,8 @@ def parse_verdict(raw: str) -> Verdict | None:
     field, nothing but white space after the document. It is also ``None``
     when it is over ``MAX_OUTPUT_BYTES``, holds more than ``MAX_VERDICTS``
     verdicts or ``MAX_NET_NEW_FINDINGS`` findings, or cannot be written back
-    as JSON. The reason is not reported: nothing of
-    the output goes into an error or a log.
+    as JSON. The reason is not reported: nothing of the output goes into an
+    error or a log. The quotes of what comes back are cut (``cut_quotes``).
     """
     if len(raw) > MAX_OUTPUT_BYTES:
         return None
@@ -78,7 +103,9 @@ def parse_verdict(raw: str) -> Verdict | None:
         return None
     if len(verdict.verdicts) > MAX_VERDICTS:
         return None
-    return verdict if len(verdict.net_new_findings) <= MAX_NET_NEW_FINDINGS else None
+    if len(verdict.net_new_findings) > MAX_NET_NEW_FINDINGS:
+        return None
+    return cut_quotes(verdict)
 
 
 @dataclass(frozen=True)
@@ -88,6 +115,8 @@ class Settled:
     verdict: Verdict
     dropped_verdicts: int
     dropped_net_new: int
+    over_cap: int = 0
+    """Of the dropped entries of both kinds, those with a text over a cap."""
 
 
 def _needs_human(finding_id: str) -> FindingVerdict:
@@ -128,6 +157,7 @@ def settle(verdict: Verdict, given_ids: Iterable[str], given_files: Collection[s
         ),
         dropped_verdicts=len(verdict.verdicts) - len(answered),
         dropped_net_new=len(verdict.net_new_findings) - len(net_new),
+        over_cap=over_caps(verdict),
     )
 
 

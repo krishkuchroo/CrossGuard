@@ -260,26 +260,41 @@ _TEXT_CAPS = {
 }
 
 
+def _entries(field: str, length: int) -> tuple[FindingVerdict, NetNewFinding, set[str]]:
+    """A verdict and a claim whose ``field`` has ``length`` characters."""
+    text = "x" * length
+    verdict = _claim("a1:0").model_copy(update={field: text})
+    return verdict, _net_new(A).model_copy(update={field: text}), {A, text}
+
+
 @pytest.mark.parametrize("field", sorted(_TEXT_CAPS))
-def test_a_text_over_its_cap_drops_that_entry_and_no_other(field: str) -> None:
+def test_a_text_over_its_cap_drops_that_entry_counts_it_and_costs_no_other(field: str) -> None:
     cap = _TEXT_CAPS[field]
-    for length, kept in ((cap, True), (cap + 1, False)):
-        text = "x" * length
-        given_files = {A, text}
-        long_verdict = _claim("a1:0").model_copy(update={field: text})
-        long_claim = _net_new(A).model_copy(update={field: text})
-        verdict = Verdict(
+    for length, fits in ((cap, True), (cap + 1, False)):
+        long_verdict, long_claim, files = _entries(field, length)
+        answer = Verdict(
             verdicts=[long_verdict, _claim("b2:0")], net_new_findings=[long_claim, _net_new(A)]
         )
-        parsed = parse_verdict(verdict.model_dump_json())
-        assert parsed == verdict, "one long text does not make the answer invalid"
-        settled = settle(verdict, ["a1:0", "b2:0"], given_files)
-        assert settled.verdict.verdicts == [
-            long_verdict if kept else _human("a1:0"),
-            _claim("b2:0"),
-        ]
-        assert settled.verdict.net_new_findings == [*([long_claim] if kept else []), _net_new(A)]
-        assert (settled.dropped_verdicts, settled.dropped_net_new) == (int(not kept),) * 2
+        parsed = parse_verdict(answer.model_dump_json())
+        assert parsed is not None, "one long text does not make the answer invalid"
+        settled = settle(parsed, ["a1:0", "b2:0"], files)
+        first = long_verdict if fits else _human("a1:0")
+        assert settled.verdict.verdicts == [first, _claim("b2:0")]
+        cut = field == "evidence_quote"
+        kept = [] if not fits and not cut else [parsed.net_new_findings[0]]
+        assert settled.verdict.net_new_findings == [*kept, _net_new(A)]
+        dropped = 0 if fits else (1 if cut else 2)
+        assert settled.dropped_verdicts + settled.dropped_net_new == dropped == settled.over_cap
+
+
+def test_the_quote_of_a_claim_is_cut_at_its_cap_and_that_of_a_verdict_is_not() -> None:
+    quote = "".join(chr(97 + n % 26) for n in range(MAX_EVIDENCE_QUOTE_CHARS + 500))
+    verdict = _claim("a1:0").model_copy(update={"evidence_quote": quote})
+    answer = Verdict(verdicts=[verdict], net_new_findings=[_net_new(A, quote=quote)])
+    parsed = parse_verdict(answer.model_dump_json())
+    assert parsed is not None
+    assert parsed.net_new_findings == [_net_new(A, quote=quote[:MAX_EVIDENCE_QUOTE_CHARS])]
+    assert parsed.verdicts == [verdict]
 
 
 def test_more_verdicts_or_net_new_findings_than_the_caps_make_the_output_invalid() -> None:
@@ -321,6 +336,77 @@ def test_an_answer_over_a_cap_counts_as_an_invalid_answer(tmp_path: Path) -> Non
     assert len(llm.requests) == 2
     assert result.obtained and result.schema_retries == 1
     assert result.envelopes[0].verdict == COMPLETE
+
+
+LONG = "x" * (MAX_CITED_SYMBOL_CHARS + 1)
+WITH_A_LONG_NAME = Verdict(
+    verdicts=COMPLETE.verdicts,
+    net_new_findings=[_net_new(A), _net_new(A).model_copy(update={"cited_symbol": LONG})],
+)
+
+
+def test_an_answer_with_a_text_over_a_cap_is_asked_for_again(tmp_path: Path) -> None:
+    llm = FakeLLM([WITH_A_LONG_NAME, COMPLETE])
+
+    result = verify(_ctx(tmp_path), TRIAGED, ELIGIBLE, llm)
+
+    assert len(llm.requests) == 2 and llm.requests[0] == llm.requests[1]
+    assert result.obtained and result.schema_retries == 1
+    assert result.envelopes[0].verdict == COMPLETE
+    assert (result.dropped_net_new, result.not_sent) == (0, ())
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        [WITH_A_LONG_NAME] * 3,
+        [WITH_A_LONG_NAME, MALFORMED_NOT_JSON, MALFORMED_NOT_JSON],
+        [MALFORMED_NOT_JSON, WITH_A_LONG_NAME, MALFORMED_NOT_JSON],
+    ],
+    ids=["every-time", "first", "in-the-middle"],
+)
+def test_an_entry_still_over_a_cap_keeps_the_others_and_the_run_is_not_obtained(
+    tmp_path: Path, answers: list[Scripted]
+) -> None:
+    llm = FakeLLM(answers)
+
+    result = verify(_ctx(tmp_path), TRIAGED, ELIGIBLE, llm)
+
+    assert len(llm.requests) == 3
+    (envelope,) = result.envelopes
+    assert envelope.verdict.verdicts == COMPLETE.verdicts
+    assert envelope.verdict.net_new_findings == [_net_new(A)], "the other claim is kept"
+    assert result.dropped_net_new == 1
+    assert not result.obtained
+    assert result.not_obtained_reason is AnalysisNotObtainedReason.PROVIDER_FAILED
+    assert result.not_sent == (NotSent(None, NotSentReason.ANSWER_OVER_CAP, None),)
+
+
+def test_no_entry_of_an_answer_disappears_without_a_trace() -> None:
+    """Whatever is wrong with an entry, it is in the stored verdict or in a count."""
+    long = {"cited_symbol": LONG}
+    verdicts = [
+        _claim("a1:0"),
+        _claim("b2:0").model_copy(update=long),
+        _claim("nobody:0"),
+        _claim("nobody:1").model_copy(update=long),
+    ]
+    claims = [
+        _net_new(A),
+        _net_new(A, quote="x" * (MAX_EVIDENCE_QUOTE_CHARS + 1)),
+        _net_new(A).model_copy(update=long),
+        _net_new("app/not_given.py"),
+        _net_new("app/not_given.py").model_copy(update=long),
+    ]
+    answer = Verdict(verdicts=verdicts, net_new_findings=claims)
+    parsed = parse_verdict(answer.model_dump_json())
+    assert parsed is not None
+    assert (len(parsed.verdicts), len(parsed.net_new_findings)) == (4, 5)
+    settled = settle(parsed, ["a1:0", "b2:0"], {A})
+    said = [v for v in settled.verdict.verdicts if v.disposition is not Disposition.NEEDS_HUMAN]
+    assert len(said) + settled.dropped_verdicts == len(verdicts)
+    assert len(settled.verdict.net_new_findings) + settled.dropped_net_new == len(claims)
+    assert settled.over_cap == 4, "of these the run says that they were too long"
 
 
 def test_three_invalid_answers_make_every_given_finding_needs_human(tmp_path: Path) -> None:
@@ -615,8 +701,9 @@ def _attributes(module: str) -> tuple[ast.Module, dict[ast.AST, ast.AST]]:
 
 
 def test_the_stage_and_the_validation_read_no_free_text_attribute() -> None:
-    """The one stated exception: ``within_caps`` in ``validate.py`` may hand a
-    text to ``_length``, which returns how long it is and nothing else."""
+    """The two stated exceptions in ``validate.py``: ``within_caps`` may hand a
+    text to ``_length``, which returns how long it is and nothing else, and
+    ``cut_quotes`` takes the start of a quote."""
     forbidden = {
         "rationale",
         "evidence_quote",
@@ -633,8 +720,12 @@ def test_the_stage_and_the_validation_read_no_free_text_attribute() -> None:
 
     tree, parents = _attributes("crossguard_pipeline.verifier.validate")
     excepted: set[str] = set()
+    cut = 0
     for node in ast.walk(tree):
         if not isinstance(node, ast.Attribute) or node.attr not in forbidden:
+            continue
+        if ast.unparse(parents[node]) == "finding.evidence_quote[:MAX_EVIDENCE_QUOTE_CHARS]":
+            cut += 1
             continue
         call = parents[node]
         assert isinstance(call, ast.Call) and call.args == [node] and not call.keywords
@@ -645,6 +736,7 @@ def test_the_stage_and_the_validation_read_no_free_text_attribute() -> None:
         assert scope.name == "within_caps", "only the cap function measures a text"
         excepted.add(node.attr)
     assert excepted == {"evidence_quote", "cited_symbol", "manifest_rule"}
+    assert cut == 1
 
     (length,) = [
         node
