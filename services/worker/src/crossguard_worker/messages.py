@@ -102,7 +102,7 @@ STAGE_REFS: dict[str, tuple[str, ...]] = {
     "manifest_checks": ("context",),
     "triage": ("context", "scan", "policy"),
     "verify": ("context", "triage", "eligibility"),
-    "corroborate": ("context", "triage", "verify"),
+    "corroborate": ("context", "triage", "verify", "eligibility"),
     "request_proof": ("context", "triage", "corroborate", "eligibility"),
     "propose_patch": ("context", "triage", "corroborate", "eligibility"),
     "verify_patch": (
@@ -121,6 +121,7 @@ STAGE_REFS: dict[str, tuple[str, ...]] = {
         "eligibility",
         "verify",
         "corroborate",
+        "patches",
         "gate",
     ),
 }
