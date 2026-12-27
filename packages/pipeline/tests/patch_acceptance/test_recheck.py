@@ -263,6 +263,13 @@ def test_a_patch_that_only_looks_parameterised_is_refused(
     assert not _recheck(tmp_path, rule, head, sink, fixed).passed
 
 
+def test_a_fixed_statement_that_a_patch_never_runs_is_not_confirmed(tmp_path: Path) -> None:
+    fixed = (
+        'sql = "select * from t where name = %s"\n    if False:\n        cur.execute(sql, (name,))'
+    )
+    assert _recheck(tmp_path, B608, SQL_STEPS, SQL_STEPS_BODY, fixed) == EXCLUDED
+
+
 def test_a_second_call_on_the_line_that_runs_the_string_is_refused(tmp_path: Path) -> None:
     head = SQL_STEPS.replace("(cur, name)", "(cur, name, raw)").replace(
         "    cur.execute(sql)", "    n = 1\n    cur.execute(sql)"

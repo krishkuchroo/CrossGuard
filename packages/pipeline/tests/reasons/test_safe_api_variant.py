@@ -452,6 +452,13 @@ CHANGED: dict[str, tuple[tuple[str, str, str], str, dict[str, str]]] = {
         "def f(x):\n    return yaml.load(x, Loader=SL)  # sink\n",
         {},
     ),
+    "the loader, through a module below the library": (
+        YAML,
+        "import yaml\nimport yaml.loader as below\n\nfrom app.patch import change\n\n"
+        "change(below)\n\n\n"
+        "def f(x):\n    return yaml.load(x, Loader=yaml.SafeLoader)  # sink\n",
+        {},
+    ),
     "the loader, through its table": (
         YAML,
         "import yaml\nfrom yaml import SafeLoader as SL\n\n"
