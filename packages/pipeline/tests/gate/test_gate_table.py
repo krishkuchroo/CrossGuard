@@ -238,6 +238,7 @@ def test_rows_resolve_as_the_spec_says() -> None:
     assert by_resolution[Resolution.NEEDS_PERSON] == {
         "protected-change",
         "analysis-not-obtained.approval-path",
+        "net-new-unconfirmed",
     }
     assert by_resolution[Resolution.ADVISORY] == {
         "sca-other",
@@ -317,7 +318,8 @@ def test_suppression_reaches_only_a_scanner_sast_finding() -> None:
 def test_required_checks_are_the_floor_united_with_the_manifest() -> None:
     c1, c2, c3 = list(CorroborationCheck)[:3]
     assert required_checks(None, Severity.CRITICAL) == (c1, c2, c3)
-    assert required_checks(None, Severity.MEDIUM) == (c1,)
+    assert required_checks(None, Severity.MEDIUM) == (c1, c2), "c2 is the table's own"
+    assert required_checks(None, Severity.LOW) == (c1,)
     assert required_checks(examples.manifest(), Severity.MEDIUM) == (c1, c2)
     assert required_checks(examples.manifest(), Severity.LOW) == (c1,)
 
@@ -329,7 +331,9 @@ def test_required_checks_are_the_floor_united_with_the_manifest() -> None:
         (Severity.HIGH, {"c1": True, "c3": True}, False, Row.SAST_HIGH_OPEN, NOT_RUN_C2),
         (Severity.HIGH, {"c1": True, "c2": True}, False, Row.SAST_HIGH_OPEN, NOT_RUN_C3),
         (Severity.HIGH, {"c1": True, "c2": False}, False, Row.SAST_HIGH_OPEN, ("c2", "c2 detail")),
-        (Severity.MEDIUM, {"c1": True}, False, Row.DISMISSED, None),
+        (Severity.MEDIUM, {"c1": True, "c2": True}, False, Row.DISMISSED, None),
+        (Severity.MEDIUM, {"c1": True}, False, Row.SAST_LOW_OPEN, NOT_RUN_C2),
+        (Severity.LOW, {"c1": True}, False, Row.DISMISSED, None),
         (Severity.MEDIUM, {"c1": True}, True, Row.SAST_LOW_OPEN, NOT_RUN_C2),
         (Severity.LOW, {"c1": False}, False, Row.SAST_LOW_OPEN, ("c1", "c1 detail")),
         (Severity.LOW, {}, False, Row.SAST_LOW_OPEN, ("not-run.c1", "absent")),
@@ -369,18 +373,16 @@ def test_a_check_that_passed_and_failed_counts_as_failed() -> None:
     assert len(shown) == len(set(shown)), "one name with one result is listed once"
 
 
-@pytest.mark.parametrize("severity", [Severity.HIGH, Severity.CRITICAL])
-def test_reason_other_never_dismisses_a_severe_finding(severity: Severity) -> None:
+@pytest.mark.parametrize("severity", list(Severity))
+def test_reason_other_dismisses_nothing(severity: Severity) -> None:
     inputs = _inputs(verdicts=[_verdict(reason=ReasonCode.OTHER)])
     outcome = resolve_row(_finding(severity=severity), inputs)
-    assert outcome.row is Row.SAST_HIGH_OPEN
+    assert outcome.row is (Row.SAST_HIGH_OPEN if severity in SEVERE else Row.SAST_LOW_OPEN)
     assert _shown(outcome)[0] == ("reason_code.other", False)
 
 
-def test_reason_other_dismisses_a_low_finding_and_a_missing_reason_none() -> None:
+def test_a_missing_reason_dismisses_nothing() -> None:
     low = _finding(severity=Severity.LOW)
-    other = _verdict(reason=ReasonCode.OTHER, checks={"c1": True})
-    assert resolve_row(low, _inputs(verdicts=[other])).row is Row.DISMISSED
     outcome = resolve_row(low, _inputs(verdicts=[_verdict(reason=None)]))
     assert outcome.row is Row.SAST_LOW_OPEN
     assert _shown(outcome)[0] == ("reason_code.missing", False)
@@ -458,7 +460,8 @@ def test_a_net_new_finding_blocks_only_with_c1_c3_and_a_blocking_rule(
         assert outcome.row is Row.NET_NEW_BLOCKING
         assert all(c.passed for c in outcome.checks)
     else:
-        assert outcome.row is Row.NET_NEW_ADVISORY
+        unconfirmed = missing == "not-run.c3"
+        assert outcome.row is (Row.NET_NEW_UNCONFIRMED if unconfirmed else Row.NET_NEW_ADVISORY)
         assert _shown(outcome)[0] == (missing, False)
     for check in outcome.checks:
         if check.name.startswith("not-run."):

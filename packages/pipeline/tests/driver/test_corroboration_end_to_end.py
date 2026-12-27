@@ -503,13 +503,15 @@ def test_success_criterion_3_a_further_run_that_disagrees_leaves_the_finding_blo
     assert len(run.outcome.record.verdict_envelopes) == 3
 
 
-def test_a_medium_finding_is_dismissed_on_grounding_alone_and_its_record_names_c2(
+def test_a_medium_finding_is_dismissed_on_grounding_and_a_confirmed_reason(
     tmp_path: Path,
 ) -> None:
-    ctx = _ctx(tmp_path, {PATH: _module(YAML_CALL, library="yaml")})
+    safe = "yaml.load(text, Loader=yaml.SafeLoader)"
+    ctx = _ctx(tmp_path, {PATH: _module(safe, "text", library="yaml")})
     config = _config(YAML_HIT)
     finding_id = _finding_id(ctx, config, tmp_path)
-    answer = _dismissal(finding_id, quote=YAML_CALL, symbol="yaml.load")
+    reason = ReasonCode.SAFE_API_VARIANT
+    answer = _dismissal(finding_id, reason=reason, quote=safe, symbol="yaml.load")
 
     run = _run(ctx, config, [answer])
 
@@ -517,6 +519,7 @@ def test_a_medium_finding_is_dismissed_on_grounding_alone_and_its_record_names_c
     finding = run.new()
     assert finding.severity is Severity.MEDIUM
     assert finding.resolution is Resolution.OK
+    assert "c2 reads the finding's own file" in run.decided(finding).would_change_if
     assert run.decided(finding).rule_id == "gate.dismissed"
     assert run.lines(finding) == [("c1", True, ""), ("c2", True, "")]
     assert run.outcome.conclusion is Conclusion.SUCCESS
@@ -647,3 +650,92 @@ def test_the_stability_calls_fail_and_the_first_analysis_still_counts_as_obtaine
         ("c1", True, ""),
         ("c2", True, ""),
     ]
+
+
+# ------------------------------------------------------------------ the function as the symbol
+
+
+def _stepped(value: str, parameter: str = "") -> str:
+    return (
+        f"import subprocess\n\ndef listing({parameter}):\n    cmd = {value}\n"
+        f"    return {PARAMETER}\n\ndef safe():\n    return 1\n"
+    )
+
+
+def test_a_dismissal_that_names_the_function_and_a_value_built_in_steps_counts(
+    tmp_path: Path,
+) -> None:
+    ctx, config, finding_id = _shell(tmp_path, _stepped('"ls " + "-l"'))
+
+    run = _run(ctx, config, [_dismissal(finding_id, quote=PARAMETER, symbol="listing")] * 3)
+
+    finding = run.new()
+    assert finding.severity is Severity.HIGH
+    assert run.decided(finding).rule_id == "gate.dismissed"
+    assert run.lines(finding) == [("c1", True, ""), ("c2", True, ""), ("c3", True, "")]
+    assert run.outcome.conclusion is Conclusion.SUCCESS
+
+
+def test_a_wrong_function_name_or_a_value_from_a_parameter_still_blocks(tmp_path: Path) -> None:
+    """Three equal answers that dismiss a high finding, wrong in one point each."""
+    ctx, config, finding_id = _shell(tmp_path / "name", _stepped('"ls " + "-l"'))
+    run = _run(ctx, config, [_dismissal(finding_id, quote=PARAMETER, symbol="safe")] * 3)
+    finding = run.new()
+    assert run.lines(finding) == [("c1", False, "symbol-not-found"), ("c2", True, "")]
+    assert run.decided(finding).rule_id == "gate.sast-high-open"
+    assert run.outcome.conclusion is Conclusion.FAILURE
+
+    ctx, config, finding_id = _shell(tmp_path / "value", _stepped('"ls " + path', "path"))
+    run = _run(ctx, config, [_dismissal(finding_id, quote=PARAMETER, symbol="listing")] * 3)
+    finding = run.new()
+    assert run.lines(finding) == [("c2", False, "cannot-confirm"), ("c1", True, "")]
+    assert run.decided(finding).rule_id == "gate.sast-high-open"
+    assert run.outcome.conclusion is Conclusion.FAILURE
+
+
+# ------------------------------------------------------------------ a text over a cap
+
+
+def _long_function() -> str:
+    steps = "".join(f"    v{n} = step(blob, {n}, '{'a' * 26}')\n" for n in range(50))
+    return f"def load(blob):\n{steps}    return eval(blob)\n"
+
+
+def _about(symbol: str, source: str, quote: str) -> Verdict:
+    claim = NetNewFinding(
+        cwe="CWE-95",
+        cited_file=LEDGER,
+        cited_lines=LineRange(start=1, end=len(source.splitlines())),
+        cited_symbol=symbol,
+        evidence_quote=quote,
+        rationale="The caller's text is run.",
+        manifest_rule=BLOCK_RULE,
+    )
+    return Verdict(net_new_findings=[claim])
+
+
+def test_a_claim_that_quotes_a_whole_long_function_blocks(tmp_path: Path) -> None:
+    source = _long_function()
+    assert len(source.strip()) > 2_000
+    run = _run(
+        _ctx(tmp_path, {LEDGER: source}), _config(), [_about("load", source, source.strip())] * 3
+    )
+
+    assert run.requests == 3
+    finding = run.new(FindingKind.LLM_NET_NEW)
+    assert run.decided(finding).rule_id == "gate.net-new-blocking"
+    assert run.outcome.conclusion is Conclusion.FAILURE
+
+
+def test_a_claim_with_a_name_over_the_cap_is_never_a_success(tmp_path: Path) -> None:
+    name = "f" * 513
+    source = f"def {name}(blob):\n    return eval(blob)\n"
+    answers = [_about(name, source, "eval(blob)")] * 3
+    run = _run(_ctx(tmp_path / "plain", {LEDGER: source}), _config(), answers)
+    assert run.outcome.conclusion is Conclusion.NEUTRAL
+    assert run.outcome.record.analysis_obtained is False
+    assert "a part of a model&#x27;s answer was too long to be read" in run.summary
+
+    manifest = MANIFEST.model_copy(update={"human_approval_paths": ["app/ser/**"]})
+    ctx = _ctx(tmp_path / "approval", {LEDGER: source}, manifest=manifest)
+    assert _run(ctx, _config(), answers).outcome.conclusion is Conclusion.ACTION_REQUIRED

@@ -234,11 +234,16 @@ def test_a_verdict_for_an_id_its_call_was_not_given_becomes_nothing(tmp_path: Pa
         ("cur.execute(query)", "gate.sast-low-open", Resolution.ADVISORY, False),
     ],
 )
-def test_through_the_gate_only_a_grounded_dismissal_closes_a_medium_finding(
+def test_through_the_gate_only_a_grounded_dismissal_closes_a_low_finding(
     tmp_path: Path, quote: str, row: str, resolution: Resolution, c1: bool
 ) -> None:
     ctx = _ctx(tmp_path)
-    triaged = _triaged(_finding(severity=Severity.MEDIUM))
+    assert ctx.head_dir is not None
+    source = (ctx.head_dir / PATH).read_text(encoding="utf-8")
+    parsed = source.replace("# line 13\n", "def get(cur, item_id):\n")
+    (ctx.head_dir / PATH).write_text(parsed, encoding="utf-8")
+    rule = {"tool": "semgrep", "rule_id": "crossguard.python.sql-string-build", "cwe": "CWE-89"}
+    triaged = _triaged(_finding(severity=Severity.LOW).model_copy(update=rule))
     verified = _verified(_envelope(_claim(quote=quote)))
     corroborated = corroborate(ctx, triaged, verified, _never_called(), eligibility=ELIGIBLE)
 

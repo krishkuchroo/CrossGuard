@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final
 
@@ -11,21 +13,30 @@ MAX_STABILITY_CALLS: Final = 16
 """The most model calls the stability step makes in one run."""
 
 
+def _order_key() -> str:
+    return secrets.token_hex(16)
+
+
 @dataclass(frozen=True)
 class CorroborationOptions:
     """Everything a driver may set for one call of ``stages.corroborate``.
 
     A driver hands in ``verify``, the verify stage's options with the run's
     deadline, clock and sleep, which the stability runs then use. A driver may
-    lower ``max_stability_calls``. Only the evaluation turns
+    lower ``max_stability_calls`` and set ``order_source``. Only the evaluation turns
     ``stability_when_c2_failed`` or ``stability_for_every_dismissal`` on. None
-    of the four changes which checks a dismissal needs: the gate's table reads
+    of the five changes which checks a dismissal needs: the gate's table reads
     the checks its severity requires, and that list is not set here.
     """
 
     verify: VerifyOptions | None = None
     """The options of the stability runs' model calls. ``None`` means ``VerifyOptions()``."""
     max_stability_calls: int = MAX_STABILITY_CALLS
+    order_source: Callable[[], str] = _order_key
+    """Called once a run for the key of the order in which equal candidates are
+    asked about. The default draws it at random, so the author of a pull
+    request, who can choose what a finding id becomes, cannot choose which
+    candidates the cap leaves out."""
     stability_when_c2_failed: bool = False
     """Also run the stability check for a dismissal whose reason check failed,
     so that grounding with stability alone can be measured."""

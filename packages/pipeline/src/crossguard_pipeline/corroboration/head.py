@@ -2,15 +2,41 @@
 
 from __future__ import annotations
 
+import io
+import keyword
+import re
+import tokenize
 from typing import Final
 
 from crossguard_contracts import Manifest
 
-from ..analysis.pysource import is_python_file, split_lines
+from ..analysis.pysource import Scope, is_python_file, scope_spans, split_lines
+from ..reasons.dispatch import read_module
 from ..scanning.fs import read_regular, validate_repo_path
 from ..types import ReviewContext
 
 _SNIFF_BYTES: Final = 256
+
+MAX_DEFINITIONS: Final = 250_000
+"""The definitions held at one time, over all files. Past it those of the file
+read first are let go, and read again when they are asked for. No file of the
+size cap has more than half as many."""
+
+Spans = tuple[tuple[int, int], ...]
+"""Places in a file's text, the lines joined by ``\\n``: start and end, sorted."""
+
+_WORD: Final = re.compile(r"\w+")
+_COMMENT: Final = re.compile(r"#|//")
+_BREAKS: Final = frozenset(
+    {
+        tokenize.NEWLINE,
+        tokenize.NL,
+        tokenize.INDENT,
+        tokenize.DEDENT,
+        tokenize.COMMENT,
+        tokenize.ENDMARKER,
+    }
+)
 
 
 class HeadFiles:
@@ -33,6 +59,8 @@ class HeadFiles:
         self._max_bytes = (ctx.manifest or Manifest()).gate.limits.max_file_bytes
         self._data: dict[str, bytes | None] = {}
         self._lines: dict[str, tuple[str, ...] | None] = {}
+        self._definitions: dict[str, tuple[Scope, ...]] = {}
+        self._code: dict[str, Spans] = {}
 
     def _read(self, path: str) -> bytes | None:
         if self._root is None or not validate_repo_path(path):
@@ -68,6 +96,92 @@ class HeadFiles:
             python = self.python(path)
             self._lines[path] = None if data is None else _text_lines(data, python=python)
         return self._lines[path]
+
+    def definitions(self, path: str) -> tuple[Scope, ...]:
+        """Every function, method and class of a Python file, from its syntax
+        tree; empty for any other file.
+
+        Empty also for a file that ``read_module`` refuses: one CPython cannot
+        parse, one that declares another encoding than UTF-8 and one with a
+        lone carriage return. In the last two the tree could hold a definition,
+        or a line number, that the text a model was shown does not have.
+        """
+        if path not in self._definitions:
+            module = read_module(self.data(path)) if self.python(path) else None
+            self._definitions[path] = () if module is None else scope_spans(module)
+            held = sum(map(len, self._definitions.values()))
+            while held > MAX_DEFINITIONS and len(self._definitions) > 1:
+                held -= len(self._definitions.pop(next(iter(self._definitions))))
+        return self._definitions[path]
+
+    def code(self, path: str) -> Spans:
+        """Where the names and literals of the file's code stand, as places in
+        its lines joined by ``\\n``.
+
+        For a Python file by its tokens: names that are no keyword, numbers
+        and strings, and the names inside an f-string. A comment is none, and
+        neither is a string that is a statement of its own, such as a
+        docstring. A file that has no tokens, because it is not Python or does
+        not parse, is read word by word up to the first ``#`` or ``//`` of
+        each line.
+        """
+        if path not in self._code:
+            text = "\n".join(self.lines(path) or ())
+            spans = _token_spans(text) if self.python(path) else None
+            self._code[path] = _word_spans(text) if spans is None else spans
+        return self._code[path]
+
+
+def _token_spans(text: str) -> Spans | None:
+    """``HeadFiles.code`` by tokens; ``None`` when Python cannot read the text."""
+    plain = " " + text[1:] if text.startswith("\ufeff") else text
+    starts = [0]
+    for line in plain.split("\n"):
+        starts.append(starts[-1] + len(line) + 1)
+    spans: list[tuple[int, int]] = []
+    alone: list[tuple[int, int]] = []
+    """The strings a statement starts with, until it is known whether it is more."""
+    fresh, depth = True, 0
+    lines = io.StringIO(plain, newline="\n")
+    try:
+        for token in tokenize.generate_tokens(lines.readline):
+            place = (
+                starts[token.start[0] - 1] + token.start[1],
+                starts[token.end[0] - 1] + token.end[1],
+            )
+            ends = token.string == ";" or token.type in _BREAKS
+            if token.type == tokenize.STRING and depth == 0 and (fresh or alone):
+                alone.append(place)
+                fresh = False
+                continue
+            if alone:
+                spans.extend(() if ends else alone)
+                alone = []
+            if token.type in (tokenize.STRING, tokenize.NUMBER) or (
+                token.type == tokenize.NAME and not keyword.iskeyword(token.string)
+            ):
+                spans.append(place)
+            if token.type == tokenize.OP:
+                depth += (token.string in "([{") - (token.string in ")]}")
+            fresh = ends and depth == 0
+    except (tokenize.TokenError, SyntaxError, ValueError, IndexError):
+        return None
+    return tuple(spans)
+
+
+def _word_spans(text: str) -> Spans:
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for line in text.split("\n"):
+        comment = _COMMENT.search(line)
+        code = line if comment is None else line[: comment.start()]
+        spans.extend(
+            (start + word.start(), start + word.end())
+            for word in _WORD.finditer(code)
+            if not keyword.iskeyword(word.group())
+        )
+        start += len(line) + 1
+    return tuple(spans)
 
 
 def _text_lines(data: bytes, *, python: bool) -> tuple[str, ...] | None:

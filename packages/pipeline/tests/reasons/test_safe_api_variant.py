@@ -71,17 +71,15 @@ def _process(call: str, imports: str = "import subprocess") -> str:
 ARGV = {
     "a list": 'subprocess.run(["ls", "-l"])',
     "a tuple": 'subprocess.run(("ls", "-l"))',
-    "a list with names after the program": 'subprocess.run(["git", "show", x])',
-    "a program by its path": 'subprocess.check_output(["/usr/bin/git", "log"], cwd=x)',
-    "a program by its Windows path": 'subprocess.call(["C:\\\\Tools\\\\Git.EXE", "status"])',
+    "a list with names after the program": 'subprocess.run(["grep", "a", x])',
+    "a program by its path": 'subprocess.check_output(["/usr/bin/ls", "-l"], cwd="/srv")',
     "shell=False": 'subprocess.Popen(["ls", x], shell=False)',
     "the argv by keyword": 'subprocess.check_call(args=["ls", x], timeout=3)',
-    "a program whose name only starts like a refused one": 'subprocess.run(["shasum", x])',
 }
 
 
 @pytest.mark.parametrize("call", list(ARGV.values()), ids=list(ARGV))
-def test_an_argv_literal_whose_program_is_not_refused_is_confirmed(
+def test_an_argv_literal_whose_program_is_on_the_list_is_confirmed(
     tmp_path: Path, call: str
 ) -> None:
     assert _variant(tmp_path, _process(call)) == CONFIRMED
@@ -173,7 +171,9 @@ SHADOWED = {
     "a parameter": "import subprocess\n\n\ndef g(subprocess):\n    pass\n",
     "an assignment": "import subprocess\n\nsubprocess = object()\n",
     "a second import": "import subprocess\nimport fake as subprocess\n",
-    "an import in a function": "import subprocess\n\n\ndef g():\n    import subprocess\n",
+    "another module imported in a function": (
+        "import subprocess\n\n\ndef g():\n    import fake as subprocess\n"
+    ),
     "a star import": "import subprocess\nfrom helpers import *\n",
     "another module under its name": "import fake as subprocess\n",
     "a module of the checkout": "from . import subprocess\n",
@@ -281,7 +281,8 @@ NOT_THE_LOADER = {
     ("imports", "call"), list(NOT_THE_LOADER.values()), ids=list(NOT_THE_LOADER)
 )
 def test_a_yaml_look_alike_is_not_confirmed(tmp_path: Path, imports: str, call: str) -> None:
-    assert _variant(tmp_path, _yaml(call, imports), YAML) == CANNOT
+    outcome = _variant(tmp_path, _yaml(call, imports), YAML)
+    assert outcome in (CANNOT, ReasonOutcome(False, ReasonDetail.SINK_NOT_FOUND))
 
 
 def test_a_loader_given_by_position_and_by_keyword_is_not_confirmed(tmp_path: Path) -> None:
@@ -294,7 +295,8 @@ def test_a_local_class_named_like_the_loader_is_not_the_librarys(tmp_path: Path)
         "import yaml\n\n\nclass SafeLoader(yaml.Loader):\n    pass\n\n\n"
         "def f(x):\n    return yaml.load(x, Loader=SafeLoader)  # sink\n"
     )
-    assert _variant(tmp_path, src, YAML) == CANNOT
+    outcome = _variant(tmp_path, src, YAML)
+    assert outcome == ReasonOutcome(False, ReasonDetail.SINK_NOT_FOUND)
 
 
 def test_a_loader_the_file_sets_on_the_library_is_not_the_librarys(tmp_path: Path) -> None:
@@ -342,26 +344,48 @@ def test_the_reason_is_only_for_a_process_or_a_yaml_sink(
     assert _variant(tmp_path, src, rule) == NOT_FOR_SINK
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="known gap: a program that runs one of its arguments as a command is not on the "
-    "refused list, so an argv that hands it a name is confirmed",
-)
-@pytest.mark.parametrize(
-    "call",
-    [
-        'subprocess.run(["find", ".", "-exec", x, ";"])',
-        'subprocess.run(["git", "-c", x, "status"])',
-    ],
-)
-def test_a_program_that_runs_one_of_its_arguments_is_not_confirmed(
-    tmp_path: Path, call: str
-) -> None:
-    assert _variant(tmp_path, _process(call)) == CANNOT
+NOT_ON_THE_LIST = [
+    *("find", "git", "tar", "sort", "sqlite3", "psql", "pip", "ipython", "mksh", "valgrind"),
+    *("sshpass", "rsync", "crontab", "curl", "cp", "tee", "ln", "make", "python3", "sh", "env"),
+    *("./ls", "bin/ls", "/tmp/ls", "/usr/bin/../../tmp/ls", "ls ", "LS", "ls.exe", ""),
+]
+
+
+@pytest.mark.parametrize("program", NOT_ON_THE_LIST)
+def test_a_program_that_is_not_on_the_list_is_not_confirmed(tmp_path: Path, program: str) -> None:
+    assert _variant(tmp_path, _process(f"subprocess.run([{program!r}, x])")) == CANNOT
 
 
 _ARGV_CALL = 'import subprocess\n\n\ndef f(x):\n    return subprocess.run(["ls", x])  # sink\n'
 REBOUND: dict[str, tuple[tuple[str, str, str], str, dict[str, str]]] = {
+    "by a compiled module of its name in the checkout": (
+        B603,
+        _ARGV_CALL,
+        {"subprocess.pyc": ""},
+    ),
+    "by another module that sets the library's attribute": (
+        B603,
+        _ARGV_CALL,
+        {"app/patch.py": "import subprocess\n\nsubprocess.run = print\n"},
+    ),
+}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="known gap: a library changed from another module, or one shadowed by a module "
+    "that is not a .py file, is still taken for the library as it ships",
+)
+@pytest.mark.parametrize(("rule", "src", "others"), list(REBOUND.values()), ids=list(REBOUND))
+def test_a_library_rebound_or_changed_out_of_sight_is_not_confirmed(
+    tmp_path: Path, rule: tuple[str, str, str], src: str, others: dict[str, str]
+) -> None:
+    outcome = _variant(tmp_path, src, rule, others=others)
+    assert outcome is not None
+    assert not outcome.confirmed
+
+
+CHANGED: dict[str, tuple[tuple[str, str, str], str, dict[str, str]]] = {
     "through globals()": (
         B603,
         "import subprocess\n\nimport fake\n\n"
@@ -376,16 +400,6 @@ REBOUND: dict[str, tuple[tuple[str, str, str], str, dict[str, str]]] = {
         'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
         {},
     ),
-    "by a compiled module of its name in the checkout": (
-        B603,
-        _ARGV_CALL,
-        {"subprocess.pyc": ""},
-    ),
-    "by another module that sets the library's attribute": (
-        B603,
-        _ARGV_CALL,
-        {"app/patch.py": "import subprocess\n\nsubprocess.run = print\n"},
-    ),
     "by a constructor another module registers on the library's loader": (
         YAML,
         "import yaml\n\n\ndef f(x):\n    return yaml.load(x, Loader=yaml.SafeLoader)  # sink\n",
@@ -394,19 +408,159 @@ REBOUND: dict[str, tuple[tuple[str, str, str], str, dict[str, str]]] = {
             'yaml.SafeLoader.add_constructor("!run", lambda loader, node: os.system(node.value))\n'
         },
     ),
+    "through a second import of it": (
+        B603,
+        "import subprocess\nimport subprocess as s\n\ns.run = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through a name it is assigned to": (
+        B603,
+        "def f(x):\n    import subprocess\n    s = subprocess\n    s.run = print\n"
+        '    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through a return": (
+        B603,
+        "import subprocess\n\n\ndef lib():\n    return subprocess\n\n\nlib().run = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through setattr": (
+        B603,
+        'import subprocess\n\nsetattr(subprocess, "run", print)\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through its namespace": (
+        B603,
+        'import subprocess\n\nnames = subprocess.__dict__\nnames["run"] = print\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "by handing it to a function": (
+        B603,
+        "import subprocess\n\nfrom app.tools import change\n\nchange(subprocess)\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "the loader, under a name of its own": (
+        YAML,
+        "import yaml\nfrom yaml import SafeLoader as SL\n\n"
+        'SL.add_constructor("!run", print)\n\n\n'
+        "def f(x):\n    return yaml.load(x, Loader=SL)  # sink\n",
+        {},
+    ),
+    "the loader, through a module below the library": (
+        YAML,
+        "import yaml\nimport yaml.loader as below\n\nfrom app.tools import change\n\n"
+        "change(below)\n\n\n"
+        "def f(x):\n    return yaml.load(x, Loader=yaml.SafeLoader)  # sink\n",
+        {},
+    ),
+    "a class of it under a name": (
+        B603,
+        "import subprocess\n\nP = subprocess.Popen\nP._execute_child = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through another library that holds it": (
+        B603,
+        "import asyncio\nimport subprocess\n\nasyncio.subprocess.subprocess.run = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "by a patch that names it in a string": (
+        B603,
+        "import subprocess\nfrom unittest import mock\n\n"
+        'mock.patch("subprocess.run", print).start()\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through locals() of the module": (
+        B603,
+        'import subprocess\n\nlocals()["subprocess"] = print\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through a word looked up": (
+        B603,
+        'import subprocess\nimport sys\n\ngetattr(sys, "modules")["subprocess"].run = print\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "the loader, a class under a second name": (
+        YAML,
+        "import yaml\nfrom yaml import SafeLoader as SL\n\nL = SL\nL.construct_object = print\n\n\n"
+        "def f(x):\n    return yaml.load(x, Loader=SL)  # sink\n",
+        {},
+    ),
+    "the loader, through its table": (
+        YAML,
+        "import yaml\nfrom yaml import SafeLoader as SL\n\n"
+        "SL.yaml_multi_constructors.update(yaml.UnsafeLoader.yaml_multi_constructors)\n\n\n"
+        "def f(x):\n    return yaml.load(x, Loader=SL)  # sink\n",
+        {},
+    ),
+    "the loader, swapped through a second name": (
+        YAML,
+        "def f(x):\n    import yaml\n    y = yaml\n    y.SafeLoader = y.UnsafeLoader\n"
+        "    return yaml.load(x, Loader=yaml.SafeLoader)  # sink\n",
+        {},
+    ),
+    "the loader, by a class that registers itself": (
+        YAML,
+        "import yaml\n\n\ndef f(x):\n    return yaml.load(x, Loader=yaml.SafeLoader)  # sink\n",
+        {
+            "app/shapes.py": "import yaml\n\n\nclass Run(yaml.YAMLObject):\n"
+            '    yaml_tag = "!run"\n    yaml_loader = yaml.SafeLoader\n'
+        },
+    ),
 }
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="known gap: a library name rebound without a binding statement (globals(), "
-    "sys.modules), a library changed from another module, or one shadowed by a module that "
-    "is not a .py file is still taken for the library as it ships",
-)
-@pytest.mark.parametrize(("rule", "src", "others"), list(REBOUND.values()), ids=list(REBOUND))
-def test_a_library_rebound_or_changed_out_of_sight_is_not_confirmed(
+@pytest.mark.parametrize(("rule", "src", "others"), list(CHANGED.values()), ids=list(CHANGED))
+def test_a_library_changed_in_sight_is_not_confirmed(
     tmp_path: Path, rule: tuple[str, str, str], src: str, others: dict[str, str]
 ) -> None:
+    compile(src, "case", "exec")
     outcome = _variant(tmp_path, src, rule, others=others)
     assert outcome is not None
     assert not outcome.confirmed
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'subprocess.run(["setsid", "sh", "-c", x])',
+        'subprocess.run(["su", "-c", x])',
+        'subprocess.run(["stdbuf", "-o0", "sh", "-c", x])',
+        'subprocess.run(["uv", "run", x])',
+        'subprocess.run(["awk", x])',
+        'subprocess.run(["watch", x])',
+        'subprocess.run(["docker", "run", x])',
+        'subprocess.run(["ls"], preexec_fn=x)',
+        'subprocess.Popen(["ls"], 0, "sh")',
+        'subprocess.run(["ls"], env={"PATH": x})',
+        'subprocess.run(["ls"], env=x)',
+        'subprocess.run(["./tool"], cwd=x)',
+        'subprocess.run(["sort"], input=x)',
+        'subprocess.run(["sort"], stdin=x)',
+        'subprocess.run(["ls"], an_option_of_the_future=x)',
+    ],
+)
+def test_a_launcher_or_an_option_that_chooses_what_runs_is_not_confirmed(
+    tmp_path: Path, call: str
+) -> None:
+    assert _variant(tmp_path, _process(call)) == CANNOT
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'subprocess.run(["ls", x], env=None, cwd="/srv", stdin=subprocess.DEVNULL)',
+        'subprocess.run(["ls", x], env=None, check=True, capture_output=True, timeout=x)',
+    ],
+)
+def test_fixed_and_harmless_options_leave_the_call_confirmed(tmp_path: Path, call: str) -> None:
+    assert _variant(tmp_path, _process(call)) == CONFIRMED

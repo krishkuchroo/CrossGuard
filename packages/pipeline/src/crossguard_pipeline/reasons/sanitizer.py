@@ -10,9 +10,10 @@ from typing import TYPE_CHECKING
 from ..analysis.imports import module_parts
 from ..conformance.anchors import anchor_state
 from ..conformance.pytree import PythonTree, Symbol, resolve_in_module, resolve_qualified_name
+from .options import plain_call
 from .outcome import ReasonDetail
-from .sinks import Sink, names_another_program
-from .values import loads_of, single_binding
+from .sinks import Sink
+from .texts import scope_of
 
 if TYPE_CHECKING:
     from .dispatch import Trees
@@ -25,12 +26,13 @@ def _call_at_sink(sink: Sink) -> ast.Call | None:
     argument = sink.argument
     if isinstance(argument, ast.Call):
         return argument
-    if not isinstance(argument, ast.Name) or sink.function is None or not sink.direct:
+    scope = scope_of(sink)
+    if not isinstance(argument, ast.Name) or scope is None:
         return None
-    value = single_binding(sink.function, argument.id, sink.statement)
-    if not isinstance(value, ast.Call) or loads_of(sink.function, argument.id) != 1:
+    bound = scope.names.bound(argument.id, sink.call)
+    if bound is None or not isinstance(bound.value, ast.Call):
         return None
-    return value
+    return bound.value if len(scope.names.loads(argument.id)) == 1 else None
 
 
 def _names(symbol_path: str | None, anchor: str) -> bool:
@@ -50,6 +52,8 @@ def _callee(sink: Sink, call: ast.Call, head: PythonTree) -> tuple[Symbol, str |
     func = call.func
     imported = names.imported(func)
     if imported is not None:
+        if not names.intact(imported.name):
+            return None
         resolved = resolve_qualified_name(head, imported.name)
         return (resolved, imported.name) if isinstance(resolved, Symbol) else None
     if isinstance(func, ast.Name) and names.defined_once(func.id):
@@ -64,10 +68,13 @@ def sanitized_by_trusted_function(sink: Sink, trees: Trees | None) -> ReasonDeta
 
     The value: the sink argument when it is a call; or, when it is a name and
     the sink sits in a function's own scope, the call that function binds the
-    name to exactly once, before the sink (``single_binding``), the name being
+    name to exactly once, before the sink (``LocalNames.bound``), the name being
     read nowhere else in the function, so that nothing can change the value
-    between the call and the sink. A result that is joined with something
-    else, wrapped in another call, or ignored is not that.
+    between the call and the sink. The sanitizer is called with one positional argument and
+    nothing else, since an option can turn it off, and every other argument of
+    the call at the sink is a harmless one (``options.plain_call``). A result
+    that is joined with something else, wrapped in another call, or ignored is
+    not that.
 
     The callee: a name the whole file binds exactly once, by an import
     directly in the module body, resolved in the head tree with
@@ -83,6 +90,10 @@ def sanitized_by_trusted_function(sink: Sink, trees: Trees | None) -> ReasonDeta
     head tree and the reference tree. When that anchor changed the answer is
     ``anchor-changed``.
 
+    The kind: what makes a value safe in HTML does nothing in a shell. The
+    call is confirmed only for a sink family ``trees.sanitizers`` gives for the
+    anchor; for any other the answer is ``sanitizer-kind-not-stated``.
+
     Anchors of this check: the sanitizer names come from the default branch's
     manifest. Whether an anchor changed is decided against the reference tree,
     which the pull request cannot write. The head tree, which the pull request
@@ -95,10 +106,12 @@ def sanitized_by_trusted_function(sink: Sink, trees: Trees | None) -> ReasonDeta
     """
     if trees is None or trees.head is None:
         return ReasonDetail.NO_TREE
-    if not trees.sanitizers or names_another_program(sink):
+    if not trees.sanitizers or not plain_call(sink):
         return ReasonDetail.CANNOT_CONFIRM
     call = _call_at_sink(sink)
-    if call is None:
+    if call is None or len(call.args) != 1 or call.keywords:
+        return ReasonDetail.CANNOT_CONFIRM
+    if isinstance(call.args[0], ast.Starred):
         return ReasonDetail.CANNOT_CONFIRM
     found = _callee(sink, call, trees.head)
     if found is None:
@@ -114,6 +127,8 @@ def sanitized_by_trusted_function(sink: Sink, trees: Trees | None) -> ReasonDeta
             continue
         state = anchor_state(anchor, head=trees.head, reference=trees.reference)
         if state.head == symbol and not state.changed:
-            return None
+            if sink.family in trees.sanitizers[anchor]:
+                return None
+            return ReasonDetail.SANITIZER_KIND_NOT_STATED
         changed = True
     return ReasonDetail.ANCHOR_CHANGED if changed else ReasonDetail.CANNOT_CONFIRM

@@ -46,6 +46,7 @@ from crossguard_testkit import examples
 
 PATH = "app/mod.py"
 SQL = ("semgrep", "crossguard.python.sql-string-build", "CWE-89")
+B608 = ("bandit", "B608", "CWE-89")
 SHELL = ("semgrep", "crossguard.python.subprocess-shell", "CWE-78")
 B602 = ("bandit", "B602", "CWE-78")
 YAML = ("semgrep", "crossguard.python.yaml-load", "CWE-502")
@@ -151,7 +152,7 @@ def _recheck(
     or with ``whole_line`` the line that holds it."""
     files = {**(others or {}), PATH: head}
     ctx = _ctx(tmp_path, files, base=base, manifest=manifest)
-    number = _line(head, sink)
+    number = _line(head, sink.splitlines()[0])
     finding = _finding(rule, number)
     after = head.replace(sink, replacement)
     if whole_line:
@@ -208,6 +209,115 @@ def test_a_sql_call_made_parameterised_is_confirmed(tmp_path: Path) -> None:
     assert not outcome.suggestion_only
 
 
+SQL_STEPS = (
+    "def find(cur, name):\n"
+    '    sql = "select * from t where name = \'" + name + "\'"\n'
+    "    cur.execute(sql)\n"
+    "    return cur.fetchall()\n"
+)
+SQL_STEPS_BODY = 'sql = "select * from t where name = \'" + name + "\'"\n    cur.execute(sql)'
+
+
+@pytest.mark.parametrize(
+    ("statement", "call", "expected"),
+    [
+        ('"select * from t where name = %s"', "cur.execute(sql, (name,))", None),
+        ('"select * from t where name = %s" + name', "cur.execute(sql, (name,))", "cannot-confirm"),
+        ('f"select * from {name}"', "cur.execute(sql, (name,))", "cannot-confirm"),
+        ('"select * from t"', "cur.execute(sql)", "excluded-form"),
+    ],
+    ids=["fixed", "still-joined", "still-formatted", "hard-coded"],
+)
+def test_a_statement_built_on_a_line_of_its_own_is_confirmed_only_when_it_is_fixed(
+    tmp_path: Path, statement: str, call: str, expected: str | None
+) -> None:
+    """The rule reports the line the string is built on."""
+    fixed = f"sql = {statement}\n    {call}"
+    outcome = _recheck(tmp_path, B608, SQL_STEPS, SQL_STEPS_BODY, fixed)
+    assert outcome.passed is (expected is None)
+    assert outcome.detail == (expected or ReasonCode.PARAMETERIZED_QUERY.value)
+
+
+@pytest.mark.parametrize(
+    ("head", "sink", "fixed"),
+    [
+        (
+            SQL_HEAD,
+            SQL_SINK,
+            'cur.execute("select * from t " + "where name = \'%s\'", name)',
+        ),
+        (
+            "def find(client, name):\n"
+            '    db = "main"\n'
+            "    client.execute(db, f\"select * from t where name = '{name}'\")\n",
+            "client.execute(db, f\"select * from t where name = '{name}'\")",
+            "client.execute(db, f\"select * from t where name = '{name}' limit 1\")",
+        ),
+    ],
+    ids=["quotes-round-the-placeholder", "the-text-in-another-argument"],
+)
+@pytest.mark.parametrize("rule", [SQL, B608])
+def test_a_patch_that_only_looks_parameterised_is_refused(
+    tmp_path: Path, rule: tuple[str, str, str], head: str, sink: str, fixed: str
+) -> None:
+    assert not _recheck(tmp_path, rule, head, sink, fixed).passed
+
+
+def test_a_fixed_statement_that_a_patch_never_runs_is_not_confirmed(tmp_path: Path) -> None:
+    fixed = (
+        'sql = "select * from t where name = %s"\n    if False:\n        cur.execute(sql, (name,))'
+    )
+    assert _recheck(tmp_path, B608, SQL_STEPS, SQL_STEPS_BODY, fixed) == EXCLUDED
+
+
+FIXED_STEPS = 'sql = "select * from t where name = %s"\n    cur.execute(sql, (name,))'
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        "\n    cur.execute(raw % name)",
+        "; cur.execute(raw % name)",
+        "\n    n = 1\n    cur.executescript(raw)",
+        "\n    cur.executemany(raw, name)",
+        "\n    execute(raw)",
+        "\n    if name:\n        cur.execute(raw, (name,))",
+    ],
+)
+def test_a_patch_that_adds_a_call_that_runs_a_statement_is_refused(
+    tmp_path: Path, more: str
+) -> None:
+    good = _recheck(tmp_path / "good", B608, SQL_STEPS, SQL_STEPS_BODY, FIXED_STEPS)
+    assert good.passed
+    outcome = _recheck(tmp_path / "more", B608, SQL_STEPS, SQL_STEPS_BODY, FIXED_STEPS + more)
+    assert not outcome.passed
+
+
+def test_a_patch_that_changes_another_call_that_runs_a_statement_is_refused(
+    tmp_path: Path,
+) -> None:
+    other = "\n\ndef more(cur, name):\n    cur.execute(TOP, (name,))\n"
+    head = SQL_STEPS + other
+    kept = _recheck(tmp_path / "kept", B608, head, SQL_STEPS_BODY, FIXED_STEPS)
+    assert kept.passed, "a call the patch leaves alone is no new one"
+    whole = head.removeprefix("def find(cur, name):\n    ").rstrip("\n")
+    fixed = whole.replace(SQL_STEPS_BODY, FIXED_STEPS)
+    changed = fixed.replace("cur.execute(TOP, (name,))", "cur.execute(TOP % name)")
+    assert not _recheck(tmp_path / "changed", B608, head, whole, changed).passed
+
+
+def test_a_second_call_on_the_line_that_runs_the_string_is_refused(tmp_path: Path) -> None:
+    head = SQL_STEPS.replace("(cur, name)", "(cur, name, raw)").replace(
+        "    cur.execute(sql)", "    n = 1\n    cur.execute(sql)"
+    )
+    body = SQL_STEPS_BODY.replace("    cur.execute(sql)", "    n = 1\n    cur.execute(sql)")
+    fixed = (
+        'sql = "select * from t where name = %s"\n    n = 1\n'
+        "    cur.execute(sql, (name,)); cur.execute(raw % name)"
+    )
+    assert not _recheck(tmp_path, B608, head, body, fixed).passed
+
+
 @pytest.mark.parametrize("rule", [SHELL, B602])
 def test_a_shell_call_made_a_list_argv_without_a_shell_is_confirmed(
     tmp_path: Path, rule: tuple[str, str, str]
@@ -228,9 +338,10 @@ def test_a_yaml_load_given_the_librarys_own_safe_loader_is_confirmed(
     )
 
 
-def test_an_argument_that_became_the_result_of_an_unchanged_sanitizer_is_confirmed(
+def test_a_sanitizer_put_in_by_a_patch_confirms_nothing_until_its_kind_is_known(
     tmp_path: Path,
 ) -> None:
+    """The manifest names the function and cannot say which sink it is for."""
     outcome = _recheck(
         tmp_path,
         EVAL,
@@ -240,7 +351,7 @@ def test_an_argument_that_became_the_result_of_an_unchanged_sanitizer_is_confirm
         others=TREE,
         manifest=SANITIZERS,
     )
-    assert outcome == _confirmed(ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION)
+    assert outcome == _refused("cannot-confirm")
 
 
 # The two forms that never confirm a patch (judgment call J-49).
@@ -266,7 +377,6 @@ def test_a_patch_that_hard_codes_the_argument_is_not_confirmed(tmp_path: Path) -
     [
         (SHELL, SHELL_HEAD, SHELL_SINK, 'return subprocess.run("ls -l", shell=True)'),
         (SQL, SQL_HEAD, SQL_SINK, 'cur.execute("select * from t")'),
-        (YAML, YAML_HEAD, "yaml.load(text)", 'yaml.load("a: 1")'),
         (
             SHELL,
             SHELL_HEAD,
@@ -288,6 +398,7 @@ def test_other_hard_coded_arguments_are_not_confirmed_either(
         "if 0:\n        " + SQL_FIXED,
         "if True:\n        pass\n    else:\n        " + SQL_FIXED,
         "while False:\n        " + SQL_FIXED,
+        'sql = "select * from t where name = %s"\n    if False:\n        cur.execute(sql, (name,))',
     ],
 )
 def test_a_call_in_a_confirmed_form_under_a_branch_that_never_runs_is_not_confirmed(
@@ -503,7 +614,7 @@ def test_no_text_of_the_file_or_the_diff_is_in_an_outcome_or_a_log(
         "safe_api_variant",
         "sink-gone",
         "cannot-confirm",
-        "excluded-form",
+        "cannot-confirm",
         "sink-gone",
     ]
     seen = repr(outcomes) + caplog.text

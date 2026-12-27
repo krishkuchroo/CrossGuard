@@ -46,6 +46,15 @@ def _db(*body: str) -> str:
 
 
 BOUND = {
+    "an f-string without a value in it": (
+        'cur.execute(f"select * from t where a = %s", (y,))  # sink'
+    ),
+    "percent formatting with a literal": (
+        'cur.execute("select * from %s where a = ?" % "t", (y,))  # sink'
+    ),
+    "concatenation of two literals": (
+        'cur.execute("select * from t " + "where a = %s", (y,))  # sink'
+    ),
     "format placeholders and a tuple": (
         'cur.execute("select * from t where a = %s and b = %s", (x, y))  # sink'
     ),
@@ -88,16 +97,9 @@ LOOK_ALIKES = {
     "an f-string with values passed as well": (
         'cur.execute(f"select * from t where a = {x} and b = %s", (y,))  # sink'
     ),
-    "an f-string without a value in it": (
-        'cur.execute(f"select * from t where a = %s", (y,))  # sink'
-    ),
     "percent formatting": 'cur.execute("select * from t where a = %s" % x, (y,))  # sink',
-    "percent formatting with a literal": 'cur.execute("select * from %s" % "t", (y,))  # sink',
     "format": 'cur.execute("select * from t where a = {}".format(x), (y,))  # sink',
     "concatenation": 'cur.execute("select * from t where a = " + x, (y,))  # sink',
-    "concatenation of two literals": (
-        'cur.execute("select * from t " + "where a = %s", (y,))  # sink'
-    ),
     "a module name bound to a literal": "cur.execute(QUERY, (y,))  # sink",
     "a call that returns the query": "cur.execute(str(QUERY), (y,))  # sink",
     "a conditional expression": 'cur.execute("select 1" if y else x, (y,))  # sink',
@@ -116,11 +118,6 @@ LOOK_ALIKES = {
 @pytest.mark.parametrize("call", list(LOOK_ALIKES.values()), ids=list(LOOK_ALIKES))
 def test_a_look_alike_is_not_confirmed(call: str) -> None:
     assert _query(_db(f"return {call}")) == CANNOT
-
-
-def test_a_local_name_bound_to_a_literal_is_not_a_literal_at_the_sink() -> None:
-    src = _db('query = "select * from t where a = %s"', "return cur.execute(query, (y,))  # sink")
-    assert _query(src) == CANNOT
 
 
 @pytest.mark.parametrize(

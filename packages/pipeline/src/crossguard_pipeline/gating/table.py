@@ -65,6 +65,9 @@ class Row(StrEnum):
     SAST_HIGH_OPEN = "gate.sast-high-open"
     SAST_LOW_OPEN = "gate.sast-low-open"
     NET_NEW_BLOCKING = "gate.net-new-blocking"
+    NET_NEW_UNCONFIRMED = "gate.net-new-unconfirmed"
+    """It is grounded and cites a rule that blocks, and no stability check was
+    completed for it."""
     NET_NEW_ADVISORY = "gate.net-new-advisory"
     ANALYSIS_NOT_OBTAINED_APPROVAL_PATH = "gate.analysis-not-obtained.approval-path"
     ANALYSIS_NOT_OBTAINED = "gate.analysis-not-obtained"
@@ -145,7 +148,8 @@ ROWS: Mapping[Row, RowRule] = MappingProxyType(
         Row.DISMISSED: RowRule(
             Resolution.OK,
             ResolutionReason.DISMISSED,
-            "a required check failed, or a verdict for it were not a false positive",
+            "a required check failed, or a verdict for it were not a false positive; c2 reads the "
+            "finding's own file, so code of another module that changes what it shows is not seen",
         ),
         Row.SAST_HIGH_OPEN: _open(
             Resolution.BLOCKING,
@@ -161,6 +165,11 @@ ROWS: Mapping[Row, RowRule] = MappingProxyType(
             Resolution.BLOCKING,
             "the code changed, c1 or c3 failed, the cited rule stopped being enforce: block, "
             "or an approver waived it",
+        ),
+        Row.NET_NEW_UNCONFIRMED: _open(
+            Resolution.NEEDS_PERSON,
+            "a later run completed its stability check, the code changed, the cited rule "
+            "stopped being enforce: block, or an approver approved it",
         ),
         Row.NET_NEW_ADVISORY: _open(
             Resolution.ADVISORY,
@@ -248,12 +257,18 @@ def required_checks(
 ) -> tuple[CorroborationCheck, ...]:
     """The checks a dismissal needs at this severity, in enum order.
 
+    At medium the table asks for ``c2`` on top of the contract's floor: with
+    ``c1`` alone a warning would go on the model's word, since a grounded
+    citation says where the code is and not that it is harmless.
+
     Anchor: the floors are constants of the contract, and ``manifest`` is the
     default branch's. The pull request can write neither, and a manifest can
     only add to the floors. A severity this function does not know uses the
     list for critical.
     """
     needed = set(_levels(AutoDismiss(), severity))
+    if severity is Severity.MEDIUM:
+        needed.add(CorroborationCheck.C2_REASON_CHECK)
     if manifest is not None:
         needed.update(_levels(manifest.gate.auto_dismiss, severity))
     return tuple(check for check in CorroborationCheck if check in needed)
@@ -278,6 +293,9 @@ def _not_run(name: str) -> Check:
     """The table's own line for a needed check that the corroboration code did
     not run. It never carries the check's own name."""
     return Check(name=f"{NOT_RUN_PREFIX}{name}", passed=False, detail="absent")
+
+
+_NO_C3 = f"{NOT_RUN_PREFIX}{CorroborationCheck.C3_STABILITY.value}"
 
 
 def _own_failure(checks: Sequence[Check], name: str) -> Check | None:
@@ -312,23 +330,35 @@ def _distinct(checks: Iterable[Check]) -> tuple[Check, ...]:
     return tuple(kept.values())
 
 
-def _objection(
-    entry: CorroboratedVerdict, severity: Severity, required: Sequence[CorroborationCheck]
-) -> Check | None:
-    """The first thing that keeps a verdict from dismissing its finding, or ``None``."""
+def _objection(entry: CorroboratedVerdict, required: Sequence[CorroborationCheck]) -> Check | None:
+    """The first thing that keeps a verdict from dismissing its finding, or ``None``.
+
+    The reason ``other`` keeps it at every severity: it names nothing that code
+    could look at. So does a ``c2`` that was run and did not pass, also at low
+    severity, which does not require one: code looked and could not confirm.
+    """
     verdict = entry.verdict
     if verdict.disposition is not Disposition.FALSE_POSITIVE:
         return Check(name=f"disposition.{verdict.disposition.value}", passed=False)
     if verdict.reason_code is None:
         return Check(name="reason_code.missing", passed=False)
-    may_be_other = severity in (Severity.LOW, Severity.MEDIUM)
-    if verdict.reason_code == ReasonCode.OTHER and not may_be_other:
+    if verdict.reason_code == ReasonCode.OTHER:
         return Check(name="reason_code.other", passed=False)
     for check in required:
         missing = _missing_line(entry.checks, check.value)
         if missing is not None:
             return missing
-    return None
+    return _own_failure(entry.checks, CorroborationCheck.C2_REASON_CHECK.value)
+
+
+def _opinion(verdict: FindingVerdict) -> tuple[Check, ...]:
+    """A line that says the model called an open finding a false positive, and
+    for which reason. It is not passed: it is an opinion no check confirmed.
+    Both words are enum values, so no text of a model is in it."""
+    if verdict.disposition is not Disposition.FALSE_POSITIVE or verdict.reason_code is None:
+        return ()
+    name = f"model-opinion.{verdict.disposition.value}"
+    return (Check(name=name, passed=False, detail=verdict.reason_code.value),)
 
 
 def _no_verdict(inputs: GateInputs, *, handed: bool) -> Check:
@@ -368,9 +398,10 @@ def _scanner_sast(finding: Finding, inputs: GateInputs) -> RowOutcome:
     required = required_checks(inputs.manifest, finding.severity)
     backing = [check for entry in handed for check in entry.checks]
     for entry in handed:
-        objection = _objection(entry, finding.severity, required)
+        objection = _objection(entry, required)
         if objection is not None:
-            return RowOutcome(open_row, _distinct([objection, *backing]), entry.verdict)
+            opinion = _opinion(entry.verdict) if open_row is Row.SAST_LOW_OPEN else ()
+            return RowOutcome(open_row, _distinct([objection, *opinion, *backing]), entry.verdict)
     return RowOutcome(Row.DISMISSED, _distinct(backing), handed[0].verdict)
 
 
@@ -404,7 +435,12 @@ def _net_new_checks(
 
 
 def _net_new(finding: Finding, inputs: GateInputs) -> RowOutcome:
-    """Blocking with a passed c1, a passed c3 and a cited rule that blocks; else advisory.
+    """Blocking with a passed c1, a passed c3 and a cited rule that blocks.
+
+    With all of that but no c3 at all it needs a person: the runs were left
+    out by the cap, ended by a timeout, or could not be made for its file, and
+    each of these the author of a pull request can bring about. A c3 that was
+    completed and did not pass, and every other case, is advisory.
 
     Reads no eligibility: this row can only add a finding to the run.
     """
@@ -413,6 +449,9 @@ def _net_new(finding: Finding, inputs: GateInputs) -> RowOutcome:
     for checks in results:
         if all(check.passed for check in checks):
             return RowOutcome(Row.NET_NEW_BLOCKING, checks)
+    for checks in results:
+        if [check.name for check in checks if not check.passed] == [_NO_C3]:
+            return RowOutcome(Row.NET_NEW_UNCONFIRMED, checks)
     return RowOutcome(Row.NET_NEW_ADVISORY, results[0])
 
 

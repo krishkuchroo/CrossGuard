@@ -183,6 +183,12 @@ def test_one_finding_goes_out_as_one_request_and_comes_back_as_an_envelope(
     assert (result.schema_retries, result.error_retries) == (0, 0)
 
 
+def test_the_prompt_says_what_a_cited_symbol_is() -> None:
+    assert PROMPT_VERSION == "verifier-2"
+    assert "a name that stands in the lines you cite" in SYSTEM_PROMPT
+    assert "the innermost function, method or class those lines belong to" in SYSTEM_PROMPT
+
+
 def test_the_source_line_sits_in_a_block_closed_by_a_per_call_delimiter(tmp_path: Path) -> None:
     drawn: list[str] = []
 

@@ -28,6 +28,9 @@ class ReasonDetail(StrEnum):
     ANCHOR_CHANGED = "anchor-changed"
     """The sanitizer is a trust anchor whose module differs from the reference tree's."""
     NO_TREE = "no-tree"
+    SANITIZER_KIND_NOT_STATED = "sanitizer-kind-not-stated"
+    """The sanitizer is unchanged, and the manifest does not say that it is for
+    this family of sink."""
 
 
 @dataclass(frozen=True)

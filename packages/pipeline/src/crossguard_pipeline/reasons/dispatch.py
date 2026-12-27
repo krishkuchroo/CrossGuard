@@ -6,10 +6,12 @@ from __future__ import annotations
 import ast
 import io
 import tokenize
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final
 
-from crossguard_contracts import Finding, ReasonCode
+from crossguard_contracts import Finding, Manifest, ReasonCode
 
 from ..analysis.pysource import is_python_file, parse_module
 from ..conformance.pytree import PythonTree
@@ -18,7 +20,7 @@ from .outcome import ReasonDetail, ReasonOutcome
 from .query import parameterized_query
 from .safe_api import safe_api_variant
 from .sanitizer import sanitized_by_trusted_function
-from .sinks import SinkFamily, find_sink, row_for
+from .sinks import ENDING_WORDS, SinkFamily, find_sink, row_for
 from .unreachable import unreachable_branch
 
 
@@ -27,13 +29,27 @@ class Trees:
     """The trees a checker may read besides the finding's own file.
 
     ``head`` is the head checkout's tree and ``reference`` the default
-    branch's, else the merge base's. ``sanitizers`` are the qualified names of
-    ``manifest.effective_trust_anchors().trusted_sanitizers`` of the
-    default-branch manifest."""
+    branch's, else the merge base's. ``sanitizers`` holds the qualified names
+    of the default-branch manifest's trusted sanitizers, each with the sink
+    families it is for (``sanitizer_families``)."""
 
     head: PythonTree | None
     reference: PythonTree | None
-    sanitizers: tuple[str, ...] = ()
+    sanitizers: Mapping[str, frozenset[SinkFamily]] = MappingProxyType({})
+
+
+def sanitizer_families(manifest: Manifest | None) -> Mapping[str, frozenset[SinkFamily]]:
+    """The trusted sanitizers of the default-branch manifest, each with the
+    sink families it makes a value safe for.
+
+    The manifest lists names and has no field that says what a function is
+    for, and a name is no proof of it. So each has no family, and none is
+    confirmed until the contract can say it.
+    """
+    if manifest is None:
+        return MappingProxyType({})
+    names = manifest.effective_trust_anchors().trusted_sanitizers
+    return MappingProxyType({name: frozenset[SinkFamily]() for name in names})
 
 
 _EVERY_FAMILY: Final = frozenset(SinkFamily)
@@ -88,6 +104,8 @@ def _check(
     sink = find_sink(module, finding.file, (finding.lines.start, finding.lines.end), row)
     if isinstance(sink, ReasonDetail):
         return sink
+    if sink.names.words & ENDING_WORDS:
+        return ReasonDetail.CANNOT_CONFIRM
     families = REASON_FAMILIES.get(reason)
     if families is None:
         return ReasonDetail.CANNOT_CONFIRM
@@ -102,7 +120,8 @@ def _check(
     elif reason is ReasonCode.PARAMETERIZED_QUERY:
         confirmed = parameterized_query(sink)
     elif reason is ReasonCode.UNREACHABLE_BRANCH:
-        confirmed = unreachable_branch(sink)
+        # A followed string was built before the call and may be used up by then.
+        confirmed = not sink.followed and unreachable_branch(sink)
     else:
         confirmed = False
     return None if confirmed else ReasonDetail.CANNOT_CONFIRM
@@ -130,6 +149,11 @@ def check_reason(
     sanitizer the default branch's manifest and tree. The head file's bytes
     are the pull request's: a checker shows a property of what is there, so the
     pull request can change what can be shown and nothing else.
+
+    One file is read, with the head tree for a sanitizer and for the name of a
+    library. A file that mentions a way to change what its names stand for
+    (``ENDING_WORDS``) gets no confirmation. What another module does to a
+    variable, an object or a library of this file is not seen.
 
     The whole body runs inside one guard that turns any exception into
     ``cannot-confirm``. The guard can only fail the check.
