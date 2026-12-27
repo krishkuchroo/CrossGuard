@@ -634,6 +634,7 @@ class ReviewActivities:
             eligibility: Any = run.load("eligibility")
             verified: Any = run.load("verify")
             corroborated: Any = run.load("corroborate")
+            patches: Any = run.load("patches")
             result: Any = run.load("gate")
             state = self.deps.state_store()
             text = state.run_record(call.run_id)
@@ -653,7 +654,7 @@ class ReviewActivities:
                 triggers_fired=list(triaged.triggers),
                 analysis_obtained=verified.obtained,
                 analysis_not_obtained_reason=verified.not_obtained_reason,
-                verdict_envelopes=list(verified.envelopes),
+                verdict_envelopes=[*verified.envelopes, *corroborated.stability_envelopes],
                 ungrounded_count=corroborated.dropped_ungrounded,
                 findings=list(result.findings),
                 decisions=list(result.decisions),
@@ -674,7 +675,9 @@ class ReviewActivities:
             if not self._check_run_completed(run, descriptor.check_run_id):
                 handle = CheckRunHandle(descriptor.check_run_id, CHECK_RUN_NAME)
                 _leave_if_stopped()
-                stages.conclude_check_run(handle, record, github, coverage=scanned.coverage)
+                stages.conclude_check_run(
+                    handle, record, github, coverage=scanned.coverage, proofs=patches
+                )
             self._stage_event(run, "conclude_check_run")
             return StageResult(call.run_id, "conclude", ref, _COMPLETED)
 
@@ -943,7 +946,10 @@ class ReviewActivities:
         def compute(run: _Run) -> object:
             triaged: Any = run.load("triage")
             verified: Any = run.load("verify")
-            return stages.corroborate(run.context(), triaged, verified, run.llm())
+            eligibility: Any = run.load("eligibility")
+            return stages.corroborate(
+                run.context(), triaged, verified, run.llm(), eligibility=eligibility
+            )
 
         with _boundary("corroborate"):
             return self._run("corroborate", call, compute)
