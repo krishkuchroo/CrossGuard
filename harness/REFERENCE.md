@@ -549,6 +549,18 @@ The profile is `seccomp/default.json` of [moby/profiles](https://github.com/moby
 `harness/tests/probes/test_probe_integration.py` does the same with a live model that copies the
 commands. It needs a login, is gated by `CROSSGUARD_SPIKE=1` and has not passed.
 
+## What a session may change
+
+`writable_paths` of the agent profile lists the paths in the workspace that a session may change, as
+globs from its root: `["**"]` or `["."]` for all, `["src/**", "docs/*.md"]` for a part. Protected files,
+secret paths and the settings of git stay closed to commands whatever it says.
+
+An empty or missing list allows nothing: each file that is there when the session starts is closed to
+`Edit`, `Write` and commands. A new file can still be made, and changed in the same session. `init` and
+`run` say so when a profile has no list. Claude Code refuses such an edit by a rule of its own, before
+the hook, so there is no decision about it: `decisions` and the report of `run` do not show it, `replay`
+shows it as `refused` by `agent`.
+
 ## The agent's own credential
 
 The agent signs in with a key or token of its own (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and
@@ -560,6 +572,7 @@ commands the agent runs. `init` probes this. Hooks and the proxy start outside t
 - `~/.claude/settings.json` still merges into harness sessions (`--setting-sources user`); lists
   there can widen the sandbox, and only probed rules show it.
 - Project settings are not loaded; project `CLAUDE.md` and rules may not load either.
+- That no existing file can be changed, when the profile has no `writable_paths` (see above).
 - `unenforced_for_new_files`: manifest patterns the platform's sandbox cannot cover for files that
   do not exist yet (listed per pattern; `none` when there are none, as on macOS).
 - `not probed`: generated rules with no existing target to probe, and the tool-permission rules.

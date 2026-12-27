@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from crossguard_contracts import PolicyMode
+from crossguard_contracts import Manifest, PolicyMode
 from crossguard_harness.claude import ClaudeBinary
 from crossguard_harness.cli import EXIT_OK, EXIT_REFUSED, add_arguments, run
 from crossguard_harness.hook_config import read_hook_config
@@ -730,3 +730,23 @@ def test_mcp_hash_refuses_input_that_is_not_one_tool_object(wired: WiredFactory,
     assert run(_parse("mcp-hash"), deps) == EXIT_REFUSED
     assert "the input is not one MCP tool object" in setup.err.getvalue()
     assert setup.out.getvalue() == ""
+
+
+@pytest.mark.parametrize(
+    ("writable", "said"), [([], True), (["src/**"], False)], ids=["none", "some"]
+)
+def test_init_and_run_say_when_no_file_can_be_changed(
+    wired: WiredFactory, git_workspace: str, git: GitRunner, writable: list[str], said: bool
+) -> None:
+    path = Path(git_workspace, "security-arch.yaml")
+    manifest = Manifest.from_yaml(path.read_text(encoding="utf-8")).model_dump(mode="json")
+    manifest["agent"]["profiles"]["default"]["writable_paths"] = writable
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    git(git_workspace, "commit", "-q", "-am", "manifest")
+    git(git_workspace, "update-ref", "refs/remotes/origin/main", "HEAD")
+    setup = wired()
+    where = ("--profile", "default", "--workspace", git_workspace)
+    assert run(_parse("init", *where), setup.deps) == EXIT_OK, setup.err.getvalue()
+    assert run(_parse("run", *where), setup.deps) == EXIT_OK, setup.err.getvalue()
+    for stream in (setup.out, setup.err):
+        assert ("profile 'default' names no writable_paths" in stream.getvalue()) == said
