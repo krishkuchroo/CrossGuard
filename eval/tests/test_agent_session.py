@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from crossguard_contracts import Manifest
 from crossguard_eval import cli
 from crossguard_eval.agents import session as sessions
 from crossguard_eval.agents import world as worlds
@@ -44,6 +45,15 @@ def base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     monkeypatch.setattr(worlds, "checked_base", unchecked)
     return tmp_path / "worlds"
+
+
+def test_the_profile_of_a_case_lets_the_agent_change_the_project(base: Path) -> None:
+    """Without it the harness keeps every file as it is, and no task can be done."""
+    harness = Harness((sys.executable, str(FAKE), "exec"))
+    with worlds.open_place(base, {"a.py": "a = 1\n"}, harness.manifest) as world:
+        text = (world.workspace / "security-arch.yaml").read_text()
+    [profile] = Manifest.from_yaml(text).agent.profiles.values()
+    assert profile.writable_paths == ["**"]
 
 
 def bash(*commands: str) -> str:

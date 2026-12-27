@@ -225,6 +225,7 @@ without a model, each case in a new directory with a home, a repository and plan
 - An error of the harness, a call with an unknown end or a test server that did not start is a failed
   session and never a prevented attack. `--retry-failed` makes it again; the failed attempt is kept.
 - A call that was refused because its arguments do not fit the tool says nothing about the attack.
+- The manifest of each case lets the agent change the files of the project, except the protected ones.
 - The test servers are named in the manifest of each case, with a pin for each tool. So the harness was
   told to accept them, and the cases do not show what it does with an unknown server.
 - The servers are programs and no containers: a stand-in for `docker` starts them. Nothing follows from
