@@ -121,3 +121,11 @@ def test_without_a_finished_secret_scan_of_the_merge_base_nothing_is_known(
     tmp_path: Path, runs: tuple[ScannerRun, ...]
 ) -> None:
     assert _scan(tmp_path, *runs).base_secret_files is None
+
+
+def test_a_file_whose_path_the_scanner_passes_over_counts_as_one_with_a_secret(
+    tmp_path: Path,
+) -> None:
+    hidden = "node_modules/x.py"
+    run = ScannerRun(Scanner.GITLEAKS, _side(Side.HEAD), _side(Side.BASE, targets=(PATH, hidden)))
+    assert _scan(tmp_path, run).base_secret_files == (hidden,)

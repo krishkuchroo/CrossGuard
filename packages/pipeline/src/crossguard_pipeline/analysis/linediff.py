@@ -29,7 +29,8 @@ class RemovedRun:
     last: int
     """The first and last of them, 1-based lines of the merge base."""
     at: int
-    """The head line they stood before; one past the last line for the end."""
+    """The head line they stood before; one past the last line for the end;
+    zero when the two versions were not compared line by line."""
 
 
 @dataclass(frozen=True)
@@ -40,8 +41,9 @@ class LineChanges:
     each place where merge-base lines vanished, the head line at that place.
     ``whole_file`` means every line counts as changed (an added file, or a
     file over the line guard).
-    ``removed`` holds the merge-base lines behind ``deletions``, in order; it is
-    empty with ``whole_file``.
+    ``removed`` holds the merge-base lines behind ``deletions``, in order. With
+    ``whole_file`` it holds the lines of the merge base that the head has fewer
+    of, with no place; it is empty when there is no merge-base version.
     """
 
     changed: frozenset[int]
@@ -80,6 +82,21 @@ def _equal_pairs(a: list[bytes], b: list[bytes]) -> int:
     return sum(n * counts.get(line, 0) for line, n in Counter(a).items())
 
 
+def _not_compared(base: list[bytes], head: list[bytes]) -> LineChanges:
+    """The answer for two versions over a guard. Which lines are gone is still
+    told, by counting equal lines, so that no size of a file hides a removal."""
+    left = Counter(head)
+    runs: list[RemovedRun] = []
+    for number, line in enumerate(base, start=1):
+        if left[line] > 0:
+            left[line] -= 1
+        elif runs and runs[-1].last == number - 1:
+            runs[-1] = RemovedRun(runs[-1].first, number, 0)
+        else:
+            runs.append(RemovedRun(number, number, 0))
+    return LineChanges(frozenset(), frozenset(), whole_file=True, removed=tuple(runs))
+
+
 def line_changes(
     base: bytes | None,
     head: bytes,
@@ -94,14 +111,14 @@ def line_changes(
     base_lines = split_lines(base, python=python)
     head_lines = split_lines(head, python=python)
     if len(base_lines) > max_lines or len(head_lines) > max_lines:
-        return LineChanges(frozenset(), frozenset(), whole_file=True)
+        return _not_compared(base_lines, head_lines)
     prefix = _common_prefix(base_lines, head_lines)
     limit = min(len(base_lines), len(head_lines)) - prefix
     suffix = min(_common_prefix(base_lines[::-1], head_lines[::-1]), limit)
     base_mid = base_lines[prefix : len(base_lines) - suffix]
     head_mid = head_lines[prefix : len(head_lines) - suffix]
     if _equal_pairs(base_mid, head_mid) > max_pairs:
-        return LineChanges(frozenset(), frozenset(), whole_file=True)
+        return _not_compared(base_lines, head_lines)
     changed: set[int] = set()
     deletions: set[int] = set()
     removed: list[RemovedRun] = []

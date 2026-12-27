@@ -450,7 +450,7 @@ def _files_not_analysed(
 
 def _base_secret_files(runs: Sequence[ScannerRun]) -> tuple[str, ...] | None:
     """The changed files whose merge-base version may not be shown to anyone:
-    Gitleaks found a secret in it, or did not read it. ``None`` when its
+    Gitleaks found a secret in it, did not read it, or passes over its path. ``None`` when its
     merge-base run is missing or did not finish.
 
     Anchor: the bytes are the merge base's and the rules are the scanner's
@@ -464,7 +464,8 @@ def _base_secret_files(runs: Sequence[ScannerRun]) -> tuple[str, ...] | None:
     if run.base is None:
         return ()
     unread = (item.path for item in run.base.evidence if not item.analysed)
-    return tuple(sorted({*(result.file for result in run.base.results), *unread}))
+    hidden = gitleaks_allowlist_gaps(runs, side=Side.BASE)
+    return tuple(sorted({*(result.file for result in run.base.results), *unread, *hidden}))
 
 
 def assemble_scan(

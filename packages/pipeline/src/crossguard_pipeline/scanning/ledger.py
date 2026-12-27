@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from ..types import CoverageEntry
 from .execute import OVER_SIZE_CAP, PYTHON_SCANNERS
 from .fs import PathKind
-from .model import RunStatus, Scanner, ScannerRun, gitleaks_allowlisted
+from .model import RunStatus, Scanner, ScannerRun, Side, gitleaks_allowlisted
 from .osv import looks_like_dependency_file
 from .targets import ChangedEntry
 
@@ -46,12 +46,15 @@ _KIND_WORDS: dict[PathKind, str] = {
 }
 
 
-def gitleaks_allowlist_gaps(runs: Sequence[ScannerRun]) -> tuple[str, ...]:
-    """Head targets of Gitleaks that its default path allowlist hides, sorted."""
+def gitleaks_allowlist_gaps(
+    runs: Sequence[ScannerRun], *, side: Side = Side.HEAD
+) -> tuple[str, ...]:
+    """Targets of Gitleaks on ``side`` that its default path allowlist hides, sorted."""
     paths: set[str] = set()
     for run in runs:
-        if run.scanner is Scanner.GITLEAKS and run.head is not None:
-            paths.update(p for p in run.head.targets if gitleaks_allowlisted(p))
+        tool_run = run.head if side is Side.HEAD else run.base
+        if run.scanner is Scanner.GITLEAKS and tool_run is not None:
+            paths.update(p for p in tool_run.targets if gitleaks_allowlisted(p))
     return tuple(sorted(paths))
 
 

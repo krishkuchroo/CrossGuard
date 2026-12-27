@@ -54,7 +54,6 @@ from ..gating.table import required_checks
 from ..reasons import cwe_category
 from ..types import ReviewContext
 from ..verifier import call
-from ..verifier.material import withheld
 from ..verifier.options import VerifyOptions
 from ..verifier.prompt import FileLines, FixedParts, InputParts, input_digest
 from .grounding import C1, cwe_number, lines_overlap
@@ -361,13 +360,17 @@ def _prose_free(parts: InputParts, head: HeadFiles) -> _ProseFree:
     files: list[FileLines] = []
     blanked: set[str] = set()
     for file in parts.files:
+        if not file.ranges:
+            files.append(file)
+            continue
         texts = _blanked_texts(file, head)
-        removed = file.removed
         if texts is None:
-            texts, removed = ("",) * len(file.texts), withheld(removed)
+            texts = ("",) * len(file.texts)
+            if file.removed:
+                file = replace(file, removed=(), withheld=None)
         else:
             blanked.add(file.path)
-        files.append(FileLines(path=file.path, ranges=file.ranges, texts=texts, removed=removed))
+        files.append(replace(file, texts=texts))
     fixed = FixedParts(manifest_slice=parts.fixed.manifest_slice)
     return _ProseFree(
         parts=InputParts(fixed=fixed, findings=parts.findings, files=tuple(files)),

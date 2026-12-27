@@ -21,10 +21,15 @@ built from it.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
-from crossguard_contracts import AnalysisNotObtainedReason, Eligibility, VerdictEnvelope
+from crossguard_contracts import (
+    AnalysisNotObtainedReason,
+    Eligibility,
+    VerdictEnvelope,
+    match_any,
+)
 
 from ..ports import LLMErrorKind, LLMProvider
 from ..types import NotSent, NotSentReason, ReviewContext, TriageResult, VerifyResult
@@ -37,11 +42,8 @@ _NEVER_MISSING = frozenset(
     {NotSentReason.SECRET_FILE, NotSentReason.SECRET_PATH, NotSentReason.UNREADABLE_FILE}
 )
 
-_NOT_THE_HEAD = frozenset({NotSentReason.NOT_TEXT, NotSentReason.REMOVED_LINES})
-"""Reasons about a file that leave no readable line of the head unshown."""
 
-
-def _is_missing(entry: NotSent) -> bool:
+def _is_missing(entry: NotSent, needs_approval: Callable[[str | None], bool]) -> bool:
     """Whether the entry means that analysis which was called for is missing.
 
     A finding that could not be shown, because its file holds a secret, lies
@@ -50,11 +52,14 @@ def _is_missing(entry: NotSent) -> bool:
     that were not shown are missing analysis whatever the reason, so a pull
     request cannot take a change out of a model's sight and still have the
     run count as obtained. Two reasons are exceptions: a file that is neither
-    Python nor text, and lines of the merge base that the pull request removed.
-    Every other reason is missing analysis.
+    Python nor text, and lines of the merge base that the pull request removed,
+    unless the file is on a path that needs a person's approval. Every other
+    reason is missing analysis.
     """
     if entry.finding_id is None:
-        return entry.reason not in _NOT_THE_HEAD
+        if entry.reason is NotSentReason.REMOVED_LINES:
+            return needs_approval(entry.file)
+        return entry.reason is not NotSentReason.NOT_TEXT
     return entry.reason not in _NEVER_MISSING
 
 
@@ -66,6 +71,8 @@ class _Run:
     options: VerifyOptions
     deadline: float
     not_sent: list[NotSent]
+    needs_approval: Callable[[str | None], bool]
+    """Whether a path is on the default branch manifest's ``human_approval_paths``."""
     envelopes: list[VerdictEnvelope] = field(default_factory=list[VerdictEnvelope])
     waits: int = 0
     schema_retries: int = 0
@@ -118,7 +125,7 @@ class _Run:
         obtained = (
             bool(self.envelopes)
             and not self.never_valid
-            and not any(_is_missing(entry) for entry in self.not_sent)
+            and not any(_is_missing(entry, self.needs_approval) for entry in self.not_sent)
         )
         if obtained:
             reason = None
@@ -190,9 +197,32 @@ def verify(
     opts = options if options is not None else VerifyOptions()
     deadline = opts.deadline if opts.deadline is not None else opts.clock() + DEFAULT_RUN_BUDGET_S
     plan = call.run_chunks(ctx, triaged, llm, opts)
-    run = _Run(llm=llm, options=opts, deadline=deadline, not_sent=list(plan.not_sent))
+    run = _Run(
+        llm=llm,
+        options=opts,
+        deadline=deadline,
+        not_sent=list(plan.not_sent),
+        needs_approval=_approval_paths(ctx),
+    )
     _send(run, plan.chunks)
     return run.result()
+
+
+def _approval_paths(ctx: ReviewContext) -> Callable[[str | None], bool]:
+    """Whether a changed file needs a person's approval, by its own path or the
+    old name of a rename. A path that cannot be matched counts as one."""
+    patterns = [] if ctx.manifest is None else ctx.manifest.human_approval_paths
+    names: dict[str, set[str]] = {}
+    for entry in ctx.changed_files:
+        names.setdefault(entry.path, {entry.path}).update({entry.previous_path or entry.path})
+
+    def needs(path: str | None) -> bool:
+        try:
+            return path is None or any(match_any(patterns, n) for n in names.get(path, {path}))
+        except ValueError:
+            return True
+
+    return needs
 
 
 def _send(run: _Run, chunks: Sequence[Chunk]) -> None:

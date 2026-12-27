@@ -181,16 +181,17 @@ _NOT_SENT_CAUSES: Mapping[NotSentReason, str] = MappingProxyType(
         NotSentReason.NOTHING_TO_SEND: "no line of a file could be sent to a model",
         NotSentReason.FILE_OVER_LIMIT: "a file was over the size limit of one request",
         NotSentReason.CHUNK_LIMIT: f"the input needed more than {MAX_CHUNKS} requests",
+        NotSentReason.REMOVED_LINES: "lines that the pull request removed were not all shown",
     }
 )
 """The reasons for which a run asked no provider, or not about everything, in the
-order they are named. The contract's reason for all three is ``provider_failed``,
+order they are named. The contract's reason for all of them is ``provider_failed``,
 which does not say so."""
 
 
 def not_sent_cause(not_sent: Iterable[NotSent]) -> str | None:
     """In fixed words, why the verify stage did not send everything; ``None``
-    when none of the three reasons above is among ``not_sent``.
+    when none of the reasons above is among ``not_sent``.
 
     Only the reason of an entry is read. No finding id and no path is repeated,
     so the text holds nothing the pull request wrote.

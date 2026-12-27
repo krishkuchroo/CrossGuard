@@ -296,7 +296,12 @@ def run_review(
         ledger_head=_ledger_head(ports.audit),
     )
     stages.conclude_check_run(
-        handle, record, ports.github, coverage=scanned.coverage, proofs=patches
+        handle,
+        record,
+        ports.github,
+        coverage=scanned.coverage,
+        proofs=patches,
+        not_sent=verified.not_sent,
     )
     mark("conclude_check_run")
     return ReviewOutcome(

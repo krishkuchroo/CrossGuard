@@ -22,6 +22,7 @@ import json
 import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Final
 
 PROMPT_VERSION: Final = "verifier-3"
@@ -43,7 +44,8 @@ SYSTEM_PROMPT: Final = (
     "file and lines. A file block gives lines of the pull request's head commit, each as "
     "the line number, a tab and the text. A line that starts with a minus sign and a tab is "
     "one the pull request took away: it stood at that place before and is not in the head "
-    "commit. Give one verdict for each listed finding, under "
+    "commit. A line in square brackets says that a file was deleted or emptied, or that lines "
+    "are not shown. Give one verdict for each listed finding, under "
     "its finding_id: true_positive when the code has the weakness, false_positive when it "
     "does not, needs_human when the lines shown do not let you decide. A true_positive or a "
     "false_positive names the file, the lines and the symbol it rests on and quotes the "
@@ -63,10 +65,11 @@ SYSTEM_PROMPT: Final = (
     "escaping, permission or authentication step, limit or lock that was removed, a "
     "condition that now lets more through, a default that is now less strict. When code "
     "shown now runs without a protection it had, and nothing shown does the same job in "
-    "another place or form, report that as a finding of your own. Cite the head commit: the "
-    "lines that now run unprotected, or the loosened line itself, and never a removed line. "
-    "Say in the rationale what was taken away. Code that was only moved, renamed or "
-    "rewritten to the same effect is no finding.\n"
+    "another place or form, report that as a finding of your own. Cite head lines: the ones "
+    "that now run unprotected, the loosened line, or the numbered lines next to the place of "
+    "the removal. For the last you may quote the removed line, without its mark. When a file "
+    "was deleted, cite the code that relied on it. Say in the rationale what was taken away. "
+    "Code that was only moved, renamed or rewritten to the same effect is no finding.\n"
     "\n"
     "Set insufficient_context to true when the input is not enough to judge at all.\n"
     "\n"
@@ -90,6 +93,18 @@ LABEL_COMMIT: Final = "commit message"
 
 GAP_LINE: Final = "[lines not shown]"
 """Stands between two ranges of one file that are not adjacent."""
+
+NO_PLACE_LINE: Final = "[removed lines whose place is not known]"
+
+_SEPARATORS: Final = re.compile("[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]|\r(?!\n)")
+
+
+def one_line(text: str) -> str:
+    """``text`` with every character that some reader takes for a line end,
+    but for ``\\n``, written as an escape. A line of a file then looks like one
+    line to whoever reads the input."""
+    return _SEPARATORS.sub(lambda match: ascii(match.group())[1:-1], text)
+
 
 REMOVED_MARK: Final = "-\t"
 """Starts a removed line. Every head line starts with its number, so no text of
@@ -127,10 +142,17 @@ class RemovedLines:
     """Neighbouring lines of the merge base that the head no longer has."""
 
     at: int
-    """The head line they stood before; one past the last line for the end."""
-    count: int
-    texts: tuple[str, ...] | None
-    """Their text, or ``None`` when only their number is shown."""
+    """The head line they stood before; one past the last line for the end;
+    zero when their place is not known."""
+    texts: tuple[str, ...]
+
+
+class FileState(StrEnum):
+    """What a file block says about its file besides its lines."""
+
+    CHANGED = ""
+    DELETED = "[the pull request deleted this file]"
+    EMPTIED = "[the pull request left this file empty]"
 
 
 @dataclass(frozen=True)
@@ -140,12 +162,16 @@ class FileLines:
     ``texts`` holds the text of every line of ``ranges``, in order.
     ``removed`` is sorted by place, and each place lies in a range or right
     after the last one. It is no part of what the head commit holds.
+    ``withheld`` is the number of removed lines that are not shown, ``None``
+    when it is not known. A deleted or emptied file has no range.
     """
 
     path: str
     ranges: tuple[tuple[int, int], ...]
     texts: tuple[str, ...]
     removed: tuple[RemovedLines, ...] = ()
+    withheld: int | None = 0
+    state: FileState = FileState.CHANGED
 
 
 @dataclass(frozen=True)
@@ -217,19 +243,20 @@ def _findings_block(findings: Sequence[FindingEntry]) -> _Block:
 
 
 def _removed_lines(runs: Sequence[RemovedLines]) -> Iterator[str]:
-    for run in runs:
-        if run.texts is None:
-            yield f"[{run.count} removed lines not shown]"
-        else:
-            yield from (f"{REMOVED_MARK}{text}" for text in run.texts)
+    return (f"{REMOVED_MARK}{text}" for run in runs for text in run.texts)
 
 
 def _file_block(file: FileLines) -> _Block:
     lines = [json_line(file.path)]
+    if file.state is not FileState.CHANGED:
+        lines.append(file.state.value)
     texts = iter(file.texts)
     removed: dict[int, list[RemovedLines]] = {}
     for run in file.removed:
         removed.setdefault(run.at, []).append(run)
+    if file.ranges and 0 in removed:
+        lines.append(NO_PLACE_LINE)
+    lines.extend(_removed_lines(removed.pop(0, ())))
     for index, (start, end) in enumerate(file.ranges):
         if index:
             lines.append(GAP_LINE)
@@ -238,6 +265,10 @@ def _file_block(file: FileLines) -> _Block:
             lines.append(f"{number}\t{next(texts)}")
     for at in sorted(removed):
         lines.extend(_removed_lines(removed[at]))
+    if file.withheld is None:
+        lines.append("[lines the pull request removed from this file are not shown]")
+    elif file.withheld:
+        lines.append(f"[{file.withheld} more lines the pull request removed are not shown]")
     return _Block(LABEL_FILE, tuple(lines))
 
 
@@ -266,7 +297,7 @@ def _lines(items: Sequence[_Outside | _Block], delimiter: str) -> Iterator[str]:
             yield delimiter.join(item.pieces)
         else:
             yield f"{delimiter} BEGIN {item.label}"
-            yield from item.lines
+            yield from map(one_line, item.lines)
             yield f"{delimiter} END {item.label}"
 
 

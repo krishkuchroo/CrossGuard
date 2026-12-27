@@ -117,13 +117,10 @@ def run_chunks(
     material = build_material(ctx, triaged, include_author_text=options.include_author_text)
     plan = plan_chunks(material, byte_limit(ctx.manifest or Manifest(), llm, options))
     not_sent = list(material.not_sent)
-    listed = {entry.file for entry in not_sent if entry.reason is NotSentReason.REMOVED_LINES}
-    not_sent.extend(
-        NotSent(None, NotSentReason.REMOVED_LINES, path) for path in plan.cut if path not in listed
-    )
+    not_sent.extend(NotSent(None, NotSentReason.REMOVED_LINES, path) for path in plan.held_back)
     for chunk in plan.left_out:
         not_sent.extend(unsent(chunk.parts, NotSentReason.FILE_OVER_LIMIT))
-    if not material.files:
+    if not plan.chunks and not plan.left_out:
         not_sent.append(NotSent(None, NotSentReason.NOTHING_TO_SEND))
     return RunChunks(chunks=plan.chunks, not_sent=tuple(not_sent))
 
@@ -198,6 +195,7 @@ def _envelope(
                 lines=[LineRange(start=start, end=end) for start, end in file.ranges],
             )
             for file in parts.files
+            if file.ranges
         ],
         verdict=verdict,
     )
@@ -318,7 +316,8 @@ def ask_chunk(
             schema_retries=counts.schema_retries,
             waits=counts.waits,
         )
-    settled = settle(verdict, given, frozenset(file.path for file in parts.files))
+    shown = frozenset(file.path for file in parts.files if file.ranges)
+    settled = settle(verdict, given, shown)
     return ChunkAnswer(
         envelope=_envelope(parts, request, response, settled.verdict),
         strict=True,

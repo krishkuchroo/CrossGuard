@@ -351,11 +351,11 @@ class NotSentReason(StrEnum):
     """A changed file that is not Python and not UTF-8 text, such as an image.
     Only ever about a file's lines. It does not count as missing analysis."""
     REMOVED_LINES = "removed_lines"
-    """The text of some lines the pull request removed from the file is not
-    shown; how many, and where they stood, is. Their old version holds a
-    secret, is not known to hold none or is not text, or they are over the
-    size limit. Only ever about a file's lines. It does not count as missing
-    analysis: every line of the head that was to be shown was."""
+    """Not every line the pull request removed from the file is shown; the input
+    says how many are not. They hold or may hold a secret, are not text, could
+    not be read, or found no room next to the lines of the head. Only ever
+    about a file's lines. It counts as missing analysis only for a file on a
+    path that needs a person's approval."""
     FILE_OVER_LIMIT = "file_over_limit"
     """The file's lines do not fit one request, and no file is ever cut."""
     DELIMITER_COLLISION = "delimiter_collision"

@@ -12,18 +12,24 @@ matches the manifest's ``secret_paths``. Findings in such a file are listed as
 not sent, and the gate, which gets no verdict for them, leaves them open.
 
 Besides lines of the head commit, the lines a changed file lost are shown, at
-the place they stood and marked as removed. Their text is the merge base's. It
-is held back, and their number shown instead, when the merge-base version of
-the file holds a secret or is not known to hold none: a secret that the pull
-request removes is in no finding of the head.
+the place they stood and marked as removed, and a file that was deleted or
+emptied is named. Their text is the merge base's. It is held back, and their
+number shown instead, when the merge-base version of the file holds a secret or
+is not known to hold none, and for neighbouring lines that look like they hold
+one: a secret that the pull request removes is in no finding of the head.
+
+The removed lines are kept apart from the lines of the head (``Removal``). The
+requests are planned for the head alone, and removed text only fills the room
+that is left (``chunks``).
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 from crossguard_contracts import Finding, FindingClass, Manifest, SurfaceClass, match_any
 
@@ -33,13 +39,16 @@ from ..conformance import MANIFEST_PATH
 from ..scanning.fs import read_regular, validate_repo_path
 from ..types import ChangedFile, NotSent, NotSentReason, ReviewContext, TriageResult
 from .prompt import (
+    REMOVED_MARK,
     AuthorText,
     FileLines,
+    FileState,
     FindingEntry,
     FixedParts,
     RemovedLines,
     fixed_bytes,
     json_line,
+    one_line,
 )
 
 CONTEXT_LINES: Final = 10
@@ -50,11 +59,80 @@ AUTHOR_TEXT_MAX_BYTES: Final = 8_000
 may take in a request. Over it they are left out whole, never cut."""
 
 REMOVED_MAX_BYTES: Final = 12_000
-"""The most bytes of removed text shown for one file. Over it whole runs of
-removed lines are held back, the largest first: a protection that goes is a
-line or a few, and a long run is mostly code that moved."""
+"""The most bytes of removed text shown for one file."""
+
+_CREDENTIALS_URL: Final = re.compile(r"[A-Za-z][\w+.-]*://[^\s/@'\"]*:[^\s/@'\"]+@")
+_SECRET_NAME: Final = (
+    r"(?:(?i:\w*(?:password|passwd|passphrase|pwd|secret|token|credential)\w*)"
+    r"|(?i:(?:\w*_|\b)key\w*)|\w*[a-z]Key\w*)"
+)
+_SECRET_LITERAL: Final = re.compile(
+    rf"{_SECRET_NAME}['\"\]]*\s*(?::[^=\n'\"]{{0,60}})?[=:!]=?=?\s*(?:[rbuf]{{0,2}}['\"][^'\"]|\S)"
+)
+_CODE_LITERAL: Final = re.compile(
+    rf"{_SECRET_NAME}['\"\]]*\s*(?::[^=\n'\"]{{0,60}})?[=:!]=?=?\s*[rbufRBUF]{{0,2}}['\"][^'\"]"
+)
+"""A literal that is assigned to, compared with or keyed by a name such as
+``password`` or ``api_key``. In Python the value is a string literal; in any
+other file it may stand without quotes."""
+
+_GUARD: Final = re.compile(
+    r"^@|^(?:if|elif|else|while|assert|raise|return|except|with|match|case|throw|unless)\b"
+    r"|\b(?:if|raise|assert|throw)\b|^(?:await\s+)?[\w.]+\s*\("
+)
+_CALL: Final = re.compile(r"\w\s*\(")
+_COMMENT: Final = ("#", "//", "/*", "*", "--", '"""', "'''")
 
 _SNIFF_BYTES: Final = 256
+
+
+class RemovedLine(NamedTuple):
+    """One line the head no longer has. Blank lines are none."""
+
+    at: int
+    order: int
+    """Its number in the merge base."""
+    rank: int
+    """Lower is shown first: a condition, ``raise``, ``return``, a decorator or
+    a call whose result nothing takes, then any other call, then other code,
+    then a comment."""
+    text: str | None
+    """``None`` when it may not be shown to anyone."""
+
+
+@dataclass(frozen=True)
+class Removal:
+    """What one changed file lost."""
+
+    path: str
+    state: FileState
+    lines: tuple[RemovedLine, ...]
+    known: bool = True
+    """False when the merge-base version could not be read, so that lines may
+    be gone of which nothing is known."""
+
+    def shown(self, room: int, rank: int) -> tuple[tuple[RemovedLines, ...], int | None]:
+        """The lines of at most ``rank`` that fit ``room`` bytes, by rank and
+        then in order, put together where they stood together; and how many are
+        left out. A line that does not fit is passed over, so one long line
+        hides no other."""
+        left = min(room, REMOVED_MAX_BYTES)
+        chosen: list[RemovedLine] = []
+        for line in sorted(self.lines, key=lambda line: (line.rank, line.order)):
+            if line.text is None or line.rank > rank:
+                continue
+            size = len(f"{REMOVED_MARK}{one_line(line.text)}\n".encode())
+            if size <= left:
+                left -= size
+                chosen.append(line)
+        runs: list[RemovedLines] = []
+        for line in sorted(chosen, key=lambda line: line.order):
+            text = line.text or ""
+            if runs and runs[-1].at == line.at:
+                runs[-1] = RemovedLines(line.at, (*runs[-1].texts, text))
+            else:
+                runs.append(RemovedLines(line.at, (text,)))
+        return tuple(runs), len(self.lines) - len(chosen) if self.known else None
 
 
 @dataclass(frozen=True)
@@ -63,12 +141,15 @@ class Material:
 
     Every entry of ``findings`` names a file of ``files``. ``files`` is in
     sorted path order. ``not_sent`` lists what was left out here and why.
+    ``removals`` holds what changed files lost, in sorted path order; the ones
+    of a deleted or emptied file name no file of ``files``.
     """
 
     fixed: FixedParts
     findings: tuple[FindingEntry, ...]
     files: tuple[FileLines, ...]
     not_sent: tuple[NotSent, ...]
+    removals: tuple[Removal, ...] = ()
 
 
 def usable_path(path: str | None) -> bool:
@@ -164,6 +245,8 @@ def changed_windows(
     builder shows these lines, and the corroboration stage accepts a model's
     own finding only inside them.
     """
+    if entry.status == "added":
+        return [(1, count)] if count else []
     changes, _ = _compared(entry, head, read_base, python=python)
     return _windows(changes, count)
 
@@ -172,9 +255,7 @@ def _compared(
     entry: ChangedFile, head: bytes, read_base: Callable[[str], bytes | None], *, python: bool
 ) -> tuple[LineChanges, bytes | None]:
     """What changed in one file, and the merge-base bytes it was compared with."""
-    base: bytes | None = None
-    if entry.status != "added":
-        base = read_base(entry.previous_path or entry.path)
+    base = read_base(entry.previous_path or entry.path)
     return line_changes(base, head, python=python), base
 
 
@@ -185,41 +266,47 @@ def _windows(changes: LineChanges, count: int) -> list[tuple[int, int]]:
     return [w for w in (_window(n, n, count) for n in touched) if w is not None]
 
 
-def withheld(removed: Iterable[RemovedLines]) -> tuple[RemovedLines, ...]:
-    """The same runs with their number and place and without their text."""
-    return tuple(replace(run, texts=None) for run in removed)
+def _rank(line: str) -> int:
+    text = line.strip()
+    if text.startswith(_COMMENT):
+        return 3
+    if _GUARD.search(text):
+        return 0
+    return 1 if _CALL.search(text) else 2
 
 
-def _removed_runs(
-    changes: LineChanges, base: bytes | None, *, python: bool, may_show: bool
-) -> tuple[RemovedLines, ...]:
-    """The lines the head lost, with their text as far as it may be shown.
+def _holds_a_secret(text: str, *, python: bool) -> bool:
+    """Whether neighbouring removed lines look like they hold a secret that no
+    scanner has a rule for: an address with a password in it, or a literal
+    next to a name such as ``password``, ``secret``, ``token`` or ``key``.
+    Wide on purpose: a pull request that cleans up a password must not be what
+    sends it out, and lines that are held back are counted and listed."""
+    literal = _CODE_LITERAL if python else _SECRET_LITERAL
+    return bool(_CREDENTIALS_URL.search(text) or literal.search(text))
 
-    A run of blank lines is left out. Without ``may_show``, or when the merge
-    base is not text, no text is shown. Runs are taken from the smallest up
-    while ``REMOVED_MAX_BYTES`` last.
-    """
-    if base is None or not changes.removed:
-        return ()
+
+def removed_lines(
+    changes: LineChanges, base: bytes, *, python: bool, may_show: bool
+) -> tuple[RemovedLine, ...]:
+    """The lines the head lost, blank ones left out. None has a text without
+    ``may_show``, when the merge base is not text, or in a run that looks like
+    it holds a secret (``_holds_a_secret``)."""
     lines = split_lines(base, python=python)
-    held = [(run, lines[run.first - 1 : run.last]) for run in changes.removed]
-    held = [(run, data) for run, data in held if any(line.strip() for line in data)]
-    counted = [RemovedLines(run.at, len(data), None) for run, data in held]
-    if not may_show or b"\x00" in base:
-        return tuple(counted)
     try:
         base.decode("utf-8")
+        text_file = b"\x00" not in base
     except UnicodeDecodeError:
-        return tuple(counted)
-    left = REMOVED_MAX_BYTES
-    sizes = [sum(len(line) + 1 for line in data) for _, data in held]
-    for index in sorted(range(len(held)), key=lambda i: (sizes[i], i)):
-        left -= sizes[index]
-        if left < 0:
-            break
-        texts = tuple(line.decode("utf-8") for line in held[index][1])
-        counted[index] = replace(counted[index], texts=texts)
-    return tuple(counted)
+        text_file = False
+    found: list[RemovedLine] = []
+    for run in changes.removed:
+        texts = [line.decode("utf-8", "replace") for line in lines[run.first - 1 : run.last]]
+        shown = may_show and text_file and not _holds_a_secret("\n".join(texts), python=python)
+        found.extend(
+            RemovedLine(run.at, run.first + index, _rank(text), text if shown else None)
+            for index, text in enumerate(texts)
+            if text.strip()
+        )
+    return tuple(found)
 
 
 def _old_names(changed_files: Sequence[ChangedFile]) -> dict[str, tuple[str | None, ...]]:
@@ -294,7 +381,7 @@ class _Builder:
         self._old_names = _old_names(ctx.changed_files)
         self._heads: dict[str, _Head | None] = {}
         self._ranges: dict[str, list[tuple[int, int]]] = {}
-        self._removed: dict[str, tuple[RemovedLines, ...]] = {}
+        self._removals: dict[str, Removal] = {}
         self._base_secret_files = triaged.base_secret_files
         self._entries: list[FindingEntry] = []
         self._not_sent: list[NotSent] = []
@@ -390,31 +477,67 @@ class _Builder:
             reason = NotSentReason.NOT_TEXT if binary else NotSentReason.UNREADABLE_FILE
             self._not_sent.append(NotSent(None, reason, path))
             return
-        changes, base = _compared(
-            entry,
-            head.data,
-            lambda name: self._reader.read(self._ctx.merge_base_dir, name),
-            python=head.python,
-        )
-        windows = _windows(changes, len(head.lines))
-        if not windows:
+        count = len(head.lines)
+        windows = changed_windows(entry, head.data, self._base, python=head.python, count=count)
+        if windows:
+            self._ranges.setdefault(path, []).extend(windows)
+        self._add_removal(entry, head, FileState.CHANGED if count else FileState.EMPTIED)
+
+    def _base(self, name: str) -> bytes | None:
+        return self._reader.read(self._ctx.merge_base_dir, name)
+
+    def _add_removal(self, entry: ChangedFile, head: _Head | None, state: FileState) -> None:
+        """What the file lost, whenever the merge base has a version of it.
+
+        An added file has none, unless the diff lists its path as removed too.
+        A version that cannot be read is a removal of which nothing is known.
+        """
+        root, path = self._ctx.merge_base_dir, entry.path
+        old = entry.previous_path or path
+        if root is None or (entry.status == "added" and self._base(old) is None):
             return
-        self._ranges.setdefault(path, []).extend(windows)
+        base = self._base(old)
+        if base is None:
+            self._removals[path] = Removal(path, state, (), known=False)
+            return
+        python = is_python_file(old, base[:_SNIFF_BYTES])
+        if head is not None:
+            python = head.python
         known = self._base_secret_files
-        removed = _removed_runs(
-            changes, base, python=head.python, may_show=known is not None and path not in known
+        lines = removed_lines(
+            line_changes(base, b"" if head is None else head.data, python=python),
+            base,
+            python=python,
+            may_show=known is not None and path not in known,
         )
-        self._removed[path] = removed
-        if any(run.texts is None for run in removed):
-            self._not_sent.append(NotSent(None, NotSentReason.REMOVED_LINES, path))
+        if lines or state is not FileState.CHANGED:
+            self._removals[path] = Removal(path, state, lines)
+
+    def _add_deletion(self, entry: ChangedFile) -> None:
+        """A deleted file on a production surface: its name and what it held.
+        A file no line may be read from is named, and its lines are not known."""
+        path = entry.path
+        if not usable_path(path):
+            return
+        if self._manifest.surface_for(path) is not SurfaceClass.PRODUCTION:
+            return
+        if self._refusal(path) is not None:
+            self._removals[path] = Removal(path, FileState.DELETED, (), known=False)
+            return
+        self._add_removal(entry, None, FileState.DELETED)
 
     def add_changes(self) -> None:
-        """Every changed file once; a removed file has no head lines."""
+        """Every changed file once. A path that is listed as removed and as
+        something else counts as the other."""
         seen: set[str] = set()
         for entry in self._ctx.changed_files:
             if entry.status != "removed" and entry.path not in seen:
                 seen.add(entry.path)
                 self._add_change(entry)
+        for entry in self._ctx.changed_files:
+            if entry.status == "removed" and entry.path not in seen:
+                seen.add(entry.path)
+                self._add_deletion(entry)
 
     def _files(self) -> tuple[FileLines, ...]:
         files: list[FileLines] = []
@@ -423,8 +546,7 @@ class _Builder:
             text = () if head is None or head.lines is None else head.lines
             ranges = merge_ranges(self._ranges[path])
             texts = tuple(line for start, end in ranges for line in text[start - 1 : end])
-            removed = self._removed.get(path, ())
-            files.append(FileLines(path=path, ranges=ranges, texts=texts, removed=removed))
+            files.append(FileLines(path=path, ranges=ranges, texts=texts))
         return tuple(files)
 
     def result(self, fixed: FixedParts) -> Material:
@@ -433,6 +555,7 @@ class _Builder:
             findings=tuple(self._entries),
             files=self._files(),
             not_sent=tuple(self._not_sent),
+            removals=tuple(self._removals[path] for path in sorted(self._removals)),
         )
 
 
@@ -442,8 +565,8 @@ def build_material(
     """Everything one run would show a model, and what it leaves out.
 
     The escalated findings with their head lines, the changed lines of changed
-    files on production surfaces with the lines removed there, the manifest
-    slice, and the pull request's body and commit messages unless
+    files on production surfaces, the lines removed there and the files deleted
+    there, the manifest slice, and the pull request's body and commit messages unless
     ``include_author_text`` is false.
     """
     builder = _Builder(ctx, triaged)

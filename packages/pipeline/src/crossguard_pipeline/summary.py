@@ -47,7 +47,7 @@ from crossguard_contracts import (
 from .gating import subject_id
 from .scanning.ledger import NOT_PYTHON_NOTE
 from .scanning.model import Scanner
-from .types import CoverageEntry, PatchVerification
+from .types import CoverageEntry, NotSent, NotSentReason, PatchVerification
 
 SUMMARY_MAX_BYTES = 28_000
 """The most UTF-8 bytes ``render_summary`` returns.
@@ -402,6 +402,18 @@ def _file_sections(record: RunRecord, coverage: Sequence[CoverageEntry]) -> list
     ]
 
 
+def _removed_section(not_sent: Sequence[NotSent]) -> _Section:
+    """The files of which a model did not see every line the pull request removed."""
+    wanted = NotSentReason.REMOVED_LINES
+    files = [entry.file or "" for entry in not_sent if entry.reason is wanted]
+
+    def items() -> Iterator[list[str]]:
+        return ([f"- {inert(path, limit=_PATH_LIMIT)}"] for path in files)
+
+    heading = f"## Removed lines a model was not shown in full, by file ({_literal(len(files))})"
+    return _Section(heading, len(files), items)
+
+
 _NO_LEDGER = (
     "No entry of the secret-scan ledger was handed to this summary, so files that were "
     "not scanned for secrets are not listed."
@@ -529,6 +541,7 @@ def render_summary(
     *,
     coverage: Sequence[CoverageEntry] = (),
     proofs: Sequence[PatchVerification] = (),
+    not_sent: Sequence[NotSent] = (),
 ) -> str:
     """The Check Run summary of one run, from its record, the coverage ledger
     and the run's patch verifications.
@@ -544,6 +557,10 @@ def render_summary(
     for a proof test, so a driver hands them over beside it, as it does the
     coverage ledger; ``_proof_section`` says which of them are shown. Without
     them the summary is the one of the record alone.
+
+    ``not_sent`` is what the verify stage did not show a model. The record has
+    no field for it either. Of it the summary names the files of which not
+    every removed line was shown.
 
     The ledger head is the one before this run was added: the run's own chain
     is finished after the run, so the ledger does not hold it yet. Nothing is
@@ -577,6 +594,7 @@ def render_summary(
         before_files,
         *files,
         after_files,
+        _removed_section(not_sent),
         _patch_section(record),
         _proof_section(record, records, proofs),
         tail,
