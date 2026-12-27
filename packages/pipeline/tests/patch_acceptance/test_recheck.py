@@ -276,12 +276,16 @@ FIXED_STEPS = 'sql = "select * from t where name = %s"\n    cur.execute(sql, (na
 @pytest.mark.parametrize(
     "more",
     [
-        "\n    cur.execute(raw % name)",
-        "; cur.execute(raw % name)",
-        "\n    n = 1\n    cur.executescript(raw)",
-        "\n    cur.executemany(raw, name)",
-        "\n    execute(raw)",
-        "\n    if name:\n        cur.execute(raw, (name,))",
+        "\n    cur.execute(base % name)",
+        "; cur.execute(base % name)",
+        "\n    n = 1\n    cur.executescript(base)",
+        "\n    cur.executemany(base, name)",
+        "\n    execute(base)",
+        "\n    if name:\n        cur.execute(base, (name,))",
+        "\n    cur.fetch(base % name)",
+        "\n    cur.copy_expert(base + name, None)",
+        '\n    cur.exec_driver_sql(f"select {name}")',
+        '\n    read(sql="select {}".format(name))',
     ],
 )
 def test_a_patch_that_adds_a_call_that_runs_a_statement_is_refused(
@@ -291,6 +295,22 @@ def test_a_patch_that_adds_a_call_that_runs_a_statement_is_refused(
     assert good.passed
     outcome = _recheck(tmp_path / "more", B608, SQL_STEPS, SQL_STEPS_BODY, FIXED_STEPS + more)
     assert not outcome.passed
+
+
+@pytest.mark.parametrize("built", ["base % name", "base + name", "base.format(name)", 'f"{name}"'])
+def test_a_patch_that_adds_a_call_given_a_built_string_under_a_name_is_refused(
+    tmp_path: Path, built: str
+) -> None:
+    head = SQL_STEPS.replace("name):\n", f"name):\n    q = {built}\n")
+    assert _recheck(tmp_path, B608, head, SQL_STEPS_BODY, FIXED_STEPS).passed
+    more = FIXED_STEPS + "\n    cur.fetch(q)"
+    outcome = _recheck(tmp_path / "more", B608, head, SQL_STEPS_BODY, more)
+    assert outcome.detail == "cannot-confirm"
+
+
+@pytest.mark.parametrize("more", ["\n    cur.fetch(size)", "\n    log(name, 1 + len(name))"])
+def test_a_patch_may_add_a_call_that_is_given_no_built_string(tmp_path: Path, more: str) -> None:
+    assert _recheck(tmp_path, B608, SQL_STEPS, SQL_STEPS_BODY, FIXED_STEPS + more).passed
 
 
 def test_a_patch_that_changes_another_call_that_runs_a_statement_is_refused(

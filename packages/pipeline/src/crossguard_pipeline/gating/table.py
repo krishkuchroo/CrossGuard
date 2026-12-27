@@ -149,7 +149,8 @@ ROWS: Mapping[Row, RowRule] = MappingProxyType(
             Resolution.OK,
             ResolutionReason.DISMISSED,
             "a required check failed, or a verdict for it were not a false positive; c2 reads the "
-            "finding's own file, so code of another module that changes what it shows is not seen",
+            "finding's own file alone: a wrapper in another module whose execute formats its "
+            "values, or other code there that changes what this file shows, is not seen",
         ),
         Row.SAST_HIGH_OPEN: _open(
             Resolution.BLOCKING,

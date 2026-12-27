@@ -29,6 +29,7 @@ from ..conformance.route_check import (
     route_violations,
 )
 from ..reasons import Trees, check_reason
+from ..reasons.bindings import assigned
 from ..reasons.dispatch import read_module, sanitizer_families
 from ..reasons.outcome import ReasonDetail
 from ..reasons.sinks import CalleeKind, Sink, find_sink, row_for
@@ -79,35 +80,70 @@ def _same_callee(head: Sink, patched: Sink) -> bool:
     return ast.dump(head.call.func) == ast.dump(patched.call.func)
 
 
-def _executes(module: ast.Module, checked: Sink) -> Counter[str]:
-    """Every call in the file whose callee's last name starts with ``execute``,
-    as it is written, but for the one that is checked."""
-    found: Counter[str] = Counter()
+def _calls(module: ast.Module, checked: Sink) -> dict[str, list[ast.Call]]:
+    """Every call in the file, by how it is written, but for the checked one."""
+    own = checked.call
+    place = (own.lineno, own.col_offset, own.end_lineno, own.end_col_offset)
+    found: dict[str, list[ast.Call]] = {}
     for node in ast.walk(module):
-        if not isinstance(node, ast.Call):
-            continue
-        func = node.func
-        name = func.attr if isinstance(func, ast.Attribute) else ""
-        if isinstance(func, ast.Name):
-            name = func.id
-        checked_one = (node.lineno, node.col_offset, node.end_lineno, node.end_col_offset) == (
-            checked.call.lineno,
-            checked.call.col_offset,
-            checked.call.end_lineno,
-            checked.call.end_col_offset,
-        )
-        if name.startswith("execute") and not checked_one:
-            found[ast.dump(node)] += 1
+        if isinstance(node, ast.Call) and place != (
+            *(node.lineno, node.col_offset, node.end_lineno, node.end_col_offset),
+        ):
+            found.setdefault(ast.dump(node), []).append(node)
     return found
 
 
-def _adds_an_execute(
+def _is_built(value: ast.expr) -> bool:
+    """Whether ``value`` is a string put together from something that is no
+    literal: ``%``, ``+``, ``.format`` or an f-string. A sum with a number in
+    it is none."""
+    if all(isinstance(node, _LITERAL_PARTS) for node in ast.walk(value)):
+        return False
+    if isinstance(value, ast.BinOp):
+        if isinstance(value.op, ast.Add):
+            sides = (value.left, value.right)
+            return not any(isinstance(s, ast.Constant) and _is_number(s.value) for s in sides)
+        return isinstance(value.op, ast.Mod)
+    if isinstance(value, ast.Call):
+        return isinstance(value.func, ast.Attribute) and value.func.attr == "format"
+    return isinstance(value, ast.JoinedStr)
+
+
+_LITERAL_PARTS = (ast.Constant, ast.BinOp, ast.JoinedStr, ast.operator)
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float)
+
+
+def _adds_a_risky_call(
     head_module: ast.Module, head: Sink, patched_module: ast.Module, patched: Sink
 ) -> bool:
-    """Whether the patch adds or changes a call that runs a statement besides
-    the checked one, on any line of the file. The re-check looks at one call,
-    so a second one would go in unseen."""
-    return bool(_executes(patched_module, patched) - _executes(head_module, head))
+    """Whether the patch adds or changes a call besides the checked one, on any
+    line of the file, that starts with ``execute`` or is given a string built
+    from something that is no literal, directly or under a name. The re-check
+    looks at one call, so such a one would go in unseen."""
+    before = _calls(head_module, head)
+    built = {
+        found[0]
+        for found in map(assigned, ast.walk(patched_module))
+        if found is not None and _is_built(found[1])
+    }
+    for written, calls in _calls(patched_module, patched).items():
+        if len(calls) <= len(before.get(written, ())):
+            continue
+        call = calls[0]
+        func = call.func
+        name = func.attr if isinstance(func, ast.Attribute) else ""
+        if isinstance(func, ast.Name):
+            name = func.id
+        given = [*call.args, *(keyword.value for keyword in call.keywords)]
+        if name.startswith("execute") or any(
+            _is_built(value) or (isinstance(value, ast.Name) and value.id in built)
+            for value in given
+        ):
+            return True
+    return False
 
 
 def recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTree) -> Outcome:
@@ -123,7 +159,8 @@ def recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: PatchedT
     sink is looked for there: none or more than one, and a patched file that
     does not parse, is ``sink-gone``; another callee, or for a method another
     receiver, is ``callee-changed``; a further call that starts with
-    ``execute``, new or changed on any line, is ``cannot-confirm``. Then, on the patched file:
+    ``execute`` or is given a string put together from something that is no
+    literal, new or changed on any line, is ``cannot-confirm``. Then, on the patched file:
 
     * the sink under a branch that never runs (``unreachable_branch``) is
       ``excluded-form``, whatever else holds;
@@ -184,7 +221,7 @@ def _recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: Patched
         return _refused(PatchDetail.SINK_GONE)
     if not _same_callee(head_sink, patched_sink):
         return _refused(PatchDetail.CALLEE_CHANGED)
-    if _adds_an_execute(head_module, head_sink, patched_module, patched_sink):
+    if _adds_a_risky_call(head_module, head_sink, patched_module, patched_sink):
         return _refused(PatchDetail.CANNOT_CONFIRM)
     moved = finding.model_copy(update={"lines": LineRange(start=mapped[0], end=mapped[1])})
     reference = reference_root(ctx)
