@@ -247,11 +247,12 @@ def test_the_rows_follow_the_verdict_and_the_gate(
         row = one_row(rows, measure, level, category)
         return row.k, row.n
 
-    # The verifier calls both false positives. The gate needs more than that word for the high one.
+    # The verifier calls both false positives. Both findings stay: a dismissal needs c2 at high and
+    # at medium severity, and c2 failed for both.
     for level, real, trap in (
         (Level.RAW, 1, 1),
         (Level.DISPOSITION, 0, 0),
-        (Level.GATE, 1, 0),
+        (Level.GATE, 1, 1),
     ):
         assert share(Measure.TRUE_POSITIVE_RATE, level) == (real, 1)
         assert share(Measure.FALSE_POSITIVE_RATE, level) == (trap, 1)
