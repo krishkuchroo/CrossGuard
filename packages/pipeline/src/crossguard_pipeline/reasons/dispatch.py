@@ -70,7 +70,7 @@ REASON_FAMILIES: Final = {
 """The sink families at which a reason may be confirmed."""
 
 _UTF8: Final = frozenset({"utf-8", "utf-8-sig"})
-_NOT_CONFIRMED: Final = ReasonOutcome(False, ReasonDetail.CANNOT_CONFIRM)
+_RAISED: Final = ReasonOutcome(False, ReasonDetail.CHECK_ERROR)
 
 
 def read_module(source: bytes | None) -> ast.Module | None:
@@ -164,7 +164,8 @@ def check_reason(
     variable, an object or a library of this file is not seen.
 
     The whole body runs inside one guard that turns any exception into
-    ``cannot-confirm``. The guard can only fail the check.
+    ``check-error``, which tells a checker that gave no answer from one that
+    looked and could not confirm. The guard can only fail the check.
     """
     try:
         if reason == ReasonCode.OTHER:
@@ -172,4 +173,4 @@ def check_reason(
         detail = _check(reason, finding, source, trees)
         return ReasonOutcome(confirmed=detail is None, detail=detail)
     except Exception:
-        return _NOT_CONFIRMED
+        return _RAISED

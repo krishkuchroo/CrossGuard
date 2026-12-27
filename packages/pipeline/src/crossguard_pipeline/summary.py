@@ -25,7 +25,7 @@ from __future__ import annotations
 import html
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -40,12 +40,15 @@ from crossguard_contracts import (
     PatchProposal,
     ProofTest,
     Resolution,
+    ReviewCommandKind,
     RunRecord,
     Severity,
     SubjectKind,
 )
 
 from .gating import subject_id
+from .gating.commands import IgnoredReason
+from .gating.records import IGNORED_COMMAND
 from .gating.table import OPINION_FALSE_POSITIVE, Row
 from .scanning.ledger import NOT_PYTHON_NOTE
 from .scanning.model import Scanner
@@ -263,6 +266,9 @@ def _why(record: RunRecord, records: _Records) -> list[str]:
             "- This result would change if "
             f"{inert(records.run.would_change_if, limit=_CHANGE_LIMIT)}"
         )
+        elsewhere = _command_lines(records.run, _NOT_JUDGED)
+        if elsewhere:
+            lines.extend(["- Commands that name no finding judged in this run:", *elsewhere])
     if record.analysis_obtained:
         lines.append("- Model analysis: obtained")
     elif record.analysis_not_obtained_reason is not None:
@@ -293,11 +299,76 @@ def _place(finding: Finding) -> str:
     return text
 
 
+def _command_lines(record: DecisionRecord, instead: str) -> list[str]:
+    """A line for each kind of command that did not count and each reason, with
+    how many there were and what to write instead. ``instead`` says that for a
+    command of the wrong kind, and is one of the constants below.
+
+    The gate wrote the lines this reads (``gating.records.ignored_command_checks``).
+    A line whose name is not one of its words is not shown. No text of a comment
+    is on a record, so none is here.
+    """
+    lines: list[str] = []
+    for check in record.checks:
+        name, _, rest = check.name.partition(".")
+        kind, _, reason = rest.partition(".")
+        if name != IGNORED_COMMAND or kind not in _COMMANDS or not check.detail.isdigit():
+            continue
+        words = instead if reason == _WRONG else _COMMAND_REASONS.get(reason)
+        if words is None:
+            continue
+        lines.append(
+            f"  - commands that did not count, `{_literal(_COMMANDS[kind])}`: "
+            f"{_literal(int(check.detail))}, because " + words
+        )
+    return lines
+
+
+_COMMANDS: Mapping[str, ReviewCommandKind] = {kind.value: kind for kind in ReviewCommandKind}
+_WRONG = IgnoredReason.WRONG_RESOLUTION.value
+_WRITE_WAIVE = (
+    "this finding blocks. An approver can write `/crossguard waive` with its id and a reason"
+)
+_WRITE_APPROVE = (
+    "this finding needs a person. An approver can write `/crossguard approve` with its id and a "
+    "reason"
+)
+_NOTHING_TO_WRITE = "this finding waits for no command, so there is nothing to write"
+_SECRET_STAYS = (
+    "a secret is never approved or waived. Take the value out of the pull request and replace it"
+)
+_NOT_JUDGED = "it names a finding that is not judged in this run, so there is nothing to write"
+_COMMAND_REASONS: Mapping[str, str] = {
+    IgnoredReason.NOT_AN_APPROVER.value: (
+        "its author is no approver in the default branch's manifest. An approver has to write it"
+    ),
+    IgnoredReason.SUPERSEDED.value: "an earlier command for this finding counts",
+    IgnoredReason.SECRET_NOT_WAIVABLE.value: _SECRET_STAYS,
+    IgnoredReason.UNKNOWN_FINDING.value: (
+        "it names no finding of this run. Copy the id of the finding from this summary"
+    ),
+}
+"""What the summary says about each reason a command did not count. Constants."""
+
+
+def _instead(finding: Finding) -> str:
+    """What to write in place of a command of the wrong kind."""
+    if finding.finding_class is FindingClass.SECRET:
+        return _SECRET_STAYS
+    match _group(finding):
+        case Resolution.BLOCKING:
+            return _WRITE_WAIVE
+        case Resolution.NEEDS_PERSON:
+            return _WRITE_APPROVE
+        case _:
+            return _NOTHING_TO_WRITE
+
+
 def _secret_item(finding: Finding) -> list[str]:
     """File, line, rule id and the first 12 characters of the fingerprint. Nothing else is read.
 
     The matched text is in no ``Finding``. The record, its checks and any patch
-    are left out here on purpose.
+    are left out here on purpose, but for the commands that did not count.
     """
     line = "line unknown" if finding.lines is None else f"line {_literal(finding.lines.start)}"
     return [
@@ -309,14 +380,22 @@ def _secret_item(finding: Finding) -> list[str]:
 
 def _check_lines(decided: DecisionRecord) -> list[str]:
     lines: list[str] = []
-    for check in decided.checks[:_MAX_CHECKS]:
+    checks = [c for c in decided.checks if not c.name.startswith(IGNORED_COMMAND)]
+    for check in checks[:_MAX_CHECKS]:
         text = f"  - check {inert(check.name)}: " + ("passed" if check.passed else "not passed")
         if check.detail:
             text += f" ({inert(check.detail)})"
         lines.append(text)
-    if len(decided.checks) > _MAX_CHECKS:
-        lines.append(f"  - and {_literal(len(decided.checks) - _MAX_CHECKS)} more checks")
+    if len(checks) > _MAX_CHECKS:
+        lines.append(f"  - and {_literal(len(checks) - _MAX_CHECKS)} more checks")
     return lines
+
+
+def _is_called_false(decided: DecisionRecord) -> bool:
+    """Whether the table left the finding to a person for what a model answered,
+    also after a command resolved it: the gate then keeps the row as a check."""
+    row = Row.SAST_HIGH_CALLED_FALSE.value
+    return decided.rule_id == row or any(check.name == row for check in decided.checks)
 
 
 def _called_false_lines(finding: Finding, decided: DecisionRecord) -> list[str]:
@@ -336,11 +415,12 @@ def _called_false_lines(finding: Finding, decided: DecisionRecord) -> list[str]:
 
 
 def _finding_item(finding: Finding, decided: DecisionRecord | None) -> list[str]:
+    commands = [] if decided is None else _command_lines(decided, _instead(finding))
     if finding.finding_class is FindingClass.SECRET:
-        return _secret_item(finding)
+        return [*_secret_item(finding), *commands]
     if decided is None:
         lines = [f"- no decision record, id {inert(finding.finding_id)}"]
-    elif decided.rule_id == Row.SAST_HIGH_CALLED_FALSE.value:
+    elif _is_called_false(decided):
         lines = _called_false_lines(finding, decided)
     else:
         lines = [f"- row {inert(decided.rule_id)}, id {inert(finding.finding_id)}"]
@@ -351,6 +431,7 @@ def _finding_item(finding: Finding, decided: DecisionRecord | None) -> list[str]
     )
     if decided is None:
         return lines
+    lines.extend(commands)
     lines.extend(_check_lines(decided))
     lines.append(f"  - would change if {inert(decided.would_change_if, limit=_CHANGE_LIMIT)}")
     if decided.model_id:

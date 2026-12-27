@@ -48,6 +48,7 @@ from crossguard_pipeline.gating import (
     IgnoredReason,
     resolve_commands,
 )
+from crossguard_pipeline.gating.commands import may_resolve
 from crossguard_pipeline.stages import gate
 from crossguard_testkit import FakeGitHub, RecordingAuditSink, examples, skeleton_ports
 from crossguard_testkit.fixtures import load_webhook
@@ -230,6 +231,18 @@ def test_a_command_counts_only_on_the_resolution_its_kind_resolves(
     assert (decided.waiver.kind, decided.waiver.approver_id) == (kind, APPROVER)
     assert ignored == []
     assert result.would_conclude is Conclusion.NEUTRAL
+
+
+def test_a_waive_counts_for_a_person_only_where_the_finding_would_block() -> None:
+    for resolution in (*Resolution, None):
+        for would_block in (False, True):
+            assert may_resolve(APPROVE, resolution, would_block=would_block) is (
+                resolution is Resolution.NEEDS_PERSON
+            )
+            assert may_resolve(WAIVE, resolution, would_block=would_block) is (
+                resolution is Resolution.BLOCKING
+                or (would_block and resolution is Resolution.NEEDS_PERSON)
+            )
 
 
 WAIVABLE = {

@@ -8,7 +8,7 @@ recorded with one closed reason.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
@@ -67,9 +67,20 @@ _RESOLVES: Mapping[ReviewCommandKind, Resolution] = MappingProxyType(
 """The table resolution each kind of command may turn into advisory."""
 
 
-def may_resolve(kind: ReviewCommandKind, resolution: Resolution | None) -> bool:
-    """Whether a command of this kind applies to a finding the table resolved so."""
-    return resolution is not None and _RESOLVES.get(kind) is resolution
+def may_resolve(
+    kind: ReviewCommandKind, resolution: Resolution | None, *, would_block: bool = False
+) -> bool:
+    """Whether a command of this kind applies to a finding the table resolved so.
+
+    ``would_block`` marks a finding that needs a person only because of what a
+    model answered (``Row.SAST_HIGH_CALLED_FALSE``). A ``waive`` counts for it as
+    well: who accepted it while it blocked accepted more than this. It does not
+    work the other way round: an ``approve`` never counts for a finding that blocks.
+    """
+    if resolution is None:
+        return False
+    either = would_block and resolution is Resolution.NEEDS_PERSON
+    return either or _RESOLVES.get(kind) is resolution
 
 
 def resolve_commands(
@@ -78,11 +89,13 @@ def resolve_commands(
     approvers: frozenset[int],
     findings: Sequence[Finding],
     resolutions: Mapping[str, Resolution],
+    would_block: Collection[str] = (),
 ) -> CommandResolution:
     """Sort the commands into those that count and those that do not.
 
     ``findings`` are all findings the gate holds, pre-existing ones included.
-    ``resolutions`` are the table resolutions of the new ones, by finding id.
+    ``resolutions`` are the table resolutions of the new ones, by finding id, and
+    ``would_block`` the ids for which ``may_resolve`` lets a ``waive`` count too.
 
     Anchor: ``approvers`` is ``ctx.manifest.gate.waiver_approvers``, read from
     the default branch's manifest, and ``approver_id`` is the numeric id GitHub
@@ -101,9 +114,9 @@ def resolve_commands(
        row, so a secret whose row is ``gate.error`` is refused too.
     4. ``wrong_resolution``: more than one finding has the id; or the finding
        has no table resolution (it is pre-existing); or its resolution is not
-       the one the command's kind resolves, needs-person for ``approve`` and
-       blocking for ``waive``. An ``approve`` on a secret ends here as well, so
-       no command ever counts for a secret.
+       one the command's kind resolves, needs-person for ``approve`` and
+       blocking for ``waive`` (and see ``would_block``). An ``approve`` on a
+       secret ends here as well, so no command ever counts for a secret.
 
     Of the commands that pass for one finding the one with the lowest
     ``comment_id`` counts (the first given when two are equal) and the others
@@ -131,7 +144,11 @@ def resolve_commands(
         elif (
             finding_id in secret
             or holders[finding_id] != 1
-            or not may_resolve(command.kind, resolutions.get(finding_id))
+            or not may_resolve(
+                command.kind,
+                resolutions.get(finding_id),
+                would_block=finding_id in would_block,
+            )
         ):
             reason = IgnoredReason.WRONG_RESOLUTION
         else:

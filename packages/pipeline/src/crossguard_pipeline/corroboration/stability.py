@@ -54,6 +54,7 @@ from crossguard_contracts import (
 
 from ..analysis.pysource import split_lines
 from ..gating.table import called_false, required_checks
+from ..ports import LLMErrorKind
 from ..reasons import cwe_category
 from ..types import ReviewContext
 from ..verifier import call
@@ -75,6 +76,19 @@ class StabilityDetail(StrEnum):
     PROSE_NOT_REMOVED = "prose-not-removed"
     """Code could not take the comments and docstrings out of the finding's
     own file, so no run without the author's prose could be made for it."""
+
+
+class NoStability(StrEnum):
+    """Why a verdict that was to be asked about again got no ``c3``. A closed
+    list of words this package writes; the gate puts one on the record."""
+
+    CAP = "left-out-by-the-cap"
+    """The calls of the run were used up."""
+    DEADLINE = "the-time-ran-out"
+    NO_ANSWER = "no-valid-answer"
+    """No provider answered, or no answer was a valid verdict."""
+    INPUT = "the-input-changed"
+    """The input of the first call could not be built again."""
 
 
 DEFAULT_STABILITY_BUDGET_S: Final = 240.0
@@ -267,8 +281,10 @@ def _in_order(found: Iterable[_Candidate | None], key: str) -> list[_Candidate]:
     First the findings of the model's own, which could block, then the
     dismissals by severity, critical and high before the high ones that can only
     go to a person, and those before the rest, which blocks nothing. So the calls
-    for a person take none of the cap from the others. Within one rank by a hash
-    of the run's key and the finding id (``CorroborationOptions.order_source``).
+    for a person take none of the cap from a finding that blocks. They can take
+    one from a dismissal of a medium finding when the manifest asks for ``c3``
+    there: it then stays a warning. Within one rank by a hash of the run's key and
+    the finding id (``CorroborationOptions.order_source``).
 
     Anchor: the rank is read from what code wrote and the severity of the
     scan. A finding id is a hash over content the author of the pull request
@@ -487,6 +503,10 @@ class _Step:
         self.envelopes: list[VerdictEnvelope] = []
         self.verdict_checks: dict[int, Check] = {}
         self.net_new_checks: dict[int, Check] = {}
+        self.no_c3: dict[int, str] = {}
+        self._ended: dict[int, NoStability] = {}
+        """For a chunk whose runs gave no verdict, why."""
+        self._why = NoStability.NO_ANSWER
         self.not_completed = 0
         self.skipped_by_cap = 0
 
@@ -519,6 +539,7 @@ class _Step:
         time left. Only a run that gave a strict ``Verdict`` leaves an envelope.
         """
         left = self._deadline - self._options.clock()
+        self._why = NoStability.DEADLINE
         if not left > 0:
             return None
         options = replace(self._options, call_timeout_s=min(self._options.call_timeout_s, left))
@@ -526,6 +547,8 @@ class _Step:
         answer = call.ask_chunk(
             self._ask.llm, parts, seed=seed, options=options, deadline=self._deadline
         )
+        waited = answer.error_kind not in (None, LLMErrorKind.UNAVAILABLE)
+        self._why = NoStability.DEADLINE if waited else NoStability.NO_ANSWER
         if answer.envelope is None or not answer.strict or answer.over_cap:
             return None
         self.envelopes.append(answer.envelope)
@@ -543,6 +566,15 @@ class _Step:
             return None
         return first, second
 
+    def _none(self, candidate: _Candidate, why: NoStability) -> None:
+        """Count a candidate that gets no check, and keep why for a verdict."""
+        if why is NoStability.CAP:
+            self.skipped_by_cap += 1
+        else:
+            self.not_completed += 1
+        if candidate.reason is not None:
+            self.no_c3[candidate.index] = why.value
+
     def _write(self, candidate: _Candidate, check: Check) -> None:
         checks = self.net_new_checks if candidate.reason is None else self.verdict_checks
         checks[candidate.index] = check
@@ -559,7 +591,7 @@ class _Step:
         """
         chunk = self._chunk_of(candidate)
         if chunk is None:
-            self.not_completed += 1
+            self._none(candidate, NoStability.INPUT)
             return
         if candidate.finding.file not in self._without_prose(chunk).blanked:
             if candidate.reason is None:
@@ -569,12 +601,13 @@ class _Step:
             return
         if chunk not in self._answers:
             if self._calls_left < CALLS_PER_CHUNK:
-                self.skipped_by_cap += 1
+                self._none(candidate, NoStability.CAP)
                 return
             self._answers[chunk] = self._run(chunk)
+            self._ended[chunk] = self._why
         answers = self._answers[chunk]
         if answers is None:
-            self.not_completed += 1
+            self._none(candidate, self._ended[chunk])
             return
         agreed = all(_agrees(candidate, answer) for answer in answers)
         self._write(candidate, _PASSED if agreed else _not_passed(StabilityDetail.RUNS_DISAGREE))
@@ -656,4 +689,5 @@ def stability_step(ask: StabilityAsk) -> StabilityOutcome:
         envelopes=tuple(step.envelopes),
         not_completed=step.not_completed,
         skipped_by_cap=step.skipped_by_cap,
+        no_c3=step.no_c3,
     )

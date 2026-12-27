@@ -507,9 +507,11 @@ def test_the_switch_takes_no_call_from_a_dismissal_the_gate_needs_c3_for(tmp_pat
     assert _rows(stage.gate(result))[NEEDED.finding_id] == DISMISSED
 
 
-def test_the_calls_for_a_person_take_none_from_the_others(tmp_path: Path) -> None:
-    """In this order: what could be dismissed, what can only go to a person, and
-    with a manifest that asks c3 at medium, what blocks nothing."""
+def test_the_calls_for_a_person_come_after_what_blocks_and_before_what_does_not(
+    tmp_path: Path,
+) -> None:
+    """They take none from a finding that could be dismissed or block at high or
+    critical. With a manifest that asks c3 at medium they can take one there."""
     for_a_person = [*_cases(1, literal=False), _Case("d4d4d4:0", reason=ReasonCode.OTHER)]
     for_a_person.sort(key=lambda case: _place(case.finding_id))
     medium = _Case("d5d5d5:0", Severity.MEDIUM)
@@ -522,6 +524,7 @@ def test_the_calls_for_a_person_take_none_from_the_others(tmp_path: Path) -> Non
     assert _counts(result) == (0, 1)
     rows = _rows(stage.gate(result))
     assert [rows[case.finding_id] for case in for_a_person] == [FOR_A_PERSON] * 2
+    assert rows[medium.finding_id] == LOW_OPEN, "left out, and still a warning"
 
 
 @pytest.mark.parametrize("case", [HIGH_C2_FAILED, HIGH_OTHER], ids=["c2-failed", "other"])
@@ -544,6 +547,11 @@ def test_without_two_more_equal_answers_a_high_finding_blocks_as_before(
     gated = stage.gate(result)
     assert _rows(gated) == {case.finding_id: HIGH_OPEN}
     assert gated.would_conclude is Conclusion.FAILURE
+    words = {"the-cap": "left-out-by-the-cap", "the-deadline": "the-time-ran-out"}
+    (record,) = [d for d in gated.decisions if d.subject.id == case.finding_id]
+    not_run = [check.detail for check in record.checks if check.name == "not-run.c3"]
+    assert not_run == ([words[why]] if why in words else [])
+    assert result.verdicts[0].no_c3 == words.get(why, "")
 
 
 # ------------------------------------------------------------------ the option on: who is asked

@@ -25,6 +25,9 @@ class ReasonDetail(StrEnum):
     """More than one call on the finding's lines may be the one the rule reported."""
     REASON_NOT_FOR_THIS_SINK = "reason-not-for-this-sink"
     CANNOT_CONFIRM = "cannot-confirm"
+    CHECK_ERROR = "check-error"
+    """The checker raised, so it gave no answer. A dismissal it backs does not
+    count, and the gate takes it for a check that is missing."""
     ANCHOR_CHANGED = "anchor-changed"
     """The sanitizer is a trust anchor whose module differs from the reference tree's."""
     NO_TREE = "no-tree"

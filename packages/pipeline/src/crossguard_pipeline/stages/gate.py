@@ -49,6 +49,7 @@ from crossguard_contracts import (
     AnalysisNotObtainedReason,
     AuditEvent,
     AuditEventDraft,
+    Check,
     Conclusion,
     DecisionRecord,
     Eligibility,
@@ -86,6 +87,7 @@ from ..gating import (
     finding_record,
     ignored_body,
     ignored_command_body,
+    ignored_command_checks,
     ignored_commands_left_out_body,
     may_resolve,
     not_sent_cause,
@@ -313,7 +315,8 @@ def _second_refusal(
         if command.kind is ReviewCommandKind.WAIVE:
             return IgnoredReason.SECRET_NOT_WAIVABLE
         return IgnoredReason.WRONG_RESOLUTION
-    if not may_resolve(command.kind, ROWS[outcome.row].resolution):
+    would_block = outcome.row is Row.SAST_HIGH_CALLED_FALSE
+    if not may_resolve(command.kind, ROWS[outcome.row].resolution, would_block=would_block):
         return IgnoredReason.WRONG_RESOLUTION
     return None
 
@@ -358,7 +361,15 @@ def _apply_commands(
         if entry is not None
     }
     commands = resolve_commands(
-        ctx.commands, approvers=_approvers(ctx), findings=findings, resolutions=resolutions
+        ctx.commands,
+        approvers=_approvers(ctx),
+        findings=findings,
+        resolutions=resolutions,
+        would_block={
+            finding.finding_id
+            for finding, entry in zip(findings, decided, strict=True)
+            if entry is not None and entry.outcome.row is Row.SAST_HIGH_CALLED_FALSE
+        },
     )
     ignored = list(commands.ignored)
     applied: set[str] = set()
@@ -382,6 +393,37 @@ def _apply_commands(
                 )
             )
     return tuple(ignored)
+
+
+def _note_ignored(
+    findings: Sequence[Finding], decided: list[_Decided | None], ignored: Sequence[IgnoredCommand]
+) -> list[Check]:
+    """Put a line for the commands that did not count on the record of the
+    finding they name, so that no decision of a person is dropped without a word.
+
+    The lines are ``gating.ignored_command_checks``: a kind, a reason of the
+    closed list and a count. Returned are the lines for the commands that name no
+    finding with a record of its own, which go on the run's record. The id such a
+    comment typed is not repeated.
+    """
+    holders = Counter(finding.finding_id for finding in findings)
+    places = {
+        finding.finding_id: index
+        for index, finding in enumerate(findings)
+        if decided[index] is not None and holders[finding.finding_id] == 1
+    }
+    by_place: dict[int | None, list[IgnoredCommand]] = {}
+    for item in ignored:
+        by_place.setdefault(places.get(item.command.finding_id), []).append(item)
+    elsewhere = ignored_command_checks(by_place.pop(None, []))
+    for index, items in by_place.items():
+        entry = decided[index] if index is not None else None
+        if entry is None or index is None:
+            continue
+        checks = [*entry.draft.checks, *ignored_command_checks(items)]
+        draft = entry.draft.model_copy(update={"checks": checks})
+        decided[index] = replace(entry, draft=draft)
+    return elsewhere
 
 
 def _emit_ignored_commands(audit: RunAudit, ignored: Sequence[IgnoredCommand]) -> None:
@@ -517,6 +559,7 @@ def gate(
         cause = _cause_of(verified)
         if cause is not None:
             _name_cause(decided, cause)
+    elsewhere = _note_ignored(findings, decided, ignored_commands)
 
     verdicts_left_out = _ignored_verdicts(corroborated, held, eligible=eligibility.eligible)
     _emit_ignored(audit, {**verdicts_left_out, **assigned.ignored})
@@ -539,7 +582,7 @@ def gate(
     decisions.append(
         emit_decision(
             audit,
-            run_record_draft(ctx.pr.run_id, would_conclude, rows),
+            run_record_draft(ctx.pr.run_id, would_conclude, rows, elsewhere),
             {
                 "would_conclude": would_conclude.value,
                 "published_conclusion": published.value,

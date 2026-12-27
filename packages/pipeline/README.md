@@ -14,7 +14,9 @@ A model may call a finding of a scanner a false positive. Code then checks the c
 
 A high or critical finding needs all three, a medium one C1 and C2. For a low one C1 is enough, unless C2 was run and did not pass. The reason `other` dismisses nothing.
 
-**A high finding the model calls false, which code cannot confirm, goes to a person instead of being blocked.** It needs C1, C3 with the same reason in all three answers, and a C2 that was run and failed, or the reason `other`, which has no check. A missing check, a critical finding and any other blocking finding still block. An approver has to act before the merge either way, with `approve`, since `waive` is for a finding that blocks. Three equal answers of one model do not show that the code is safe.
+**A high finding the model calls false, which code cannot confirm, goes to a person instead of being blocked.** It needs C1, C3 with the same reason in all three answers, and a C2 that was run and failed, or the reason `other`, which has no check. A missing check, one that crashed, a critical finding and any other blocking finding still block. An approver has to act before the merge either way. Three equal answers of one model do not show that the code is safe.
+
+A new run asks the model again, so such a finding can change between "blocked" and "needs a person". A `waive` counts for both; an `approve` does not count for a finding that blocks. The summary names every command that did not count and says what to write instead.
 
 C2 confirms a small set of forms that are known to be safe and refuses everything else. A form it refuses wrongly stays open for a person.
 

@@ -32,6 +32,8 @@ from crossguard_contracts import (
     Novelty,
     ReasonCode,
     Resolution,
+    ReviewCommand,
+    ReviewCommandKind,
     Severity,
     Verdict,
 )
@@ -476,6 +478,9 @@ def test_success_criterion_2_a_reason_the_code_cannot_confirm_dismisses_no_high_
     assert item[1].startswith("- severity `high` by the scanner `bandit`, row ")
     assert "not confirmed by code" in item[2] and "reason `constant_input`" in item[2]
     assert "The command is a literal." not in run.summary, "no text of a model is shown"
+    assert item[3] == (
+        "  - three answers of one model said the same, which is no proof that the code is safe"
+    )
 
     other = _run(
         _ctx(tmp_path / "two", {PATH: _module(PARAMETER, "cmd")}),
@@ -650,10 +655,56 @@ def test_the_stability_calls_fail_and_the_first_analysis_still_counts_as_obtaine
     finding = run.new()
     assert finding.resolution is Resolution.BLOCKING
     assert run.lines(finding) == [
-        ("not-run.c3", False, "absent"),
+        ("not-run.c3", False, "no-valid-answer"),
         ("c1", True, ""),
         ("c2", True, ""),
     ]
+
+
+def test_a_command_that_stops_counting_is_named_with_what_to_write_instead(
+    tmp_path: Path,
+) -> None:
+    """The row goes by what a model answers, so a new run can change it."""
+    manifest = MANIFEST.model_copy(deep=True)
+    manifest.gate.waiver_approvers.append(1001)
+    source = _module(PARAMETER, "cmd")
+
+    def run(name: str, kind: ReviewCommandKind, *, agree: bool) -> tuple[Run, Finding]:
+        ctx = _ctx(tmp_path / name, {PATH: source}, manifest=manifest)
+        config = _config(SHELL_HIT)
+        finding_id = _finding_id(ctx, config, tmp_path / name)
+        command = ReviewCommand(
+            kind=kind,
+            finding_id=finding_id,
+            approver_id=1001,
+            reason="looked at by a person",
+            comment_id=5,
+        )
+        first = _dismissal(finding_id, quote=PARAMETER)
+        last = first if agree else _confirmed(finding_id)
+        done = _run(dataclasses.replace(ctx, commands=(command,)), config, [first, first, last])
+        return done, done.new()
+
+    waive, approve = ReviewCommandKind.WAIVE, ReviewCommandKind.APPROVE
+    for name, kind, agree, row in (
+        ("a", approve, True, "gate.approved"),
+        ("b", waive, True, "gate.waived"),
+        ("c", waive, False, "gate.waived"),
+    ):
+        done, finding = run(name, kind, agree=agree)
+        assert done.decided(finding).rule_id == row
+        assert done.outcome.conclusion is Conclusion.NEUTRAL
+        assert "did not count" not in done.summary
+        assert ("not confirmed by code" in done.summary) is agree, "also after the command"
+
+    done, finding = run("d", approve, agree=False)
+    assert done.outcome.conclusion is Conclusion.FAILURE
+    assert done.lines(finding)[-1] == ("command-not-counted.approve.wrong_resolution", False, "1")
+    assert (
+        "  - commands that did not count, `approve`: 1, because this finding blocks. An approver "
+        "can write `/crossguard waive` with its id and a reason"
+    ) in done.summary.split("\n")
+    assert "looked at by a person" not in done.summary
 
 
 # ------------------------------------------------------------------ the function as the symbol

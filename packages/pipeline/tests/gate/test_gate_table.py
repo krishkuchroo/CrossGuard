@@ -59,6 +59,7 @@ from crossguard_pipeline.gating import (
     resolve_row,
 )
 from crossguard_pipeline.gating.table import called_false
+from crossguard_pipeline.reasons import ReasonDetail
 from crossguard_pipeline.stages import gate
 from crossguard_testkit import examples
 from crossguard_testkit.fixtures import load_webhook
@@ -528,11 +529,12 @@ def test_a_check_the_manifest_adds_is_needed_for_a_person_too() -> None:
     [
         (ReviewCommandKind.APPROVE, 1001, "gate.approved", Conclusion.NEUTRAL),
         (ReviewCommandKind.APPROVE, 7, Row.SAST_HIGH_CALLED_FALSE, Conclusion.ACTION_REQUIRED),
-        (ReviewCommandKind.WAIVE, 1001, Row.SAST_HIGH_CALLED_FALSE, Conclusion.ACTION_REQUIRED),
+        (ReviewCommandKind.WAIVE, 1001, "gate.waived", Conclusion.NEUTRAL),
+        (ReviewCommandKind.WAIVE, 7, Row.SAST_HIGH_CALLED_FALSE, Conclusion.ACTION_REQUIRED),
     ],
-    ids=["approved", "not-an-approver", "a-waive"],
+    ids=["approved", "approved-by-another", "waived", "waived-by-another"],
 )
-def test_only_the_approval_of_an_approver_lets_it_through(
+def test_only_a_command_of_an_approver_lets_it_through(
     kind: ReviewCommandKind, approver: int, row: str, conclusion: Conclusion
 ) -> None:
     manifest = Manifest.model_validate({"gate": {"waiver_approvers": [1001]}})
@@ -552,6 +554,65 @@ def test_c1_and_c3_are_needed_for_a_person_whatever_the_floor_says(missing: str)
     verdict = CALLED_FALSE.entry().verdict
     assert called_false(Severity.HIGH, verdict, CALLED_FALSE.entry().checks, ())
     assert not called_false(Severity.HIGH, verdict, _checks(results), ())
+
+
+def test_a_check_that_raised_is_a_missing_check() -> None:
+    entry = CALLED_FALSE.entry()
+
+    def with_c2(detail: str) -> CorroboratedVerdict:
+        return dataclasses.replace(
+            entry,
+            checks=tuple(
+                Check(name="c2", passed=False, detail=detail) if c.name == "c2" else c
+                for c in entry.checks
+            ),
+        )
+
+    for detail in ReasonDetail:
+        row = resolve_row(_finding(), _inputs(verdicts=[with_c2(detail.value)])).row
+        raised = detail is ReasonDetail.CHECK_ERROR
+        assert row is (Row.SAST_HIGH_OPEN if raised else Row.SAST_HIGH_CALLED_FALSE), detail
+        low = _finding(severity=Severity.LOW)
+        assert resolve_row(low, _inputs(verdicts=[with_c2(detail.value)])).row is Row.SAST_LOW_OPEN
+
+
+@pytest.mark.parametrize(
+    ("reason", "states", "why", "lines"),
+    [
+        (
+            *(ReasonCode.CONSTANT_INPUT, (_PASSED, _FAILED, _ABSENT), "left-out-by-the-cap"),
+            [("c2", "c2 detail"), ("not-run.c3", "left-out-by-the-cap"), ("c1", "c1 detail")],
+        ),
+        (
+            *(ReasonCode.OTHER, (_PASSED, _ABSENT, _ABSENT), "the-time-ran-out"),
+            [("reason_code.other", ""), ("not-run.c3", "the-time-ran-out"), ("c1", "c1 detail")],
+        ),
+        (
+            *(ReasonCode.CONSTANT_INPUT, (_PASSED, _PASSED, _ABSENT), "the-time-ran-out"),
+            [("not-run.c3", "the-time-ran-out"), ("c1", "c1 detail"), ("c2", "c2 detail")],
+        ),
+        (
+            *(ReasonCode.OTHER, (_PASSED, _ABSENT, _ABSENT), ""),
+            [("reason_code.other", ""), ("not-run.c3", "absent"), ("c1", "c1 detail")],
+        ),
+        (
+            *(ReasonCode.CONSTANT_INPUT, (_FAILED, _FAILED, _ABSENT), "left-out-by-the-cap"),
+            [("c1", "c1 detail"), ("c2", "c2 detail")],
+        ),
+    ],
+    ids=["cap", "time", "a-dismissal", "no-word", "blocked-for-c1"],
+)
+def test_the_record_says_why_c3_was_not_run_when_that_keeps_it_blocked(
+    reason: ReasonCode, states: _States, why: str, lines: list[tuple[str, str]]
+) -> None:
+    said = _Said(Disposition.FALSE_POSITIVE, reason, states)
+    entry = dataclasses.replace(said.entry(), no_c3=why)
+    outcome = resolve_row(_finding(), _inputs(verdicts=[entry]))
+    assert outcome.row is Row.SAST_HIGH_OPEN
+    assert [(c.name, c.detail) for c in outcome.checks] == lines
+    critical = resolve_row(_finding(severity=Severity.CRITICAL), _inputs(verdicts=[entry]))
+    c2_passed = states[1] is _PASSED
+    assert any(c.name == "not-run.c3" for c in critical.checks) is c2_passed
 
 
 def test_a_run_that_is_not_eligible_asks_no_person_for_it() -> None:

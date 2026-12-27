@@ -57,6 +57,7 @@ from crossguard_pipeline.corroboration import (
     MAX_STABILITY_CALLS,
     CorroborationOptions,
     GroundingDetail,
+    NoStability,
     StabilityDetail,
 )
 from crossguard_pipeline.reasons import ReasonDetail
@@ -538,6 +539,9 @@ def test_a_provider_that_raises_a_typed_error_leaves_the_check_not_completed(
 
     assert failing.requests, "the first further run was tried"
     assert result.verdicts[0].checks == (C1, C2)
+    gone = kind is LLMErrorKind.UNAVAILABLE
+    why = NoStability.NO_ANSWER if gone else NoStability.DEADLINE
+    assert result.verdicts[0].no_c3 == why.value
     assert result.stability_not_completed == 1
     assert result.stability_envelopes == ()
     assert sum(stage.time.slept) <= DEFAULT_STABILITY_BUDGET_S
@@ -567,6 +571,7 @@ def test_a_run_cut_by_the_deadline_is_not_completed(tmp_path: Path) -> None:
 
     assert len(slow.requests) == 1, "the deadline passed during the first further run"
     assert result.verdicts[0].checks == (C1, C2)
+    assert result.verdicts[0].no_c3 == NoStability.DEADLINE.value
     assert result.stability_not_completed == 1
     assert len(result.stability_envelopes) == 1
 
@@ -596,6 +601,7 @@ def test_a_head_file_that_changed_since_the_first_call_gets_no_run(tmp_path: Pat
     assert stage.further == []
     assert "c3" not in [check.name for check in result.verdicts[0].checks]
     assert result.stability_not_completed == 1
+    assert result.verdicts[0].no_c3 == NoStability.INPUT.value
 
 
 # ------------------------------------------------------------------ chunks, the cap, the deadline

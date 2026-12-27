@@ -13,7 +13,8 @@ reach no branch here.
 A check named ``c1``, ``c2`` or ``c3`` is on an outcome only when the
 corroboration code ran that check. One that a row needs and that was not run
 is a line of the table's own, ``not-run.c1``, ``not-run.c2`` or
-``not-run.c3``, not passed, with the detail ``absent``. One that was run and
+``not-run.c3``, not passed, with the detail ``absent``, or for ``c3`` the word the
+corroboration code gives for it, such as ``left-out-by-the-cap``. One that was run and
 did not pass is shown as the corroboration code wrote it, with its own
 detail. So a reader of a record never takes "not run" for "run and failed".
 """
@@ -44,6 +45,7 @@ from crossguard_contracts import (
     Severity,
 )
 
+from ..reasons.outcome import ReasonDetail
 from ..types import CorroboratedNetNew, CorroboratedVerdict
 
 
@@ -164,7 +166,8 @@ ROWS: Mapping[Row, RowRule] = MappingProxyType(
         Row.SAST_HIGH_CALLED_FALSE: _open(
             Resolution.NEEDS_PERSON,
             "a further answer of the model did not call it a false positive for the same reason, "
-            "code confirmed the reason, the flagged code changed, or an approver approved it",
+            "code confirmed the reason, the flagged code changed, or an approver approved it or "
+            "waived it",
         ),
         Row.SAST_LOW_OPEN: _open(
             Resolution.ADVISORY,
@@ -299,10 +302,11 @@ NOT_RUN_PREFIX = "not-run."
 """Starts the name of the table's line for a check a row needs that was not run."""
 
 
-def _not_run(name: str) -> Check:
+def _not_run(name: str, why: str = "") -> Check:
     """The table's own line for a needed check that the corroboration code did
-    not run. It never carries the check's own name."""
-    return Check(name=f"{NOT_RUN_PREFIX}{name}", passed=False, detail="absent")
+    not run. It never carries the check's own name. ``why`` is a word of the
+    corroboration code; without one the detail is ``absent``."""
+    return Check(name=f"{NOT_RUN_PREFIX}{name}", passed=False, detail=why or "absent")
 
 
 _NO_C3 = f"{NOT_RUN_PREFIX}{CorroborationCheck.C3_STABILITY.value}"
@@ -356,6 +360,8 @@ def _objection(entry: CorroboratedVerdict, required: Sequence[CorroborationCheck
         return Check(name="reason_code.other", passed=False)
     for check in required:
         missing = _missing_line(entry.checks, check.value)
+        if missing is not None and missing.name == _NO_C3:
+            return _not_run(check.value, entry.no_c3)
         if missing is not None:
             return missing
     return _own_failure(entry.checks, CorroborationCheck.C2_REASON_CHECK.value)
@@ -372,9 +378,10 @@ def called_false(
     ``c1``, ``c3`` and every other required check passed, and only ``c2`` did not.
 
     ``c2`` has to have been run and failed, or the reason is ``other``, the one
-    that has no checker. A ``c2`` that is absent for any other reason is a check
-    that is missing, and so is an absent ``c1`` or ``c3``: then it is false, and
-    the finding blocks. Critical is never taken from blocked.
+    that has no checker. A ``c2`` that is absent for any other reason, or whose
+    checker raised (``check-error``), is a check that is missing, and so is an
+    absent ``c1`` or ``c3``: then it is false, and the finding blocks. Critical is
+    never taken from blocked.
 
     A model alone gets nothing dismissed by this. Its three answers choose which
     human step is asked for: a person must act before a merge either way.
@@ -396,7 +403,25 @@ def called_false(
         case ReasonCode.OTHER:
             return True
         case _:
-            return _shortfall(checks, c2.value) != "absent"
+            ran = [check.detail != ReasonDetail.CHECK_ERROR for check in checks if check.name == c2]
+            return bool(ran) and all(ran)
+
+
+def _only_c3_is_missing(
+    severity: Severity,
+    handed: Sequence[CorroboratedVerdict],
+    required: Sequence[CorroborationCheck],
+) -> tuple[Check, ...]:
+    """The line that says ``c3`` was not run, and why, for a finding that blocks
+    and would be left to a person if it had been run and passed."""
+    c3 = CorroborationCheck.C3_STABILITY.value
+    without = [entry for entry in handed if _shortfall(entry.checks, c3) == "absent"]
+    passed = Check(name=c3, passed=True)
+    if not without or not all(
+        called_false(severity, entry.verdict, (*entry.checks, passed), required) for entry in handed
+    ):
+        return ()
+    return (_not_run(c3, without[0].no_c3),)
 
 
 OPINION_FALSE_POSITIVE = f"model-opinion.{Disposition.FALSE_POSITIVE.value}"
@@ -453,7 +478,9 @@ def _scanner_sast(finding: Finding, inputs: GateInputs) -> RowOutcome:
             if all(called_false(finding.severity, e.verdict, e.checks, required) for e in handed):
                 open_row = Row.SAST_HIGH_CALLED_FALSE
             opinion = () if open_row is Row.SAST_HIGH_OPEN else _opinion(entry.verdict)
-            return RowOutcome(open_row, _distinct([objection, *opinion, *backing]), entry.verdict)
+            only_c3 = _only_c3_is_missing(finding.severity, handed, required)
+            lines = [objection, *only_c3, *opinion, *backing]
+            return RowOutcome(open_row, _distinct(lines), entry.verdict)
     return RowOutcome(Row.DISMISSED, _distinct(backing), handed[0].verdict)
 
 

@@ -44,7 +44,13 @@ from .run import (
     no_stability,
     run_corroboration,
 )
-from .stability import DEFAULT_STABILITY_BUDGET_S, StabilityDetail, further_seeds, stability_step
+from .stability import (
+    DEFAULT_STABILITY_BUDGET_S,
+    NoStability,
+    StabilityDetail,
+    further_seeds,
+    stability_step,
+)
 
 __all__ = [
     "C1",
@@ -62,6 +68,7 @@ __all__ = [
     "HeadFiles",
     "NetNewEntry",
     "NetNewOutcome",
+    "NoStability",
     "ReasonAsk",
     "ReasonStep",
     "StabilityAsk",
