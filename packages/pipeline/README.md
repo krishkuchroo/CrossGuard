@@ -28,9 +28,23 @@ C2 confirms a small set of forms that are known to be safe and refuses everythin
 
 Each of these gaps has a test that is expected to fail (`tests/reasons`, `tests/patch_acceptance`). The sentence shown with a dismissal names the first gap as well.
 
+## What the secret scan reads
+
+Gitleaks passes over a file whose name holds the suffix of an archive, or whose first bytes look like a program. Such a file is handed to it as a copy with another name and an empty line in front, so that it is read; a finding names the real path and line. A changed real archive, told by its content, is the blocking finding `unscannable_content` with the rule `archive`. It is read as text all the same, so a secret that can be seen in it is named as well. Above 10 MB that is done only when it looks like text.
+
+One case goes by the name: a file that ends in `.br` and is not text counts as an archive, since brotli leaves no mark in the content.
+
+Known limits:
+
+- What Gitleaks' own allowlist of paths hides, such as `node_modules/` or a `.png`, is not read. The ledger says so.
+- An archive that is not recognised counts as scanned, though what it holds is not read: brotli or zlib under any other name, `.lzma` with unusual settings, a gzip after a shell script, cpio, LHA, ARJ, SquashFS, a git pack, a `.dmg`. So does text in UTF-16, in which Gitleaks finds nothing.
+- An entry of the default branch's `.gitleaksignore` holds for a copy. One in the allowlist of its `.gitleaks.toml` holds when it is about the directory or the last ending, and not when it is about the name: `\.spec\.ts$` does not cover `crypto.browser.spec.ts`, which can then give a finding.
+- An allowlist pattern made for other files can fit a copy when it goes by the length of a name, by `\W` or by what a name must not hold.
+- A rule of the default branch's own that must match at the very start of a file does not match in a copy.
+
 ## What a model sees of a removal
 
-The input shows the lines a changed file lost, and names files that were deleted, emptied or moved off the production surface. Removed text is held back when the old version of the file holds a secret or was not scanned for one, when a line has more than 1,000 characters, and where it looks like a secret. The input then says how many lines are missing, and the summary names the file.
+The input shows the lines a changed file lost, and names files that were deleted, emptied or moved off the production surface. Removed text is held back when the old version of the file holds a secret or was not scanned for one, when a line has more than 1,000 characters, when Gitleaks would have passed over the name, and where it looks like a secret. The input then says how many lines are missing, and the summary names the file.
 
 A character that YAML, JavaScript or another language takes for a line end, such as a lone carriage return, is shown as `␤`, since code can follow it after a comment.
 

@@ -28,6 +28,7 @@ from .gitleaks import (
     parse_gitleaks,
     prepare_gitleaks_trusted,
 )
+from .handover import Copy, hand_over
 from .model import (
     AdapterError,
     FileEvidence,
@@ -67,6 +68,9 @@ class _Request:
     artifact_dir: Path
     default_branch_dir: Path | None
     max_file_bytes: int
+    copies: Mapping[str, Copy] = field(default_factory=dict[str, Copy])
+    """For Gitleaks, the files that have another name or more lines in the
+    workspace, by their path there."""
 
 
 class _RunFailure(Exception):
@@ -114,11 +118,11 @@ def _head_path(uri: str, allowed: set[str]) -> str:
 
 def _run_gitleaks(req: _Request) -> ToolRun:
     dirs = req.dirs
-    config_path, ignore_dir = prepare_gitleaks_trusted(dirs, req.default_branch_dir)
+    config_path, ignore_dir = prepare_gitleaks_trusted(dirs, req.default_branch_dir, req.copies)
     version = gitleaks_version(req.config.runner, dirs, req.config.timeout_s)
     sarif_refs: list[str] = []
     results: list[RawResult] = []
-    allowed = {t.path for t in req.targets}
+    allowed = {*(t.path for t in req.targets), *req.copies}
     try:
         for call in gitleaks_calls(
             dirs,
@@ -151,19 +155,22 @@ def _run_gitleaks(req: _Request) -> ToolRun:
                 if region is None:
                     start = item.start_line - 1
                     region = lines[start] if 0 <= start < len(lines) else b""
-                end_line = max(item.end_line, item.start_line)
+                copy = req.copies.get(path, Copy(path, 0))
+                first = max(1, item.start_line - copy.shift)
+                last = max(first, item.end_line - copy.shift)
                 results.append(
                     RawResult(
                         scanner=Scanner.GITLEAKS,
                         rule_id=item.rule_id,
                         finding_class=FindingClass.SECRET,
-                        file=path,
-                        lines=(item.start_line, end_line),
-                        column=item.start_column,
+                        file=copy.path,
+                        lines=(first, last),
+                        # Gitleaks counts the columns of its first line from one less.
+                        column=item.start_column - (copy.shift > 0 and first == 1),
                         cwes=(GITLEAKS_CWE,),
                         tool_rating=GITLEAKS_RATING,
                         fingerprint=fingerprint(
-                            Scanner.GITLEAKS.value, item.rule_id, path, digest_bytes(region)
+                            Scanner.GITLEAKS.value, item.rule_id, copy.path, digest_bytes(region)
                         ),
                         sarif_ref=f"{sarif_ref}#/runs/0/results/{item.index}",
                     )
@@ -563,13 +570,21 @@ def run_scanner(
     left out of ``ToolRun.targets`` and listed in ``ToolRun.evidence`` as not
     analysed, with the refusal reason. For Semgrep and Bandit a target over
     ``max_file_bytes`` is refused the same way with reason ``over-size-cap``,
-    so the tool never sees it (D-32); Gitleaks targets are not capped.
+    so the tool never sees it (D-32); Gitleaks targets are not capped. For
+    Gitleaks a real archive is listed as not analysed as well, and a file it
+    would pass over for its name or its first bytes is handed over so that it
+    reads it (``handover``).
     """
     dirs: RunDirs | None = None
     try:
         dirs = make_run_dirs(f"crossguard-{scanner}-{side}-")
         cap = max_file_bytes if scanner in PYTHON_SCANNERS else None
         copied, refused = copy_targets(source_root, targets, dirs.tree, max_bytes=cap)
+        copies: Mapping[str, Copy] = {}
+        if scanner is Scanner.GITLEAKS:
+            handed = hand_over(dirs.tree, copied)
+            copied, copies = handed.targets, handed.copies
+            refused.update((item.path, item.reason) for item in handed.refused)
         evidence = tuple(
             FileEvidence(
                 path=path,
@@ -581,7 +596,7 @@ def run_scanner(
         adapter = _ADAPTERS.get(scanner)
         if adapter is None:
             return _failed(scanner, side, copied, RunStatus.TOOL_ERROR, "internal-error")
-        if not copied:
+        if not copied and not copies:
             return ToolRun(
                 scanner=scanner,
                 side=side,
@@ -601,6 +616,7 @@ def run_scanner(
             artifact_dir,
             default_branch_dir,
             max_file_bytes,
+            copies,
         )
         return adapter(request)
     except Exception:
