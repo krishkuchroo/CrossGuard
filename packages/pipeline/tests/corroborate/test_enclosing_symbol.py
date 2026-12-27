@@ -34,7 +34,6 @@ from crossguard_pipeline.corroboration import (
     ground_claim,
     ground_verdict,
 )
-from crossguard_pipeline.corroboration.head import MAX_DEFINITIONS
 from crossguard_pipeline.types import ChangedFile
 from crossguard_testkit import examples
 from crossguard_testkit.fixtures import load_webhook
@@ -116,7 +115,10 @@ def _c1(
     check = ground_verdict(verdict, finding, envelope, head)
     assert isinstance(check, Check)
     own = ground_claim(claim, envelope, head, ChangedWindows(ctx, head))
-    assert (own.value if own is not None else PASSED) == check.detail
+    if check.detail == GroundingDetail.QUOTE_WITHOUT_CODE.value:
+        assert own in (None, GroundingDetail.SYMBOL_NOT_FOUND), "not dropped for its quote"
+    else:
+        assert (own.value if own is not None else PASSED) == check.detail
     assert check.passed is (check.detail == PASSED)
     return check.detail
 
@@ -282,23 +284,19 @@ CYRILLIC_A = "\u0430"
     [
         ("load", f"lo{CYRILLIC_A}d"),
         (f"lo{CYRILLIC_A}d", "load"),
-        (f"lo{CYRILLIC_A}d", f"lo{CYRILLIC_A}d"),
-        ("load", "\uff4coad"),
         ("load", "load\u200b"),
         ("caf\u00e9", "cafe"),
-        ("caf\u00e9", "cafe\u0301"),
     ],
     ids=[
         "look-alike-cited",
         "look-alike-defined",
-        "look-alike-on-both-sides",
-        "full-width-cited",
         "zero-width-space",
         "accent-left-out",
-        "accent-decomposed",
     ],
 )
-def test_a_look_alike_of_the_name_fails(tmp_path: Path, written: str, symbol: str) -> None:
+def test_a_letter_of_another_script_or_a_missing_accent_fails(
+    tmp_path: Path, written: str, symbol: str
+) -> None:
     source = FUNCTION.replace("def load", f"def {written}")
     compile(source, "case", "exec")
     assert _c1(tmp_path, source, symbol) == NO_SYMBOL
@@ -455,26 +453,87 @@ def test_long_nested_names_do_not_fill_the_memory(tmp_path: Path) -> None:
     assert size < 20_000_000
 
 
-def test_a_shortened_name_still_tells_two_scopes_apart_and_is_no_symbol(tmp_path: Path) -> None:
+def test_a_shortened_name_still_tells_two_scopes_apart(tmp_path: Path) -> None:
     long = "n" * 500
     source = f"class {long}:\n    def a(self):\n        x = 1\n        work(1)  # sink\n"
     other = source.replace(long, long + "m")
     (first,) = [s for s in HeadFiles(_ctx(tmp_path / "1", source)).definitions(PATH)][1:]
     (second,) = [s for s in HeadFiles(_ctx(tmp_path / "2", other)).definitions(PATH)][1:]
     assert first.qualname != second.qualname
-    for symbol in ("a", first.qualname, f"{long}.a"):
+    assert _c1(tmp_path, source, "a", quote="work(1)") == PASSED, "the last part by itself"
+    for symbol in (first.qualname, f"{long}.a", f"{long}m.a", "b"):
         assert _c1(tmp_path, source, symbol, quote="work(1)") == NO_SYMBOL
 
 
-def test_a_file_with_too_many_definitions_has_none(tmp_path: Path) -> None:
-    source = "def f():0\n" * MAX_DEFINITIONS + FUNCTION
-    assert HeadFiles(_ctx(tmp_path, source)).definitions(PATH) == ()
-    assert _c1(tmp_path, source, "load") == NO_SYMBOL
+def test_a_name_is_found_however_many_definitions_a_file_has(tmp_path: Path) -> None:
+    source = "def f():0\n" * 30_000 + FUNCTION
+    assert _c1(tmp_path, source, "load") == PASSED
+    assert _c1(tmp_path, source, "f") == NO_SYMBOL
 
 
-def test_two_spellings_python_takes_for_one_name_are_one_name(tmp_path: Path) -> None:
-    """Python reads a compatibility form as the plain letters, so a definition
-    written with the ligature is the function ``fix`` and no second one."""
-    source = "def \ufb01x(value):\n    x = 1\n    return work(value)  # sink\n"
-    assert _c1(tmp_path, source, "fix") == PASSED
-    assert _c1(tmp_path, source, "\ufb01x") == NO_SYMBOL
+def test_the_definitions_held_over_all_files_are_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("crossguard_pipeline.corroboration.head.MAX_DEFINITIONS", 5)
+    paths = [f"app/m{n}.py" for n in range(4)]
+    contexts = [_ctx(tmp_path, "def a():0\ndef b():0\n", path) for path in paths]
+    head = HeadFiles(contexts[0])
+    for path in [*paths, *paths]:
+        assert [scope.name for scope in head.definitions(path)] == ["a", "b"]
+        assert sum(len(kept) for kept in head._definitions.values()) <= 5  # pyright: ignore[reportPrivateUsage]
+
+
+NAMES = {
+    "an accent": ("l\u00f6sche", "l\u00f6sche"),
+    "an accent written apart in the file": ("lo\u0308sche", "l\u00f6sche"),
+    "an accent written apart by the model": ("l\u00f6sche", "lo\u0308sche"),
+    "another script": ("\u0437\u0430\u0433\u0440", "\u0437\u0430\u0433\u0440"),
+    "a ligature in the file": ("\ufb01x", "fix"),
+    "a ligature by the model": ("fix", "\ufb01x"),
+    "wide letters by the model": ("load", "\uff4coad"),
+}
+
+
+@pytest.mark.parametrize(("written", "symbol"), list(NAMES.values()), ids=list(NAMES))
+def test_a_name_in_any_letters_is_the_name_python_reads(
+    tmp_path: Path, written: str, symbol: str
+) -> None:
+    source = f"def {written}(value):\n    x = 1\n    return work(value)  # sink\n"
+    assert _c1(tmp_path, source, symbol) == PASSED
+
+
+# ------------------------------------------------------------------ claims of a weakness
+
+WEAK_QUOTES = {
+    "a loosened return": ("def allowed(user):\n    return True  # sink\n", "return True"),
+    "a handler that passes": (
+        "def guard(user):\n    try:\n        check(user)\n"
+        "    except Denied:\n        pass  # sink\n",
+        "pass",
+    ),
+    "a condition that always holds": (
+        "def allowed(user):\n    if True:  # sink\n        return user\n",
+        "if True:",
+    ),
+    "a line inside a statement of several lines": (
+        'def find(cur, name):\n    cur.execute("""\n        SELECT * FROM users\n'
+        '        WHERE name = \'%s\' # sink\n    """ % name)\n',
+        "WHERE name = '%s'",
+    ),
+}
+
+
+@pytest.mark.parametrize(("source", "quote"), list(WEAK_QUOTES.values()), ids=list(WEAK_QUOTES))
+def test_a_claim_may_rest_on_a_quote_a_dismissal_may_not_rest_on(
+    tmp_path: Path, source: str, quote: str
+) -> None:
+    """The helper asserts that the same citation is grounded as a claim."""
+    symbol = source.removeprefix("def ").partition("(")[0]
+    assert _c1(tmp_path, source, symbol, quote=quote) == NO_CODE
+
+
+def test_a_name_too_long_to_hold_in_full_is_still_the_name(tmp_path: Path) -> None:
+    name = "n" * (MAX_SCOPE_NAME + 50)
+    source = f"def {name}(value):\n    x = 1\n    return work(value)  # sink\n"
+    assert _c1(tmp_path, source, name) == PASSED
+    assert _c1(tmp_path, source, name[:-1]) == NO_SYMBOL

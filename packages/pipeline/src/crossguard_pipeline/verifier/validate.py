@@ -28,11 +28,13 @@ MAX_OUTPUT_BYTES: Final = 1_000_000
 MAX_VERDICTS: Final = 1_000
 MAX_NET_NEW_FINDINGS: Final = 50
 MAX_EVIDENCE_QUOTE_CHARS: Final = 2_000
-MAX_CITED_SYMBOL_CHARS: Final = 200
+MAX_CITED_SYMBOL_CHARS: Final = 512
 MAX_CITED_FILE_CHARS: Final = 1_024
 MAX_MANIFEST_RULE_CHARS: Final = 256
 """Caps of this package on one answer, beyond what the contract checks. An
-answer over any of them is not a valid answer, however well it is formed.
+answer over one of the first three is not a valid answer, however well it is
+formed. A verdict or a finding of the model's own with a text over one of the
+others is dropped by itself, so one long name does not cost the whole answer.
 A request that asks about more than ``MAX_VERDICTS`` findings can therefore
 get no valid answer, and all of its findings end as ``needs_human``."""
 
@@ -41,23 +43,17 @@ def _length(text: str | None) -> int:
     return 0 if text is None else len(text)
 
 
-def within_caps(verdict: Verdict) -> bool:
-    """Whether the counts and the text lengths of ``verdict`` are within the caps.
+def within_caps(claim: FindingVerdict | NetNewFinding) -> bool:
+    """Whether the text lengths of one verdict or finding are within the caps.
 
     The only function that touches the free text of an answer, and only to
     hand it to ``_length``. No text is compared, searched or returned.
     """
-    if len(verdict.verdicts) > MAX_VERDICTS:
-        return False
-    if len(verdict.net_new_findings) > MAX_NET_NEW_FINDINGS:
-        return False
-    claims: list[FindingVerdict | NetNewFinding] = [*verdict.verdicts, *verdict.net_new_findings]
-    return all(
+    return (
         _length(claim.evidence_quote) <= MAX_EVIDENCE_QUOTE_CHARS
         and _length(claim.cited_symbol) <= MAX_CITED_SYMBOL_CHARS
         and _length(claim.cited_file) <= MAX_CITED_FILE_CHARS
         and _length(claim.manifest_rule) <= MAX_MANIFEST_RULE_CHARS
-        for claim in claims
     )
 
 
@@ -66,8 +62,9 @@ def parse_verdict(raw: str) -> Verdict | None:
 
     The text is validated as JSON in strict mode: no coercion, no unknown
     field, nothing but white space after the document. It is also ``None``
-    when it is over ``MAX_OUTPUT_BYTES``, over a cap of ``within_caps``, or
-    cannot be written back as JSON. The reason is not reported: nothing of
+    when it is over ``MAX_OUTPUT_BYTES``, holds more than ``MAX_VERDICTS``
+    verdicts or ``MAX_NET_NEW_FINDINGS`` findings, or cannot be written back
+    as JSON. The reason is not reported: nothing of
     the output goes into an error or a log.
     """
     if len(raw) > MAX_OUTPUT_BYTES:
@@ -79,7 +76,9 @@ def parse_verdict(raw: str) -> Verdict | None:
         verdict.model_dump_json()
     except (ValueError, RecursionError):
         return None
-    return verdict if within_caps(verdict) else None
+    if len(verdict.verdicts) > MAX_VERDICTS:
+        return None
+    return verdict if len(verdict.net_new_findings) <= MAX_NET_NEW_FINDINGS else None
 
 
 @dataclass(frozen=True)
@@ -102,7 +101,8 @@ def settle(verdict: Verdict, given_ids: Iterable[str], given_files: Collection[s
     paths that code put into the request; neither the pull request nor the
     model can add to them. A verdict for an id that was not given is dropped
     and counted. A net-new finding that cites a file the request did not hold
-    is dropped and counted. A given finding without a verdict gets
+    is dropped and counted. So is either when a text of it is over a cap
+    (``within_caps``). A given finding without a verdict gets
     ``needs_human``, and so does every given finding when the answer says
     ``insufficient_context``.
 
@@ -111,12 +111,15 @@ def settle(verdict: Verdict, given_ids: Iterable[str], given_files: Collection[s
     unchanged; it never raises on a validated ``Verdict``.
     """
     given = list(dict.fromkeys(given_ids))
-    answered = {v.finding_id: v for v in verdict.verdicts if v.finding_id in set(given)}
+    ids = set(given)
+    answered = {v.finding_id: v for v in verdict.verdicts if v.finding_id in ids and within_caps(v)}
     kept: list[FindingVerdict] = []
     for finding_id in given:
         own = None if verdict.insufficient_context else answered.get(finding_id)
         kept.append(own if own is not None else _needs_human(finding_id))
-    net_new = [n for n in verdict.net_new_findings if n.cited_file in given_files]
+    net_new = [
+        n for n in verdict.net_new_findings if n.cited_file in given_files and within_caps(n)
+    ]
     return Settled(
         verdict=Verdict(
             verdicts=kept,

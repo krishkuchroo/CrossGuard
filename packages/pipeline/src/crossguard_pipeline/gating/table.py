@@ -334,7 +334,8 @@ def _objection(entry: CorroboratedVerdict, required: Sequence[CorroborationCheck
     """The first thing that keeps a verdict from dismissing its finding, or ``None``.
 
     The reason ``other`` keeps it at every severity: it names nothing that code
-    could look at.
+    could look at. So does a ``c2`` that was run and did not pass, also at low
+    severity, which does not require one: code looked and could not confirm.
     """
     verdict = entry.verdict
     if verdict.disposition is not Disposition.FALSE_POSITIVE:
@@ -347,7 +348,7 @@ def _objection(entry: CorroboratedVerdict, required: Sequence[CorroborationCheck
         missing = _missing_line(entry.checks, check.value)
         if missing is not None:
             return missing
-    return None
+    return _own_failure(entry.checks, CorroborationCheck.C2_REASON_CHECK.value)
 
 
 def _opinion(verdict: FindingVerdict) -> tuple[Check, ...]:

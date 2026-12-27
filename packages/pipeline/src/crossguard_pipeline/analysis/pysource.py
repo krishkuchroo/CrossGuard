@@ -81,6 +81,8 @@ class Scope:
     kind: ScopeKind
     start: int
     end: int
+    name: str = ""
+    """The definition's own name, the last part of the whole qualified name."""
 
 
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
@@ -115,7 +117,7 @@ def scope_spans(tree: ast.Module) -> tuple[Scope, ...]:
             kind = ScopeKind.CLASS if isinstance(node, ast.ClassDef) else ScopeKind.FUNCTION
             start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
             end = node.end_lineno if node.end_lineno is not None else node.lineno
-            spans.append(Scope(qualname=qualname, kind=kind, start=start, end=end))
+            spans.append(Scope(qualname, kind, start, end, name=node.name))
             child_prefix = qualname
         children = list(ast.iter_child_nodes(node))
         stack.extend((child, child_prefix) for child in reversed(children))

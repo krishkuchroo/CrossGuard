@@ -17,8 +17,10 @@ from ..types import ReviewContext
 
 _SNIFF_BYTES: Final = 256
 
-MAX_DEFINITIONS: Final = 20_000
-"""A file with more definitions than this is held as one without any."""
+MAX_DEFINITIONS: Final = 250_000
+"""The definitions held at one time, over all files. Past it those of the file
+read first are let go, and read again when they are asked for. No file of the
+size cap has more than half as many."""
 
 Spans = tuple[tuple[int, int], ...]
 """Places in a file's text, the lines joined by ``\\n``: start and end, sorted."""
@@ -102,14 +104,14 @@ class HeadFiles:
         Empty also for a file that ``read_module`` refuses: one CPython cannot
         parse, one that declares another encoding than UTF-8 and one with a
         lone carriage return. In the last two the tree could hold a definition,
-        or a line number, that the text a model was shown does not have. And
-        empty for a file with more than ``MAX_DEFINITIONS`` of them, so that
-        what is kept for one file is bounded.
+        or a line number, that the text a model was shown does not have.
         """
         if path not in self._definitions:
             module = read_module(self.data(path)) if self.python(path) else None
-            found = () if module is None else scope_spans(module)
-            self._definitions[path] = found if len(found) <= MAX_DEFINITIONS else ()
+            self._definitions[path] = () if module is None else scope_spans(module)
+            held = sum(map(len, self._definitions.values()))
+            while held > MAX_DEFINITIONS and len(self._definitions) > 1:
+                held -= len(self._definitions.pop(next(iter(self._definitions))))
         return self._definitions[path]
 
     def code(self, path: str) -> Spans:
