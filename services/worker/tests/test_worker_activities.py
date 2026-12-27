@@ -17,6 +17,7 @@ from crossguard_api.state import AttemptStatus
 from crossguard_audit import LedgerAuditSink
 from crossguard_contracts import AuditEvent, AuditEventDraft, Conclusion
 from crossguard_pipeline import CHECK_RUN_NAME, PullRequestRef, stages
+from crossguard_pipeline.types import NotSent, NotSentReason
 from crossguard_worker import codec
 from crossguard_worker.activities import ReviewActivities, deps_for_queue
 from crossguard_worker.context import (
@@ -364,6 +365,42 @@ def test_a_content_mismatch_is_not_retryable(tmp_path: Path) -> None:
     assert error.type == "ContentMismatch"
     assert error.non_retryable
     assert MARKER not in failure_text(error)
+
+
+# ---------------------------------------------------------------- what one stage leaves for another
+
+
+def store_changed(
+    seeded: SeededReview, refs: dict[str, str], kind: str, **changes: object
+) -> dict[str, str]:
+    """``refs`` with the stored ``kind`` replaced by a copy that has ``changes``."""
+    value = dataclasses.replace(codec.load(kind, seeded.store.get(refs[kind])), **changes)
+    return {**refs, kind: seeded.store.put(kind, codec.dump(kind, value))}
+
+
+@pytest.mark.parametrize("known", [None, (), ("acme/old.py",)])
+def test_triage_hands_on_which_old_files_hold_a_secret(
+    tmp_path: Path, known: tuple[str, ...] | None
+) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    refs = advance(seeded, "manifest_checks")
+    refs = store_changed(seeded, refs, "scan", base_secret_files=known)
+    _, result = call_stage(seeded, "triage", refs)
+    assert result.ref is not None
+    # "none of them" and "not known" are different answers: only the first lets removed lines out
+    assert codec.load("triage", seeded.store.get(result.ref)).base_secret_files == known
+
+
+def test_the_summary_names_the_files_whose_removed_lines_no_model_saw(tmp_path: Path) -> None:
+    seeded = seeded_review(tmp_path, marker=MARKER)
+    refs = advance(seeded, "gate")
+    withheld = NotSent(None, NotSentReason.REMOVED_LINES, "acme/withheld.py")
+    refs = store_changed(seeded, refs, "verify", not_sent=(withheld,))
+    call_stage(seeded, "conclude", refs)
+    (check_run,) = seeded.github.check_run_list
+    summary = check_run.summary or ""
+    assert "Removed lines a model was not shown in full, by file (1)" in summary
+    assert "acme/withheld.py" in summary
 
 
 def call_for(seeded: SeededReview, refs: dict[str, str]) -> StageCall:
