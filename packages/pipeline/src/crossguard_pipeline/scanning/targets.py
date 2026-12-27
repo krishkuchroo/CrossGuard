@@ -124,3 +124,11 @@ def targets_for(
     elif scanner is Scanner.OSV:
         found = _side_targets(entries, side, dependency_only=True)
     return tuple(sorted(found, key=lambda t: t.path))
+
+
+def deleted_targets(entries: Sequence[ChangedEntry]) -> tuple[Target, ...]:
+    """The deleted files, sorted. They have no result at the head to compare
+    with. Gitleaks reads them, in a call of their own, so that the text of a
+    deleted file is shown to a model only when it holds no secret."""
+    gone = {e.change.path for e in entries if e.valid and e.change.status == "removed"}
+    return tuple(Target(path, path) for path in sorted(gone))

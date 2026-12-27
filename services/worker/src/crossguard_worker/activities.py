@@ -676,7 +676,12 @@ class ReviewActivities:
                 handle = CheckRunHandle(descriptor.check_run_id, CHECK_RUN_NAME)
                 _leave_if_stopped()
                 stages.conclude_check_run(
-                    handle, record, github, coverage=scanned.coverage, proofs=patches
+                    handle,
+                    record,
+                    github,
+                    coverage=scanned.coverage,
+                    proofs=patches,
+                    not_sent=verified.not_sent,
                 )
             self._stage_event(run, "conclude_check_run")
             return StageResult(call.run_id, "conclude", ref, _COMPLETED)
@@ -889,7 +894,11 @@ class ReviewActivities:
         def compute(run: _Run) -> object:
             scanned: Any = run.load("scan")
             policy: Any = run.load("policy")
-            return stages.triage(run.context(), scanned.findings + policy)
+            return stages.triage(
+                run.context(),
+                scanned.findings + policy,
+                base_secret_files=scanned.base_secret_files,
+            )
 
         with _boundary("triage"):
             return self._run("triage", call, compute)

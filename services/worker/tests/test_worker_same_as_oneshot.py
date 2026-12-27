@@ -36,6 +36,7 @@ from crossguard_pipeline import (
     stages,
 )
 from crossguard_pipeline.patch_requests.run import PatchRequests, ProofRequests
+from crossguard_pipeline.types import NotSent, NotSentReason
 from crossguard_testkit import examples
 from crossguard_worker.messages import REVIEW_ORDER
 from crossguard_worker.testing import run_by_hand, seeded_review
@@ -66,6 +67,7 @@ def prepared() -> dict[str, Any]:
             coverage=(CoverageEntry("app/db.py", ("semgrep",), ("gitleaks",), "a note"),),
             sarif_refs=("sarif/semgrep#0",),
             files_not_analysed=("web/app.js",),
+            base_secret_files=("app/old.py",),
         ),
         "manifest_checks": (finding,),
         "triage": TriageResult(findings=(finding,), triggers=(EscalationTrigger.NEW_SAST_FINDING,)),
@@ -73,6 +75,10 @@ def prepared() -> dict[str, Any]:
             envelopes=(envelope.model_copy(update={"model_id": "first-call"}),),
             obtained=False,
             not_obtained_reason=AnalysisNotObtainedReason.PROVIDER_FAILED,
+            not_sent=(
+                NotSent(None, NotSentReason.REMOVED_LINES, "app/db.py"),
+                NotSent(None, NotSentReason.CLAIM_WITHOUT_LINES, "app/gone.py"),
+            ),
         ),
         "corroborate": CorroborationResult(
             verdicts=(CorroboratedVerdict(verdict=examples.verdict().verdicts[0]),),

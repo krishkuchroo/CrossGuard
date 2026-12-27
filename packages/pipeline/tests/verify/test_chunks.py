@@ -39,19 +39,19 @@ from crossguard_pipeline.verifier import (
     LABEL_FINDINGS,
     LABEL_MANIFEST,
     MAX_CHUNKS,
-    SYSTEM_PROMPT,
     InputParts,
     build_material,
     plan_chunks,
     rendered_bytes,
 )
 from crossguard_pipeline.verifier.options import single_attempt
+from crossguard_pipeline.verifier.prompt import COUNTED_PROMPT_BYTES
 from crossguard_testkit import FakeLLM, examples
 from crossguard_testkit.fixtures import load_webhook
 
 ELIGIBLE = Eligibility(eligible=True)
 TRIGGERS = (EscalationTrigger.SENSITIVE_PATH,)
-PROMPT_BYTES = len(SYSTEM_PROMPT.encode("utf-8"))
+PROMPT_BYTES = COUNTED_PROMPT_BYTES
 BODY = "What the author says about the change."
 
 
@@ -356,9 +356,7 @@ def test_the_ollama_cap_shapes_the_chunks_when_ollama_is_the_primary_provider(
 
     assert len(llm.requests) == 3
     for request in llm.requests:
-        together = len(request.system_prompt.encode("utf-8")) + len(
-            request.input_text.encode("utf-8")
-        )
+        together = PROMPT_BYTES + len(request.input_text.encode("utf-8"))
         assert together <= options.ollama_max_bytes
     small = {name: text for name, text in head.items() if name != "app/wide.py"}
     _every_line_once(llm.requests, small)

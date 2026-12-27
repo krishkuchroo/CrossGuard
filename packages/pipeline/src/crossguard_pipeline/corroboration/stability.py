@@ -357,17 +357,24 @@ def _prose_free(parts: InputParts, head: HeadFiles) -> _ProseFree:
     file ``blank_prose`` can read is shown with its comments and docstrings
     blanked; any other file (not Python, refused by ``tokenize`` or ``ast``,
     not plain UTF-8) is shown with every line empty, so none of its text
-    reaches the run that exists to leave prose out.
+    reaches the run that exists to leave prose out. Removed lines stay as they
+    are in the first kind of file: their text is the merge base's, which the
+    author of the pull request did not write there.
     """
     files: list[FileLines] = []
     blanked: set[str] = set()
     for file in parts.files:
+        if not file.ranges:
+            files.append(file)
+            continue
         texts = _blanked_texts(file, head)
         if texts is None:
             texts = ("",) * len(file.texts)
+            if file.removed:
+                file = replace(file, removed=(), withheld=None)
         else:
             blanked.add(file.path)
-        files.append(FileLines(path=file.path, ranges=file.ranges, texts=texts))
+        files.append(replace(file, texts=texts))
     fixed = FixedParts(manifest_slice=parts.fixed.manifest_slice)
     return _ProseFree(
         parts=InputParts(fixed=fixed, findings=parts.findings, files=tuple(files)),

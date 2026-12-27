@@ -164,7 +164,9 @@ def test_a_reason_the_list_does_not_hold_keeps_the_rows_sentence() -> None:
             NotSentReason.NOTHING_TO_SEND,
             NotSentReason.FILE_OVER_LIMIT,
             NotSentReason.CHUNK_LIMIT,
+            NotSentReason.REMOVED_LINES,
             NotSentReason.ANSWER_OVER_CAP,
+            NotSentReason.CLAIM_WITHOUT_LINES,
         ):
             continue
         assert _missing(_decide(_verified(reason))).would_change_if == ADVISORY

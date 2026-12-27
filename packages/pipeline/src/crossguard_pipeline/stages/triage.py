@@ -235,7 +235,12 @@ _TRIGGERS: Mapping[EscalationTrigger, Callable[[_TriageInputs], bool]] = {
 """The trigger table, one predicate per ``EscalationTrigger``."""
 
 
-def triage(ctx: ReviewContext, findings: tuple[Finding, ...]) -> TriageResult:
+def triage(
+    ctx: ReviewContext,
+    findings: tuple[Finding, ...],
+    *,
+    base_secret_files: tuple[str, ...] | None = None,
+) -> TriageResult:
     """Record path suppression and the escalation triggers that fired.
 
     ``findings`` comes back unchanged and in order; triage never drops a
@@ -271,6 +276,10 @@ def triage(ctx: ReviewContext, findings: tuple[Finding, ...]) -> TriageResult:
     * ``new_direct_dependency``: ``escalation.new_direct_dependencies`` is
       non-empty;
     * ``security_review_label``: the pull request carries the label.
+
+    ``base_secret_files`` is ``ScanResult.base_secret_files``, handed on as it
+    is. A driver that does not pass it gets a run in which no removed line is
+    shown to a model.
 
     Route tables are read once per call, only when a route trigger is enabled
     and files changed. Changed files with no head or no merge-base checkout
@@ -311,4 +320,5 @@ def triage(ctx: ReviewContext, findings: tuple[Finding, ...]) -> TriageResult:
         suppressed_by_path=suppressed,
         escalated_finding_ids=escalated,
         triggers=tuple(fired),
+        base_secret_files=base_secret_files,
     )

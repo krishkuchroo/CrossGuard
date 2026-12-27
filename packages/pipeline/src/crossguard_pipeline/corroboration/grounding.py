@@ -25,6 +25,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from bisect import bisect_left
+from contextlib import suppress
 from typing import Final, NamedTuple
 
 from crossguard_contracts import (
@@ -40,10 +41,12 @@ from crossguard_contracts import (
     VerdictEnvelope,
 )
 
+from ..analysis.linediff import line_changes
 from ..analysis.pysource import enclosing_definition
 from ..scanning.fs import read_regular
 from ..types import ChangedFile, ReviewContext
-from ..verifier.material import changed_windows, merge_ranges
+from ..verifier.material import RemovedLine, changed_windows, merge_ranges, removed_lines
+from ..verifier.prompt import one_line
 from .details import GroundingDetail
 from .head import HeadFiles, Spans
 
@@ -124,6 +127,12 @@ def _holds_code(wanted: str, cited_text: str, offset: int, code: Spans) -> bool:
     return False
 
 
+def _quoted(wanted: str, cited_text: str, removed: str) -> bool:
+    """Whether a claim's quote is in the cited lines, or in the lines removed
+    there, as the input showed them (``prompt.one_line``)."""
+    return wanted in one_line(cited_text) or wanted in one_line(removed)
+
+
 def _continues_identifier(char: str) -> bool:
     """Whether ``char`` can be a character of an identifier after its first."""
     return bool(char) and ("a" + char).isidentifier()
@@ -184,6 +193,14 @@ def _names_definition(symbol: str, head: HeadFiles, file: str, cited_lines: Line
     return wanted == definition.name or f".{definition.qualname}".endswith(f".{wanted}")
 
 
+def _names_any_definition(symbol: str, head: HeadFiles, file: str) -> bool:
+    """Whether the symbol's last part is the name of a definition of the file.
+    Asked only for a claim that quotes a removed line at its place: what that
+    line protected, a route below a removed hook, may stand anywhere."""
+    last = unicodedata.normalize("NFKC", symbol).rpartition(".")[2]
+    return any(definition.name == last for definition in head.definitions(file))
+
+
 def _text_detail(
     head: HeadFiles,
     file: str,
@@ -192,12 +209,17 @@ def _text_detail(
     symbol: str | None,
     *,
     dismisses: bool = False,
+    removed: str = "",
 ) -> GroundingDetail | None:
     """The quote and the symbol against the cited lines of the head file.
 
     Only for a dismissal the quote must also hold code (``_holds_code``). A
     claim of a weakness can rest on ``return True`` or ``pass``, and refusing
     it for its quote would lose a finding.
+
+    ``removed`` is the text a claim may quote besides: the lines the pull
+    request removed at the cited place (``ChangedWindows.removed_at``). For a
+    dismissal it is empty, since what is gone makes nothing harmless.
     """
     lines = head.lines(file)
     if lines is None:
@@ -206,18 +228,25 @@ def _text_detail(
         return GroundingDetail.OUTSIDE_GIVEN_MATERIAL
     cited_text = "\n".join(lines[cited_lines.start - 1 : cited_lines.end])
     wanted = "" if quote is None else _wanted(quote)
-    if not wanted or wanted not in cited_text:
+    if not wanted:
+        return GroundingDetail.QUOTE_NOT_FOUND
+    if wanted not in cited_text and not _quoted(wanted, cited_text, removed):
         return GroundingDetail.QUOTE_NOT_FOUND
     offset = sum(len(line) + 1 for line in lines[: cited_lines.start - 1])
     if dismisses and not _holds_code(wanted, cited_text, offset, head.code(file)):
         return GroundingDetail.QUOTE_WITHOUT_CODE
     if symbol is None:
         return GroundingDetail.SYMBOL_NOT_FOUND
-    if _symbol_found(symbol, cited_text) or _names_definition(symbol, head, file, cited_lines):
+    if (
+        _symbol_found(symbol, cited_text)
+        or _symbol_found(symbol, removed)
+        or _names_definition(symbol, head, file, cited_lines)
+        or (wanted in one_line(removed) and _names_any_definition(symbol, head, file))
+    ):
         return None
     # A claim is not lost for a letter Python reads as another one.
-    plain, plain_text = (unicodedata.normalize("NFKC", text) for text in (symbol, cited_text))
-    if dismisses or not _symbol_found(plain, plain_text):
+    plain, *texts = (unicodedata.normalize("NFKC", t) for t in (symbol, cited_text, removed))
+    if dismisses or not any(_symbol_found(plain, text) for text in texts):
         return GroundingDetail.SYMBOL_NOT_FOUND
     return None
 
@@ -311,6 +340,8 @@ class ChangedWindows:
         self._head = head
         self._manifest = ctx.manifest or Manifest()
         self._windows: dict[str, tuple[tuple[int, int], ...] | None] = {}
+        self._removed: dict[str, tuple[RemovedLine, ...]] = {}
+        self._bases: dict[str, bytes | None] = {}
 
     def _entry(self, path: str) -> ChangedFile | None:
         """The entry the input builder takes for ``path``: the first that is not a removal."""
@@ -327,12 +358,13 @@ class ChangedWindows:
 
     def _base(self, name: str) -> bytes | None:
         root = self._ctx.merge_base_dir
-        if root is None:
-            return None
-        try:
-            return read_regular(root, name, max_bytes=self._manifest.gate.limits.max_file_bytes)
-        except OSError:
-            return None
+        if name not in self._bases:
+            self._bases[name] = None
+            if root is not None:
+                limit = self._manifest.gate.limits.max_file_bytes
+                with suppress(OSError):
+                    self._bases[name] = read_regular(root, name, max_bytes=limit)
+        return self._bases[name]
 
     def _compute(self, path: str) -> tuple[tuple[int, int], ...] | None:
         data, lines = self._head.data(path), self._head.lines(path)
@@ -353,6 +385,32 @@ class ChangedWindows:
             self._windows[path] = self._compute(path)
         return self._windows[path]
 
+    def removed_at(self, path: str, lines: LineRange) -> str:
+        """The lines the pull request removed at ``lines``: before one of them
+        or right after the last. A line whose place is not known counts at
+        every place.
+
+        Anchor: which lines are gone, and where they stood, is computed by the
+        input builder's own functions from the bytes of the merge base and of
+        the head. A claim that quotes one says something true about the change.
+        """
+        if path not in self._removed:
+            self._removed[path] = self._removed_lines(path)
+        return "\n".join(
+            (line.text or "").removesuffix("\r")
+            for line in self._removed[path]
+            if line.at == 0 or lines.start <= line.at <= lines.end + 1
+        )
+
+    def _removed_lines(self, path: str) -> tuple[RemovedLine, ...]:
+        entry, data = self._entry(path), self._head.data(path)
+        base = None if entry is None else self._base(entry.previous_path or path)
+        if data is None or base is None:
+            return ()
+        python = self._head.python(path)
+        changes = line_changes(base, data, python=python)
+        return removed_lines(changes, base, python=python, may_show=True)
+
 
 class ClaimPlace(NamedTuple):
     """A grounded claim's place in words that code wrote."""
@@ -372,10 +430,11 @@ def place_claim(
     takes (``cwe_number``); the cited file is a file of the envelope's
     ``given_material`` and every cited line lies in its given ranges; every
     cited line lies in the file's windows of changed head lines
-    (``ChangedWindows``); the quote is in the cited lines as written; the
-    symbol is there as a whole identifier or names the innermost definition
-    around the lines. The last two are the functions a
-    verdict is checked with.
+    (``ChangedWindows``); the quote is in the cited lines as written, or in
+    the lines the pull request removed there (``ChangedWindows.removed_at``);
+    the symbol is in either as a whole identifier or names the innermost
+    definition around the lines, or any definition of the file when the quote
+    is a removed line.
 
     A file that holds a secret finding, and a file on the manifest's
     ``secret_paths``, is never in ``given_material``, so a claim about one
@@ -396,7 +455,14 @@ def place_claim(
         return GroundingDetail.FILE_NOT_READABLE
     if not _inside(windows, claim.cited_lines):
         return GroundingDetail.NOT_NEAR_DIFF
-    detail = _text_detail(head, file, claim.cited_lines, claim.evidence_quote, claim.cited_symbol)
+    detail = _text_detail(
+        head,
+        file,
+        claim.cited_lines,
+        claim.evidence_quote,
+        claim.cited_symbol,
+        removed=changed.removed_at(file, claim.cited_lines),
+    )
     return ClaimPlace(file, number) if detail is None else detail
 
 

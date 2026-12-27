@@ -693,6 +693,39 @@ def test_a_wrong_function_name_or_a_value_from_a_parameter_still_blocks(tmp_path
     assert run.outcome.conclusion is Conclusion.FAILURE
 
 
+# ------------------------------------------------------------------ what a change takes away
+
+
+def test_the_one_shot_run_shows_a_removed_line_once_the_merge_base_was_scanned(
+    tmp_path: Path,
+) -> None:
+    before = _module(PARAMETER, "cmd").replace("    return", "    check(cmd)\n    return")
+    ctx = _ctx(tmp_path, {PATH: _module(PARAMETER, "cmd")})
+    _write(tmp_path / "base", {PATH: before})
+    ctx = dataclasses.replace(ctx, changed_files=(ChangedFile(path=PATH, status="modified"),))
+    config = _config(SHELL_HIT)
+
+    run = _run(ctx, config, [Verdict()])
+
+    assert run.requests == 1
+    text = run.llm.requests[0].input_text
+    assert f"4\tdef run(cmd):\n-\t    check(cmd)\n{SINK_LINE}\t    return {PARAMETER}\n" in text
+    assert run.outcome.verified.not_sent == ()
+
+
+def test_the_summary_names_a_file_whose_removed_lines_a_model_did_not_see(tmp_path: Path) -> None:
+    before = _module(PARAMETER, "cmd") + "\nPASSWORD = 'hunter2-prod'\n"
+    ctx = _ctx(tmp_path, {PATH: _module(PARAMETER, "cmd")})
+    _write(tmp_path / "base", {PATH: before})
+    ctx = dataclasses.replace(ctx, changed_files=(ChangedFile(path=PATH, status="modified"),))
+
+    run = _run(ctx, _config(SHELL_HIT), [Verdict()])
+
+    heading = "## Removed lines a model was not shown in full, by file (1)"
+    assert f"{heading}\n- `{PATH}`" in run.summary
+    assert "hunter2-prod" not in run.llm.requests[0].input_text + run.summary
+
+
 # ------------------------------------------------------------------ a text over a cap
 
 

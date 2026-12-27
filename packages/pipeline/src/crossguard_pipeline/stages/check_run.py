@@ -12,6 +12,7 @@ from ..types import (
     CHECK_RUN_NAME,
     CheckRunHandle,
     CoverageEntry,
+    NotSent,
     PatchVerification,
     PullRequestRef,
 )
@@ -30,6 +31,7 @@ def conclude_check_run(
     *,
     coverage: Sequence[CoverageEntry] = (),
     proofs: Sequence[PatchVerification] = (),
+    not_sent: Sequence[NotSent] = (),
 ) -> None:
     """Publish the conclusion and the summary of the run record.
 
@@ -48,6 +50,9 @@ def conclude_check_run(
     passed ``c4`` on the finding's record), labelled as written by a model.
     A driver that does not pass them publishes the same summary without that
     section.
+
+    ``not_sent`` is ``VerifyResult.not_sent``: with it the summary names the
+    files of which a model did not see every removed line.
     """
-    summary = render_summary(record, coverage=coverage, proofs=proofs)
+    summary = render_summary(record, coverage=coverage, proofs=proofs, not_sent=not_sent)
     github.conclude_check_run(handle.check_run_id, record.published_conclusion, summary)

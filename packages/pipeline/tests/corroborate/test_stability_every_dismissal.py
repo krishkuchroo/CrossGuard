@@ -331,6 +331,7 @@ def _stage(
         findings=tuple(case.finding() for case in cases),
         escalated_finding_ids=tuple(case.finding_id for case in cases),
         triggers=TRIGGERS,
+        base_secret_files=(),
     )
     time = _Time()
     options = VerifyOptions(seed=7, model_id="model-under-test", clock=time.clock, sleep=time.sleep)
