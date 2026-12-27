@@ -38,7 +38,7 @@ archive, or bytes under a name that ends in ``.br``."""
 NOT_HANDED_OVER: Final = "not-handed-over"
 """The reason when a copy under another name could not be written."""
 
-_SUFFIX: Final = r"\.(?=(?:7z|br|bz2|gz|lz4|rar|s2|sz|tar|xz|zip|zst|zz)|(?:lz|mz)\Z)"
+_SUFFIX: Final = r"\.(?=(?:7z|br|bz2|gz|lz4|mz|rar|s2|sz|tar|xz|zip|zst|zz)|lz\Z)"
 _ARCHIVE_SUFFIX: Final = re.compile(_SUFFIX, re.IGNORECASE)
 
 _NO_MARK: Final = ".br"
@@ -81,7 +81,8 @@ _PRINTABLE: Final = bytes([0x09, 0x0A, 0x0D, *range(0x20, 0x7F)])
 
 
 def named_like_archive(path: str) -> bool:
-    """Whether Gitleaks passes over ``path`` for its name; the directory does not count."""
+    """Whether Gitleaks passes over ``path`` for its name; the directory does not
+    count. Wider in one case: it reads a name in which ``.mz`` is not the end."""
     return _ARCHIVE_SUFFIX.search(path.rpartition("/")[2]) is not None
 
 

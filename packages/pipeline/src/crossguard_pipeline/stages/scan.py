@@ -45,6 +45,7 @@ from ..scanning.differential import mark_novelty
 from ..scanning.execute import OVER_SIZE_CAP, run_scanner
 from ..scanning.findings import PendingFinding, build_findings, policy_pending, severity_for
 from ..scanning.fs import PathKind, UnsafePathError, read_regular, validate_repo_path
+from ..scanning.handover import named_like_archive
 from ..scanning.ledger import (
     base_failure,
     build_ledger,
@@ -486,10 +487,14 @@ def _base_secret_files(
     changed: Sequence[ChangedFile], runs: Sequence[ScannerRun]
 ) -> tuple[str, ...] | None:
     """The changed files whose merge-base version may not be shown to anyone:
-    Gitleaks found a secret in it, was not given it, did not read it, or passes
-    over its path, or it is an archive. ``None`` when its merge-base run is
-    missing or did not finish. When the run over the deleted files did not finish, they
+    Gitleaks found a secret in it, was not given it, did not read it or passes
+    over its path, or it is an archive. ``None`` when its merge-base run is missing
+    or did not finish. When the run over the deleted files did not finish, they
     count as not read.
+
+    A file whose name Gitleaks would have passed over (``named_like_archive``) is
+    held back although its copy was read: an entry of the default branch that
+    allows its path silences a secret in it, and the text would go to a model.
 
     Anchor: the bytes are the merge base's and the rules are the scanner's
     and the default branch's; the pull request writes none of them. A secret
@@ -502,7 +507,7 @@ def _base_secret_files(
     done = [r for r in (run.base, run.deleted) if r is not None and r.status is RunStatus.OK]
     read = {path for r in done for path in r.targets}
     unsafe = {change.path for change in changed} - read
-    unsafe.update(p for p in read if gitleaks_allowlisted(p))
+    unsafe.update(p for p in read if gitleaks_allowlisted(p) or named_like_archive(p))
     unsafe.update(item.path for r in done for item in r.evidence if not item.analysed)
     unsafe.update(result.file for r in done for result in r.results)
     return tuple(sorted(unsafe))

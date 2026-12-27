@@ -14,6 +14,7 @@ import tomllib
 import unicodedata
 import zipfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -119,6 +120,7 @@ PROGRAMS = {
     "a game": b"NES\x1a\x00",
     "a table": b"PAR1\x00",
     "a program": b"\x7fELF\x00",
+    "a web program": b"\x00asm\x01\x00\x00\x00",
     "a disk image, third mark": b"#\n" * 18_432 + b"\nCD001\x00",
     "a disk image, first mark": b"#\n" * 16_384 + b"\nCD0011",
 }
@@ -140,7 +142,7 @@ _NAME = re.compile(r"\.(7z|br|bz2|gz|lz4|rar|s2|sz|tar|xz|zip|zst|zz)|\.(lz|mz)$
 _START = (
     *(b"MZ", b"BZh", b"LZIP", b"%PDF", b"\xef\xbb\xbf%PDF", b"%!", b"SQLi", b"FWS", b"CWS"),
     *(b"MSCF", b"!<arch>", b"Cr24", b"{\\rtf", b"dex\n", b"\x7fELF", b"PK\x03\x04", b"\x1f\x8b"),
-    *(b"wOFF", b"wOF2", b"OTTO", b"NES\x1a", b"PAR1"),
+    *(b"wOFF", b"wOF2", b"OTTO", b"NES\x1a", b"PAR1", b"\x00asm\x01\x00\x00\x00"),
 )
 _AT = (
     *((257, b"ustar"), (128, b"DICM"), (34, b"LP")),
@@ -294,6 +296,34 @@ def test_a_result_has_the_column_it_would_have_under_a_plain_name(tmp_path: Path
     assert seen["plain.py"] == seen["conf.zip.py"] == {((1, 1), 6), ((3, 3), 9)}
 
 
+def test_a_result_that_starts_in_the_line_in_front_has_the_first_line(tmp_path: Path) -> None:
+    """A rule of the default branch can match the end of a line before the secret."""
+
+    def runner(call: ToolCall) -> RunResult:
+        if call.argv[1:] == ("version",):
+            return RunResult(exit_code=0, stdout=b"8.30.1\n")
+        (copy,) = (p for p in (call.cwd / "tree").rglob("*") if p.is_file())
+        region = {"startLine": 1, "endLine": 2, "startColumn": 1, "endColumn": 9}
+        place = {"artifactLocation": {"uri": f"tree/{copy.name}"}, "region": region}
+        results = [{"ruleId": "own", "locations": [{"physicalLocation": place}]}]
+        report = {"runs": [{"tool": {"driver": {"rules": [{"id": "own"}]}}, "results": results}]}
+        call.outputs["sarif"].write_text(json.dumps(report), encoding="utf-8")
+        return RunResult(exit_code=2)
+
+    (tmp_path / "a.zip.py").write_bytes(SECRET)
+    run = run_scanner(
+        Scanner.GITLEAKS,
+        tmp_path,
+        [Target("a.zip.py", "a.zip.py")],
+        side=Side.HEAD,
+        config=ScanConfig(runner=runner),
+        artifact_dir=tmp_path / "artifacts",
+        default_branch_dir=None,
+        max_file_bytes=10_000,
+    )
+    assert [(r.file, r.lines) for r in run.results] == [("a.zip.py", (1, 1))]
+
+
 def test_another_scanner_gets_the_file_as_it_is(tmp_path: Path) -> None:
     given: list[str] = []
 
@@ -419,20 +449,41 @@ def test_an_archive_in_a_path_of_the_allowlist_stays_a_stated_gap(tmp_path: Path
 # ------------------------------------------------------------------ the merge base
 
 
-def test_what_is_told_about_the_merge_base_goes_by_the_same_test(tmp_path: Path) -> None:
-    """Removed text of a file with such a name may be shown once the file was read."""
+def test_what_is_told_about_the_merge_base(tmp_path: Path) -> None:
+    """A name Gitleaks passes over is enough, as is an archive under any name."""
     base = {
         "clean.zip.py": CLEAN,
-        "secret.zip.py": SECRET,
-        "index.browser.js": CLEAN,
         "gone.browser.js": CLEAN,
         "gone.txt": ARCHIVES["zip"],
         "MZ.py": b"MZ = 1\n" + SECRET,
+        "clean_MZ.py": b"MZ = 1\n" + CLEAN,
+        "clean.py": CLEAN,
     }
     head = {path: b"y = 1\n" for path in base if not path.startswith("gone")}
     result = _scan(tmp_path, head, base)
-    assert result.base_secret_files == ("MZ.py", "gone.txt", "secret.zip.py")
+    assert result.base_secret_files == ("MZ.py", "clean.zip.py", "gone.browser.js", "gone.txt")
     assert _unscanned(result) == [], "a deleted archive needs no person"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"allowed": r"tests/"},
+        {"allowed": r"\.js$"},
+        {"ignore": b"tests/x.browser.js:github-pat:3\n"},
+    ],
+    ids=["the-directory", "the-ending", "its-own-entry"],
+)
+def test_an_entry_that_silences_a_secret_does_not_show_its_text(
+    tmp_path: Path, options: dict[str, Any]
+) -> None:
+    """The removed line with the token would go to a model."""
+    path = "tests/x.browser.js"
+    changed = _scan(tmp_path / "changed", {path: CLEAN}, {path: SECRET}, **options)
+    assert _secrets(changed) == []
+    assert changed.base_secret_files == (path,)
+    deleted = _scan(tmp_path / "deleted", {"b.py": CLEAN}, {path: SECRET, "b.py": b""}, **options)
+    assert deleted.base_secret_files == (path,)
 
 
 # ------------------------------------------------------------------ the copies
