@@ -89,6 +89,7 @@ from .profile import (
     SandboxProfile,
     build_profile,
     discover_toolchain_dirs,
+    read_only_notice,
     select_profile,
 )
 from .proxy_session import (
@@ -470,6 +471,9 @@ def _print_report(
     print(f"claude: {claude.path} {claude.version_text}", file=stream)
     print(USER_SETTINGS_NOTICE, file=stream)
     print(PROJECT_SETTINGS_NOTICE, file=stream)
+    notice = read_only_notice(select_profile(loaded.manifest, profile_name), profile_name)
+    if notice is not None:
+        print(notice, file=stream)
     limits = profile.expansion.unenforced_for_new_files
     if not limits:
         print("unenforced_for_new_files: none", file=stream)
@@ -680,6 +684,9 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFact
     except Exception:
         _discard(session)
         raise
+    notice = read_only_notice(select_profile(loaded.manifest, profile_name), profile_name)
+    if notice is not None:
+        print(f"crossguard harness run: {notice}", file=deps.stderr)
     # The session directory is kept: the taint store and the audit logs are in it.
     facts.mode, facts.unattended = mode.value, unattended
     facts.planned(plan)

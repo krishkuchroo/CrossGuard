@@ -563,8 +563,18 @@ WORDS = {
     "an imported name": "from unittest.mock import patch",
     "an imported module": "import builtins as b",
     "a word in a string": "print('the f_locals of a frame')",
-    "a word in bytes": "print(b'PATH of environ')",
-    "a dotted name in a string": "print('os.environ')",
+    "a word in bytes": "print(b'the locals of it')",
+    "a dotted name in a string": "print('sys.modules')",
+    "an attribute a class pattern reads": (
+        "match sys:\n    case object(modules=m):\n        print(m)"
+    ),
+    "the name of an argument": "print(modules=1)",
+    "an attribute looked up by a literal name": "print(getattr(sys, 'modules'))",
+    "an attribute looked up by a built name": "print(getattr(sys, 'mod' + 'ules'))",
+    "a getter": "print(operator.attrgetter('mod' + 'ules'))",
+    "a name resolved from a string": "print(pkgutil.resolve_name('sub' + 'process'))",
+    "a name located from a string": "print(pydoc.locate('sub' + 'process'))",
+    "all objects": "print(gc.get_objects())",
     "a function of the file": "def __getattr__(name):\n    return name",
 }
 
@@ -581,6 +591,36 @@ def test_one_word_of_the_list_ends_every_confirmation_in_the_file(
                 own, _finding(rule, _marked(text), file=VIEWS), text.encode(), trees=trees
             )
             assert outcome == _not(ReasonDetail.CANNOT_CONFIRM), (own, place)
+
+
+HONEST = {
+    "a docstring with a word": '"""Queries for the modules."""',
+    "a string of its own": "'vars and locals'",
+    "a comment with a word": "# globals() is not used here",
+    "an attribute with a literal name": "print(getattr(o, 'name', None))",
+}
+
+
+@pytest.mark.parametrize("line", list(HONEST.values()), ids=list(HONEST))
+def test_a_word_that_does_nothing_ends_no_confirmation(tmp_path: Path, line: str) -> None:
+    for number, (own, rule, src, _) in enumerate(MATRIX.values()):
+        text = f"{line}\n\n{src}"
+        trees = _matrix_trees(tmp_path / str(number), text)
+        finding = _finding(rule, _marked(text), file=VIEWS)
+        assert check_reason(own, finding, text.encode(), trees=trees) == CONFIRMED, own
+
+
+def test_a_word_about_the_environment_ends_the_confirmation_of_a_process_alone(
+    tmp_path: Path,
+) -> None:
+    for word in ("os.environ['A']", "os.environb", "os.putenv('A', 'b')", "'environ'"):
+        for number, (own, rule, src, _) in enumerate(MATRIX.values()):
+            text = f"print({word})\n\n{src}"
+            trees = _matrix_trees(tmp_path / f"{len(word)}-{number}", text)
+            finding = _finding(rule, _marked(text), file=VIEWS)
+            outcome = check_reason(own, finding, text.encode(), trees=trees)
+            process = SINK_TABLE[rule[0], rule[1]].family is SinkFamily.PROCESS
+            assert outcome == (_not(ReasonDetail.CANNOT_CONFIRM) if process else CONFIRMED), own
 
 
 def _matrix_trees(root: Path, src: str) -> Trees:

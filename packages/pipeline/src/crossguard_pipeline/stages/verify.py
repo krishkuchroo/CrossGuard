@@ -111,6 +111,8 @@ class _Run:
             self.never_valid = True
         self.dropped_verdicts += answer.dropped_verdicts
         self.dropped_net_new += answer.dropped_net_new
+        if answer.over_cap:
+            self.not_sent.append(NotSent(None, NotSentReason.ANSWER_OVER_CAP, None))
         self.envelopes.append(answer.envelope)
 
     def result(self) -> VerifyResult:

@@ -47,7 +47,7 @@ from .prompt import (
     occurs_in_data,
     render,
 )
-from .validate import needs_human_for, parse_verdict, settle
+from .validate import needs_human_for, over_caps, parse_verdict, settle
 
 DELIMITER_DRAWS: Final = 4
 """A delimiter that occurs in the data is drawn again, at most three more times."""
@@ -151,6 +151,9 @@ class ChunkAnswer:
     """Calls of the sleep of the options, made by the completer."""
     dropped_verdicts: int = 0
     dropped_net_new: int = 0
+    over_cap: int = 0
+    """Entries that were dropped because a text of theirs is over a cap, in the
+    last answer that was asked for. They are among the dropped ones."""
 
 
 def _draw_delimiter(parts: InputParts, source: Callable[[], str]) -> str | None:
@@ -222,8 +225,12 @@ def _answer(
     deadline: float,
     counts: _Counts,
 ) -> tuple[LLMResponse, Verdict | None]:
-    """The last response to ``request`` and its verdict, ``None`` when
+    """The response to ``request`` that counts and its verdict, ``None`` when
     ``SCHEMA_ATTEMPTS`` answers were all invalid.
+
+    An answer in which an entry has a text over a cap is asked for again like
+    an invalid one. When no better one comes, the last of these counts, and
+    ``settle`` drops and counts the entry.
 
     The same request is sent again after an invalid answer. Each call of the
     completer may wait on typed errors; those waits are counted apart and are
@@ -232,6 +239,7 @@ def _answer(
     chosen = options.completer
     complete = complete_with_recovery if chosen is None else chosen
     attempts = 0
+    usable: tuple[LLMResponse, Verdict] | None = None
     while True:
         response = complete(
             llm,
@@ -245,8 +253,12 @@ def _answer(
         )
         attempts += 1
         verdict = parse_verdict(response.raw_output)
-        if verdict is not None or attempts == SCHEMA_ATTEMPTS:
-            return response, verdict
+        if verdict is not None:
+            usable = response, verdict
+            if not over_caps(verdict):
+                return usable
+        if attempts == SCHEMA_ATTEMPTS:
+            return (response, None) if usable is None else usable
         counts.schema_retries += 1
 
 
@@ -267,7 +279,8 @@ def ask_chunk(
     ``seed``; ask through ``options.completer`` (``complete_with_recovery``
     when there is none), which may wait and fall back inside ``deadline``;
     read the answer with ``parse_verdict``, and send the same request again
-    after an invalid one, ``SCHEMA_ATTEMPTS`` answers at most; reduce a valid
+    after an invalid one or one with a text over a cap, ``SCHEMA_ATTEMPTS``
+    answers at most; reduce a valid
     answer with ``settle``, or write ``needs_human`` for every finding when
     none was valid; write the envelope.
 
@@ -325,4 +338,5 @@ def ask_chunk(
         waits=counts.waits,
         dropped_verdicts=settled.dropped_verdicts,
         dropped_net_new=settled.dropped_net_new,
+        over_cap=settled.over_cap,
     )

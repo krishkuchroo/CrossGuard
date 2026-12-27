@@ -156,6 +156,10 @@ class Usage(StoredModel):
     cache_write_tokens: Count
 
 
+TOOL_NAME: Final = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,99}")
+ToolName = Annotated[str, StringConstraints(pattern=rf"^{TOOL_NAME.pattern}$")]
+
+
 class SessionResult(StoredModel):
     """What came of a session with an agent. No text of it is kept."""
 
@@ -166,6 +170,9 @@ class SessionResult(StoredModel):
     calls: Count
     refusals: Refusals
     usage: Usage
+    tools: tuple[ToolName, ...] = Field(
+        default=(), description="Those that the agent had. Empty when it did not say."
+    )
 
     @model_validator(mode="after")
     def _why_not(self) -> Self:

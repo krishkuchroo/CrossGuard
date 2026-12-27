@@ -239,12 +239,16 @@ def _text_detail(
         return GroundingDetail.QUOTE_WITHOUT_CODE
     if symbol is None:
         return GroundingDetail.SYMBOL_NOT_FOUND
-    if not (
+    if (
         _symbol_found(symbol, cited_text)
         or _symbol_found(symbol, removed)
         or _names_definition(symbol, head, file, cited_lines)
         or (one_line(wanted) in one_line(removed) and _names_any_definition(symbol, head, file))
     ):
+        return None
+    # A claim is not lost for a letter Python reads as another one.
+    plain, *texts = (unicodedata.normalize("NFKC", t) for t in (symbol, cited_text, removed))
+    if dismisses or not any(_symbol_found(plain, text) for text in texts):
         return GroundingDetail.SYMBOL_NOT_FOUND
     return None
 

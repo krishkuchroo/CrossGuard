@@ -963,7 +963,9 @@ def test_a_chunk_whose_only_candidate_is_in_such_a_file_gets_no_call(tmp_path: P
     assert _net_new_row(stage, result) == UNCONFIRMED
 
 
-@pytest.mark.parametrize("left_out_by", ["the-cap", "the-deadline", "answers-that-are-none"])
+@pytest.mark.parametrize(
+    "left_out_by", ["the-cap", "the-deadline", "answers-that-are-none", "a-text-over-a-cap"]
+)
 def test_a_claim_that_could_block_and_got_no_stability_check_needs_a_person(
     tmp_path: Path, left_out_by: str
 ) -> None:
@@ -975,14 +977,25 @@ def test_a_claim_that_could_block_and_got_no_stability_check_needs_a_person(
         options = replace(options, max_stability_calls=1)
     elif left_out_by == "the-deadline":
         options = replace(options, verify=replace(stage.options, deadline=stage.options.clock()))
-    else:
+    elif left_out_by == "answers-that-are-none":
         answers = [MALFORMED_NOT_JSON] * 3
+    else:
+        long = _claim().model_copy(update={"cited_symbol": "x" * 600})
+        # Three for the first further run; the second would then agree.
+        answers = [*[_answer(claims=[long])] * 3, _answer(claims=[_claim()])]
 
     result = stage.corroborate(*answers, options=options)
 
     assert result.net_new[0].checks == (C1,)
     assert result.stability_not_completed + result.stability_skipped_by_cap == 1
     assert _net_new_row(stage, result) == UNCONFIRMED
+
+
+def test_a_further_run_may_quote_more_than_the_cap(tmp_path: Path) -> None:
+    stage = _net_new_stage(tmp_path, _claim())
+    long = _claim().model_copy(update={"evidence_quote": "record" * 1_000})
+    result = stage.corroborate(_answer(claims=[long]), _answer(claims=[long]))
+    assert result.net_new[0].checks == (C1, C3)
 
 
 def test_eight_dismissals_do_not_take_the_calls_of_a_claim_that_could_block(

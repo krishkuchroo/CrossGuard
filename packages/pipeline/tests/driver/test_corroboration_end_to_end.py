@@ -724,3 +724,70 @@ def test_the_summary_names_a_file_whose_removed_lines_a_model_did_not_see(tmp_pa
     heading = "## Removed lines a model was not shown in full, by file (1)"
     assert f"{heading}\n- `{PATH}`" in run.summary
     assert "hunter2-prod" not in run.llm.requests[0].input_text + run.summary
+
+
+# ------------------------------------------------------------------ a text over a cap
+
+
+def _long_function() -> str:
+    steps = "".join(f"    v{n} = step(blob, {n}, '{'a' * 26}')\n" for n in range(50))
+    return f"def load(blob):\n{steps}    return eval(blob)\n"
+
+
+def _about(symbol: str, source: str, quote: str) -> Verdict:
+    claim = NetNewFinding(
+        cwe="CWE-95",
+        cited_file=LEDGER,
+        cited_lines=LineRange(start=1, end=len(source.splitlines())),
+        cited_symbol=symbol,
+        evidence_quote=quote,
+        rationale="The caller's text is run.",
+        manifest_rule=BLOCK_RULE,
+    )
+    return Verdict(net_new_findings=[claim])
+
+
+def test_a_claim_that_quotes_a_whole_long_function_blocks(tmp_path: Path) -> None:
+    source = _long_function()
+    assert len(source.strip()) > 2_000
+    run = _run(
+        _ctx(tmp_path, {LEDGER: source}), _config(), [_about("load", source, source.strip())] * 3
+    )
+
+    assert run.requests == 3
+    finding = run.new(FindingKind.LLM_NET_NEW)
+    assert run.decided(finding).rule_id == "gate.net-new-blocking"
+    assert run.outcome.conclusion is Conclusion.FAILURE
+
+
+def test_a_claim_with_a_name_over_the_cap_is_never_a_success(tmp_path: Path) -> None:
+    name = "f" * 513
+    source = f"def {name}(blob):\n    return eval(blob)\n"
+    answers = [_about(name, source, "eval(blob)")] * 3
+    run = _run(_ctx(tmp_path / "plain", {LEDGER: source}), _config(), answers)
+    assert run.outcome.conclusion is Conclusion.NEUTRAL
+    assert run.outcome.record.analysis_obtained is False
+    assert "a part of a model&#x27;s answer was too long to be read" in run.summary
+
+    manifest = MANIFEST.model_copy(update={"human_approval_paths": ["app/ser/**"]})
+    ctx = _ctx(tmp_path / "approval", {LEDGER: source}, manifest=manifest)
+    assert _run(ctx, _config(), answers).outcome.conclusion is Conclusion.ACTION_REQUIRED
+
+
+def test_further_runs_may_report_the_place_of_a_claim_that_was_merged(tmp_path: Path) -> None:
+    source = "def f(a):\n    x = eval(a)\n    y = 1\n    z = 2\n    return eval(a + 'x')\n"
+
+    def said(*places: tuple[int, int, str]) -> Verdict:
+        claims = [
+            _about("f", source, quote)
+            .net_new_findings[0]
+            .model_copy(update={"cited_lines": LineRange(start=start, end=end)})
+            for start, end, quote in places
+        ]
+        return Verdict(net_new_findings=claims)
+
+    narrow, wide, second = (2, 2, "eval(a)"), (2, 5, "eval(a + 'x')"), (5, 5, "eval(a + 'x')")
+    for number, first in enumerate((said(narrow, wide), said(wide, narrow))):
+        ctx = _ctx(tmp_path / str(number), {LEDGER: source})
+        run = _run(ctx, _config(), [first, said(second), said(second)])
+        assert run.decided(run.new(FindingKind.LLM_NET_NEW)).rule_id == "gate.net-new-blocking"

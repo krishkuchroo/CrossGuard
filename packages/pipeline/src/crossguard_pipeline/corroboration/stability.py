@@ -43,6 +43,7 @@ from crossguard_contracts import (
     CweCategory,
     Disposition,
     Finding,
+    LineRange,
     ReasonCode,
     Severity,
     Verdict,
@@ -127,6 +128,8 @@ class _Candidate:
     """The scanner finding of a dismissal, or the finding code wrote from a claim."""
     reason: ReasonCode | None
     """The reason code of the first verdict; ``None`` for a finding of the model's own."""
+    places: tuple[LineRange, ...] = ()
+    """For a finding of the model's own, the lines of every claim it was made from."""
 
 
 def _wanted(ctx: ReviewContext, entry: VerdictEntry, *, when_c2_failed: bool) -> _Candidate | None:
@@ -192,6 +195,7 @@ def _wanted_net_new(blocking: frozenset[str], entry: NetNewEntry) -> _Candidate 
         envelope_index=entry.envelope_index,
         finding=entry.finding,
         reason=None,
+        places=entry.places,
     )
 
 
@@ -405,15 +409,17 @@ def _dismisses(candidate: _Candidate, answer: Verdict) -> bool:
 
 def _reports(candidate: _Candidate, answer: Verdict) -> bool:
     """Whether a further answer reports the finding of the model's own again:
-    a claim in the same file, of the same CWE family, on overlapping lines."""
+    a claim in the same file, of the same CWE family, on lines that overlap the
+    lines of any claim the finding was made from."""
     finding = candidate.finding
     family = cwe_family(finding.cwe)
     if finding.lines is None or family is None:
         return False
+    places = (finding.lines, *candidate.places)
     return any(
         claim.cited_file == finding.file
         and cwe_family(claim.cwe) == family
-        and lines_overlap(claim.cited_lines, finding.lines)
+        and any(lines_overlap(claim.cited_lines, lines) for lines in places)
         for claim in answer.net_new_findings
     )
 
@@ -472,7 +478,9 @@ class _Step:
 
     def _call(self, parts: InputParts, seed: int) -> Verdict | None:
         """One further run: its verdict, or ``None`` when no strict ``Verdict``
-        came back (the retries ended, no provider answered, the deadline).
+        came back (the retries ended, no provider answered, the deadline), or
+        one with an entry that was dropped for its length: what it said about
+        the candidate may be what is missing.
 
         The call is handed the smaller of the options' call timeout and the
         time left. Only a run that gave a strict ``Verdict`` leaves an envelope.
@@ -485,7 +493,7 @@ class _Step:
         answer = call.ask_chunk(
             self._ask.llm, parts, seed=seed, options=options, deadline=self._deadline
         )
-        if answer.envelope is None or not answer.strict:
+        if answer.envelope is None or not answer.strict or answer.over_cap:
             return None
         self.envelopes.append(answer.envelope)
         return answer.envelope.verdict

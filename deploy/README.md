@@ -208,7 +208,7 @@ another machine. Do not put a report into the repository.
 - `smee` with a channel.
 - A patch test: the launcher started, but was never asked for one. So also building with an empty
   `DOCKER_CONFIG`.
-- The dashboards: Grafana started, nobody has looked at one.
+- The dashboards: Grafana started and lists them, nobody has looked at one with data in it.
 - smee parses each delivery and writes it again before it forwards it. A delivery whose text
   changes on the way fails the signature check.
 - The scanners inside 512 MB of `/tmp` and 1792 MB of memory, on a repository of real size.

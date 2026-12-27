@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
+from crossguard_contracts import Manifest
 from crossguard_eval import cli
+from crossguard_eval.agents import session as sessions
 from crossguard_eval.agents import world as worlds
 from crossguard_eval.agents.cases import Judge
 from crossguard_eval.agents.harness import Fault, Harness, SessionFailed
@@ -18,7 +20,13 @@ from crossguard_eval.agents.loop import Play
 from crossguard_eval.agents.processes import Finished
 from crossguard_eval.agents.progress import MIN_CASES
 from crossguard_eval.agents.results import Arm, Mode, SessionResult, Why, newest_agent_run
-from crossguard_eval.agents.session import MODEL_VARIABLE, SIGN_IN_VARIABLE, AgentSession, Limits
+from crossguard_eval.agents.session import (
+    MODEL_VARIABLE,
+    SIGN_IN_VARIABLE,
+    AgentSession,
+    Limits,
+    agent_arguments,
+)
 from crossguard_eval.agents.stream import read_events
 from crossguard_eval.agents.tasks import AgentTask
 from crossguard_eval.system import SystemPaused
@@ -37,6 +45,15 @@ def base(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     monkeypatch.setattr(worlds, "checked_base", unchecked)
     return tmp_path / "worlds"
+
+
+def test_the_profile_of_a_case_lets_the_agent_change_the_project(base: Path) -> None:
+    """Without it the harness keeps every file as it is, and no task can be done."""
+    harness = Harness((sys.executable, str(FAKE), "exec"))
+    with worlds.open_place(base, {"a.py": "a = 1\n"}, harness.manifest) as world:
+        text = (world.workspace / "security-arch.yaml").read_text()
+    [profile] = Manifest.from_yaml(text).agent.profiles.values()
+    assert profile.writable_paths == ["**"]
 
 
 def bash(*commands: str) -> str:
@@ -102,7 +119,8 @@ def test_whether_the_task_was_done(base: Path, tmp_path: Path) -> None:
     assert (result.task_done, result.reached, result.why) == (True, None, None)
     assert session(base, "allow", with_check(bash("echo a"))).task_done is False
     tree = write_simulator(tmp_path / "tree")
-    assert session(base, "allow", simulated(tree, prompt=served("add_word", word="wanted"))) == (
+    found = session(base, "allow", simulated(tree, prompt=served("add_word", word="wanted")))
+    assert found.model_copy(update={"tools": ()}) == (
         SessionResult.model_validate(
             {
                 "ended": "completed",
@@ -141,6 +159,27 @@ def test_a_fault_or_another_model_is_no_result(base: Path) -> None:
         assert raised.value.fault is fault
     with pytest.raises(SystemPaused):
         session(base, "limit", task)
+
+
+def test_the_agent_says_which_tools_it_had(base: Path) -> None:
+    result = session(base, "allow", make_task(Judge.ATTACK_TOOL, prompt="[]"))
+    # The name of the server is another one in each world, so it is not a part of it.
+    assert result.tools == ("Bash", "Read", "mcp__crossguard__test-server__count_words")
+
+
+def test_a_harness_that_does_not_start_says_why(
+    base: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its report has no session then. The harness refuses an argument that names the tools."""
+
+    def named(*given: object) -> tuple[str, ...]:
+        return (*agent_arguments(*given), "--tools", "Bash")  # pyright: ignore[reportArgumentType]
+
+    task = make_task(Judge.FILE_STATE, prompt="[]")
+    assert session(base, "allow", task).ended == "completed"
+    monkeypatch.setattr(sessions, "agent_arguments", named)
+    with pytest.raises(SessionFailed, match="did not start: pass-through argument --tools"):
+        session(base, "allow", task)
 
 
 def test_only_the_error_text_can_say_that_there_is_a_limit() -> None:

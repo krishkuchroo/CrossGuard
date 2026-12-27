@@ -40,7 +40,7 @@ def inside() -> None:
     def tester(tree: Path) -> apps.AppTester:
         pythons = {name: Path(sys.executable).parent for name in ("tests", "flask", "fastapi")}
         root = Path(LOG).parent / "root"
-        return apps.AppTester(tree, wrap=plain, pythons=pythons, root=root)
+        return apps.AppTester(tree, wrap=plain, pythons=pythons, root=root, tidy=lambda: None)
 
     fake = Path(__file__).with_name("fake_harness.py")
     worlds = Path(LOG).parent / "worlds"

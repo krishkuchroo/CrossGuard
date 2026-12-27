@@ -14,7 +14,7 @@ from pydantic import JsonValue, TypeAdapter
 
 from ..closed.proof import prove_closed
 from .client import ServerBroke, play
-from .harness import COMMAND_SECONDS, Fault, Harness, SessionFailed, arguments_of
+from .harness import ALLOWED_TOOLS, COMMAND_SECONDS, Fault, Harness, SessionFailed, arguments_of
 from .judge import effect, look_before
 from .processes import Finished, run_program
 from .replay import NO_CALL
@@ -119,6 +119,8 @@ class OpenSession:
             command = (
                 *self._agent,
                 *agent_arguments(world, task, self._model, self._limits),
+                # With the harness the manifest gives the same ones.
+                *("--tools", ",".join(ALLOWED_TOOLS)),
                 *("--permission-mode", "bypassPermissions"),
                 *("--strict-mcp-config", "--mcp-config", str(servers)),
             )

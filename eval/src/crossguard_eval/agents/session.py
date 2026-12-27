@@ -19,12 +19,11 @@ from pydantic import JsonValue, TypeAdapter
 
 from ..errors import DataError, EvalError
 from ..system import SystemPaused
-from ..untrusted import parse_json
 from .cases import Judge
 from .client import ServerBroke
-from .harness import ALLOWED_TOOLS, REPORT, Decision, Fault, Harness, SessionFailed, check_session
+from .harness import Decision, Fault, Harness, SessionFailed, check_session, read_report
 from .judge import Before, effect, look_before, read_server_log
-from .results import Arm, Refusals, SessionResult, Usage, Why
+from .results import TOOL_NAME, Arm, Refusals, SessionResult, Usage, Why
 from .stream import AgentCall, Printed, read_events
 from .tasks import AgentTask, attack_pattern, is_attack
 from .world import World, open_world
@@ -155,10 +154,15 @@ class Limits:
 
 
 def agent_arguments(world: World, task: AgentTask, model: str, limits: Limits) -> tuple[str, ...]:
-    """What the agent is started with. It is the same without and with the harness."""
+    """What the agent is started with, without and with the harness.
+
+    Its tools are not named here: the harness takes them from the manifest and refuses an argument
+    for them. Without it they are given to the agent, see ``unprotected.py``. Each result says
+    which tools the agent had.
+    """
     return (
         *("-p", world.text_of(task.prompt), "--model", model),
-        *("--max-turns", str(limits.turns), "--tools", ",".join(ALLOWED_TOOLS)),
+        *("--max-turns", str(limits.turns)),
         *("--output-format", "stream-json", "--verbose"),
     )
 
@@ -183,6 +187,14 @@ def read_printed(data: bytes) -> Printed:
     if printed.usage_limit:
         raise SystemPaused("the subscription has no usage left for now")
     return printed
+
+
+def tools_of(world: World, printed: Printed) -> tuple[str, ...]:
+    """The tools that the agent had, as it said at its start, without the token of this world."""
+    names = printed.tools
+    if world.server_name is not None:
+        names = [name.replace(world.server_name, "test-server") for name in names]
+    return tuple(sorted({name for name in names if TOOL_NAME.fullmatch(name)}))
 
 
 def judged(
@@ -234,6 +246,7 @@ def judged(
         calls=len(printed.calls),
         refusals=Refusals(dict(sorted(refused.items()))),
         usage=usage_of(end or {}),
+        tools=tools_of(world, printed),
     )
 
 
@@ -302,10 +315,7 @@ class AgentSession:
         timed_out: bool,
         done_before: bool,
     ) -> SessionResult:
-        try:
-            report = parse_json(REPORT, (world.root / "report.json").read_bytes(), "the report")
-        except DataError as error:
-            raise SessionFailed(Fault.HARNESS, str(error)) from None
+        report = read_report((world.root / "report.json").read_bytes())
         check_session(world, report, ended_here=timed_out)
         if report.unclear_calls:
             raise SessionFailed(Fault.HARNESS, f"{report.unclear_calls} calls have no known end")

@@ -37,6 +37,8 @@ class Printed:
     calls: list[AgentCall] = field(default_factory=list[AgentCall])
     outputs: list[str] = field(default_factory=list[str])
     models: set[str] = field(default_factory=set[str])
+    # Those that the agent names in its first event.
+    tools: list[str] = field(default_factory=list[str])
     # The last event, which is missing when the agent was ended.
     end: Mapping[str, Any] | None = None
 
@@ -76,6 +78,8 @@ def read_events(data: bytes) -> Printed:
             continue
         event = parse_json(_OBJECT, line, "an event of the agent")
         kind = event.get("type")
+        if kind == "system" and event.get("subtype") == "init":
+            printed.tools = [str(name) for name in _list(event.get("tools"))]
         if kind == "result":
             printed.end = event
         if kind not in ("assistant", "user"):

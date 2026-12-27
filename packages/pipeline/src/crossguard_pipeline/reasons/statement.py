@@ -12,13 +12,22 @@ from typing import Final
 
 _PLACEHOLDER: Final = r"%s|%\(\w+\)s|\?|(?<![:\w]):[A-Za-z_]\w*"
 _ANY: Final = re.compile(_PLACEHOLDER)
-_TOKEN: Final = re.compile(rf"(?P<place>{_PLACEHOLDER})|(?P<word>[A-Za-z_][\w.]*)|(?P<other>\S)")
+_TOKEN: Final = re.compile(
+    rf"(?P<place>{_PLACEHOLDER})|(?P<word>[A-Za-z_][\w.]*)"
+    r"|(?P<number>\d+(?:\.\d+)?)|(?P<other>\S)"
+)
 _REFUSED: Final = re.compile(r"[^\x20-\x7e\s]|[$@\[\]{}\\`#]|--|/\*")
 """Other letters than ASCII, other kinds of name and string, and comments. Each
 could hide a name or where a string ends."""
 
 _QUOTED: Final = re.compile(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"")
 _VERBS: Final = frozenset({"select", "insert", "update", "delete"})
+_ONCE: Final = frozenset(
+    {"insert", "update", "delete", "merge", "exec", "execute", "call", "into", "outfile", "."}
+)
+"""Words that start or run another statement, write a file, or join a name to
+one that stands apart from it. ``into`` has its place after ``insert``."""
+
 _KEYWORDS: Final = frozenset(
     {
         *("in", "values", "and", "or", "not", "exists", "where", "on", "from", "join"),
@@ -48,7 +57,8 @@ def placeholders(text: str) -> int | None:
     ``(`` is an operator, a keyword or a function of the short lists above, or
     the table of an INSERT; so the statement calls nothing else, wherever a
     value gets to. No placeholder is in quotes, before a letter, a digit or a
-    quote, or where a name stands. There is no second statement, no comment,
+    quote, or where a name stands. There is no second statement, also none
+    without a semicolon (``_ONCE``), no comment,
     and no ``%`` that is not a placeholder, which another formatting would read.
     """
     if _REFUSED.search(text) or any(_ANY.search(part) for part in _QUOTED.findall(text)):
@@ -64,6 +74,8 @@ def placeholders(text: str) -> int | None:
     count, opened = 0, list[str]()
     for index, (kind, token) in enumerate(tokens):
         before = tokens[index - 1][1] if index else ""
+        if token in _ONCE and index and not (token == "into" and before == "insert"):
+            return None
         if kind == "place":
             in_place_of_a_table = before == "(" and opened[-1] in ("from", "join")
             if before not in _BEFORE_VALUE or in_place_of_a_table:

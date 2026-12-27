@@ -647,6 +647,26 @@ def test_a_claim_that_blocks_is_never_lost_in_one_that_does_not(
     assert result.merged_net_new == len(claims) - 1
 
 
+def test_the_lines_of_a_merged_claim_are_kept_for_the_stability_check(tmp_path: Path) -> None:
+    seen: list[StabilityAsk] = []
+
+    def stability(ask: StabilityAsk) -> StabilityOutcome:
+        seen.append(ask)
+        return StabilityOutcome({}, {})
+
+    ctx = _ctx(tmp_path, manifest=RULES)
+    triaged = _triaged(_scanner())
+    wide = _claim(lines=(4, 6), rule=BLOCK_RULE)
+    verified = _verify(ctx, triaged, BLOCKS, wide)
+    steps = Steps(stability=stability)
+    run_corroboration(
+        ctx, triaged, verified, FakeLLM(), eligibility=ELIGIBLE, options=None, steps=steps
+    )
+    (entry,) = seen[0].net_new
+    assert entry.finding.lines == LineRange(start=5, end=5)
+    assert entry.places == (LineRange(start=5, end=5), LineRange(start=4, end=6))
+
+
 def test_of_claims_that_all_do_not_block_the_first_stays(tmp_path: Path) -> None:
     result = _run(tmp_path, _claim(), _claim(lines=(5, 6), rule=ADVISE_RULE), manifest=RULES)
     entry = _one(result)

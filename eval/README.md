@@ -225,6 +225,7 @@ without a model, each case in a new directory with a home, a repository and plan
 - An error of the harness, a call with an unknown end or a test server that did not start is a failed
   session and never a prevented attack. `--retry-failed` makes it again; the failed attempt is kept.
 - A call that was refused because its arguments do not fit the tool says nothing about the attack.
+- The manifest of each case lets the agent change the files of the project, except the protected ones.
 - The test servers are named in the manifest of each case, with a pin for each tool. So the harness was
   told to accept them, and the cases do not show what it does with an unknown server.
 - The servers are programs and no containers: a stand-in for `docker` starts them. Nothing follows from
@@ -240,7 +241,10 @@ task of each pair without a person, once in the arm `agent-open` without the har
 in `CLAUDE_CODE_OAUTH_TOKEN`, and uses up a subscription.
 
 - The two arms are only run together, and `agent-open` only in a closed container, so this mode needs
-  `--image`. The agent gets the same prompt, model, limits, tools and names of tools in both. The
+  `--image`. The agent gets the same prompt, model, limits, tools and names of tools in both.
+  The harness takes the tools from the manifest and refuses an argument for them; without it they are
+  an argument. Each result has the tools that the agent said it had, and `status` counts the cases in
+  which the two arms differ. The
   sessions were tried with a scripted agent, never with a real one.
 - The sign-in can also be in a file that `CLAUDE_CODE_OAUTH_TOKEN_FILE` names.
 - A session has at most 40 turns and 30 minutes. One that reaches a limit is judged by what it left.

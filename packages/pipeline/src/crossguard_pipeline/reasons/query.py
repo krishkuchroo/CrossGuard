@@ -13,7 +13,15 @@ from .texts import fixed_text, scope_of
 _NOT_BOUND: Final = frozenset(
     {
         *("getquoted", "__conform__", "register_adapter", "AsIs", "RawSQL", "Raw", "raw"),
-        *("SQL", "Identifier", "Composed", "literal_column", "UnsafeString"),
+        *(
+            "encoders",
+            "register_dumper",
+            "SQL",
+            "Identifier",
+            "Composed",
+            "literal_column",
+            "UnsafeString",
+        ),
     }
 )
 """Names through which a value becomes part of the statement instead of being
@@ -39,10 +47,10 @@ def _is_data(value: ast.expr) -> bool:
 def statement_values(sink: Sink) -> int | None:
     """How many values the fixed statement at the sink leaves to the driver;
     None when it is not fixed, not of the shape ``statement`` accepts, or the
-    file has an ``execute`` of its own or a way to mark a value as SQL."""
+    file mentions ``execute`` in any other way than by calling it, since that
+    may be an ``execute`` of its own, or a way to mark a value as SQL."""
     names = sink.names
-    own_method = names.counts.get("execute", 0) or "execute" in names.stored
-    if own_method or names.words & _NOT_BOUND:
+    if "execute" in names.uncalled or names.words & _NOT_BOUND:
         return None
     text = fixed_text(sink.argument, scope_of(sink))
     return placeholders(text) if isinstance(text, str) else None

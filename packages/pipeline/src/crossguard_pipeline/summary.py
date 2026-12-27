@@ -34,6 +34,7 @@ from crossguard_contracts import (
     DecisionRecord,
     Finding,
     FindingClass,
+    FindingSource,
     GateMode,
     Novelty,
     PatchProposal,
@@ -162,15 +163,19 @@ class _Section:
     """Renders the items one at a time, so those left out cost nothing."""
     severities: tuple[Severity, ...] = ()
     """Of findings: the severity of each item, in the order of the items."""
+    scanned: tuple[bool, ...] = ()
+    """Of findings: whether a scanner reported the item, in the same order."""
 
 
 def _more(section: _Section, taken: int) -> str:
     """How many items were left out, and for findings the highest severity
-    among them, so that a cut never hides that something grave is there."""
+    among them and how many a scanner reported, so that a cut never hides that
+    something grave is there, nor a flood of the model's own what a tool found."""
     text = f"- and {_literal(section.count - taken)} more"
     left = section.severities[taken:]
     if left:
         text += f", the highest severity among them `{_literal(min(left, key=_rank))}`"
+        text += f", reported by a scanner: {_literal(sum(section.scanned[taken:]))}"
     return text
 
 
@@ -361,7 +366,8 @@ def _finding_sections(record: RunRecord, records: _Records) -> list[_Section]:
 
         heading = title + f" ({_literal(len(group))})"
         severities = tuple(finding.severity for finding in group)
-        sections.append(_Section(heading, len(group), items, severities))
+        scanned = tuple(finding.source is FindingSource.SCANNER for finding in group)
+        sections.append(_Section(heading, len(group), items, severities, scanned))
     return sections
 
 
@@ -573,7 +579,7 @@ def render_summary(
     the sections take whole items in order, and a section stops at its first
     item that no longer fits and says how many it left out. Findings go by
     severity, the highest first, and the line about those left out names the
-    highest among them. Nothing is cut
+    highest among them and how many of them a scanner reported. Nothing is cut
     after it has been rendered, so no line ends inside a code span.
     """
     records = _Records(record)

@@ -685,7 +685,10 @@ def test_a_long_patch_shows_120_lines_and_the_number_left_out() -> None:
 def _counts(text: str, heading: str) -> tuple[int, int]:
     """Items shown under a heading, and the number its last line says were left out."""
     body = _section(text, heading)
-    more = re.fullmatch(r"- and (\d+) more(, the highest severity among them `\w+`)?", body[-1])
+    more = re.fullmatch(
+        r"- and (\d+) more(, the highest severity among them `\w+`, reported by a scanner: \d+)?",
+        body[-1],
+    )
     shown = sum(1 for line in body if line.startswith("- ")) - (1 if more else 0)
     return shown, int(more.group(1)) if more else 0
 
@@ -747,7 +750,26 @@ def test_a_flood_cannot_push_a_grave_finding_out_of_the_summary() -> None:
     text = render_summary(_gated(*flood, grave, ledger_head=LEDGER_HEAD))
     body = _section(text, "## Advisory (1001)")
     assert "`ffff:0`" in body[0]
-    assert body[-1].endswith(" more, the highest severity among them `low`")
+    assert re.search(
+        r" more, the highest severity among them `low`, reported by a scanner: \d+$", body[-1]
+    )
+
+
+def test_the_line_about_what_was_left_out_counts_what_a_scanner_reported() -> None:
+    path = "_" * 300
+    own = [
+        _finding(
+            f"{n:04d}:0",
+            file=path,
+            severity=Severity.MEDIUM,
+            kind=FindingKind.LLM_NET_NEW,
+            source=FindingSource.LLM,
+        )
+        for n in range(1000)
+    ]
+    tools = [_finding(f"f{n:03d}:0", file=path, severity=Severity.MEDIUM) for n in range(7)]
+    body = _section(render_summary(_gated(*own, *tools)), "## Advisory (1007)")
+    assert body[-1].endswith("`medium`, reported by a scanner: 7")
 
 
 def test_the_line_about_what_was_left_out_names_the_highest_severity_among_it() -> None:
@@ -758,7 +780,7 @@ def test_the_line_about_what_was_left_out_names_the_highest_severity_among_it() 
     ]
     text = render_summary(_gated(*many, ledger_head=LEDGER_HEAD))
     body = _section(text, "## Advisory (1000)")
-    assert body[-1].endswith(" more, the highest severity among them `medium`")
+    assert " more, the highest severity among them `medium`, reported by a scanner: " in body[-1]
     assert len(text.encode("utf-8")) <= SUMMARY_MAX_BYTES
 
 

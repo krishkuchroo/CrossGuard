@@ -537,3 +537,50 @@ def test_a_name_too_long_to_hold_in_full_is_still_the_name(tmp_path: Path) -> No
     source = f"def {name}(value):\n    x = 1\n    return work(value)  # sink\n"
     assert _c1(tmp_path, source, name) == PASSED
     assert _c1(tmp_path, source, name[:-1]) == NO_SYMBOL
+
+
+def test_a_claim_names_a_call_written_in_other_letters_and_a_dismissal_does_not(
+    tmp_path: Path,
+) -> None:
+    """Python runs ``eval`` for the wide letters; the model writes it plainly."""
+    source = "value = read()\n\uff45val(value)  # sink\n"
+    ctx = _ctx(tmp_path, source)
+    head = HeadFiles(ctx)
+    cited = LineRange(start=2, end=2)
+    claim = NetNewFinding(
+        cwe="CWE-95",
+        cited_file=PATH,
+        cited_lines=cited,
+        cited_symbol="eval",
+        evidence_quote="\uff45val(value)",
+        rationale="r",
+    )
+    envelope = _envelope(PATH, 2)
+    assert ground_claim(claim, envelope, head, ChangedWindows(ctx, head)) is None
+    other = claim.model_copy(update={"cited_symbol": "exec"})
+    reason = ground_claim(other, envelope, head, ChangedWindows(ctx, head))
+    assert reason is GroundingDetail.SYMBOL_NOT_FOUND
+    finding = examples.finding().model_copy(update={"file": PATH, "lines": cited})
+    verdict = FindingVerdict(
+        finding_id=finding.finding_id,
+        disposition=Disposition.FALSE_POSITIVE,
+        reason_code=ReasonCode.CONSTANT_INPUT,
+        cited_file=PATH,
+        cited_lines=cited,
+        cited_symbol="eval",
+        evidence_quote="\uff45val(value)",
+    )
+    check = ground_verdict(verdict, finding, envelope, head)
+    assert check is not None and check.detail == NO_SYMBOL
+
+
+def test_the_places_of_code_held_over_all_files_are_bounded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("crossguard_pipeline.corroboration.head.MAX_PLACES", 5)
+    paths = [f"app/m{n}.py" for n in range(4)]
+    contexts = [_ctx(tmp_path, "a = b\n", path) for path in paths]
+    head = HeadFiles(contexts[0])
+    for path in [*paths, *paths]:
+        assert head.code(path) == ((0, 1), (4, 5))
+        assert sum(len(kept) for kept in head._code.values()) <= 5  # pyright: ignore[reportPrivateUsage]

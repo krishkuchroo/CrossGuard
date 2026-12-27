@@ -33,6 +33,7 @@ from crossguard_contracts import (
     FindingKind,
     FindingSource,
     FindingVerdict,
+    LineRange,
     NetNewFinding,
     ReasonCode,
     VerdictEnvelope,
@@ -87,6 +88,8 @@ class NetNewEntry:
     """The cited rule's id as the default branch's manifest writes it, or ``None``."""
     checks: tuple[Check, ...]
     """The checks written so far."""
+    places: tuple[LineRange, ...] = ()
+    """The lines of the claim and of every claim merged into it."""
 
 
 @dataclass(frozen=True)
@@ -266,8 +269,9 @@ def run_corroboration(
             finding=finding,
             manifest_rule=rule,
             checks=(grounded,),
+            places=places,
         )
-        for index, (claim, finding, rule, envelope_index) in enumerate(made.kept)
+        for index, (claim, finding, rule, envelope_index, places) in enumerate(made.kept)
     ]
 
     asks = _reason_asks(entries)
@@ -310,7 +314,7 @@ def run_corroboration(
                 checks=(*entry.checks, *_named(outcome.net_new_checks, entry.index, C3)),
                 manifest_rule=rule,
             )
-            for entry, (_, _, rule, _) in zip(net_new, made.kept, strict=True)
+            for entry, (_, _, rule, _, _) in zip(net_new, made.kept, strict=True)
         ),
         dropped_ungrounded=sum(1 for entry in entries if _failed(entry.checks, C1))
         + sum(dropped.count for dropped in made.dropped),
