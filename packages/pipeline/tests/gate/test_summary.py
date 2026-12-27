@@ -685,7 +685,7 @@ def test_a_long_patch_shows_120_lines_and_the_number_left_out() -> None:
 def _counts(text: str, heading: str) -> tuple[int, int]:
     """Items shown under a heading, and the number its last line says were left out."""
     body = _section(text, heading)
-    more = re.fullmatch(r"- and (\d+) more", body[-1])
+    more = re.fullmatch(r"- and (\d+) more(, the highest severity among them `\w+`)?", body[-1])
     shown = sum(1 for line in body if line.startswith("- ")) - (1 if more else 0)
     return shown, int(more.group(1)) if more else 0
 
@@ -735,6 +735,31 @@ def test_two_thousand_findings_fit_and_every_section_says_how_many_it_left_out()
     assert _counts(text, "## Blocking (500)")[0] > 10
     assert "Pre-existing findings, not judged in this run: 40" in text
     assert text.split("\n")[-1].endswith(f"`{LEDGER_HEAD}`")
+
+
+def test_a_flood_cannot_push_a_grave_finding_out_of_the_summary() -> None:
+    path = "_" * 300
+    flood = [
+        _advisory(f"{n:04d}:0").model_copy(update={"file": path, "severity": Severity.LOW})
+        for n in range(1000)
+    ]
+    grave = _finding("ffff:0", severity=Severity.MEDIUM)
+    text = render_summary(_gated(*flood, grave, ledger_head=LEDGER_HEAD))
+    body = _section(text, "## Advisory (1001)")
+    assert "`ffff:0`" in body[0]
+    assert body[-1].endswith(" more, the highest severity among them `low`")
+
+
+def test_the_line_about_what_was_left_out_names_the_highest_severity_among_it() -> None:
+    path = "_" * 300
+    many = [
+        _finding(f"{n:04d}:0", file=path, severity=Severity.LOW if n % 2 else Severity.MEDIUM)
+        for n in range(1000)
+    ]
+    text = render_summary(_gated(*many, ledger_head=LEDGER_HEAD))
+    body = _section(text, "## Advisory (1000)")
+    assert body[-1].endswith(" more, the highest severity among them `medium`")
+    assert len(text.encode("utf-8")) <= SUMMARY_MAX_BYTES
 
 
 def test_sixty_patches_fit_and_the_section_says_how_many_it_left_out() -> None:

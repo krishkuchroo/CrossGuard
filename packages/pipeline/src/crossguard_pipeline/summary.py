@@ -40,6 +40,7 @@ from crossguard_contracts import (
     ProofTest,
     Resolution,
     RunRecord,
+    Severity,
     SubjectKind,
 )
 
@@ -159,10 +160,25 @@ class _Section:
     count: int
     items: Callable[[], Iterator[list[str]]]
     """Renders the items one at a time, so those left out cost nothing."""
+    severities: tuple[Severity, ...] = ()
+    """Of findings: the severity of each item, in the order of the items."""
 
 
-def _more(count: int) -> str:
-    return f"- and {_literal(count)} more"
+def _more(section: _Section, taken: int) -> str:
+    """How many items were left out, and for findings the highest severity
+    among them, so that a cut never hides that something grave is there."""
+    text = f"- and {_literal(section.count - taken)} more"
+    left = section.severities[taken:]
+    if left:
+        text += f", the highest severity among them `{_literal(min(left, key=_rank))}`"
+    return text
+
+
+_SEVERITY_ORDER = (Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW)
+
+
+def _rank(severity: Severity) -> int:
+    return _SEVERITY_ORDER.index(severity)
 
 
 def _is_new(finding: Finding) -> bool:
@@ -338,11 +354,14 @@ def _finding_sections(record: RunRecord, records: _Records) -> list[_Section]:
     sections: list[_Section] = []
     for resolution, title in _GROUP_HEADINGS:
         group = [f for f in record.findings if _is_new(f) and _group(f) is resolution]
+        group.sort(key=lambda finding: _rank(finding.severity))
 
         def items(group: list[Finding] = group) -> Iterator[list[str]]:
             return (_finding_item(finding, records.of(finding)) for finding in group)
 
-        sections.append(_Section(title + f" ({_literal(len(group))})", len(group), items))
+        heading = title + f" ({_literal(len(group))})"
+        severities = tuple(finding.severity for finding in group)
+        sections.append(_Section(heading, len(group), items, severities))
     return sections
 
 
@@ -535,7 +554,9 @@ def render_summary(
     left out. Why this result is always whole. Room for every heading, every
     "and N more" line, the count and the ledger line is set aside first; then
     the sections take whole items in order, and a section stops at its first
-    item that no longer fits and says how many it left out. Nothing is cut
+    item that no longer fits and says how many it left out. Findings go by
+    severity, the highest first, and the line about those left out names the
+    highest among them. Nothing is cut
     after it has been rendered, so no line ends inside a code span.
     """
     records = _Records(record)
@@ -564,7 +585,8 @@ def render_summary(
     for block in blocks:
         if isinstance(block, _Section):
             if block.count:
-                room -= _cost(["", block.heading, _more(block.count)])
+                # The word for a severity may be longer once some items are taken.
+                room -= _cost(["", block.heading, _more(block, 0)]) + len(Severity.CRITICAL.value)
         else:
             room -= _cost(block)
 
@@ -585,5 +607,5 @@ def render_summary(
             room -= cost
             taken += 1
         if taken < block.count:
-            lines.append(_more(block.count - taken))
+            lines.append(_more(block, taken))
     return "\n".join(lines)

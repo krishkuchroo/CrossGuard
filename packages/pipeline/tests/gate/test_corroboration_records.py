@@ -197,12 +197,18 @@ def test_a_medium_dismissal_with_c1_and_c2_is_dismissed() -> None:
     assert _lines(record) == [("c1", True, ""), ("c2", True, "")]
 
 
-def test_a_low_dismissal_with_c2_not_passed_is_dismissed_and_names_both() -> None:
+def test_a_low_finding_stays_when_c2_was_run_and_did_not_pass() -> None:
     record, finding, _ = _decided(Severity.LOW, C1, C2_FAILED)
 
+    assert record.rule_id == "gate.sast-low-open"
+    assert finding.resolution is Resolution.ADVISORY
+    assert _lines(record) == [("c2", False, "cannot-confirm"), OPINION, ("c1", True, "")]
+
+
+def test_a_low_dismissal_does_not_need_a_c2_that_was_not_run() -> None:
+    record, _, _ = _decided(Severity.LOW, C1)
     assert record.rule_id == "gate.dismissed"
-    assert finding.resolution is Resolution.OK
-    assert _lines(record) == [("c1", True, ""), ("c2", False, "cannot-confirm")]
+    assert _lines(record) == [("c1", True, "")]
 
 
 @pytest.mark.parametrize("severity", [Severity.HIGH, Severity.CRITICAL])

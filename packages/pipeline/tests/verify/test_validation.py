@@ -261,21 +261,25 @@ _TEXT_CAPS = {
 
 
 @pytest.mark.parametrize("field", sorted(_TEXT_CAPS))
-def test_a_text_over_its_cap_makes_the_whole_output_invalid(field: str) -> None:
+def test_a_text_over_its_cap_drops_that_entry_and_no_other(field: str) -> None:
     cap = _TEXT_CAPS[field]
-
-    def output(length: int, *, as_verdict: bool) -> str:
+    for length, kept in ((cap, True), (cap + 1, False)):
         text = "x" * length
-        if as_verdict:
-            claim = _claim("a1:0").model_copy(update={field: text})
-            return Verdict(verdicts=[claim]).model_dump_json()
-        return Verdict(
-            net_new_findings=[_net_new(A).model_copy(update={field: text})]
-        ).model_dump_json()
-
-    for as_verdict in (True, False):
-        assert parse_verdict(output(cap, as_verdict=as_verdict)) is not None
-        assert parse_verdict(output(cap + 1, as_verdict=as_verdict)) is None
+        given_files = {A, text}
+        long_verdict = _claim("a1:0").model_copy(update={field: text})
+        long_claim = _net_new(A).model_copy(update={field: text})
+        verdict = Verdict(
+            verdicts=[long_verdict, _claim("b2:0")], net_new_findings=[long_claim, _net_new(A)]
+        )
+        parsed = parse_verdict(verdict.model_dump_json())
+        assert parsed == verdict, "one long text does not make the answer invalid"
+        settled = settle(verdict, ["a1:0", "b2:0"], given_files)
+        assert settled.verdict.verdicts == [
+            long_verdict if kept else _human("a1:0"),
+            _claim("b2:0"),
+        ]
+        assert settled.verdict.net_new_findings == [*([long_claim] if kept else []), _net_new(A)]
+        assert (settled.dropped_verdicts, settled.dropped_net_new) == (int(not kept),) * 2
 
 
 def test_more_verdicts_or_net_new_findings_than_the_caps_make_the_output_invalid() -> None:
@@ -309,9 +313,7 @@ def test_two_invalid_answers_and_then_a_valid_one(tmp_path: Path) -> None:
 
 
 def test_an_answer_over_a_cap_counts_as_an_invalid_answer(tmp_path: Path) -> None:
-    over = Verdict(
-        net_new_findings=[_net_new(A, quote="x" * (MAX_EVIDENCE_QUOTE_CHARS + 1))]
-    ).model_dump_json()
+    over = Verdict(net_new_findings=[_net_new(A)] * (MAX_NET_NEW_FINDINGS + 1)).model_dump_json()
     llm = FakeLLM([over, COMPLETE])
 
     result = verify(_ctx(tmp_path), TRIAGED, ELIGIBLE, llm)

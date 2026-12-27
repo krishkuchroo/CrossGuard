@@ -23,7 +23,7 @@ class GroundingDetail(StrEnum):
     QUOTE_NOT_FOUND = "quote-not-found"
     """The quote is not in the cited lines of the head commit as written."""
     QUOTE_WITHOUT_CODE = "quote-without-code"
-    """The quote is there, and no whole name or literal of the code is in it: a
+    """Of a dismissal: the quote is there, and no whole name or literal of the code is in it: a
     bracket, a part of a word, a comment, a docstring."""
     SYMBOL_NOT_FOUND = "symbol-not-found"
     """The symbol is not in the cited lines as a whole identifier, and it is not
