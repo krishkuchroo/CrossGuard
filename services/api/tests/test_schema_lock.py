@@ -9,7 +9,8 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -42,11 +43,9 @@ class RecordingConnection:
     def __init__(self) -> None:
         self.statements: list[str] = []
 
-    def __enter__(self) -> RecordingConnection:
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        pass
+    @contextmanager
+    def transaction(self) -> Generator[None]:
+        yield
 
     def execute(self, statement: str, params: tuple[object, ...] = ()) -> SimpleNamespace:
         self.statements.append(statement)
@@ -62,12 +61,19 @@ def test_all_three_stores_take_one_lock_before_the_first_table() -> None:
 
     for ensure in ensure_all(connect):
         ensure()
-    assert len(opened) == 3
-    for made in opened:
-        assert made.statements[0].startswith("SELECT pg_advisory_xact_lock(")
-        assert made.statements[1].startswith("CREATE TABLE")
-        assert sum("advisory" in statement for statement in made.statements) == 1
-    assert len({made.statements[0] for made in opened}) == 1
+    # the first two stores share one database, and so one connection
+    state_and_content, audit = opened
+    split = state_and_content.statements.index("SELECT 1")
+    transactions = (
+        state_and_content.statements[:split],
+        state_and_content.statements[split + 1 :],
+        audit.statements,
+    )
+    for statements in transactions:
+        assert statements[0].startswith("SELECT pg_advisory_xact_lock(")
+        assert statements[1].startswith("CREATE TABLE")
+        assert sum("advisory" in statement for statement in statements) == 1
+    assert len({statements[0] for statements in transactions}) == 1
 
 
 def test_sqlite_gets_no_such_statement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

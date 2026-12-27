@@ -58,6 +58,12 @@ again inside a model call is the pipeline's decision. After the last try the rev
 ``abort`` as one failed check; when ``prepare`` is what failed, it ends as cancelled and the head
 is started again, up to ``activities.MAX_ATTEMPTS``.
 
+Order under load. A queue is not first come, first served: the step that is nearer to the end of a
+review goes first (``PRIORITIES``), so that a review that has begun ends before the next one is
+scanned. Without that, all scans of a burst ran before any of the short steps after them, and with
+200 pull requests at once nearly every review passed its time limit with only its scan done. The
+server decides the order; one that does not know priorities takes the tasks as they come.
+
 The time limits above win. Once the body timer has fired the attempt ends as timed out. A stage
 that fails so late that the wait before its next try would pass ``schedule_to_close`` has no
 further try either, and the attempt ends as failed. A worker that is killed is noticed only at
@@ -75,7 +81,7 @@ import asyncio
 from datetime import timedelta
 
 from temporalio import workflow
-from temporalio.common import RetryPolicy
+from temporalio.common import Priority, RetryPolicy
 from temporalio.exceptions import is_cancelled_exception
 
 with workflow.unsafe.imports_passed_through():
@@ -131,6 +137,31 @@ STAGE_RETRIES: dict[str, RetryPolicy] = {
     )
     for name, tries in STAGE_TRIES.items()
 }
+
+PRIORITIES: dict[str, Priority] = {
+    name: Priority(priority_key=key)
+    for name, key in {
+        # github; the first two are equal, because ``prepare`` makes the Check Run people wait for
+        "prepare": 3,
+        "check_eligibility": 3,
+        "conclude": 1,
+        "abort": 1,
+        "finish": 1,
+        # scan
+        "scan": 4,
+        "manifest_checks": 3,
+        "triage": 2,
+        "gate": 1,
+        # llm
+        "verify": 4,
+        "corroborate": 3,
+        "request_proof": 2,
+        "propose_patch": 1,
+        # sandbox
+        "verify_patch": 1,
+    }.items()
+}
+"""Activity name to its place in its queue: the lowest number runs first. A server takes 1 to 5."""
 
 CLEANUP_RETRIES = RetryPolicy(
     maximum_attempts=3, non_retryable_error_types=list(NON_RETRYABLE_TYPES)
@@ -249,6 +280,7 @@ class PRReviewWorkflow:
                     latest - workflow.now() if name != REVIEW_ORDER[-1] else None
                 ),
                 retry_policy=STAGE_RETRIES[name],
+                priority=PRIORITIES[name],
                 cancellation_type=STAGE_CANCELLATION,
                 result_type=StageResult,
             )
@@ -283,5 +315,6 @@ class PRReviewWorkflow:
             task_queue=QUEUE_NAMES["github"],
             start_to_close_timeout=START_TO_CLOSE["github"],
             retry_policy=CLEANUP_RETRIES,
+            priority=PRIORITIES[name],
             result_type=StageResult,
         )
