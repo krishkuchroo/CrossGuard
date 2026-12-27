@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import os
 import threading
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import cast
 from uuid import uuid4
@@ -23,7 +25,7 @@ from crossguard_audit import (
     PostgresChainStore,
     StoreUnavailableError,
 )
-from crossguard_audit.postgres_store import Connect
+from crossguard_audit.connections import Connect
 from crossguard_contracts import AuditEventDraft, Surface, verify_stored_chain
 
 FAKE_SECRET = "fake-" + "p" * 10
@@ -81,10 +83,9 @@ class RecordingConnection:
     def __init__(self) -> None:
         self.statements: list[str] = []
 
-    def __enter__(self) -> RecordingConnection:
-        return self
-
-    def __exit__(self, *exc: object) -> None:
+    @contextmanager
+    def transaction(self) -> Generator[None]:
+        yield
         self.statements.append("END")
 
     def execute(self, statement: str) -> None:

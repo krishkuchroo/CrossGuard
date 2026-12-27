@@ -2,20 +2,22 @@
 
 SQL is written once with ``?`` markers: SQLite takes it as written and Postgres gets ``%s``.
 Every statement is a literal constant and values travel only as bound parameters; no SQL text
-contains ``%``. Each ``transaction()`` opens its own connection, so a transaction is the unit of
-atomicity.
+contains ``%``. A transaction is the unit of atomicity. SQLite gets a new connection for each one;
+those to Postgres are kept and used again (``crossguard_audit.connections``).
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import Final, LiteralString, Protocol
 
 import psycopg
 from psycopg.rows import TupleRow
+
+from crossguard_audit.connections import Connect, KeptConnections, connect_with
 
 Param = str | int | None
 Row = tuple[object, ...]
@@ -102,9 +104,6 @@ class SqliteDatabase:
             conn.close()
 
 
-Connect = Callable[[], psycopg.Connection[TupleRow]]
-
-
 def _pg(sql: LiteralString) -> LiteralString:
     return sql.replace("?", "%s")
 
@@ -137,15 +136,7 @@ class PostgresDatabase:
     def __init__(self, dsn: str | None = None, *, connect: Connect | None = None) -> None:
         if (dsn is None) == (connect is None):
             raise ValueError("give exactly one of the parameters dsn and connect")
-        if connect is not None:
-            self._connect: Connect = connect
-        else:
-            given = dsn or ""
-
-            def _from_dsn() -> psycopg.Connection[TupleRow]:
-                return psycopg.connect(given)
-
-            self._connect = _from_dsn
+        self._kept = KeptConnections(connect_with(dsn or "") if connect is None else connect)
 
     def __repr__(self) -> str:
         return "PostgresDatabase(<connection settings hidden>)"
@@ -153,8 +144,8 @@ class PostgresDatabase:
     @contextmanager
     def transaction(self) -> Generator[Tx]:
         try:
-            conn = self._connect()
+            conn = self._kept.take()
         except psycopg.OperationalError:
             raise StateUnavailableError("cannot connect to the Postgres state store") from None
-        with conn:
+        with self._kept.transaction(conn):
             yield _PostgresTx(conn)
