@@ -44,6 +44,7 @@ from crossguard_worker.messages import (
 from crossguard_worker.workflow import (
     BODY_TIMEOUT,
     EXECUTION_TIMEOUT,
+    PRIORITIES,
     START_TO_CLOSE,
     PRReviewWorkflow,
 )
@@ -76,6 +77,8 @@ class Scheduled:
     """The seconds the server waits between those tries."""
     final_errors: tuple[str, ...]
     """The error types after which the server does not try again."""
+    priority: int
+    """Its place in its queue; 0 if the workflow named none."""
 
 
 @dataclass(frozen=True)
@@ -197,6 +200,7 @@ class Driver:
                         body.retry_policy.maximum_attempts,
                         waits_of(body.retry_policy),
                         tuple(body.retry_policy.non_retryable_error_types),
+                        body.priority.priority_key,
                     )
                 )
             elif kind == "request_cancel_activity":
@@ -303,6 +307,7 @@ def test_a_healthy_run_schedules_every_stage_in_order_on_its_queue_then_finish()
             seen.append(item)
             commands = driver.complete(item)
         assert [item.name for item in seen] == [*REVIEW_ORDER, "finish"]
+        assert all(item.priority == PRIORITIES[item.name].priority_key for item in seen)
         for item in seen[:-1]:
             queue = ACTIVITY_QUEUES[item.name]
             assert item.queue == QUEUE_NAMES[queue]
