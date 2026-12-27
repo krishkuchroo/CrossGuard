@@ -16,7 +16,7 @@ A high or critical finding needs all three, a medium one C1 and C2. For a low on
 
 C2 confirms a small set of forms that are known to be safe and refuses everything else. A form it refuses wrongly stays open for a person.
 
-## Known gaps of C2
+## Known gaps
 
 **C2 reads the file of the finding and no other.** So it does not see:
 
@@ -24,4 +24,6 @@ C2 confirms a small set of forms that are known to be safe and refuses everythin
 - code in another module that changes a local variable or a library this file uses;
 - a value that another module marked as SQL.
 
-Each has a test that is expected to fail (`tests/reasons`). The sentence shown with a dismissal says so as well.
+**The check of a patch looks at the reported call.** Another call the patch adds is refused when its name starts with `execute`, or when it is given a string built with `%`, `+`, `.format` or an f-string. A value handed over in any other form, such as `callproc(name, ...)`, `.replace`, `.join` or a string built in steps, is not refused.
+
+Each has a test that is expected to fail (`tests/reasons`, `tests/patch_acceptance`). The sentence shown with a dismissal names the first gap as well.

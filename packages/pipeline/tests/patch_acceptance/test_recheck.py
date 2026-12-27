@@ -313,6 +313,30 @@ def test_a_patch_may_add_a_call_that_is_given_no_built_string(tmp_path: Path, mo
     assert _recheck(tmp_path, B608, SQL_STEPS, SQL_STEPS_BODY, FIXED_STEPS + more).passed
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="known gap: another call the patch adds is refused by the name of the callee and the "
+    "form of its arguments, and a value reaches a statement in more forms than can be listed",
+)
+@pytest.mark.parametrize(
+    ("steps", "call"),
+    [
+        ("q = name", "cur.callproc(name, (name,))"),
+        ("q = name", "cur.fetch(q)"),
+        ('q = base.replace("?", name)', "cur.fetch(q)"),
+        ('q = " ".join([base, name])', "cur.fetch(q)"),
+        ("q = base\n    q += name", "cur.fetch(q)"),
+    ],
+    ids=["a name", "a query", "replaced", "joined", "in steps"],
+)
+def test_a_patch_that_adds_a_call_in_another_form_is_refused(
+    tmp_path: Path, steps: str, call: str
+) -> None:
+    head = SQL_STEPS.replace("name):\n", f"name):\n    {steps}\n")
+    patched = f"{FIXED_STEPS}\n    {call}"
+    assert not _recheck(tmp_path, B608, head, SQL_STEPS_BODY, patched).passed
+
+
 def test_a_patch_that_changes_another_call_that_runs_a_statement_is_refused(
     tmp_path: Path,
 ) -> None:

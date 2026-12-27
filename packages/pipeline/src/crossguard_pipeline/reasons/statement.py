@@ -26,7 +26,8 @@ _ONCE: Final = frozenset(
     {"insert", "update", "delete", "merge", "exec", "execute", "call", "into", "outfile", "."}
 )
 """Words that start or run another statement, write a file, or join a name to
-one that stands apart from it. ``into`` has its place after ``insert``."""
+one that stands apart from it, as a word that ends in a dot does. ``into`` has
+its place after ``insert``."""
 
 _KEYWORDS: Final = frozenset(
     {
@@ -75,6 +76,8 @@ def placeholders(text: str) -> int | None:
     for index, (kind, token) in enumerate(tokens):
         before = tokens[index - 1][1] if index else ""
         if token in _ONCE and index and not (token == "into" and before == "insert"):
+            return None
+        if kind == "word" and token.endswith("."):
             return None
         if kind == "place":
             in_place_of_a_table = before == "(" and opened[-1] in ("from", "join")
