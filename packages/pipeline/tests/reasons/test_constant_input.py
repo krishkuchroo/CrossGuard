@@ -109,12 +109,16 @@ def test_the_confirmed_forms_hold_at_every_family() -> None:
             "import requests\n\n\ndef f():\n"
             '    return requests.get("https://example.org")  # sink\n'
         ),
-        PICKLE: 'import pickle\n\n\ndef f():\n    return pickle.loads(b"\\x80\\x04N.")  # sink\n',
         YAML: 'import yaml\n\n\ndef f():\n    return yaml.load("a: 1")  # sink\n',
         B603: 'import subprocess\n\n\ndef f():\n    return subprocess.run(["ls", "-l"])  # sink\n',
     }
     for rule, src in cases.items():
         assert _constant(src, rule) == CONFIRMED, rule
+
+
+def test_bytes_to_unpickle_are_a_program_and_never_confirmed() -> None:
+    src = 'import pickle\n\n\ndef f():\n    return pickle.loads(b"\\x80\\x04N.")  # sink\n'
+    assert _constant(src, PICKLE) == CANNOT
 
 
 CALL = "subprocess.call(cmd, shell=True)  # sink"

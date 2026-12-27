@@ -29,9 +29,10 @@ from ..conformance.route_check import (
     route_violations,
 )
 from ..reasons import Trees, check_reason
-from ..reasons.dispatch import read_module
+from ..reasons.dispatch import read_module, sanitizer_families
 from ..reasons.outcome import ReasonDetail
 from ..reasons.sinks import CalleeKind, Sink, find_sink, row_for
+from ..reasons.unreachable import unreachable_branch
 from ..scanning.findings import digest_text, fingerprint
 from ..scanning.fs import read_regular
 from ..types import ReviewContext
@@ -157,14 +158,14 @@ def _recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: Patched
     trees = Trees(
         head=PythonTree.load(tree.root, max_bytes=limit),
         reference=None if reference is None else PythonTree.load(reference, max_bytes=limit),
-        sanitizers=tuple(rules.effective_trust_anchors().trusted_sanitizers),
+        sanitizers=sanitizer_families(rules),
     )
 
     def confirmed(reason: ReasonCode) -> bool:
         outcome = check_reason(reason, moved, patched, trees=trees)
         return outcome is not None and outcome.confirmed
 
-    if confirmed(ReasonCode.UNREACHABLE_BRANCH):
+    if unreachable_branch(patched_sink):
         return _refused(PatchDetail.EXCLUDED_FORM)
     for reason in CONFIRMING_REASONS:
         if confirmed(reason):

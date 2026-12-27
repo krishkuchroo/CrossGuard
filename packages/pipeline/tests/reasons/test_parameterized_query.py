@@ -49,7 +49,9 @@ BOUND = {
     "an f-string without a value in it": (
         'cur.execute(f"select * from t where a = %s", (y,))  # sink'
     ),
-    "percent formatting with a literal": 'cur.execute("select * from %s" % "t", (y,))  # sink',
+    "percent formatting with a literal": (
+        'cur.execute("select * from %s where a = ?" % "t", (y,))  # sink'
+    ),
     "concatenation of two literals": (
         'cur.execute("select * from t " + "where a = %s", (y,))  # sink'
     ),

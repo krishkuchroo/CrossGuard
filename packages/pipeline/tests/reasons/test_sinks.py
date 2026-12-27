@@ -335,6 +335,39 @@ def test_the_second_positional_is_the_url_of_a_request_call() -> None:
 
 
 DECOYS = {
+    "a bare name of the method": (
+        SQL,
+        "from db import execute\n\n\ndef f(cur, x):\n"
+        '    cur.execute("select " + "1", 1); execute("select " + x)  # sink\n',
+    ),
+    "a name the method is imported under": (
+        SQL,
+        "from db import execute as run\n\n\ndef f(cur, x):\n"
+        '    cur.execute("select " + "1", 1); run("select " + x)  # sink\n',
+    ),
+    "a name bound to the method": (
+        SQL,
+        "def f(cur, x):\n    run = cur.execute\n"
+        '    cur.execute("select " + "1", 1); run("select " + x)  # sink\n',
+    ),
+    "a built string in a later argument of the call": (
+        B608,
+        'def f(client, x):\n    client.execute("db", "select a from t where b = " + x)  # sink\n',
+    ),
+    "a built string next to a name in the first place": (
+        B608,
+        'def f(client, x):\n    db = "db"\n'
+        '    client.execute(db, f"select a from t where b = {x}")  # sink\n',
+    ),
+    "a built string among the values": (
+        B608,
+        "def f(cur, x):\n"
+        '    cur.execute("select a from t where b = %s", (f"select {x}",))  # sink\n',
+    ),
+    "a built string by keyword": (
+        B608,
+        'def f(cur, x):\n    cur.execute("db", query=f"select a from t where b = {x}")  # sink\n',
+    ),
     # The scanner follows an alias bound inside the function; the file's one
     # module-level import does not name it. The other call must not be taken.
     "an alias imported in the function": (
@@ -429,7 +462,10 @@ def test_other_calls_on_the_lines_do_not_hide_the_one_sink() -> None:
     assert _sink(src, SQL).callee.name == "execute"
     # A test that reports a string may have reported it in any call on the lines.
     assert _find(src, B608) is ReasonDetail.SINK_AMBIGUOUS
-    assert isinstance(_find(src.replace("x.strip()", "x").replace("len(x)", "x"), B608), Sink)
+    built = (
+        'def f(cur, x):\n    return cur.execute("select a from t where b = " + x, (x,))  # sink\n'
+    )
+    assert isinstance(_find(built, B608), Sink)
 
 
 @pytest.mark.parametrize(
