@@ -22,6 +22,10 @@ MAX_DEFINITIONS: Final = 250_000
 read first are let go, and read again when they are asked for. No file of the
 size cap has more than half as many."""
 
+MAX_PLACES: Final = 1_000_000
+"""The places of names and literals held at one time, over all files, in the
+same way."""
+
 Spans = tuple[tuple[int, int], ...]
 """Places in a file's text, the lines joined by ``\\n``: start and end, sorted."""
 
@@ -109,9 +113,7 @@ class HeadFiles:
         if path not in self._definitions:
             module = read_module(self.data(path)) if self.python(path) else None
             self._definitions[path] = () if module is None else scope_spans(module)
-            held = sum(map(len, self._definitions.values()))
-            while held > MAX_DEFINITIONS and len(self._definitions) > 1:
-                held -= len(self._definitions.pop(next(iter(self._definitions))))
+            _let_go(self._definitions, MAX_DEFINITIONS)
         return self._definitions[path]
 
     def code(self, path: str) -> Spans:
@@ -129,7 +131,16 @@ class HeadFiles:
             text = "\n".join(self.lines(path) or ())
             spans = _token_spans(text) if self.python(path) else None
             self._code[path] = _word_spans(text) if spans is None else spans
+            _let_go(self._code, MAX_PLACES)
         return self._code[path]
+
+
+def _let_go[T](held: dict[str, tuple[T, ...]], most: int) -> None:
+    """Drop the entries that were made first until at most ``most`` items are
+    held. The newest entry always stays."""
+    count = sum(map(len, held.values()))
+    while count > most and len(held) > 1:
+        count -= len(held.pop(next(iter(held))))
 
 
 def _token_spans(text: str) -> Spans | None:
