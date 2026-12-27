@@ -39,6 +39,7 @@ from .chunks import Chunk, plan_chunks
 from .material import build_material
 from .options import MODEL_ID_UNREPORTED, VerifyOptions
 from .prompt import (
+    COUNTED_PROMPT_BYTES,
     DELIMITER_RE,
     PROMPT_VERSION,
     SYSTEM_PROMPT,
@@ -55,8 +56,6 @@ DELIMITER_DRAWS: Final = 4
 SCHEMA_ATTEMPTS: Final = 3
 """Answers taken for one request: the first and at most two more (spec 5.2 step 5)."""
 
-_SYSTEM_PROMPT_BYTES: Final = len(SYSTEM_PROMPT.encode("utf-8"))
-
 
 def unsent(parts: InputParts, reason: NotSentReason) -> list[NotSent]:
     """One entry for each finding, and one for each file that has no finding here."""
@@ -72,12 +71,13 @@ def byte_limit(manifest: Manifest, llm: LLMProvider, options: VerifyOptions) -> 
 
     Anchor: ``gate.limits.max_diff_bytes`` of the default branch's manifest.
     When the primary provider is ``ollama`` it is also at most the byte cap of
-    ``options`` less the system prompt, because that cap is for both together.
+    ``options`` less the counted part of the system prompt
+    (``COUNTED_PROMPT_BYTES``), because that cap is for both together.
     A fallback never makes it smaller.
     """
     limit = manifest.gate.limits.max_diff_bytes
     if llm.provider is Provider.OLLAMA:
-        limit = min(limit, options.ollama_max_bytes - _SYSTEM_PROMPT_BYTES)
+        limit = min(limit, options.ollama_max_bytes - COUNTED_PROMPT_BYTES)
     return limit
 
 
@@ -88,8 +88,8 @@ class RunChunks:
     ``chunks`` is in sending order and holds every chunk, also those past the
     number a run sends. ``not_sent`` lists what no chunk holds and why: what
     the input builder left out, each file that does not fit a request alone
-    with the findings in it, and one entry when there is nothing at all to
-    show.
+    with the findings in it, and one entry when there is no line of the head
+    to show. What files lost makes no request on its own.
     """
 
     chunks: tuple[Chunk, ...]
@@ -154,6 +154,9 @@ class ChunkAnswer:
     over_cap: int = 0
     """Entries that were dropped because a text of theirs is over a cap, in the
     last answer that was asked for. They are among the dropped ones."""
+    without_lines: tuple[str, ...] = ()
+    """The files of the request without a line of the head, such as deleted
+    ones, that a dropped finding of the model's own is about; sorted."""
 
 
 def _draw_delimiter(parts: InputParts, source: Callable[[], str]) -> str | None:
@@ -175,7 +178,7 @@ def _fallback_for(request: LLMRequest, options: VerifyOptions) -> tuple[LLMProvi
     fallback = options.fallback
     if fallback is None or fallback.provider is not Provider.OLLAMA:
         return fallback, False
-    size = _SYSTEM_PROMPT_BYTES + len(request.input_text.encode("utf-8"))
+    size = COUNTED_PROMPT_BYTES + len(request.input_text.encode("utf-8"))
     if size > options.ollama_max_bytes:
         return None, True
     return fallback, False
@@ -330,7 +333,8 @@ def ask_chunk(
             waits=counts.waits,
         )
     shown = frozenset(file.path for file in parts.files if file.ranges)
-    settled = settle(verdict, given, shown)
+    named = frozenset(file.path for file in parts.files) - shown
+    settled = settle(verdict, given, shown, without_lines=named)
     return ChunkAnswer(
         envelope=_envelope(parts, request, response, settled.verdict),
         strict=True,
@@ -339,4 +343,5 @@ def ask_chunk(
         dropped_verdicts=settled.dropped_verdicts,
         dropped_net_new=settled.dropped_net_new,
         over_cap=settled.over_cap,
+        without_lines=settled.without_lines,
     )

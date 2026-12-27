@@ -117,20 +117,30 @@ class Settled:
     dropped_net_new: int
     over_cap: int = 0
     """Of the dropped entries of both kinds, those with a text over a cap."""
+    without_lines: tuple[str, ...] = ()
+    """The files without a line to cite that a dropped net-new finding is about, sorted."""
 
 
 def _needs_human(finding_id: str) -> FindingVerdict:
     return FindingVerdict(finding_id=finding_id, disposition=Disposition.NEEDS_HUMAN)
 
 
-def settle(verdict: Verdict, given_ids: Iterable[str], given_files: Collection[str]) -> Settled:
+def settle(
+    verdict: Verdict,
+    given_ids: Iterable[str],
+    given_files: Collection[str],
+    *,
+    without_lines: Collection[str] = (),
+) -> Settled:
     """Reduce a validated answer to what its request can stand for.
 
     Anchor: ``given_ids`` and ``given_files`` are the finding ids and the file
     paths that code put into the request; neither the pull request nor the
     model can add to them. A verdict for an id that was not given is dropped
     and counted. A net-new finding that cites a file the request did not hold
-    is dropped and counted. So is either when a text of it is over a cap
+    is dropped and counted; when it is one of ``without_lines``, the files the
+    request named and gave no line of the head of, the file is told as well,
+    in the string code put into the request. So is either dropped when a text of it is over a cap
     (``within_caps``). A given finding without a verdict gets
     ``needs_human``, and so does every given finding when the answer says
     ``insufficient_context``.
@@ -149,6 +159,7 @@ def settle(verdict: Verdict, given_ids: Iterable[str], given_files: Collection[s
     net_new = [
         n for n in verdict.net_new_findings if n.cited_file in given_files and within_caps(n)
     ]
+    cited = {n.cited_file for n in verdict.net_new_findings}
     return Settled(
         verdict=Verdict(
             verdicts=kept,
@@ -158,6 +169,7 @@ def settle(verdict: Verdict, given_ids: Iterable[str], given_files: Collection[s
         dropped_verdicts=len(verdict.verdicts) - len(answered),
         dropped_net_new=len(verdict.net_new_findings) - len(net_new),
         over_cap=over_caps(verdict),
+        without_lines=tuple(sorted(path for path in without_lines if path in cited)),
     )
 
 

@@ -509,6 +509,98 @@ CHANGED: dict[str, tuple[tuple[str, str, str], str, dict[str, str]]] = {
         'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
         {},
     ),
+    "through a module looked up in another": (
+        B603,
+        "import asyncio\n"
+        "import subprocess\n\n"
+        'w = getattr(getattr(asyncio, "subprocess"), "subprocess")\n'
+        "w.Popen.close = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through a module a pattern looks up": (
+        B603,
+        "import asyncio\n"
+        "import subprocess\n\n"
+        "match asyncio:\n"
+        "    case object(subprocess=object(subprocess=w)):\n"
+        "        w.Popen.close = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "handed to a class by a subscript": (
+        B603,
+        "import subprocess\n\n"
+        "from app.types import E\n\n\n"
+        "def g(p: E[subprocess]):\n"
+        "    return p\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "handed to a class in a union": (
+        B603,
+        "import subprocess\n\n"
+        "from app.types import E\n\n"
+        "last: E[int, subprocess.Popen] | None = None\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through the annotation of a parameter": (
+        B603,
+        "import inspect\n"
+        "import subprocess\n\n\n"
+        "def g(p: subprocess.Popen):\n"
+        "    return p\n\n\n"
+        'inspect.signature(g).parameters["p"].annotation.close = print\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through the annotation of a result": (
+        B603,
+        "import inspect\n"
+        "import subprocess\n\n\n"
+        "def g() -> subprocess.Popen:\n"
+        "    return go()\n\n\n"
+        "inspect.signature(g).return_annotation.close = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through all annotations of a function": (
+        B603,
+        "import inspect\n"
+        "import subprocess\n\n\n"
+        "def g(p: subprocess.Popen):\n"
+        "    return p\n\n\n"
+        'inspect.getfullargspec(g)[6]["p"].close = print\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through the field of a class": (
+        B603,
+        "import dataclasses\n"
+        "import subprocess\n\n\n"
+        "@dataclasses.dataclass\n"
+        "class D:\n"
+        "    p: subprocess.Popen\n\n\n"
+        "dataclasses.fields(D)[0].type.close = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through the table of the fields": (
+        B603,
+        "import dataclasses\nimport subprocess\n\n\n"
+        "@dataclasses.dataclass\nclass D:\n    p: subprocess.Popen\n\n\n"
+        'D.__dataclass_fields__["p"].type.close = print\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through an attribute of another library": (
+        B603,
+        "import asyncio\nimport subprocess\n\n"
+        "asyncio.subprocess.subprocess.Popen.close = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
     "through a method every object has": (
         B603,
         'import subprocess\n\nsubprocess.__delattr__("Popen")\n\n\n'
@@ -601,7 +693,7 @@ def test_fixed_and_harmless_options_leave_the_call_confirmed(tmp_path: Path, cal
 PLAIN_USES = {
     "a return annotation": "def g() -> subprocess.CompletedProcess:\n    return go()\n",
     "a parameter annotation": "def g(p: subprocess.Popen[bytes] | None):\n    return p\n",
-    "an annotated name": "last: list[subprocess.Popen] = []\n",
+    "an annotated name": "last: subprocess.Popen | None = None\n",
     "caught alone": "try:\n    go()\nexcept subprocess.CalledProcessError:\n    pass\n",
     "caught with others": (
         "try:\n    go()\nexcept (subprocess.CalledProcessError, OSError):\n    pass\n"

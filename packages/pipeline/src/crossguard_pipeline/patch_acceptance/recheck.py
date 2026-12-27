@@ -122,7 +122,11 @@ def _adds_a_risky_call(
     """Whether the patch adds or changes a call besides the checked one, on any
     line of the file, that starts with ``execute`` or is given a string built
     from something that is no literal, directly or under a name. The re-check
-    looks at one call, so such a one would go in unseen."""
+    looks at one call, so such a one would go in unseen.
+
+    Gap, with a strict expected-fail test: a value reaches a statement in more
+    forms than can be listed (a plain name, ``replace``, ``join``, a string
+    built in steps, a method such as ``callproc``). Those are not refused."""
     before = _calls(head_module, head)
     built = {
         found[0]

@@ -183,6 +183,9 @@ _NOT_SENT_CAUSES: Mapping[NotSentReason, str] = MappingProxyType(
         NotSentReason.CHUNK_LIMIT: f"the input needed more than {MAX_CHUNKS} requests",
         NotSentReason.REMOVED_LINES: "lines that the pull request removed were not all shown",
         NotSentReason.ANSWER_OVER_CAP: "a part of a model's answer was too long to be read",
+        NotSentReason.CLAIM_WITHOUT_LINES: (
+            "a finding of the model's own is about a file that has no lines any more"
+        ),
     }
 )
 """The reasons for which a run asked no provider, or not about everything, in the

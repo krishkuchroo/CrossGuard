@@ -25,12 +25,16 @@ import crossguard_worker.workflow as workflow_module
 from crossguard_worker import activities as activities_module
 from crossguard_worker import messages as messages_module
 from crossguard_worker.messages import (
+    ACTIVITY_QUEUES,
+    QUEUE_NAMES,
+    REVIEW_ORDER,
     ReviewWorkflowInput,
 )
 from crossguard_worker.workflow import (
     BODY_TIMEOUT,
     CLEANUP_RETRIES,
     EXECUTION_TIMEOUT,
+    PRIORITIES,
     STAGE_RETRIES,
     START_TO_CLOSE,
     PRReviewWorkflow,
@@ -176,6 +180,18 @@ def test_the_sandbox_preparation_rejects_a_workflow_that_reads_the_clock(
 
 
 # ---------------------------------------------------------------- constants
+
+
+def test_a_review_that_has_begun_goes_before_one_that_has_not() -> None:
+    keys = {name: priority.priority_key or 0 for name, priority in PRIORITIES.items()}
+    assert set(keys) == set(ACTIVITY_QUEUES)
+    assert all(1 <= key <= 5 for key in keys.values())  # what a server takes by default
+    for queue in QUEUE_NAMES:
+        steps = [keys[name] for name in REVIEW_ORDER if ACTIVITY_QUEUES[name] == queue]
+        assert steps == sorted(steps, reverse=True)
+    after_the_scan = ("manifest_checks", "triage", "gate")
+    assert all(keys[name] < keys["scan"] for name in after_the_scan)
+    assert keys["abort"] == keys["finish"] == 1
 
 
 def test_the_timeouts_retries_and_timers_are_the_decided_constants() -> None:

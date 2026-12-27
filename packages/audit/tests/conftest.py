@@ -19,7 +19,7 @@ from psycopg import sql
 from psycopg.rows import TupleRow
 
 from crossguard_audit import ChainStore, MemoryChainStore, PostgresChainStore, SqliteChainStore
-from crossguard_audit.postgres_store import Connect
+from crossguard_audit.connections import Connect
 
 POSTGRES_DSN_ENV = "CROSSGUARD_TEST_POSTGRES_DSN"
 

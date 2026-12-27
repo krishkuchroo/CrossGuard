@@ -28,6 +28,12 @@ from typing import Final
 PROMPT_VERSION: Final = "verifier-3"
 """Changes whenever ``SYSTEM_PROMPT`` or the layout of the input changes."""
 
+COUNTED_PROMPT_BYTES: Final = 1_939
+"""The bytes of ``SYSTEM_PROMPT`` that count against the byte cap of ``ollama``:
+its length before it spoke of removed lines. The rest goes on top of the cap,
+so that no change is cut earlier for it. It is about 1,000 bytes, and the cap
+is about two bytes for each token of the provider's window."""
+
 SYSTEM_PROMPT: Final = (
     "You are the verifier step of a code review tool. You judge security findings on a "
     "pull request.\n"
@@ -100,10 +106,10 @@ _SEPARATORS: Final = re.compile("[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]|\r(?!\n)
 
 
 def one_line(text: str) -> str:
-    """``text`` with every character that some reader takes for a line end,
-    but for ``\\n``, written as an escape. A line of a file then looks like one
-    line to whoever reads the input."""
-    return _SEPARATORS.sub(lambda match: ascii(match.group())[1:-1], text)
+    """``text`` with a blank for every character that some reader takes for a
+    line end, but for ``\\n``. A line of a file then looks like one line to
+    whoever reads the input, and never takes more bytes than it had."""
+    return _SEPARATORS.sub(" ", text)
 
 
 REMOVED_MARK: Final = "-\t"
@@ -153,6 +159,7 @@ class FileState(StrEnum):
     CHANGED = ""
     DELETED = "[the pull request deleted this file]"
     EMPTIED = "[the pull request left this file empty]"
+    NOT_TEXT = "[this file is not text any more, so its lines are not shown]"
 
 
 @dataclass(frozen=True)
@@ -163,7 +170,7 @@ class FileLines:
     ``removed`` is sorted by place, and each place lies in a range or right
     after the last one. It is no part of what the head commit holds.
     ``withheld`` is the number of removed lines that are not shown, ``None``
-    when it is not known. A deleted or emptied file has no range.
+    when it is not known. A file in any state but ``CHANGED`` has no range.
     """
 
     path: str

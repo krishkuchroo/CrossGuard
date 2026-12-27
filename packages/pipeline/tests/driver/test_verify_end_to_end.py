@@ -73,6 +73,7 @@ from crossguard_pipeline.verifier.options import (
     DEFAULT_CALL_TIMEOUT_S,
     DEFAULT_OLLAMA_MAX_BYTES,
 )
+from crossguard_pipeline.verifier.prompt import COUNTED_PROMPT_BYTES
 from crossguard_testkit import FakeGitHub, FakePatchSandbox, RecordingAuditSink
 from crossguard_testkit.fixtures import load_webhook
 
@@ -555,7 +556,7 @@ def test_an_ollama_fallback_is_not_asked_about_a_chunk_over_its_cap(tmp_path: Pa
         )
         return run, tool, server
 
-    over, tool, server = failing_run("over", PROMPT_BYTES + whole - 1)
+    over, tool, server = failing_run("over", COUNTED_PROMPT_BYTES + whole - 1)
     assert server.calls == [], "the chunk is one byte over the cap"
     assert len(tool.calls) == 1 and len(tool.calls[0].stdin) == whole, "the chunk is not smaller"
     assert not over.record.analysis_obtained
@@ -565,7 +566,7 @@ def test_an_ollama_fallback_is_not_asked_about_a_chunk_over_its_cap(tmp_path: Pa
     assert over.new(FindingKind.ANALYSIS_NOT_OBTAINED)
     assert all(f.resolution is Resolution.BLOCKING for f in _high_sast(over))
 
-    fits, tool, server = failing_run("fits", PROMPT_BYTES + whole)
+    fits, tool, server = failing_run("fits", COUNTED_PROMPT_BYTES + whole)
     assert len(tool.calls) == len(server.calls) == 1
     assert server.together(0) == PROMPT_BYTES + whole
     assert fits.record.analysis_obtained

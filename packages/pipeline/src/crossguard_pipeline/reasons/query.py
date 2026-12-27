@@ -47,10 +47,11 @@ def _is_data(value: ast.expr) -> bool:
 def statement_values(sink: Sink) -> int | None:
     """How many values the fixed statement at the sink leaves to the driver;
     None when it is not fixed, not of the shape ``statement`` accepts, or the
-    file mentions ``execute`` in any other way than by calling it, since that
+    file binds ``execute`` or mentions it in any other way than by calling it, since that
     may be an ``execute`` of its own, or a way to mark a value as SQL."""
     names = sink.names
-    if "execute" in names.uncalled or names.words & _NOT_BOUND:
+    own = names.counts.get("execute", 0) or "execute" in names.uncalled
+    if own or names.words & _NOT_BOUND:
         return None
     text = fixed_text(sink.argument, scope_of(sink))
     return placeholders(text) if isinstance(text, str) else None
