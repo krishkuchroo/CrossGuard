@@ -174,6 +174,8 @@ class KeptClaim(NamedTuple):
     manifest_rule: str | None
     """The cited rule's id as the manifest writes it. Equal to ``finding.manifest_rule``."""
     envelope_index: int
+    places: tuple[LineRange, ...]
+    """The lines of this claim and of every claim merged into it."""
 
 
 @dataclass(frozen=True)
@@ -250,7 +252,8 @@ def net_new_findings(ctx: ReviewContext, verified: VerifyResult, head: HeadFiles
     others, each group in call order: the envelopes in order, and in each the
     claims in order. A claim that fails ``place_claim`` becomes nothing and is
     counted under its reason. A claim that repeats a kept one is merged into it
-    and counted: the kept claim's lines, rule and envelope stay. So a claim
+    and counted: the kept claim's lines, rule and envelope stay, and the lines
+    of the other are kept beside them for the stability check. So a claim
     that could block is never merged into one that could not. A claim at the
     place of a scanner finding is a finding of its own.
     ``build_findings`` then gives the ids and the order: two findings with one
@@ -262,6 +265,7 @@ def net_new_findings(ctx: ReviewContext, verified: VerifyResult, head: HeadFiles
     merged = 0
     kept: list[tuple[PendingFinding, NetNewFinding, int]] = []
     by_fingerprint: dict[str, list[PendingFinding]] = {}
+    places: dict[tuple[str, int, int], list[LineRange]] = {}
     blocking = blocking_rules(ctx.manifest)
     claims = [
         (claim, envelope, index)
@@ -276,10 +280,13 @@ def net_new_findings(ctx: ReviewContext, verified: VerifyResult, head: HeadFiles
             continue
         pending = writer.pending(claim, placed.file, placed.number)
         earlier = by_fingerprint.setdefault(pending.fingerprint, [])
-        if any(_repeats(pending, other) for other in earlier):
+        same = next((other for other in earlier if _repeats(pending, other)), None)
+        if same is not None:
+            places[_place(same.fingerprint, same.lines)].append(claim.cited_lines)
             merged += 1
             continue
         earlier.append(pending)
+        places[_place(pending.fingerprint, pending.lines)] = [claim.cited_lines]
         kept.append((pending, claim, envelope_index))
 
     made = {
@@ -288,8 +295,9 @@ def net_new_findings(ctx: ReviewContext, verified: VerifyResult, head: HeadFiles
     }
     ordered: list[KeptClaim] = []
     for finding in build_findings([pending for pending, _, _ in kept]):
-        claim, rule, index = made[_place(finding.fingerprint, finding.lines)]
-        ordered.append(KeptClaim(claim, finding, rule, index))
+        place = _place(finding.fingerprint, finding.lines)
+        claim, rule, index = made[place]
+        ordered.append(KeptClaim(claim, finding, rule, index, tuple(places[place])))
     return NetNewOutcome(
         kept=tuple(ordered),
         dropped=tuple(DroppedCount(reason, count) for reason, count in sorted(drops.items())),

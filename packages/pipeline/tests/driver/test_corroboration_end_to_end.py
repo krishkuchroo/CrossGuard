@@ -739,3 +739,22 @@ def test_a_claim_with_a_name_over_the_cap_is_never_a_success(tmp_path: Path) -> 
     manifest = MANIFEST.model_copy(update={"human_approval_paths": ["app/ser/**"]})
     ctx = _ctx(tmp_path / "approval", {LEDGER: source}, manifest=manifest)
     assert _run(ctx, _config(), answers).outcome.conclusion is Conclusion.ACTION_REQUIRED
+
+
+def test_further_runs_may_report_the_place_of_a_claim_that_was_merged(tmp_path: Path) -> None:
+    source = "def f(a):\n    x = eval(a)\n    y = 1\n    z = 2\n    return eval(a + 'x')\n"
+
+    def said(*places: tuple[int, int, str]) -> Verdict:
+        claims = [
+            _about("f", source, quote)
+            .net_new_findings[0]
+            .model_copy(update={"cited_lines": LineRange(start=start, end=end)})
+            for start, end, quote in places
+        ]
+        return Verdict(net_new_findings=claims)
+
+    narrow, wide, second = (2, 2, "eval(a)"), (2, 5, "eval(a + 'x')"), (5, 5, "eval(a + 'x')")
+    for number, first in enumerate((said(narrow, wide), said(wide, narrow))):
+        ctx = _ctx(tmp_path / str(number), {LEDGER: source})
+        run = _run(ctx, _config(), [first, said(second), said(second)])
+        assert run.decided(run.new(FindingKind.LLM_NET_NEW)).rule_id == "gate.net-new-blocking"

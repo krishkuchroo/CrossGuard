@@ -11,16 +11,15 @@ from .sinks import SUBPROCESS_CALLEES, Sink, SinkFamily
 
 PROGRAMS: Final = frozenset(
     {
-        *("ls", "echo", "printf", "cat", "head", "tail", "wc", "stat", "du", "df", "grep"),
-        *("basename", "dirname", "realpath", "readlink", "sha256sum", "whoami", "uname", "pwd"),
-        "true",
-        "false",
+        *("ls", "echo", "printf", "wc", "stat", "du", "df", "basename", "dirname", "realpath"),
+        *("readlink", "sha256sum", "whoami", "uname", "pwd", "true", "false"),
     }
 )
-"""Programs that run, load, fetch and write nothing an argument could name.
-``git``, ``tar``, ``find``, ``sort`` and every interpreter do."""
+"""Programs that run, load, fetch and write nothing an argument could name, and
+do not show what is in a file, as ``cat`` and ``grep`` do. ``git``, ``tar``,
+``find``, ``sort`` and every interpreter run or write what they are told."""
 
-_DIRECTORIES: Final = ("/bin/", "/usr/bin/")
+_DIRECTORIES: Final = ("", "/bin/", "/usr/bin/")
 
 _ANY_VALUE: Final = {
     SinkFamily.PROCESS: frozenset({"args", "timeout", "stdout", "stderr"}),
@@ -31,11 +30,10 @@ _ANY_VALUE: Final = {
 
 def known_program(name: object) -> bool:
     """Whether ``name`` is a program of the list, bare or in a system directory."""
-    if not isinstance(name, str):
-        return False
-    for directory in _DIRECTORIES:
-        name = name.removeprefix(directory)
-    return name in PROGRAMS
+    return isinstance(name, str) and any(
+        name.startswith(directory) and name[len(directory) :] in PROGRAMS
+        for directory in _DIRECTORIES
+    )
 
 
 def runs_a_shell(sink: Sink) -> bool:

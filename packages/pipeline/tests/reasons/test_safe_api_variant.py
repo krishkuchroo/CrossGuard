@@ -71,7 +71,7 @@ def _process(call: str, imports: str = "import subprocess") -> str:
 ARGV = {
     "a list": 'subprocess.run(["ls", "-l"])',
     "a tuple": 'subprocess.run(("ls", "-l"))',
-    "a list with names after the program": 'subprocess.run(["grep", "a", x])',
+    "a list with names after the program": 'subprocess.run(["stat", "a", x])',
     "a program by its path": 'subprocess.check_output(["/usr/bin/ls", "-l"], cwd="/srv")',
     "shell=False": 'subprocess.Popen(["ls", x], shell=False)',
     "the argv by keyword": 'subprocess.check_call(args=["ls", x], timeout=3)',
@@ -347,6 +347,7 @@ def test_the_reason_is_only_for_a_process_or_a_yaml_sink(
 NOT_ON_THE_LIST = [
     *("find", "git", "tar", "sort", "sqlite3", "psql", "pip", "ipython", "mksh", "valgrind"),
     *("sshpass", "rsync", "crontab", "curl", "cp", "tee", "ln", "make", "python3", "sh", "env"),
+    *("cat", "head", "tail", "grep", "/bin//usr/bin/ls", "/usr/bin//bin/ls", "/ls"),
     *("./ls", "bin/ls", "/tmp/ls", "/usr/bin/../../tmp/ls", "ls ", "LS", "ls.exe", ""),
 ]
 
@@ -470,6 +471,31 @@ CHANGED: dict[str, tuple[tuple[str, str, str], str, dict[str, str]]] = {
         'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
         {},
     ),
+    "through a module below another library": (
+        B603,
+        "import subprocess\nfrom asyncio.subprocess import subprocess as w\n\nw.go = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through an object that holds it": (
+        B603,
+        "import subprocess\n\nfrom app.tools import held\n\nheld[0].run = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through the defaults of the function": (
+        B603,
+        'import subprocess\n\nsubprocess.run.__kwdefaults__.update(input=b"a")\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "in an annotation that runs": (
+        B603,
+        "import subprocess\n\nfrom app.tools import change\n\n\n"
+        "def g(a: change(subprocess)):\n    return a\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
     "by a patch that names it in a string": (
         B603,
         "import subprocess\nfrom unittest import mock\n\n"
@@ -480,6 +506,104 @@ CHANGED: dict[str, tuple[tuple[str, str, str], str, dict[str, str]]] = {
     "through locals() of the module": (
         B603,
         'import subprocess\n\nlocals()["subprocess"] = print\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through a module looked up in another": (
+        B603,
+        "import asyncio\n"
+        "import subprocess\n\n"
+        'w = getattr(getattr(asyncio, "subprocess"), "subprocess")\n'
+        "w.Popen.close = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through a module a pattern looks up": (
+        B603,
+        "import asyncio\n"
+        "import subprocess\n\n"
+        "match asyncio:\n"
+        "    case object(subprocess=object(subprocess=w)):\n"
+        "        w.Popen.close = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "handed to a class by a subscript": (
+        B603,
+        "import subprocess\n\n"
+        "from app.types import E\n\n\n"
+        "def g(p: E[subprocess]):\n"
+        "    return p\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "handed to a class in a union": (
+        B603,
+        "import subprocess\n\n"
+        "from app.types import E\n\n"
+        "last: E[int, subprocess.Popen] | None = None\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through the annotation of a parameter": (
+        B603,
+        "import inspect\n"
+        "import subprocess\n\n\n"
+        "def g(p: subprocess.Popen):\n"
+        "    return p\n\n\n"
+        'inspect.signature(g).parameters["p"].annotation.close = print\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through the annotation of a result": (
+        B603,
+        "import inspect\n"
+        "import subprocess\n\n\n"
+        "def g() -> subprocess.Popen:\n"
+        "    return go()\n\n\n"
+        "inspect.signature(g).return_annotation.close = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through all annotations of a function": (
+        B603,
+        "import inspect\n"
+        "import subprocess\n\n\n"
+        "def g(p: subprocess.Popen):\n"
+        "    return p\n\n\n"
+        'inspect.getfullargspec(g)[6]["p"].close = print\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through the field of a class": (
+        B603,
+        "import dataclasses\n"
+        "import subprocess\n\n\n"
+        "@dataclasses.dataclass\n"
+        "class D:\n"
+        "    p: subprocess.Popen\n\n\n"
+        "dataclasses.fields(D)[0].type.close = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through the table of the fields": (
+        B603,
+        "import dataclasses\nimport subprocess\n\n\n"
+        "@dataclasses.dataclass\nclass D:\n    p: subprocess.Popen\n\n\n"
+        'D.__dataclass_fields__["p"].type.close = print\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through an attribute of another library": (
+        B603,
+        "import asyncio\nimport subprocess\n\n"
+        "asyncio.subprocess.subprocess.Popen.close = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through a method every object has": (
+        B603,
+        'import subprocess\n\nsubprocess.__delattr__("Popen")\n\n\n'
         'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
         {},
     ),
@@ -564,3 +688,20 @@ def test_a_launcher_or_an_option_that_chooses_what_runs_is_not_confirmed(
 )
 def test_fixed_and_harmless_options_leave_the_call_confirmed(tmp_path: Path, call: str) -> None:
     assert _variant(tmp_path, _process(call)) == CONFIRMED
+
+
+PLAIN_USES = {
+    "a return annotation": "def g() -> subprocess.CompletedProcess:\n    return go()\n",
+    "a parameter annotation": "def g(p: subprocess.Popen[bytes] | None):\n    return p\n",
+    "an annotated name": "last: subprocess.Popen | None = None\n",
+    "caught alone": "try:\n    go()\nexcept subprocess.CalledProcessError:\n    pass\n",
+    "caught with others": (
+        "try:\n    go()\nexcept (subprocess.CalledProcessError, OSError):\n    pass\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("use", list(PLAIN_USES.values()), ids=list(PLAIN_USES))
+def test_a_use_that_cannot_change_the_library_ends_nothing(tmp_path: Path, use: str) -> None:
+    src = f'import subprocess\n\n{use}\n\ndef f(x):\n    return subprocess.run(["ls", x])  # sink\n'
+    assert _variant(tmp_path, src) == CONFIRMED

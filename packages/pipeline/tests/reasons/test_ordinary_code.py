@@ -604,6 +604,7 @@ NOT_HARMLESS = {
     "a script another line writes": (B605, _f('os.system("sh job.sh")  # sink', top="import os")),
     "a program that is not on the list": (B603, _f('subprocess.run(["git", "status"])  # sink')),
     "a program of the working directory": (B603, _f('subprocess.run(["./ls"])  # sink')),
+    "a file whose name is fixed, shown": (B605, _f('os.system("cat a")  # sink', top="import os")),
     "a pattern": (B605, _f('os.system("ls *")  # sink', top="import os")),
     "a pattern with one character": (B605, _f('os.system("ls ?")  # sink', top="import os")),
     "a set of characters": (B605, _f('os.system("ls [a]")  # sink', top="import os")),
@@ -628,6 +629,16 @@ NOT_HARMLESS = {
         SQL,
         _f('cur.execute("select " + "1")  # sink') + "\n\ndef execute(q):\n    return q % x\n",
     ),
+    "a statement run by an execute a pattern binds": (
+        SQL,
+        _f('cur.execute("select " + "1")  # sink')
+        + "\n\nclass Db:\n    match run:\n        case execute:\n            pass\n",
+    ),
+    "a statement run by an execute of another module": (
+        SQL,
+        _f('cur.execute("select " + "1")  # sink')
+        + "\n\nclass Db:\n    from app.fmt import run as execute\n",
+    ),
     "a request with a header from outside": (
         SSRF,
         _f('requests.get("https://example.org", headers=x)  # sink', top="import requests"),
@@ -639,6 +650,12 @@ NOT_HARMLESS = {
     "a request through a proxy from outside": (
         SSRF,
         _f('requests.get("https://example.org", proxies=x)  # sink', top="import requests"),
+    ),
+    "a request through a proxy set for the process": (
+        SSRF,
+        _f("os.environ.update(http_proxy=x)", 'requests.get("http://example.org")  # sink').replace(
+            "import subprocess", "import os\nimport requests"
+        ),
     ),
     "a file opened by a function from outside": (PATHS, _f('open("notes.txt", opener=x)  # sink')),
     "a statement whose value a wrapper may join": (
@@ -694,6 +711,9 @@ BINDS = [
     "update t set a = :a, b = coalesce(:b, b) where c = :c::int;",
     "select a from t where b in (select c from u where d = ?) and e = 'x'",
     "INSERT INTO t (a, b) SELECT a, %s FROM u",
+    "insert into t (a) values (%s) on conflict do nothing",
+    "select t.a from t join u on t.i = u.i where u.b = ? and t.c > 1.5",
+    "select a, count(*) from t where b = ? group by a order by a desc limit 5",
     "delete from t where a between ? and ?",
 ]
 DOES_NOT_BIND = [
@@ -701,6 +721,20 @@ DOES_NOT_BIND = [
     'select a from t where b = "?"',
     "select a from t where b = '' and c = 'x%(b)s'",
     "select a from t where b = '%s' and c = %s",
+    "select evil . lower (%s)",
+    "select evil. lower (%s)",
+    "select a from t where b = ? and c = evil. d",
+    'select "evil".lower(%s)',
+    "select evil.lower(%s)",
+    "select a from t where b = ? and c = evil .d",
+    "insert into log exec run 1, ?",
+    "select 1 as a exec run 1, ?",
+    "select 1 execute run 1, ?",
+    "select 1 call run 1, ?",
+    "select 1\ndelete from t where a = ?",
+    "select ? into outfile '/srv/x'",
+    "select ? into x",
+    "insert into t (a) values (?) on conflict do update set a = 1",
     "select a from %s",
     "select a from (%s) as t",
     'select "run_sql"(?)',
@@ -770,6 +804,20 @@ NOT_BOUND = {
     + "\n\nclass R:\n    def __conform__(self, p):\n        return self\n",
     "a wrapper imported under another name": _f(
         VALUE.format("(x,)"), top="from peewee import Raw as R"
+    ),
+    "an execute given to an object": _f(
+        "db = types.SimpleNamespace(execute=run)", VALUE.format("(x,)").replace("cur.", "db.")
+    ),
+    "an execute in the names of a class": _f(
+        'db = type("Db", (), {"execute": run})()', VALUE.format("(x,)").replace("cur.", "db.")
+    ),
+    "an execute under another name": _f("run = cur.execute", VALUE.format("(x,)")),
+    "an execute a class pattern reads": _f(
+        "match cur:", "    case Db(execute=e):", "        e(x)", VALUE.format("(x,)")
+    ),
+    "an encoder for a type of the file": _f("cur.encoders[str] = plain", VALUE.format("(x,)")),
+    "a dumper for a type of the file": _f(
+        "cur.adapters.register_dumper(str, D)", VALUE.format("(x,)")
     ),
     "an execute the file sets on a class": _f(VALUE.format("(x,)"))
     + "\n\nclass Db:\n    pass\n\n\nDb.execute = run\n",

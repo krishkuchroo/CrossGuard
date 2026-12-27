@@ -66,15 +66,38 @@ ENDING_WORDS: Final = frozenset(
         *("cell_contents", "settrace", "setprofile", "get_referents", "ctypes"),
         # what a name stands for, without a statement that binds it
         *("modules", "locals", "vars", "globals", "setattr", "delattr", "getattr", "__dict__"),
+        *("attrgetter", "resolve_name", "locate", "get_objects", "__defaults__", "__kwdefaults__"),
         *("__setattr__", "__getattr__", "__getattribute__", "__code__", "__globals__"),
+        *("__annotations__", "get_type_hints", "get_annotations", "__class_getitem__"),
         *("builtins", "__builtins__", "__import__", "import_module", "reload", "patch"),
-        # which program a name finds, and what it reads
-        *("environ", "environb", "putenv"),
     }
 )
-"""A file that mentions one of these words, as a name, an attribute, an
-imported name or a word inside a string, gets no confirmation at all: what the
-other rules of this package read there may not be what runs."""
+"""A file that mentions one of these words gets no confirmation at all: what the
+other rules of this package read there may not be what runs. A mention is a
+name, an attribute, also one a class pattern reads, an imported name, the name
+of an argument or a word inside a string. A string that is a statement of its
+own, such as a docstring, is none unless the file reads docstrings
+(``_READS_DOCSTRINGS``), and neither is ``getattr`` with a literal name, which
+is a string and read as one."""
+
+ENVIRONMENT_WORDS: Final = frozenset({"environ", "environb", "putenv"})
+"""Words that change which program a name finds, what a program reads and which
+proxy a request goes through."""
+
+ENVIRONMENT_FAMILIES: Final = frozenset({SinkFamily.PROCESS, SinkFamily.URL})
+"""The families at which ``ENVIRONMENT_WORDS`` end the confirmation."""
+
+_READS_DOCSTRINGS: Final = frozenset({"__doc__", "getdoc"})
+
+_READS_ANNOTATIONS: Final = frozenset(
+    {"annotation", "return_annotation", "getfullargspec", "fields", "__dataclass_fields__"}
+)
+"""Words through which the type an annotation names is handed on."""
+
+_NAMES_A_TYPE: Final = (
+    *(ast.Name, ast.Attribute, ast.Constant, ast.Subscript, ast.Tuple, ast.List),
+    *(ast.BinOp, ast.BitOr, ast.expr_context),
+)
 
 _WORD: Final = re.compile(r"[A-Za-z_]\w*")
 
@@ -395,15 +418,23 @@ class ModuleNames:
         self.parents: dict[ast.AST, ast.AST] = {}
         self.calls: list[ast.Call] = []
         self.words: set[str] = set()
-        """Every name, attribute, imported name and word in a string of the file."""
+        """Every mention in the file (``ENDING_WORDS`` says what one is)."""
+        self.uncalled: set[str] = set()
+        """The mentions but for ``name`` in a plain call ``x.name(...)``."""
+        self._annotations: set[ast.AST] = set()
+        """The nodes of annotations that only name types."""
         self.stored: set[str] = set()
         """The attributes the file stores into, whatever object they are of."""
+        self._looked_up: set[str] = set()
+        """The attributes read from an object: ``x.name``, ``getattr(x, "name")``
+        and the names in a class pattern."""
         self._loads: list[ast.Name] = []
         self._methods: dict[str, set[str]] = {}
         """For a name bound to an attribute (``run = cur.execute``), the attribute."""
         self._intact: dict[str, bool] = {}
         self._imports: dict[str, list[Imported]] = {}
         self._body = scope_bindings(module.body, package=package)
+        docstrings: list[str] = []
         stack: list[ast.AST] = [module]
         while stack:
             node = stack.pop()
@@ -419,27 +450,77 @@ class ModuleNames:
                         self.star = True
                     else:
                         self._imports.setdefault(name, []).append(Imported(target, relative))
-                    self.words.update(target.split("."))
+                    self._mention(*target.split("."))
             elif isinstance(node, ast.Name):
-                self.words.add(node.id)
+                if not self._reads_a_literal_name(node):
+                    self._mention(node.id)
                 if isinstance(node.ctx, ast.Load):
                     self._loads.append(node)
             elif isinstance(node, ast.Attribute):
+                parent = self.parents[node]
                 self.words.add(node.attr)
+                self._looked_up.add(node.attr)
+                if not isinstance(parent, ast.Call) or parent.func is not node:
+                    self._mention(node.attr)
                 if not isinstance(node.ctx, ast.Load):
                     self.stored.add(node.attr)
             elif isinstance(node, ast.Constant):
                 if isinstance(node.value, str | bytes):
                     text = node.value if isinstance(node.value, str) else str(node.value)
-                    self.words.update(_WORD.findall(text))
+                    if isinstance(self.parents[node], ast.Expr):
+                        docstrings.append(text)
+                    else:
+                        self._mention(*_WORD.findall(text))
             elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-                self.words.add(node.name)
+                self._mention(node.name)
+                if not isinstance(node, ast.ClassDef):
+                    self._note_annotation(node.returns)
+            elif isinstance(node, ast.arg):
+                self._note_annotation(node.annotation)
+            elif isinstance(node, ast.MatchClass):
+                self._mention(*node.kwd_attrs)
+                self._looked_up.update(node.kwd_attrs)
+            elif isinstance(node, ast.keyword):
+                self._mention(node.arg or "")
             else:
+                if isinstance(node, ast.AnnAssign):
+                    self._note_annotation(node.annotation)
                 found = assigned(node)
                 if found is not None and isinstance(found[1], ast.Attribute):
                     self._methods.setdefault(found[0], set()).add(found[1].attr)
             for name in bound_names(node):
                 self.counts[name] = self.counts.get(name, 0) + 1
+        if self.words & _READS_DOCSTRINGS:
+            self._mention(*(word for text in docstrings for word in _WORD.findall(text)))
+
+    def _mention(self, *words: str) -> None:
+        self.words.update(words)
+        self.uncalled.update(words)
+
+    def _reads_a_literal_name(self, node: ast.Name) -> bool:
+        """Whether ``node`` is the callee of ``getattr(x, "name")``. The name
+        is then kept as an attribute the file reads."""
+        call = self.parents[node]
+        if node.id != "getattr" or not isinstance(call, ast.Call) or call.func is not node:
+            return False
+        if len(call.args) < 2 or isinstance(call.args[0], ast.Starred):
+            return False
+        name = call.args[1]
+        if not isinstance(name, ast.Constant):
+            return False
+        self._looked_up.add(str(name.value))
+        return True
+
+    def _note_annotation(self, annotation: ast.expr | None) -> None:
+        """Keep the nodes of an annotation that names types and does nothing:
+        names, attributes, literals, ``X[Y]`` and ``X | Y``. ``Y`` is handed to
+        ``X``, which may be a class of the file, so its nodes are not kept."""
+        nodes = [] if annotation is None else list(ast.walk(annotation))
+        if all(isinstance(node, _NAMES_A_TYPE) for node in nodes):
+            self._annotations.update(nodes)
+            for node in nodes:
+                if isinstance(node, ast.Subscript):
+                    self._annotations.difference_update(ast.walk(node.slice))
 
     def imported(self, expr: ast.expr) -> Imported | None:
         """The dotted name of ``expr`` through the file's one import of its root
@@ -486,11 +567,17 @@ class ModuleNames:
         Every name that any import of the file binds to something of the
         package is used in no other way than these: it is called, handed to a
         call of the same package, or caught. Stored into, assigned,
-        subclassed, returned or handed on, the package could be changed. And
-        no attribute of the file has the package's own name, as in
-        ``asyncio.subprocess``, which is another way to reach it.
+        subclassed, returned or handed on, the package could be changed. An
+        annotation that names a type is no use, unless it stands in a subscript
+        or the file reads annotations. No attribute the file looks up and
+        no import below another module has the package's own name, as in
+        ``asyncio.subprocess``, which is another way to reach it. And nothing
+        in the file stores an attribute with the name of the function itself,
+        on whatever object.
         """
-        package = name.split(".")[0]
+        package, _, function = name.partition(".")
+        if function.rpartition(".")[2] in self.stored:
+            return False
         if package not in self._intact:
             self._intact[package] = self._left_alone(package)
         return self._intact[package]
@@ -501,19 +588,28 @@ class ModuleNames:
             for bound, imports in self._imports.items()
             if any(imported.name.split(".")[0] == package for imported in imports)
         }
-        if any(isinstance(node, ast.Attribute) and node.attr == package for node in self.parents):
+        if package in self._looked_up:
             return False
-        return all(self._used_plainly(load, ours) for load in self._loads if load.id in ours)
+        targets = (imported.name for imports in self._imports.values() for imported in imports)
+        if any(package in target.split(".")[1:] for target in targets):
+            return False
+        no_use = set[ast.AST]() if self.words & _READS_ANNOTATIONS else self._annotations
+        loads = (load for load in self._loads if load.id in ours and load not in no_use)
+        return all(self._used_plainly(load, ours) for load in loads)
 
     def _used_plainly(self, load: ast.Name, ours: set[str]) -> bool:
         node: ast.AST = load
-        while isinstance(self.parents[node], ast.Attribute):
-            node = self.parents[node]
+        while isinstance(above := self.parents[node], ast.Attribute):
+            if above.attr.startswith("__"):
+                return False
+            node = above
         parent = self.parents[node]
         if isinstance(parent, ast.keyword):
             node, parent = parent, self.parents[parent]
         if isinstance(parent, ast.Call):
             return parent.func is node or root_name(parent.func) in ours
+        if isinstance(parent, ast.Tuple):
+            parent = self.parents[parent]
         return isinstance(parent, ast.ExceptHandler)
 
     def defined_once(self, name: str) -> bool:

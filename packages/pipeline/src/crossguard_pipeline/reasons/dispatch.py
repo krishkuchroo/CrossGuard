@@ -20,7 +20,14 @@ from .outcome import ReasonDetail, ReasonOutcome
 from .query import parameterized_query
 from .safe_api import safe_api_variant
 from .sanitizer import sanitized_by_trusted_function
-from .sinks import ENDING_WORDS, SinkFamily, find_sink, row_for
+from .sinks import (
+    ENDING_WORDS,
+    ENVIRONMENT_FAMILIES,
+    ENVIRONMENT_WORDS,
+    SinkFamily,
+    find_sink,
+    row_for,
+)
 from .unreachable import unreachable_branch
 
 
@@ -104,7 +111,8 @@ def _check(
     sink = find_sink(module, finding.file, (finding.lines.start, finding.lines.end), row)
     if isinstance(sink, ReasonDetail):
         return sink
-    if sink.names.words & ENDING_WORDS:
+    words = sink.names.words
+    if words & ENDING_WORDS or (sink.family in ENVIRONMENT_FAMILIES and words & ENVIRONMENT_WORDS):
         return ReasonDetail.CANNOT_CONFIRM
     families = REASON_FAMILIES.get(reason)
     if families is None:
