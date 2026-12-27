@@ -66,6 +66,7 @@ from crossguard_testkit import (
     FakeLLM,
     examples,
 )
+from crossguard_testkit.fake_llm import Scripted
 from crossguard_testkit.fixtures import load_webhook
 
 ELIGIBLE = Eligibility(eligible=True)

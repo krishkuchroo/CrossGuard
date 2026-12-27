@@ -981,7 +981,8 @@ def test_a_claim_that_could_block_and_got_no_stability_check_needs_a_person(
         answers = [MALFORMED_NOT_JSON] * 3
     else:
         long = _claim().model_copy(update={"cited_symbol": "x" * 600})
-        answers = [_answer(claims=[long])] * 3
+        # Three for the first further run; the second would then agree.
+        answers = [*[_answer(claims=[long])] * 3, _answer(claims=[_claim()])]
 
     result = stage.corroborate(*answers, options=options)
 
