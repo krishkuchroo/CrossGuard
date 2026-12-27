@@ -39,7 +39,8 @@ class CorroborationOptions:
     candidates the cap leaves out."""
     stability_when_c2_failed: bool = False
     """Also run the stability check for a dismissal whose reason check failed,
-    so that grounding with stability alone can be measured."""
+    so that grounding with stability alone can be measured. At high the step does
+    so without it, since ``c3`` then decides whether a person is asked."""
     stability_for_every_dismissal: bool = False
     """Also run the stability check for every grounded dismissal: every
     ``false_positive`` verdict for a scanner finding the run holds whose

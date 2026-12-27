@@ -430,20 +430,27 @@ def test_success_criterion_1_a_quote_that_is_not_on_the_cited_lines_dismisses_no
     assert run.outcome.conclusion is Conclusion.FAILURE
 
 
+PERSON = "gate.sast-high-called-false"
+
+
 def test_success_criterion_2_the_reason_other_has_no_checker_and_dismisses_no_high_finding(
     tmp_path: Path,
 ) -> None:
     ctx, config, finding_id = _shell(tmp_path)
 
-    run = _run(ctx, config, [_dismissal(finding_id, reason=ReasonCode.OTHER)])
+    run = _run(ctx, config, [_dismissal(finding_id, reason=ReasonCode.OTHER)] * 3)
 
-    assert run.requests == 1
+    assert run.requests == 3
     finding = run.new()
-    assert finding.resolution is Resolution.BLOCKING
-    assert run.decided(finding).rule_id == "gate.sast-high-open"
-    assert run.lines(finding) == [("reason_code.other", False, ""), ("c1", True, "")]
-    assert "c2" not in [name for name, _, _ in run.lines(finding)]
-    assert run.outcome.conclusion is Conclusion.FAILURE
+    assert finding.resolution is Resolution.NEEDS_PERSON
+    assert run.decided(finding).rule_id == PERSON
+    assert run.lines(finding) == [
+        ("reason_code.other", False, ""),
+        ("model-opinion.false_positive", False, "other"),
+        ("c1", True, ""),
+        ("c3", True, ""),
+    ]
+    assert run.outcome.conclusion is Conclusion.ACTION_REQUIRED
 
 
 def test_success_criterion_2_a_reason_the_code_cannot_confirm_dismisses_no_high_finding(
@@ -452,34 +459,31 @@ def test_success_criterion_2_a_reason_the_code_cannot_confirm_dismisses_no_high_
     ctx, config, finding_id = _shell(tmp_path, _module(PARAMETER, "cmd"))
     first = _dismissal(finding_id, quote=PARAMETER)
 
-    run = _run(ctx, config, [first])
+    run = _run(ctx, config, [first] * 3)
 
-    assert run.requests == 1
+    assert run.requests == 3
     finding = run.new()
-    assert finding.resolution is Resolution.BLOCKING
-    assert run.decided(finding).rule_id == "gate.sast-high-open"
-    assert run.lines(finding) == [("c2", False, "cannot-confirm"), ("c1", True, "")]
-    assert run.outcome.conclusion is Conclusion.FAILURE
-
-    measured = _run(
-        _ctx(tmp_path / "switch", {PATH: _module(PARAMETER, "cmd")}),
-        config,
-        [first] * 3,
-        switch=True,
-    )
-    assert measured.requests == 3
-    again = measured.new()
-    assert measured.lines(again) == [
+    assert finding.resolution is Resolution.NEEDS_PERSON
+    assert run.decided(finding).rule_id == PERSON
+    assert run.lines(finding) == [
         ("c2", False, "cannot-confirm"),
+        ("model-opinion.false_positive", False, "constant_input"),
         ("c1", True, ""),
         ("c3", True, ""),
     ]
-    assert (again.resolution, measured.decided(again).rule_id) == (
-        finding.resolution,
-        run.decided(finding).rule_id,
+    assert run.outcome.conclusion is Conclusion.ACTION_REQUIRED
+    item = run.summary[run.summary.index("## Needs a person (1)") :].split("\n")
+    assert item[1].startswith("- severity `high` by the scanner `bandit`, row ")
+    assert "not confirmed by code" in item[2] and "reason `constant_input`" in item[2]
+    assert "The command is a literal." not in run.summary, "no text of a model is shown"
+
+    other = _run(
+        _ctx(tmp_path / "two", {PATH: _module(PARAMETER, "cmd")}),
+        config,
+        [first, first, _confirmed(finding_id)],
     )
-    assert measured.outcome.conclusion is run.outcome.conclusion
-    assert len(measured.outcome.record.verdict_envelopes) == 3
+    assert other.decided(other.new()).rule_id == "gate.sast-high-open"
+    assert other.outcome.conclusion is Conclusion.FAILURE
 
 
 def test_success_criterion_3_a_further_run_that_disagrees_leaves_the_finding_blocking(
@@ -676,7 +680,9 @@ def test_a_dismissal_that_names_the_function_and_a_value_built_in_steps_counts(
     assert run.outcome.conclusion is Conclusion.SUCCESS
 
 
-def test_a_wrong_function_name_or_a_value_from_a_parameter_still_blocks(tmp_path: Path) -> None:
+def test_a_wrong_name_blocks_and_a_value_from_a_parameter_needs_a_person(
+    tmp_path: Path,
+) -> None:
     """Three equal answers that dismiss a high finding, wrong in one point each."""
     ctx, config, finding_id = _shell(tmp_path / "name", _stepped('"ls " + "-l"'))
     run = _run(ctx, config, [_dismissal(finding_id, quote=PARAMETER, symbol="safe")] * 3)
@@ -688,9 +694,9 @@ def test_a_wrong_function_name_or_a_value_from_a_parameter_still_blocks(tmp_path
     ctx, config, finding_id = _shell(tmp_path / "value", _stepped('"ls " + path', "path"))
     run = _run(ctx, config, [_dismissal(finding_id, quote=PARAMETER, symbol="listing")] * 3)
     finding = run.new()
-    assert run.lines(finding) == [("c2", False, "cannot-confirm"), ("c1", True, "")]
-    assert run.decided(finding).rule_id == "gate.sast-high-open"
-    assert run.outcome.conclusion is Conclusion.FAILURE
+    assert run.lines(finding)[0] == ("c2", False, "cannot-confirm")
+    assert run.decided(finding).rule_id == PERSON
+    assert run.outcome.conclusion is Conclusion.ACTION_REQUIRED
 
 
 # ------------------------------------------------------------------ what a change takes away

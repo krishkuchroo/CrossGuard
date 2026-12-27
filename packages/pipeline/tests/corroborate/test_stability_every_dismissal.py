@@ -73,6 +73,12 @@ C1_FAILED, C2_FAILED, C3_FAILED = ("c1", False), ("c2", False), ("c3", False)
 
 DISMISSED = ("gate.dismissed", Resolution.OK, Resolution.OK, ResolutionReason.DISMISSED)
 HIGH_OPEN = ("gate.sast-high-open", Resolution.BLOCKING, Resolution.BLOCKING, ResolutionReason.OPEN)
+FOR_A_PERSON = (
+    "gate.sast-high-called-false",
+    Resolution.NEEDS_PERSON,
+    Resolution.NEEDS_PERSON,
+    ResolutionReason.OPEN,
+)
 LOW_OPEN = ("gate.sast-low-open", Resolution.ADVISORY, Resolution.ADVISORY, ResolutionReason.OPEN)
 
 LEDGER = "app/ledger.py"
@@ -164,6 +170,8 @@ LOW_OTHER = _Case("b6b6b6:0", Severity.LOW, reason=ReasonCode.OTHER)
 CONFIRMED = _Case("b7b7b7:0", dismissed=False)
 UNGROUNDED = _Case("b8b8b8:0", Severity.LOW, grounded=False)
 CRITICAL = _Case("b9b9b9:0", Severity.CRITICAL)
+CRITICAL_C2_FAILED = _Case("c1c1c1:0", Severity.CRITICAL, literal=False)
+CRITICAL_OTHER = _Case("c2c2c2:0", Severity.CRITICAL, reason=ReasonCode.OTHER)
 MIXED = (
     LOW,
     MEDIUM,
@@ -174,6 +182,8 @@ MIXED = (
     CONFIRMED,
     UNGROUNDED,
     CRITICAL,
+    CRITICAL_C2_FAILED,
+    CRITICAL_OTHER,
 )
 NEEDED = _Case("z9z9z9:0")
 """A high dismissal that passed ``c1`` and ``c2``: the gate needs ``c3`` for it."""
@@ -181,8 +191,8 @@ NEEDED = _Case("z9z9z9:0")
 MEASURED_KINDS: dict[str, dict[str, object]] = {
     "low": {"severity": Severity.LOW},
     "medium-c2-failed": {"severity": Severity.MEDIUM, "literal": False},
-    "high-other": {"reason": ReasonCode.OTHER},
-    "high-c2-failed": {"literal": False},
+    "critical-other": {"severity": Severity.CRITICAL, "reason": ReasonCode.OTHER},
+    "critical-c2-failed": {"severity": Severity.CRITICAL, "literal": False},
 }
 """Dismissals no gate result depends on the ``c3`` of."""
 
@@ -425,14 +435,16 @@ BEFORE: dict[str, list[Mark]] = {
     LOW.finding_id: [C1, C2],
     MEDIUM.finding_id: [C1, C2_FAILED],
     HIGH.finding_id: [C1, C2, C3],
-    HIGH_C2_FAILED.finding_id: [C1, C2_FAILED],
-    HIGH_OTHER.finding_id: [C1],
+    HIGH_C2_FAILED.finding_id: [C1, C2_FAILED, C3],
+    HIGH_OTHER.finding_id: [C1, C3],
     LOW_OTHER.finding_id: [C1],
     CONFIRMED.finding_id: [C1],
     UNGROUNDED.finding_id: [C1_FAILED, C2],
     CRITICAL.finding_id: [C1, C2, C3],
+    CRITICAL_C2_FAILED.finding_id: [C1, C2_FAILED],
+    CRITICAL_OTHER.finding_id: [C1],
 }
-"""The checks of the mixed run as the stage wrote them before the option was there."""
+"""The checks of the mixed run as the stage writes them without the option."""
 
 
 def test_the_option_is_off_by_default_and_the_other_options_keep_their_defaults() -> None:
@@ -458,7 +470,7 @@ def test_without_the_option_the_calls_the_checks_and_the_counts_are_as_before(
 
     expected = dict(BEFORE)
     if when_c2_failed:
-        expected[HIGH_C2_FAILED.finding_id] = [C1, C2_FAILED, C3]
+        expected[CRITICAL_C2_FAILED.finding_id] = [C1, C2_FAILED, C3]
     assert _marks(result) == expected
     assert _counts(result) == (0, 0)
     assert result.dropped_ungrounded == 1
@@ -471,7 +483,7 @@ def test_without_the_option_only_the_candidates_of_before_are_asked_about(
 ) -> None:
     measured = _cases(3, **MEASURED_KINDS[kind])
     stage = _stage(tmp_path, [*measured, NEEDED], alone=True)
-    for_the_switch = measured if when_c2_failed and kind == "high-c2-failed" else ()
+    for_the_switch = measured if when_c2_failed and kind == "critical-c2-failed" else ()
 
     result = stage.corroborate(calls=2 * (len(for_the_switch) + 1), when_c2_failed=when_c2_failed)
 
@@ -495,6 +507,45 @@ def test_the_switch_takes_no_call_from_a_dismissal_the_gate_needs_c3_for(tmp_pat
     assert _rows(stage.gate(result))[NEEDED.finding_id] == DISMISSED
 
 
+def test_the_calls_for_a_person_take_none_from_the_others(tmp_path: Path) -> None:
+    """In this order: what could be dismissed, what can only go to a person, and
+    with a manifest that asks c3 at medium, what blocks nothing."""
+    for_a_person = [*_cases(1, literal=False), _Case("d4d4d4:0", reason=ReasonCode.OTHER)]
+    for_a_person.sort(key=lambda case: _place(case.finding_id))
+    medium = _Case("d5d5d5:0", Severity.MEDIUM)
+    cases = [medium, *for_a_person, NEEDED, CRITICAL]
+    stage = _stage(tmp_path, cases, alone=True, manifest=C3_AT_MEDIUM)
+
+    result = stage.corroborate(calls=8, cap=8)
+
+    assert _asked(result) == _twice([CRITICAL, NEEDED, *for_a_person])
+    assert _counts(result) == (0, 1)
+    rows = _rows(stage.gate(result))
+    assert [rows[case.finding_id] for case in for_a_person] == [FOR_A_PERSON] * 2
+
+
+@pytest.mark.parametrize("case", [HIGH_C2_FAILED, HIGH_OTHER], ids=["c2-failed", "other"])
+@pytest.mark.parametrize("why", ["the-cap", "the-deadline", "a-run-differs"])
+def test_without_two_more_equal_answers_a_high_finding_blocks_as_before(
+    tmp_path: Path, case: _Case, why: str
+) -> None:
+    stage = _stage(tmp_path, [case])
+    if why == "the-cap":
+        result = stage.corroborate(calls=0, cap=1)
+        assert _counts(result) == (0, 1)
+    elif why == "the-deadline":
+        late = replace(stage.options, deadline=stage.time.now)
+        result = stage.corroborate(calls=0, verify_options=late)
+        assert _counts(result) == (1, 0)
+    else:
+        result = stage.corroborate(calls=2, confirmed=[case])
+        assert _marks(result)[case.finding_id][-1] == C3_FAILED
+
+    gated = stage.gate(result)
+    assert _rows(gated) == {case.finding_id: HIGH_OPEN}
+    assert gated.would_conclude is Conclusion.FAILURE
+
+
 # ------------------------------------------------------------------ the option on: who is asked
 
 
@@ -515,6 +566,8 @@ def test_with_the_option_every_grounded_dismissal_is_asked_about_whatever_c2_gav
         CONFIRMED.finding_id: [C1],
         UNGROUNDED.finding_id: [C1_FAILED, C2],
         CRITICAL.finding_id: [C1, C2, C3],
+        CRITICAL_C2_FAILED.finding_id: [C1, C2_FAILED, C3],
+        CRITICAL_OTHER.finding_id: [C1, C3],
     }
     assert _counts(result) == (0, 0)
     assert result.dropped_ungrounded == 1
@@ -611,23 +664,23 @@ def test_a_dismissal_whose_severity_needs_no_c3_is_still_dismissed_when_its_extr
     [(2, False, None, [C3]), (2, True, None, [C3_FAILED]), (0, False, 0, [])],
     ids=["c3-passed", "c3-failed", "c3-left-out-by-the-cap"],
 )
-def test_a_high_dismissal_with_the_reason_other_stays_refused_whatever_its_c3(
+def test_a_critical_dismissal_with_the_reason_other_stays_refused_whatever_its_c3(
     tmp_path: Path, calls: int, confirmed: bool, cap: int | None, c3: list[Mark]
 ) -> None:
-    off = _stage(tmp_path / "off", [HIGH_OTHER])
+    off = _stage(tmp_path / "off", [CRITICAL_OTHER])
     plain = off.corroborate(calls=0)
-    on = _stage(tmp_path / "on", [HIGH_OTHER])
+    on = _stage(tmp_path / "on", [CRITICAL_OTHER])
     measured = on.corroborate(
-        calls=calls, every=True, cap=cap, confirmed=[HIGH_OTHER] if confirmed else []
+        calls=calls, every=True, cap=cap, confirmed=[CRITICAL_OTHER] if confirmed else []
     )
-    assert _marks(plain)[HIGH_OTHER.finding_id] == [C1]
-    assert _marks(measured)[HIGH_OTHER.finding_id] == [C1, *c3]
+    assert _marks(plain)[CRITICAL_OTHER.finding_id] == [C1]
+    assert _marks(measured)[CRITICAL_OTHER.finding_id] == [C1, *c3]
 
     gated = on.gate(measured)
 
-    assert _rows(gated) == {HIGH_OTHER.finding_id: HIGH_OPEN} == _rows(off.gate(plain))
+    assert _rows(gated) == {CRITICAL_OTHER.finding_id: HIGH_OPEN} == _rows(off.gate(plain))
     assert gated.would_conclude is Conclusion.FAILURE is off.gate(plain).would_conclude
-    assert _lines(gated, HIGH_OTHER) == [("reason_code.other", False), C1, *c3]
+    assert _lines(gated, CRITICAL_OTHER) == [("reason_code.other", False), C1, *c3]
 
 
 @pytest.mark.parametrize("manifest", [None, C3_AT_MEDIUM], ids=["floors", "c3-at-medium"])
@@ -661,7 +714,8 @@ def test_every_finding_of_a_mixed_run_resolves_the_same_with_the_option_on_and_o
         assert rows[LOW.finding_id] == DISMISSED
         assert rows[MEDIUM.finding_id] == rows[LOW_OTHER.finding_id] == LOW_OPEN
         assert rows[HIGH.finding_id] == rows[CRITICAL.finding_id] == DISMISSED
-        assert rows[HIGH_C2_FAILED.finding_id] == rows[HIGH_OTHER.finding_id] == HIGH_OPEN
+        assert rows[HIGH_C2_FAILED.finding_id] == rows[HIGH_OTHER.finding_id] == FOR_A_PERSON
+        assert rows[CRITICAL_C2_FAILED.finding_id] == rows[CRITICAL_OTHER.finding_id] == HIGH_OPEN
 
 
 # ------------------------------------------------------------------ the option on: the cap

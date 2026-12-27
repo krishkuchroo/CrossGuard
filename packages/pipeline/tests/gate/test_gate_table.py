@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import importlib
+import itertools
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from itertools import product
@@ -32,6 +34,8 @@ from crossguard_contracts import (
     ReasonCode,
     Resolution,
     ResolutionReason,
+    ReviewCommand,
+    ReviewCommandKind,
     ScaAdvisory,
     Severity,
 )
@@ -54,6 +58,7 @@ from crossguard_pipeline.gating import (
     required_checks,
     resolve_row,
 )
+from crossguard_pipeline.gating.table import called_false
 from crossguard_pipeline.stages import gate
 from crossguard_testkit import examples
 from crossguard_testkit.fixtures import load_webhook
@@ -239,6 +244,7 @@ def test_rows_resolve_as_the_spec_says() -> None:
         "protected-change",
         "analysis-not-obtained.approval-path",
         "net-new-unconfirmed",
+        "sast-high-called-false",
     }
     assert by_resolution[Resolution.ADVISORY] == {
         "sca-other",
@@ -365,7 +371,7 @@ def test_a_check_that_passed_and_failed_counts_as_failed() -> None:
     twice = CorroboratedVerdict(
         verdict=entry.verdict, checks=(*entry.checks, Check(name="c2", passed=False))
     )
-    outcome = resolve_row(_finding(), _inputs(verdicts=[twice]))
+    outcome = resolve_row(_finding(severity=Severity.CRITICAL), _inputs(verdicts=[twice]))
     assert outcome.row is Row.SAST_HIGH_OPEN
     shown = _shown(outcome)
     assert shown[0] == ("c2", False)
@@ -377,8 +383,180 @@ def test_a_check_that_passed_and_failed_counts_as_failed() -> None:
 def test_reason_other_dismisses_nothing(severity: Severity) -> None:
     inputs = _inputs(verdicts=[_verdict(reason=ReasonCode.OTHER)])
     outcome = resolve_row(_finding(severity=severity), inputs)
-    assert outcome.row is (Row.SAST_HIGH_OPEN if severity in SEVERE else Row.SAST_LOW_OPEN)
+    by_severity = {Severity.CRITICAL: Row.SAST_HIGH_OPEN, Severity.HIGH: Row.SAST_HIGH_CALLED_FALSE}
+    assert outcome.row is by_severity.get(severity, Row.SAST_LOW_OPEN)
     assert _shown(outcome)[0] == ("reason_code.other", False)
+
+
+# ------------------------------------------------------------------ a high finding called false
+
+_PASSED, _FAILED, _ABSENT = True, False, None
+_RESULTS: tuple[bool | None, ...] = (_PASSED, _FAILED, _ABSENT)
+_States = tuple[bool | None, bool | None, bool | None]
+
+
+@dataclasses.dataclass(frozen=True)
+class _Said:
+    """One verdict and what the three checks gave for it; ``None``: not run."""
+
+    disposition: Disposition
+    reason: ReasonCode | None
+    states: _States
+
+    def entry(self) -> CorroboratedVerdict:
+        ran = {f"c{n}": s for n, s in enumerate(self.states, 1) if s is not None}
+        return _verdict(self.disposition, self.reason, ran)
+
+    @property
+    def confirmed_by_code(self) -> bool:
+        return (
+            self.disposition is Disposition.FALSE_POSITIVE
+            and self.reason not in (None, ReasonCode.OTHER)
+            and self.states == (_PASSED, _PASSED, _PASSED)
+        )
+
+    @property
+    def for_a_person(self) -> bool:
+        """What the owner agreed to, written down a second time."""
+        c1, c2, c3 = self.states
+        no_checker = self.reason is ReasonCode.OTHER
+        return (
+            self.disposition is Disposition.FALSE_POSITIVE
+            and self.reason is not None
+            and c1 is c3 is _PASSED
+            and (no_checker or c2 is not _ABSENT)
+        )
+
+
+EVERYTHING_SAID = [
+    _Said(disposition, reason, states)
+    for disposition in Disposition
+    for reason in (None, ReasonCode.OTHER, ReasonCode.CONSTANT_INPUT)
+    for states in itertools.product(_RESULTS, _RESULTS, _RESULTS)
+]
+MERGEABLE = (Conclusion.SUCCESS, Conclusion.NEUTRAL)
+
+
+@pytest.mark.parametrize("severity", [Severity.HIGH, Severity.CRITICAL])
+def test_no_answer_of_a_model_alone_makes_a_grave_finding_mergeable(severity: Severity) -> None:
+    """Every verdict with every result of its checks, through the whole gate."""
+    seen: set[Conclusion] = set()
+    for said in EVERYTHING_SAID:
+        result = _gate(
+            _ctx(None), _finding(severity=severity), verified=OBTAINED, verdicts=[said.entry()]
+        )
+        conclusion = result.would_conclude
+        seen.add(conclusion)
+        assert (conclusion in MERGEABLE) is said.confirmed_by_code, said
+        if not said.confirmed_by_code:
+            asks = severity is Severity.HIGH and said.for_a_person
+            assert conclusion is (Conclusion.ACTION_REQUIRED if asks else Conclusion.FAILURE), said
+    person = {Conclusion.ACTION_REQUIRED} if severity is Severity.HIGH else set[Conclusion]()
+    assert seen == {Conclusion.SUCCESS, Conclusion.FAILURE} | person
+
+
+def test_every_verdict_of_a_finding_has_to_agree_before_a_person_is_asked() -> None:
+    """Two verdicts for one finding, in every combination."""
+    entries = [(said, said.entry()) for said in EVERYTHING_SAID]
+    finding = _finding()
+    for (one, first), (two, second) in itertools.product(entries, repeat=2):
+        row = resolve_row(finding, _inputs(verdicts=[first, second])).row
+        if one.confirmed_by_code and two.confirmed_by_code:
+            assert row is Row.DISMISSED
+        elif one.for_a_person and two.for_a_person:
+            assert row is Row.SAST_HIGH_CALLED_FALSE
+        else:
+            assert row is Row.SAST_HIGH_OPEN, (one, two)
+
+
+CALLED_FALSE = _Said(
+    Disposition.FALSE_POSITIVE, ReasonCode.CONSTANT_INPUT, (_PASSED, _FAILED, _PASSED)
+)
+
+
+def test_a_finding_of_any_other_kind_is_not_touched_by_such_an_answer() -> None:
+    inputs = _inputs(manifest=examples.manifest(), verdicts=[CALLED_FALSE.entry()])
+    without = _inputs(manifest=examples.manifest())
+    others = [
+        _finding(finding_class=FindingClass.SECRET),
+        *(_sca(severity, fix=fix) for severity in Severity for fix in (True, False)),
+        *(_policy(kind, source) for kind in FindingKind for source in FindingSource),
+        *(_net_new(severity=severity) for severity in Severity),
+        *(_finding(source=s) for s in FindingSource if s is not FindingSource.SCANNER),
+    ]
+    for finding in others:
+        assert resolve_row(finding, inputs) == resolve_row(finding, without), finding
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        _finding(finding_id="bbbb:0", finding_class=FindingClass.SECRET),
+        _finding(finding_id="bbbb:0"),
+        _finding(finding_id="bbbb:0", severity=Severity.CRITICAL),
+        _sca(Severity.HIGH, fix=True).model_copy(update={"finding_id": "bbbb:0"}),
+        _policy(FindingKind.ROUTE_AUTH_VIOLATION).model_copy(update={"finding_id": "bbbb:0"}),
+        _policy(FindingKind.TOOL_ERROR, FindingSource.COVERAGE).model_copy(
+            update={"finding_id": "bbbb:0"}
+        ),
+    ],
+    ids=["secret", "high", "critical", "dependency", "route", "tool-error"],
+)
+def test_one_other_blocking_finding_keeps_the_pull_request_blocked(other: Finding) -> None:
+    verdicts = [CALLED_FALSE.entry()]
+    result = _gate(_ctx(None), _finding(), other, verified=OBTAINED, verdicts=verdicts)
+    rows = {f.finding_id: f.resolution for f in result.findings}
+    assert rows == {ID: Resolution.NEEDS_PERSON, "bbbb:0": Resolution.BLOCKING}
+    assert result.would_conclude is Conclusion.FAILURE
+
+
+def test_a_check_the_manifest_adds_is_needed_for_a_person_too() -> None:
+    limits = {"gate": {"auto_dismiss": {"high": ["c1", "c2", "c3", "c4"]}}}
+    manifest = Manifest.model_validate(limits)
+    entry = CALLED_FALSE.entry()
+    assert resolve_row(_finding(), _inputs(manifest=manifest, verdicts=[entry])).row is (
+        Row.SAST_HIGH_OPEN
+    )
+    proven = CorroboratedVerdict(entry.verdict, (*entry.checks, Check(name="c4", passed=True)))
+    assert resolve_row(_finding(), _inputs(manifest=manifest, verdicts=[proven])).row is (
+        Row.SAST_HIGH_CALLED_FALSE
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "approver", "row", "conclusion"),
+    [
+        (ReviewCommandKind.APPROVE, 1001, "gate.approved", Conclusion.NEUTRAL),
+        (ReviewCommandKind.APPROVE, 7, Row.SAST_HIGH_CALLED_FALSE, Conclusion.ACTION_REQUIRED),
+        (ReviewCommandKind.WAIVE, 1001, Row.SAST_HIGH_CALLED_FALSE, Conclusion.ACTION_REQUIRED),
+    ],
+    ids=["approved", "not-an-approver", "a-waive"],
+)
+def test_only_the_approval_of_an_approver_lets_it_through(
+    kind: ReviewCommandKind, approver: int, row: str, conclusion: Conclusion
+) -> None:
+    manifest = Manifest.model_validate({"gate": {"waiver_approvers": [1001]}})
+    command = ReviewCommand(
+        kind=kind, finding_id=ID, reason="looked at it", approver_id=approver, comment_id=5
+    )
+    ctx = dataclasses.replace(_ctx(manifest), commands=(command,))
+    result = _gate(ctx, _finding(), verified=OBTAINED, verdicts=[CALLED_FALSE.entry()])
+    assert result.decisions[0].rule_id == row
+    assert result.would_conclude is conclusion
+
+
+@pytest.mark.parametrize("missing", ["c1", "c3"])
+def test_c1_and_c3_are_needed_for_a_person_whatever_the_floor_says(missing: str) -> None:
+    results = {"c1": True, "c2": False, "c3": True}
+    del results[missing]
+    verdict = CALLED_FALSE.entry().verdict
+    assert called_false(Severity.HIGH, verdict, CALLED_FALSE.entry().checks, ())
+    assert not called_false(Severity.HIGH, verdict, _checks(results), ())
+
+
+def test_a_run_that_is_not_eligible_asks_no_person_for_it() -> None:
+    inputs = _inputs(eligible=False, verdicts=[CALLED_FALSE.entry()])
+    assert resolve_row(_finding(), inputs).row is Row.SAST_HIGH_OPEN
 
 
 def test_a_missing_reason_dismisses_nothing() -> None:

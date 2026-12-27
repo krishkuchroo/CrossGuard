@@ -63,6 +63,9 @@ class Row(StrEnum):
     SUPPRESSED_PATH = "gate.suppressed-path"
     DISMISSED = "gate.dismissed"
     SAST_HIGH_OPEN = "gate.sast-high-open"
+    SAST_HIGH_CALLED_FALSE = "gate.sast-high-called-false"
+    """A model called a high finding a false positive three times on code it
+    really quoted, and code could not confirm it (``called_false``)."""
     SAST_LOW_OPEN = "gate.sast-low-open"
     NET_NEW_BLOCKING = "gate.net-new-blocking"
     NET_NEW_UNCONFIRMED = "gate.net-new-unconfirmed"
@@ -155,7 +158,13 @@ ROWS: Mapping[Row, RowRule] = MappingProxyType(
         Row.SAST_HIGH_OPEN: _open(
             Resolution.BLOCKING,
             "the flagged code changed, or a false-positive verdict passed every required "
-            "check, or an approver waived it",
+            "check (at severity high, every one but c2 leaves it to a person), or an approver "
+            "waived it",
+        ),
+        Row.SAST_HIGH_CALLED_FALSE: _open(
+            Resolution.NEEDS_PERSON,
+            "a further answer of the model did not call it a false positive for the same reason, "
+            "code confirmed the reason, the flagged code changed, or an approver approved it",
         ),
         Row.SAST_LOW_OPEN: _open(
             Resolution.ADVISORY,
@@ -352,14 +361,54 @@ def _objection(entry: CorroboratedVerdict, required: Sequence[CorroborationCheck
     return _own_failure(entry.checks, CorroborationCheck.C2_REASON_CHECK.value)
 
 
+def called_false(
+    severity: Severity,
+    verdict: FindingVerdict,
+    checks: Sequence[Check],
+    required: Sequence[CorroborationCheck],
+) -> bool:
+    """Whether a verdict takes a finding from blocked to a person: a scanner's
+    finding of severity high, called a false positive with a reason, for which
+    ``c1``, ``c3`` and every other required check passed, and only ``c2`` did not.
+
+    ``c2`` has to have been run and failed, or the reason is ``other``, the one
+    that has no checker. A ``c2`` that is absent for any other reason is a check
+    that is missing, and so is an absent ``c1`` or ``c3``: then it is false, and
+    the finding blocks. Critical is never taken from blocked.
+
+    A model alone gets nothing dismissed by this. Its three answers choose which
+    human step is asked for: a person must act before a merge either way.
+
+    Anchor: the severity is the scan's, ``checks`` were written by the
+    corroboration code and ``required`` is ``required_checks``. Of the verdict the
+    ``disposition`` and ``reason_code`` enums are read. The stability step calls
+    this too, to ask twice more only where it can count.
+    """
+    if severity is not Severity.HIGH or verdict.disposition is not Disposition.FALSE_POSITIVE:
+        return False
+    c2 = CorroborationCheck.C2_REASON_CHECK
+    needed = {*required, CorroborationCheck.C1_GROUNDING, CorroborationCheck.C3_STABILITY} - {c2}
+    if any(_shortfall(checks, check.value) is not None for check in needed):
+        return False
+    match verdict.reason_code:
+        case None:
+            return False
+        case ReasonCode.OTHER:
+            return True
+        case _:
+            return _shortfall(checks, c2.value) != "absent"
+
+
+OPINION_FALSE_POSITIVE = f"model-opinion.{Disposition.FALSE_POSITIVE.value}"
+
+
 def _opinion(verdict: FindingVerdict) -> tuple[Check, ...]:
     """A line that says the model called an open finding a false positive, and
     for which reason. It is not passed: it is an opinion no check confirmed.
     Both words are enum values, so no text of a model is in it."""
     if verdict.disposition is not Disposition.FALSE_POSITIVE or verdict.reason_code is None:
         return ()
-    name = f"model-opinion.{verdict.disposition.value}"
-    return (Check(name=name, passed=False, detail=verdict.reason_code.value),)
+    return (Check(name=OPINION_FALSE_POSITIVE, passed=False, detail=verdict.reason_code.value),)
 
 
 def _no_verdict(inputs: GateInputs, *, handed: bool) -> Check:
@@ -380,13 +429,13 @@ def _open_sast_row(severity: Severity) -> Row:
 
 
 def _scanner_sast(finding: Finding, inputs: GateInputs) -> RowOutcome:
-    """Suppressed by path, else dismissed, else open.
+    """Suppressed by path, else dismissed, else left to a person, else open.
 
     Anchors: triage wrote ``suppressed`` from the default-branch manifest and
     the head's import closure. A verdict counts only in an eligible run, every
-    verdict for the finding must qualify, and the checks it needs come from
-    ``required_checks``. The checks themselves are written by the corroboration
-    code, not by the model.
+    verdict for the finding must qualify, for a dismissal as for a person
+    (``called_false``), and the checks it needs come from ``required_checks``. The
+    checks themselves are written by the corroboration code, not by the model.
     """
     if finding.finding_id in inputs.suppressed:
         return RowOutcome(
@@ -401,7 +450,9 @@ def _scanner_sast(finding: Finding, inputs: GateInputs) -> RowOutcome:
     for entry in handed:
         objection = _objection(entry, required)
         if objection is not None:
-            opinion = _opinion(entry.verdict) if open_row is Row.SAST_LOW_OPEN else ()
+            if all(called_false(finding.severity, e.verdict, e.checks, required) for e in handed):
+                open_row = Row.SAST_HIGH_CALLED_FALSE
+            opinion = () if open_row is Row.SAST_HIGH_OPEN else _opinion(entry.verdict)
             return RowOutcome(open_row, _distinct([objection, *opinion, *backing]), entry.verdict)
     return RowOutcome(Row.DISMISSED, _distinct(backing), handed[0].verdict)
 

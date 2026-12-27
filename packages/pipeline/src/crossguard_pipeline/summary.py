@@ -46,6 +46,7 @@ from crossguard_contracts import (
 )
 
 from .gating import subject_id
+from .gating.table import OPINION_FALSE_POSITIVE, Row
 from .scanning.ledger import NOT_PYTHON_NOTE
 from .scanning.model import Scanner
 from .types import CoverageEntry, NotSent, NotSentReason, PatchVerification
@@ -318,11 +319,29 @@ def _check_lines(decided: DecisionRecord) -> list[str]:
     return lines
 
 
+def _called_false_lines(finding: Finding, decided: DecisionRecord) -> list[str]:
+    """The first lines of a finding a model called false and code could not
+    confirm: the scanner's severity before anything else, and the model's reason
+    as a claim. The reason is an enum value the gate wrote on the record; no text
+    of a model is shown."""
+    claims = [c.detail for c in decided.checks if c.name == OPINION_FALSE_POSITIVE]
+    reason = claims[0] if claims else ""
+    return [
+        f"- severity `{_literal(finding.severity)}` by the scanner {inert(finding.tool)}, "
+        f"row {inert(decided.rule_id)}, id {inert(finding.finding_id)}",
+        f"  - not confirmed by code: a model claims that this is a false positive, "
+        f"reason {inert(reason)}",
+        "  - three answers of one model said the same, which is no proof that the code is safe",
+    ]
+
+
 def _finding_item(finding: Finding, decided: DecisionRecord | None) -> list[str]:
     if finding.finding_class is FindingClass.SECRET:
         return _secret_item(finding)
     if decided is None:
         lines = [f"- no decision record, id {inert(finding.finding_id)}"]
+    elif decided.rule_id == Row.SAST_HIGH_CALLED_FALSE.value:
+        lines = _called_false_lines(finding, decided)
     else:
         lines = [f"- row {inert(decided.rule_id)}, id {inert(finding.finding_id)}"]
     lines.append(_place(finding))

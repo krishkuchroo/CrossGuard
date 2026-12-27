@@ -790,9 +790,10 @@ def test_without_an_eligibility_the_runs_are_made(tmp_path: Path) -> None:
     assert result.verdicts[0].checks == (C1, C2, C3)
 
 
-def _c2_failed(tmp_path: Path) -> _Stage:
+def _c2_failed(tmp_path: Path, severity: Severity = Severity.CRITICAL) -> _Stage:
     head = {PATH: _module(PARAMETER, "cmd")}
-    return _stage(tmp_path, head, [_finding()], [_answer(_dismissal(quote=PARAMETER))])
+    finding = _finding(severity=severity)
+    return _stage(tmp_path, head, [finding], [_answer(_dismissal(quote=PARAMETER))])
 
 
 def _decided(stage: _Stage, result: CorroborationResult) -> tuple[object, ...]:
@@ -839,7 +840,8 @@ def test_the_switch_adds_no_run_where_c1_failed_or_no_c2_was_run(tmp_path: Path)
         ("other", _dismissal(quote=PARAMETER, reason=ReasonCode.OTHER)),
         ("confirmed", _confirmed()),
     ):
-        stage = _stage(tmp_path / name, head, [_finding()], [_answer(first)])
+        finding = _finding(severity=Severity.CRITICAL)
+        stage = _stage(tmp_path / name, head, [finding], [_answer(first)])
         options = CorroborationOptions(verify=stage.options, stability_when_c2_failed=True)
         result = stage.corroborate(options=options)
         assert stage.further == [], name
@@ -856,8 +858,24 @@ def test_the_switch_adds_no_run_where_c1_failed_or_no_c2_was_run(tmp_path: Path)
     assert medium.further == []
 
 
-def test_at_the_gate_c3_passed_with_c2_failed_leaves_a_high_dismissal_open(tmp_path: Path) -> None:
-    stage = _c2_failed(tmp_path)
+@pytest.mark.parametrize(
+    ("severity", "row", "resolution", "conclusion"),
+    [
+        (
+            *(Severity.CRITICAL, "gate.sast-high-open"),
+            *(Resolution.BLOCKING, Conclusion.FAILURE),
+        ),
+        (
+            *(Severity.HIGH, "gate.sast-high-called-false"),
+            *(Resolution.NEEDS_PERSON, Conclusion.ACTION_REQUIRED),
+        ),
+    ],
+    ids=["critical", "high"],
+)
+def test_at_the_gate_c3_passed_with_c2_failed_dismisses_nothing(
+    tmp_path: Path, severity: Severity, row: str, resolution: Resolution, conclusion: Conclusion
+) -> None:
+    stage = _c2_failed(tmp_path, severity)
     options = CorroborationOptions(verify=stage.options, stability_when_c2_failed=True)
     result = stage.corroborate(*[_answer(_dismissal(quote=PARAMETER))] * 2, options=options)
     assert [(c.name, c.passed) for c in result.verdicts[0].checks] == [
@@ -869,9 +887,35 @@ def test_at_the_gate_c3_passed_with_c2_failed_leaves_a_high_dismissal_open(tmp_p
     gated = stage.gate(result)
 
     (finding,) = gated.findings
-    assert gated.decisions[0].rule_id == "gate.sast-high-open"
-    assert finding.resolution is Resolution.BLOCKING
-    assert gated.would_conclude is Conclusion.FAILURE
+    assert gated.decisions[0].rule_id == row
+    assert finding.resolution is resolution
+    assert gated.would_conclude is conclusion
+
+
+@pytest.mark.parametrize(
+    "first",
+    [_dismissal(quote=PARAMETER), _dismissal(quote=PARAMETER, reason=ReasonCode.OTHER)],
+    ids=["c2-failed", "other"],
+)
+def test_a_high_dismissal_code_did_not_confirm_is_asked_about_twice_more(
+    tmp_path: Path, first: FindingVerdict
+) -> None:
+    stage = _stage(tmp_path, {PATH: _module(PARAMETER, "cmd")}, [_finding()], [_answer(first)])
+    result = stage.corroborate(_answer(first), _answer(first))
+    assert len(stage.further) == 2
+    assert result.verdicts[0].checks[-1] == C3
+    assert stage.gate(result).decisions[0].rule_id == "gate.sast-high-called-false"
+
+
+def test_a_further_answer_with_another_reason_leaves_a_high_finding_blocked(
+    tmp_path: Path,
+) -> None:
+    first = _dismissal(quote=PARAMETER)
+    other = _dismissal(quote=PARAMETER, reason=ReasonCode.OTHER)
+    stage = _stage(tmp_path, {PATH: _module(PARAMETER, "cmd")}, [_finding()], [_answer(first)])
+    result = stage.corroborate(_answer(first), _answer(other))
+    assert result.verdicts[0].checks[-1].detail == StabilityDetail.RUNS_DISAGREE.value
+    assert stage.gate(result).decisions[0].rule_id == "gate.sast-high-open"
 
 
 # ------------------------------------------------------------------ prose that cannot be removed
