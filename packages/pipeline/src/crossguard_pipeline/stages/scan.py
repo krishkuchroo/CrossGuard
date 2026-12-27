@@ -62,9 +62,11 @@ from ..scanning.model import (
     ScannerRun,
     Side,
     ToolRun,
+    gitleaks_allowlisted,
+    gitleaks_takes_for_archive,
 )
 from ..scanning.suppressions import DEFAULT_READ_LIMIT, suppression_pending
-from ..scanning.targets import ChangedEntry, classify_changed, targets_for
+from ..scanning.targets import ChangedEntry, classify_changed, deleted_targets, targets_for
 from ..types import ChangedFile, ReviewContext, ScanResult
 
 ARTIFACT_PREFIX = "crossguard-artifacts-"
@@ -178,7 +180,22 @@ def _scan_one(ctx: ReviewContext, scanner: Scanner, config: ScanConfig) -> Scann
             default_branch_dir=ctx.default_branch_dir,
             max_file_bytes=max_bytes,
         )
-    return ScannerRun(scanner=scanner, head=head, base=base, cap_skipped=cap_skipped)
+    deleted = None
+    deleted_files = deleted_targets(entries) if scanner is Scanner.GITLEAKS else ()
+    if deleted_files:
+        deleted = run_scanner(
+            scanner,
+            ctx.merge_base_dir,
+            deleted_files,
+            side=Side.BASE,
+            config=config,
+            artifact_dir=artifact_dir,
+            default_branch_dir=ctx.default_branch_dir,
+            max_file_bytes=max_bytes,
+        )
+    return ScannerRun(
+        scanner=scanner, head=head, base=base, cap_skipped=cap_skipped, deleted=deleted
+    )
 
 
 def _on_production(ctx: ReviewContext, path: str) -> bool:
@@ -453,7 +470,9 @@ def _base_secret_files(
 ) -> tuple[str, ...] | None:
     """The changed files whose merge-base version may not be shown to anyone:
     Gitleaks found a secret in it, was not given it, did not read it, or passes
-    over its path. ``None`` when its merge-base run is missing or did not finish.
+    over its path or its name. ``None`` when its merge-base run is missing or
+    did not finish. When the run over the deleted files did not finish, they
+    count as not read.
 
     Anchor: the bytes are the merge base's and the rules are the scanner's
     and the default branch's; the pull request writes none of them. A secret
@@ -463,13 +482,13 @@ def _base_secret_files(
     run = next((run for run in runs if run.scanner is Scanner.GITLEAKS), None)
     if run is None or run.head is None or base_failure(run):
         return None
-    read = set[str]() if run.base is None else set(run.base.targets)
-    results = () if run.base is None else run.base.results
-    unread = {change.path for change in changed} - read
-    if run.base is not None:
-        unread.update(item.path for item in run.base.evidence if not item.analysed)
-    hidden = gitleaks_allowlist_gaps(runs, side=Side.BASE)
-    return tuple(sorted({*(result.file for result in results), *unread, *hidden}))
+    done = [r for r in (run.base, run.deleted) if r is not None and r.status is RunStatus.OK]
+    read = {path for r in done for path in r.targets}
+    unsafe = {change.path for change in changed} - read
+    unsafe.update(p for p in read if gitleaks_allowlisted(p) or gitleaks_takes_for_archive(p))
+    unsafe.update(item.path for r in done for item in r.evidence if not item.analysed)
+    unsafe.update(result.file for r in done for result in r.results)
+    return tuple(sorted(unsafe))
 
 
 def assemble_scan(
@@ -508,7 +527,7 @@ def assemble_scan(
     sarif_refs: set[str] = set()
     for run in runs:
         head, base = run.head, run.base
-        for side_run in (head, base):
+        for side_run in (head, base, run.deleted):
             if side_run is not None:
                 sarif_refs.update(side_run.sarif_refs)
         if head is None:

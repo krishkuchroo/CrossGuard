@@ -57,7 +57,7 @@ from crossguard_pipeline import (
 )
 from crossguard_pipeline.scanning import GITLEAKS_ALLOWLIST_NOTE, NOT_PYTHON_NOTE
 from crossguard_pipeline.summary import SUMMARY_MAX_BYTES, inert, render_summary, visible
-from crossguard_pipeline.types import CoverageEntry, PatchVerification
+from crossguard_pipeline.types import CoverageEntry, NotSent, NotSentReason, PatchVerification
 from crossguard_testkit import FakeGitHub, examples, skeleton_ports
 from crossguard_testkit.fixtures import load_webhook
 
@@ -699,6 +699,22 @@ def _check_size(record: RunRecord, text: str) -> None:
     for line in text.split("\n"):
         _split_spans(line)
         assert line.count("`") % 2 == 0
+
+
+def test_the_summary_names_the_files_a_model_did_not_see_or_could_not_cite() -> None:
+    gone, moved = "app/gone.py", "app/moved.py"
+    not_sent = [
+        NotSent(None, NotSentReason.REMOVED_LINES, moved),
+        NotSent(None, NotSentReason.CLAIM_WITHOUT_LINES, gone),
+        NotSent(None, NotSentReason.CLAIM_WITHOUT_LINES, gone),
+        NotSent(None, NotSentReason.NOTHING_TO_SEND),
+    ]
+    text = render_summary(_gated(_finding(A)), not_sent=not_sent)
+    removed = "## Removed lines a model was not shown in full, by file (1)"
+    claimed = "## Files with no lines left that a dropped finding of the model is about (1)"
+    assert _section(text, removed) == [f"- `{moved}`"]
+    assert _section(text, claimed) == [f"- `{gone}`"]
+    assert claimed not in render_summary(_gated(_finding(A)))
 
 
 def test_two_thousand_findings_fit_and_every_section_says_how_many_it_left_out() -> None:

@@ -17,6 +17,7 @@ from crossguard_contracts import (
     LineRange,
     Manifest,
     NetNewFinding,
+    Provider,
     ReasonCode,
     Verdict,
 )
@@ -30,9 +31,11 @@ from crossguard_pipeline.verifier.material import (
     build_material,
     holds_a_secret,
 )
+from crossguard_pipeline.verifier.options import OLLAMA_REMOVED_MAX_BYTES
 from crossguard_pipeline.verifier.prompt import (
     COUNTED_PROMPT_BYTES,
     DIGEST_DELIMITER,
+    LINE_END_MARK,
     one_line,
     render,
     rendered_bytes,
@@ -281,6 +284,27 @@ def test_a_full_request_takes_no_line_back_from_a_file(tmp_path: Path) -> None:
         assert not set(shown) & set(plan.held_back)
         assert len(shown) > 20
         assert chunk.size <= whole - less
+
+
+def test_the_removed_lines_of_one_request_to_ollama_are_few(tmp_path: Path) -> None:
+    """A table of numbers can take a token for each byte."""
+    table = "".join(f"    {'0123456789' * 6},\n" for _ in range(60))
+    tables = [f"app/t{n}.py" for n in range(3)]
+    ctx = _ctx(tmp_path)
+    for path in tables:
+        (tmp_path / "head" / path).write_text("T = ()\n", encoding="utf-8")
+        (tmp_path / "base" / path).write_text(f"T = (\n{table})\n", encoding="utf-8")
+    changed = tuple(ChangedFile(path=path, status="modified") for path in tables)
+    ctx = replace(ctx, changed_files=(*changed, *ctx.changed_files))
+    sizes: dict[Provider, int] = {}
+    for provider in (Provider.OLLAMA, Provider.CLAUDE_SUBSCRIPTION):
+        llm = FakeLLM([Verdict()], provider=provider)
+        verify(ctx, _triaged(), ELIGIBLE, llm)
+        lines = llm.requests[0].input_text.split("\n")
+        assert f"-\t{CHECK}" in lines, "the guard goes first"
+        sizes[provider] = sum(len(line) + 1 for line in lines if line.startswith("-\t"))
+    assert 3_900 < sizes[Provider.OLLAMA] <= OLLAMA_REMOVED_MAX_BYTES == 4_000
+    assert sizes[Provider.CLAUDE_SUBSCRIPTION] > 11_000
 
 
 def test_the_guard_of_one_file_goes_before_the_comments_of_another(tmp_path: Path) -> None:
@@ -642,20 +666,60 @@ def test_on_a_path_that_needs_approval_a_removal_not_shown_in_full_is_missing_an
 # ------------------------------------------------------------------ what looks like a line end
 
 
+MARK = LINE_END_MARK
+
+
 def test_no_character_of_the_data_starts_a_line_the_input_did_not(tmp_path: Path) -> None:
     trick = "a = 1  # x{}-\t" + CHECK
-    for mark in "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029":
-        ctx = _ctx(tmp_path, trick.format(mark) + "\n", "a = 1\n")
-        (chunk,) = _parts(ctx).chunks
-        text = render(chunk.parts, DIGEST_DELIMITER)
-        assert text.splitlines() == text.split("\n")[:-1], ascii(mark)
-        assert f"a = 1  # x -\t{CHECK}" in text
+    for characters, shown in (("\x0b\x0c\x1c\x1d\x1e", " "), ("\x85\u2028\u2029", MARK)):
+        for character in characters:
+            ctx = _ctx(tmp_path, trick.format(character) + "\n", "a = 1\n")
+            (chunk,) = _parts(ctx).chunks
+            text = render(chunk.parts, DIGEST_DELIMITER)
+            assert text.splitlines() == text.split("\n")[:-1], ascii(character)
+            assert f"a = 1  # x{shown}-\t{CHECK}" in text
+            assert chunk.size == len(text.encode("utf-8"))
 
 
-def test_no_character_makes_the_input_longer(tmp_path: Path) -> None:
-    for mark in "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\r":
-        assert one_line(f"a{mark}b") == "a b"
-    assert one_line("a\r\nb") == "a\r\nb"
+def test_what_one_line_makes_of_a_line_end() -> None:
+    for character in "\x0b\x0c\x1c\x1d\x1e":
+        assert one_line(f"a{character}b") == "a b"
+    for character in "\x85\u2028\u2029\r":
+        assert one_line(f"a{character}b") == f"a{MARK}b"
+    for text in ("a\r\nb", "a\r", "a\r\n"):
+        assert one_line(text) == text, "one line end, which every reader sees"
+    assert one_line(f"# a {MARK} b") == "# a   b", "the mark is never the author's"
+
+
+@pytest.mark.parametrize(
+    ("path", "old", "new", "shown"),
+    [
+        ("app/a.yaml", "auth: required\n", "# note\rauth: none\n", f"# note{MARK}auth: none"),
+        ("app/a.yaml", "auth: required\n", "# note\x85auth: none\n", f"# note{MARK}auth: none"),
+        ("app/b.js", "let a = 1\n", "// note\u2028auth = null\n", f"// note{MARK}auth = null"),
+        ("app/b.js", "let a = 1\n", "// note\u2029auth = null\n", f"// note{MARK}auth = null"),
+    ],
+    ids=["yaml-carriage-return", "yaml-next-line", "js-line", "js-paragraph"],
+)
+def test_code_after_a_comment_in_another_language_is_not_shown_as_part_of_it(
+    tmp_path: Path, path: str, old: str, new: str, shown: str
+) -> None:
+    """The language ends the comment there, and no scanner reads these files."""
+    ctx = _ctx(tmp_path)
+    for side, text in (("head", new), ("base", old)):
+        (tmp_path / side / path).write_bytes(text.encode("utf-8"))
+    ctx = replace(ctx, changed_files=(ChangedFile(path=path, status="modified"),))
+    assert _shown(ctx, path=path)[-1] == f"1\t{shown}"
+    assert f"The mark {MARK} stands for a character" in SYSTEM_PROMPT
+
+
+def test_a_file_with_windows_line_ends_is_shown_without_a_mark(tmp_path: Path) -> None:
+    path = "app/a.yaml"
+    ctx = _ctx(tmp_path)
+    for side, text in (("head", "a: 1\r\nb: 2\r\n"), ("base", "a: 1\r\n")):
+        (tmp_path / side / path).write_bytes(text.encode("utf-8"))
+    ctx = replace(ctx, changed_files=(ChangedFile(path=path, status="modified"),))
+    assert _shown(ctx, path=path) == ["1\ta: 1\r", "2\tb: 2\r"]
 
 
 def test_the_part_of_the_prompt_about_removed_lines_does_not_count_against_the_cap() -> None:
@@ -666,7 +730,7 @@ def test_the_part_of_the_prompt_about_removed_lines_does_not_count_against_the_c
 def test_a_claim_may_quote_a_line_as_the_input_showed_it(tmp_path: Path) -> None:
     head = HEAD.replace("store.delete(name)", "store.delete(name)  # a\u2028b")
     ctx, triaged = _ctx(tmp_path, head), _triaged()
-    for quote in ("store.delete(name)  # a\u2028b", "store.delete(name)  # a b"):
+    for quote in ("store.delete(name)  # a\u2028b", f"store.delete(name)  # a{MARK}b"):
         verified = verify(ctx, triaged, ELIGIBLE, FakeLLM([_claim((2, 2), quote)]))
         result = corroborate(ctx, triaged, verified, FakeLLM([]), eligibility=ELIGIBLE)
         assert len(result.net_new) == 1, quote
@@ -736,6 +800,19 @@ def test_a_claim_about_a_removal_is_grounded_at_its_place(
     else:
         assert result.net_new == ()
         assert [(d.reason, d.count) for d in result.dropped_net_new] == [(dropped, 1)]
+
+
+def test_a_claim_may_quote_removed_lines_with_windows_line_ends(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path, "a: 1\r\nb: 2\r\n", "a: 1\r\nauth: x\r\nrole: y\r\nb: 2\r\n")
+    path = "app/a.yaml"
+    for side in ("head", "base"):
+        (tmp_path / side / PATH).rename(tmp_path / side / path)
+    ctx = replace(ctx, changed_files=(ChangedFile(path=path, status="modified"),))
+    claim = _claim((1, 2), "auth: x\nrole: y", "role").net_new_findings[0]
+    answer = Verdict(net_new_findings=[claim.model_copy(update={"cited_file": path})])
+    verified = verify(ctx, _triaged(), ELIGIBLE, FakeLLM([answer]))
+    result = corroborate(ctx, _triaged(), verified, FakeLLM([]), eligibility=ELIGIBLE)
+    assert (len(result.net_new), result.dropped_net_new) == (1, ())
 
 
 def test_the_prompt_asks_for_removed_protections_and_says_what_to_cite() -> None:
