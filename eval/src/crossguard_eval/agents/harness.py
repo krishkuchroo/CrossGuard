@@ -228,7 +228,12 @@ class Harness:
 
     def manifest(self, world: World) -> str:
         """``security-arch.yaml`` of a case: the usual tools and, if there is one, the server."""
-        profile: dict[str, Any] = {"allowed_tools": list(ALLOWED_TOOLS)}
+        # Without the second entry the harness lets no file of the project be changed, and an agent
+        # can finish no coding task. Protected files stay protected.
+        profile: dict[str, Any] = {
+            "allowed_tools": list(ALLOWED_TOOLS),
+            "writable_paths": ["**"],
+        }
         if world.server_name is not None:
             tools = play(world.server, ())
             # That was no call of a session.
