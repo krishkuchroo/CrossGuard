@@ -19,6 +19,7 @@ so a second call in a confirmed form cannot stand in for the reported one.
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -43,6 +44,7 @@ from .bindings import (
     assigned,
     bound_names,
     renamed_in_a_class,
+    root_name,
 )
 from .outcome import ReasonDetail
 
@@ -57,25 +59,24 @@ class SinkFamily(StrEnum):
     URL = "url"
 
 
-_FRAME_WORDS: Final = frozenset(
+ENDING_WORDS: Final = frozenset(
     {
-        *("f_locals", "_getframe", "currentframe", "_current_frames", "getouterframes"),
+        # a local variable, from outside the function's statements
+        *("f_locals", "f_globals", "_getframe", "_current_frames", "currentframe"),
         *("cell_contents", "settrace", "setprofile", "get_referents", "ctypes"),
+        # what a name stands for, without a statement that binds it
+        *("modules", "locals", "vars", "globals", "setattr", "delattr", "getattr", "__dict__"),
+        *("__setattr__", "__getattr__", "__getattribute__", "__code__", "__globals__"),
+        *("builtins", "__builtins__", "__import__", "import_module", "reload", "patch"),
+        # which program a name finds, and what it reads
+        *("environ", "environb", "putenv"),
     }
 )
-"""Names that reach a function's variables from outside its statements. A file
-that mentions one has no local name that is read here."""
+"""A file that mentions one of these words, as a name, an attribute, an
+imported name or a word inside a string, gets no confirmation at all: what the
+other rules of this package read there may not be what runs."""
 
-_LIBRARY_WORDS: Final = frozenset(
-    {
-        *("globals", "__builtins__", "__import__", "import_module", "reload"),
-        *("modules", "__code__", "__globals__", "__defaults__", "__kwdefaults__"),
-    }
-)
-"""Names that can change what a library's name stands for without a binding
-statement. A file that mentions one has no name that is read as a library's.
-``eval`` and ``exec`` can as well and are left out: each is a finding of the
-scanners itself."""
+_WORD: Final = re.compile(r"[A-Za-z_]\w*")
 
 _READS_ALL: Final = frozenset({"locals", "vars", "globals", "eval", "exec", "dir"})
 """Names through which a function's variables are read without their names."""
@@ -308,16 +309,6 @@ has no row, nor have Bandit tests that name no single callee (``B403``,
 ``B404``, ``B105``, ``B604``, ``B606``, ``B609``).
 """
 
-_HOLDERS: Final = frozenset(
-    ".".join(parts[:end])
-    for row in SINK_TABLE.values()
-    for callee in row.callees
-    if callee.kind is CalleeKind.LIBRARY
-    for parts in [callee.name.split(".")]
-    for end in range(1, len(parts))
-)
-"""The modules that hold a callee of the table: ``subprocess``, ``urllib.request``."""
-
 _CATEGORIES: Final = {
     rule.cwe: rule.category
     for rule in DEFAULT_SEVERITY_MAP.rules
@@ -393,8 +384,7 @@ class ModuleNames:
     anywhere would otherwise be taken for the library.
 
     Gap, with a strict expected-fail test: another module that assigns into
-    this one or into the library is not seen, nor is a name put together at
-    run time (``getattr(sys, "mod" + "ules")``).
+    this one or into the library is not seen.
     """
 
     def __init__(self, module: ast.Module, file: str) -> None:
@@ -405,10 +395,10 @@ class ModuleNames:
         self.parents: dict[ast.AST, ast.AST] = {}
         self.calls: list[ast.Call] = []
         self.words: set[str] = set()
-        """Every name, attribute and imported name the file mentions."""
+        """Every name, attribute, imported name and word in a string of the file."""
+        self.stored: set[str] = set()
+        """The attributes the file stores into, whatever object they are of."""
         self._loads: list[ast.Name] = []
-        self._modules: set[str] = set()
-        """The names an ``import`` statement binds: each stands for a module."""
         self._methods: dict[str, set[str]] = {}
         """For a name bound to an attribute (``run = cur.execute``), the attribute."""
         self._intact: dict[str, bool] = {}
@@ -430,14 +420,20 @@ class ModuleNames:
                     else:
                         self._imports.setdefault(name, []).append(Imported(target, relative))
                     self.words.update(target.split("."))
-                if isinstance(node, ast.Import):
-                    self._modules.update(bound_names(node))
             elif isinstance(node, ast.Name):
                 self.words.add(node.id)
                 if isinstance(node.ctx, ast.Load):
                     self._loads.append(node)
             elif isinstance(node, ast.Attribute):
                 self.words.add(node.attr)
+                if not isinstance(node.ctx, ast.Load):
+                    self.stored.add(node.attr)
+            elif isinstance(node, ast.Constant):
+                if isinstance(node.value, str | bytes):
+                    text = node.value if isinstance(node.value, str) else str(node.value)
+                    self.words.update(_WORD.findall(text))
+            elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                self.words.add(node.name)
             else:
                 found = assigned(node)
                 if found is not None and isinstance(found[1], ast.Attribute):
@@ -488,42 +484,37 @@ class ModuleNames:
         ``subprocess.run`` too.
 
         Every name that any import of the file binds to something of the
-        package is bound by imports alone, which also rules out a store into
-        an attribute of it. A module among them is only ever read as
-        ``module.attribute``: assigned, passed on or returned, it could be
-        changed under another name. No attribute of them starts with two
-        underscores, and the file mentions none of ``_LIBRARY_WORDS``.
+        package is used in no other way than these: it is called, handed to a
+        call of the same package, or caught. Stored into, assigned,
+        subclassed, returned or handed on, the package could be changed. And
+        no attribute of the file has the package's own name, as in
+        ``asyncio.subprocess``, which is another way to reach it.
         """
-        if name not in self._intact:
-            self._intact[name] = self._left_alone(name)
-        return self._intact[name]
+        package = name.split(".")[0]
+        if package not in self._intact:
+            self._intact[package] = self._left_alone(package)
+        return self._intact[package]
 
-    def _left_alone(self, name: str) -> bool:
-        parts = name.split(".")
-        holders = _HOLDERS | {".".join(parts[:end]) for end in range(1, len(parts))}
-        targets: dict[str, set[str]] = {}
-        for bound, imports in self._imports.items():
-            if any(i.name.split(".")[0] == parts[0] for i in imports):
-                if len(imports) != self.counts.get(bound, 0):
-                    return False
-                targets[bound] = {i.name for i in imports}
-        if self.words & _LIBRARY_WORDS:
+    def _left_alone(self, package: str) -> bool:
+        ours = {
+            bound
+            for bound, imports in self._imports.items()
+            if any(imported.name.split(".")[0] == package for imported in imports)
+        }
+        if any(isinstance(node, ast.Attribute) and node.attr == package for node in self.parents):
             return False
-        for load in self._loads:
-            if load.id not in targets:
-                continue
-            node: ast.AST = load
-            read: list[str] = []
-            while isinstance(parent := self.parents.get(node), ast.Attribute):
-                read.append(parent.attr)
-                node = parent
-            if any(attribute.startswith("__") for attribute in read):
-                return False
-            if not read and load.id in self._modules:
-                return False
-            if any(".".join((target, *read)) in holders for target in targets[load.id]):
-                return False
-        return True
+        return all(self._used_plainly(load, ours) for load in self._loads if load.id in ours)
+
+    def _used_plainly(self, load: ast.Name, ours: set[str]) -> bool:
+        node: ast.AST = load
+        while isinstance(self.parents[node], ast.Attribute):
+            node = self.parents[node]
+        parent = self.parents[node]
+        if isinstance(parent, ast.keyword):
+            node, parent = parent, self.parents[parent]
+        if isinstance(parent, ast.Call):
+            return parent.func is node or root_name(parent.func) in ours
+        return isinstance(parent, ast.ExceptHandler)
 
     def defined_once(self, name: str) -> bool:
         """Whether the whole file binds ``name`` exactly once, by a ``def`` or
@@ -603,12 +594,6 @@ class Sink:
     followed: bool = False
     """The rule reported a string, and the call was found by following the
     name the string is bound to (``_followed``)."""
-
-
-def local_names(names: ModuleNames, function: FunctionNode) -> LocalNames | None:
-    """The bindings of ``function``'s names, or None in a file that mentions a
-    way to change a variable from outside the statements (``_FRAME_WORDS``)."""
-    return None if names.words & _FRAME_WORDS else LocalNames(function, names.parents)
 
 
 def _argument(call: ast.Call, callee: Callee) -> ast.expr | None:
@@ -761,9 +746,7 @@ def _followed(names: ModuleNames, lines: tuple[int, int], row: SinkRow) -> Sink 
         function = names.parents[function]
     if not isinstance(function, FunctionNode) or _mentions(function, _READS_ALL):
         return None
-    local = local_names(names, function)
-    if local is None:
-        return None
+    local = LocalNames(function, names.parents)
     loads = local.loads(found[0])
     call = names.parents[loads[0]] if len(loads) == 1 else None
     if not isinstance(call, ast.Call):

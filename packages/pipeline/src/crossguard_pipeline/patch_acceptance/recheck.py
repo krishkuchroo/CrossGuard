@@ -79,6 +79,37 @@ def _same_callee(head: Sink, patched: Sink) -> bool:
     return ast.dump(head.call.func) == ast.dump(patched.call.func)
 
 
+def _executes(module: ast.Module, checked: Sink) -> Counter[str]:
+    """Every call in the file whose callee's last name starts with ``execute``,
+    as it is written, but for the one that is checked."""
+    found: Counter[str] = Counter()
+    for node in ast.walk(module):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else ""
+        if isinstance(func, ast.Name):
+            name = func.id
+        checked_one = (node.lineno, node.col_offset, node.end_lineno, node.end_col_offset) == (
+            checked.call.lineno,
+            checked.call.col_offset,
+            checked.call.end_lineno,
+            checked.call.end_col_offset,
+        )
+        if name.startswith("execute") and not checked_one:
+            found[ast.dump(node)] += 1
+    return found
+
+
+def _adds_an_execute(
+    head_module: ast.Module, head: Sink, patched_module: ast.Module, patched: Sink
+) -> bool:
+    """Whether the patch adds or changes a call that runs a statement besides
+    the checked one, on any line of the file. The re-check looks at one call,
+    so a second one would go in unseen."""
+    return bool(_executes(patched_module, patched) - _executes(head_module, head))
+
+
 def recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTree) -> Outcome:
     """Whether the sink of a scanner finding is still there after the patch,
     in a form code confirms. A pass means: the same call is still in the
@@ -91,7 +122,8 @@ def recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: PatchedT
     mapped to the patched file by what was applied (``map_lines``), and the
     sink is looked for there: none or more than one, and a patched file that
     does not parse, is ``sink-gone``; another callee, or for a method another
-    receiver, is ``callee-changed``. Then, on the patched file:
+    receiver, is ``callee-changed``; a further call that starts with
+    ``execute``, new or changed on any line, is ``cannot-confirm``. Then, on the patched file:
 
     * the sink under a branch that never runs (``unreachable_branch``) is
       ``excluded-form``, whatever else holds;
@@ -152,6 +184,8 @@ def _recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: Patched
         return _refused(PatchDetail.SINK_GONE)
     if not _same_callee(head_sink, patched_sink):
         return _refused(PatchDetail.CALLEE_CHANGED)
+    if _adds_an_execute(head_module, head_sink, patched_module, patched_sink):
+        return _refused(PatchDetail.CANNOT_CONFIRM)
     moved = finding.model_copy(update={"lines": LineRange(start=mapped[0], end=mapped[1])})
     reference = reference_root(ctx)
     rules = ctx.manifest if ctx.manifest is not None else Manifest()

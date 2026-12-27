@@ -106,7 +106,7 @@ def sanitized_by_trusted_function(sink: Sink, trees: Trees | None) -> ReasonDeta
     """
     if trees is None or trees.head is None:
         return ReasonDetail.NO_TREE
-    if not trees.sanitizers or not plain_call(sink, scope_of(sink)):
+    if not trees.sanitizers or not plain_call(sink):
         return ReasonDetail.CANNOT_CONFIRM
     call = _call_at_sink(sink)
     if call is None or len(call.args) != 1 or call.keywords:

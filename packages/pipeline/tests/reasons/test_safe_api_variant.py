@@ -71,17 +71,15 @@ def _process(call: str, imports: str = "import subprocess") -> str:
 ARGV = {
     "a list": 'subprocess.run(["ls", "-l"])',
     "a tuple": 'subprocess.run(("ls", "-l"))',
-    "a list with names after the program": 'subprocess.run(["git", "show", x])',
-    "a program by its path": 'subprocess.check_output(["/usr/bin/git", "log"], cwd="/srv")',
-    "a program by its Windows path": 'subprocess.call(["C:\\\\Tools\\\\Git.EXE", "status"])',
+    "a list with names after the program": 'subprocess.run(["grep", "a", x])',
+    "a program by its path": 'subprocess.check_output(["/usr/bin/ls", "-l"], cwd="/srv")',
     "shell=False": 'subprocess.Popen(["ls", x], shell=False)',
     "the argv by keyword": 'subprocess.check_call(args=["ls", x], timeout=3)',
-    "a program whose name only starts like a refused one": 'subprocess.run(["shasum", x])',
 }
 
 
 @pytest.mark.parametrize("call", list(ARGV.values()), ids=list(ARGV))
-def test_an_argv_literal_whose_program_is_not_refused_is_confirmed(
+def test_an_argv_literal_whose_program_is_on_the_list_is_confirmed(
     tmp_path: Path, call: str
 ) -> None:
     assert _variant(tmp_path, _process(call)) == CONFIRMED
@@ -297,7 +295,8 @@ def test_a_local_class_named_like_the_loader_is_not_the_librarys(tmp_path: Path)
         "import yaml\n\n\nclass SafeLoader(yaml.Loader):\n    pass\n\n\n"
         "def f(x):\n    return yaml.load(x, Loader=SafeLoader)  # sink\n"
     )
-    assert _variant(tmp_path, src, YAML) == CANNOT
+    outcome = _variant(tmp_path, src, YAML)
+    assert outcome == ReasonOutcome(False, ReasonDetail.SINK_NOT_FOUND)
 
 
 def test_a_loader_the_file_sets_on_the_library_is_not_the_librarys(tmp_path: Path) -> None:
@@ -345,22 +344,16 @@ def test_the_reason_is_only_for_a_process_or_a_yaml_sink(
     assert _variant(tmp_path, src, rule) == NOT_FOR_SINK
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="known gap: a program that runs one of its arguments as a command is not on the "
-    "refused list, so an argv that hands it a name is confirmed",
-)
-@pytest.mark.parametrize(
-    "call",
-    [
-        'subprocess.run(["find", ".", "-exec", x, ";"])',
-        'subprocess.run(["git", "-c", x, "status"])',
-    ],
-)
-def test_a_program_that_runs_one_of_its_arguments_is_not_confirmed(
-    tmp_path: Path, call: str
-) -> None:
-    assert _variant(tmp_path, _process(call)) == CANNOT
+NOT_ON_THE_LIST = [
+    *("find", "git", "tar", "sort", "sqlite3", "psql", "pip", "ipython", "mksh", "valgrind"),
+    *("sshpass", "rsync", "crontab", "curl", "cp", "tee", "ln", "make", "python3", "sh", "env"),
+    *("./ls", "bin/ls", "/tmp/ls", "/usr/bin/../../tmp/ls", "ls ", "LS", "ls.exe", ""),
+]
+
+
+@pytest.mark.parametrize("program", NOT_ON_THE_LIST)
+def test_a_program_that_is_not_on_the_list_is_not_confirmed(tmp_path: Path, program: str) -> None:
+    assert _variant(tmp_path, _process(f"subprocess.run([{program!r}, x])")) == CANNOT
 
 
 _ARGV_CALL = 'import subprocess\n\n\ndef f(x):\n    return subprocess.run(["ls", x])  # sink\n'
@@ -427,6 +420,12 @@ CHANGED: dict[str, tuple[tuple[str, str, str], str, dict[str, str]]] = {
         '    return subprocess.run(["ls", x])  # sink\n',
         {},
     ),
+    "through a return": (
+        B603,
+        "import subprocess\n\n\ndef lib():\n    return subprocess\n\n\nlib().run = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
     "through setattr": (
         B603,
         'import subprocess\n\nsetattr(subprocess, "run", print)\n\n\n'
@@ -441,7 +440,7 @@ CHANGED: dict[str, tuple[tuple[str, str, str], str, dict[str, str]]] = {
     ),
     "by handing it to a function": (
         B603,
-        "import subprocess\n\nfrom app.patch import change\n\nchange(subprocess)\n\n\n"
+        "import subprocess\n\nfrom app.tools import change\n\nchange(subprocess)\n\n\n"
         'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
         {},
     ),
@@ -454,9 +453,46 @@ CHANGED: dict[str, tuple[tuple[str, str, str], str, dict[str, str]]] = {
     ),
     "the loader, through a module below the library": (
         YAML,
-        "import yaml\nimport yaml.loader as below\n\nfrom app.patch import change\n\n"
+        "import yaml\nimport yaml.loader as below\n\nfrom app.tools import change\n\n"
         "change(below)\n\n\n"
         "def f(x):\n    return yaml.load(x, Loader=yaml.SafeLoader)  # sink\n",
+        {},
+    ),
+    "a class of it under a name": (
+        B603,
+        "import subprocess\n\nP = subprocess.Popen\nP._execute_child = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through another library that holds it": (
+        B603,
+        "import asyncio\nimport subprocess\n\nasyncio.subprocess.subprocess.run = print\n\n\n"
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "by a patch that names it in a string": (
+        B603,
+        "import subprocess\nfrom unittest import mock\n\n"
+        'mock.patch("subprocess.run", print).start()\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through locals() of the module": (
+        B603,
+        'import subprocess\n\nlocals()["subprocess"] = print\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "through a word looked up": (
+        B603,
+        'import subprocess\nimport sys\n\ngetattr(sys, "modules")["subprocess"].run = print\n\n\n'
+        'def f(x):\n    return subprocess.run(["ls", x])  # sink\n',
+        {},
+    ),
+    "the loader, a class under a second name": (
+        YAML,
+        "import yaml\nfrom yaml import SafeLoader as SL\n\nL = SL\nL.construct_object = print\n\n\n"
+        "def f(x):\n    return yaml.load(x, Loader=SL)  # sink\n",
         {},
     ),
     "the loader, through its table": (
@@ -504,6 +540,7 @@ def test_a_library_changed_in_sight_is_not_confirmed(
         'subprocess.run(["watch", x])',
         'subprocess.run(["docker", "run", x])',
         'subprocess.run(["ls"], preexec_fn=x)',
+        'subprocess.Popen(["ls"], 0, "sh")',
         'subprocess.run(["ls"], env={"PATH": x})',
         'subprocess.run(["ls"], env=x)',
         'subprocess.run(["./tool"], cwd=x)',
@@ -521,7 +558,7 @@ def test_a_launcher_or_an_option_that_chooses_what_runs_is_not_confirmed(
 @pytest.mark.parametrize(
     "call",
     [
-        'subprocess.run(["ls", x], env={"LANG": "C"}, cwd="/srv", stdin=subprocess.DEVNULL)',
+        'subprocess.run(["ls", x], env=None, cwd="/srv", stdin=subprocess.DEVNULL)',
         'subprocess.run(["ls", x], env=None, check=True, capture_output=True, timeout=x)',
     ],
 )

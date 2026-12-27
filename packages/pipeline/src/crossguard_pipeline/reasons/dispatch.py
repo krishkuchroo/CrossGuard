@@ -20,7 +20,7 @@ from .outcome import ReasonDetail, ReasonOutcome
 from .query import parameterized_query
 from .safe_api import safe_api_variant
 from .sanitizer import sanitized_by_trusted_function
-from .sinks import SinkFamily, find_sink, row_for
+from .sinks import ENDING_WORDS, SinkFamily, find_sink, row_for
 from .unreachable import unreachable_branch
 
 
@@ -104,6 +104,8 @@ def _check(
     sink = find_sink(module, finding.file, (finding.lines.start, finding.lines.end), row)
     if isinstance(sink, ReasonDetail):
         return sink
+    if sink.names.words & ENDING_WORDS:
+        return ReasonDetail.CANNOT_CONFIRM
     families = REASON_FAMILIES.get(reason)
     if families is None:
         return ReasonDetail.CANNOT_CONFIRM
@@ -147,6 +149,11 @@ def check_reason(
     sanitizer the default branch's manifest and tree. The head file's bytes
     are the pull request's: a checker shows a property of what is there, so the
     pull request can change what can be shown and nothing else.
+
+    One file is read, with the head tree for a sanitizer and for the name of a
+    library. A file that mentions a way to change what its names stand for
+    (``ENDING_WORDS``) gets no confirmation. What another module does to a
+    variable, an object or a library of this file is not seen.
 
     The whole body runs inside one guard that turns any exception into
     ``cannot-confirm``. The guard can only fail the check.

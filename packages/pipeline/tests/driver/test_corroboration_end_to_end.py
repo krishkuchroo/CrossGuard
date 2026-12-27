@@ -503,13 +503,15 @@ def test_success_criterion_3_a_further_run_that_disagrees_leaves_the_finding_blo
     assert len(run.outcome.record.verdict_envelopes) == 3
 
 
-def test_a_medium_finding_is_dismissed_on_grounding_alone_and_its_record_names_c2(
+def test_a_medium_finding_is_dismissed_on_grounding_and_a_confirmed_reason(
     tmp_path: Path,
 ) -> None:
-    ctx = _ctx(tmp_path, {PATH: _module(YAML_CALL, library="yaml")})
+    safe = "yaml.load(text, Loader=yaml.SafeLoader)"
+    ctx = _ctx(tmp_path, {PATH: _module(safe, "text", library="yaml")})
     config = _config(YAML_HIT)
     finding_id = _finding_id(ctx, config, tmp_path)
-    answer = _dismissal(finding_id, quote=YAML_CALL, symbol="yaml.load")
+    reason = ReasonCode.SAFE_API_VARIANT
+    answer = _dismissal(finding_id, reason=reason, quote=safe, symbol="yaml.load")
 
     run = _run(ctx, config, [answer])
 
@@ -517,6 +519,7 @@ def test_a_medium_finding_is_dismissed_on_grounding_alone_and_its_record_names_c
     finding = run.new()
     assert finding.severity is Severity.MEDIUM
     assert finding.resolution is Resolution.OK
+    assert "c2 reads the finding's own file" in run.decided(finding).would_change_if
     assert run.decided(finding).rule_id == "gate.dismissed"
     assert run.lines(finding) == [("c1", True, ""), ("c2", True, "")]
     assert run.outcome.conclusion is Conclusion.SUCCESS
