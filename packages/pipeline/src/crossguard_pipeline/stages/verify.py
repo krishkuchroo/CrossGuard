@@ -113,6 +113,9 @@ class _Run:
         self.dropped_net_new += answer.dropped_net_new
         if answer.over_cap:
             self.not_sent.append(NotSent(None, NotSentReason.ANSWER_OVER_CAP, None))
+        self.not_sent.extend(
+            NotSent(None, NotSentReason.CLAIM_WITHOUT_LINES, path) for path in answer.without_lines
+        )
         self.envelopes.append(answer.envelope)
 
     def result(self) -> VerifyResult:
@@ -176,7 +179,8 @@ def verify(
     With a trigger, an eligible run and no escalated finding, one call is
     still made on the changed lines, with an empty list of findings: most
     triggers are about the diff itself, and a model can report a finding of
-    its own there. When there is nothing at all to show, no call is made and
+    its own there. When there is no line of the head to show, also when files
+    were deleted or emptied, no call is made and
     the run is not obtained. ``not_called_for`` is not available then, because
     a trigger fired, so the reason is ``provider_failed`` and ``not_sent``
     says ``nothing_to_send``. The same reason stands for a file over the

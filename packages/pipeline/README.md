@@ -26,4 +26,14 @@ C2 confirms a small set of forms that are known to be safe and refuses everythin
 
 **The check of a patch looks at the reported call.** Another call the patch adds is refused when its name starts with `execute`, or when it is given a string built with `%`, `+`, `.format` or an f-string. A value handed over in any other form, such as `callproc(name, ...)`, `.replace`, `.join` or a string built in steps, is not refused.
 
-Each has a test that is expected to fail (`tests/reasons`, `tests/patch_acceptance`). The sentence shown with a dismissal names the first gap as well.
+Each of these gaps has a test that is expected to fail (`tests/reasons`, `tests/patch_acceptance`). The sentence shown with a dismissal names the first gap as well.
+
+## What a model sees of a removal
+
+The input shows the lines a changed file lost, and names files that were deleted, emptied or moved off the production surface. Removed text is held back when the old version of the file holds a secret or was not scanned for one, when a line has more than 1,000 characters, and where it looks like a secret. The input then says how many lines are missing, and the summary names the file.
+
+Known limits:
+
+- A guard that the change keeps in a function nobody calls counts as moved, not as removed. No line is marked, and only the code itself shows it.
+- A secret handed over as a plain argument, `login("a", "b")`, is not recognised by its shape. Only the secret scan can find it.
+- When a change leaves no line of the head to show, for example because it only deletes files, no model is asked and the run counts as analysis not obtained.

@@ -16,8 +16,10 @@ from crossguard_pipeline.scanning.model import (
     Scanner,
     ScannerRun,
     Side,
+    Target,
     ToolRun,
 )
+from crossguard_pipeline.scanning.targets import classify_changed, targets_for
 from crossguard_pipeline.stages.scan import assemble_scan
 from crossguard_pipeline.types import ChangedFile, ScanResult
 from crossguard_testkit.fixtures import load_webhook
@@ -86,11 +88,36 @@ def test_a_file_the_scanner_did_not_read_counts_as_one_with_a_secret(tmp_path: P
     assert _scan(tmp_path, run).base_secret_files == (PATH,)
 
 
-def test_a_merge_base_with_nothing_to_scan_names_no_file(tmp_path: Path) -> None:
-    assert (
-        _scan(tmp_path, ScannerRun(Scanner.GITLEAKS, _side(Side.HEAD), None)).base_secret_files
-        == ()
+def test_a_file_the_scanner_was_not_given_counts_as_one_with_a_secret(tmp_path: Path) -> None:
+    for base in (None, _side(Side.BASE, targets=())):
+        run = ScannerRun(Scanner.GITLEAKS, _side(Side.HEAD), base)
+        assert assemble_scan(_ctx(tmp_path / str(base is None)), (run,)).base_secret_files == (
+            PATH,
+        )
+
+
+def test_the_secret_scan_of_the_merge_base_reads_deleted_files(tmp_path: Path) -> None:
+    """Their text can go to a model, and no finding of the head is about them."""
+    ctx = replace(
+        _ctx(tmp_path),
+        changed_files=(
+            ChangedFile("app/a_gone.py", "removed"),
+            ChangedFile(PATH, "removed"),
+            ChangedFile(PATH, "modified"),
+            ChangedFile("../out.py", "removed"),
+        ),
     )
+    entries = classify_changed(ctx)
+    for scanner in Scanner:
+        for side in Side:
+            targets = targets_for(scanner, entries, side=side, max_file_bytes=1_000)
+            gone = [t for t in targets if t.path == "app/a_gone.py"]
+            assert "../out.py" not in [t.path for t in targets]
+            wanted = scanner is Scanner.GITLEAKS and side is Side.BASE
+            assert gone == ([Target("app/a_gone.py", "app/a_gone.py")] if wanted else [])
+            assert [t.path for t in targets].count(PATH) == (0 if scanner is Scanner.OSV else 1)
+            if wanted:
+                assert targets[-1:] == tuple(gone), "after the files the head is compared with"
 
 
 @pytest.mark.parametrize(

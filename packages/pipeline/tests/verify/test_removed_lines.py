@@ -3,6 +3,7 @@ each removed line, when none is shown, and what a claim about one may cite."""
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -24,9 +25,15 @@ from crossguard_pipeline.stages import corroborate, triage, verify
 from crossguard_pipeline.types import ChangedFile, NotSent, NotSentReason
 from crossguard_pipeline.verifier import PROMPT_VERSION, SYSTEM_PROMPT
 from crossguard_pipeline.verifier.chunks import ChunkPlan, plan_chunks
-from crossguard_pipeline.verifier.material import REMOVED_MAX_BYTES, build_material
+from crossguard_pipeline.verifier.material import (
+    REMOVED_MAX_BYTES,
+    build_material,
+    holds_a_secret,
+)
 from crossguard_pipeline.verifier.prompt import (
+    COUNTED_PROMPT_BYTES,
     DIGEST_DELIMITER,
+    one_line,
     render,
     rendered_bytes,
 )
@@ -83,12 +90,25 @@ def _parts(
     return plan_chunks(build_material(ctx, _triaged() if triaged is None else triaged), limit)
 
 
-def _shown(ctx: ReviewContext, triaged: TriageResult | None = None) -> list[str]:
-    """The lines of the one file's block after its path."""
+def _shown(ctx: ReviewContext, triaged: TriageResult | None = None, path: str = PATH) -> list[str]:
+    """The lines of the block of ``path`` after its path."""
     (chunk,) = _parts(ctx, triaged).chunks
     lines = render(chunk.parts, DIGEST_DELIMITER).split("\n")
-    start = lines.index(f"{DIGEST_DELIMITER} BEGIN file")
-    return lines[start + 2 : lines.index(f"{DIGEST_DELIMITER} END file")]
+    start = lines.index(f'"{path}"')
+    assert lines[start - 1] == f"{DIGEST_DELIMITER} BEGIN file"
+    return lines[start + 1 : lines.index(f"{DIGEST_DELIMITER} END file", start)]
+
+
+OTHER = "app/other.py"
+
+
+def _beside(ctx: ReviewContext) -> ReviewContext:
+    """``ctx`` with another file that changes, so that there are lines to ask about."""
+    for side, text in ((ctx.head_dir, "x = 1\ny = 2\n"), (ctx.merge_base_dir, "x = 1\n")):
+        assert side is not None
+        (side / OTHER).write_text(text, encoding="utf-8")
+    change = ChangedFile(path=OTHER, status="modified")
+    return replace(ctx, changed_files=(*ctx.changed_files, change))
 
 
 def _held_back(ctx: ReviewContext, triaged: TriageResult | None = None) -> tuple[str, ...]:
@@ -298,7 +318,7 @@ def _deleted(tmp_path: Path, base: str | bytes | None = BASE, **kwargs: object) 
     change = ChangedFile(path=PATH, status="removed")
     ctx = _ctx(tmp_path, "", base, change=change, **kwargs)  # type: ignore[arg-type]
     (tmp_path / "head" / PATH).unlink()
-    return ctx
+    return _beside(ctx)
 
 
 def test_a_deleted_file_is_named_with_what_it_held(tmp_path: Path) -> None:
@@ -311,19 +331,157 @@ def test_a_deleted_file_is_named_with_what_it_held(tmp_path: Path) -> None:
 
 
 def test_an_emptied_file_is_named_with_what_it_held(tmp_path: Path) -> None:
-    shown = _shown(_ctx(tmp_path, ""))
+    shown = _shown(_beside(_ctx(tmp_path, "")))
     assert shown[0] == "[the pull request left this file empty]"
     assert f"-\t{CHECK}" in shown
 
 
-def test_a_run_about_a_deleted_file_alone_is_sent_and_has_no_lines_to_cite(tmp_path: Path) -> None:
-    ctx, triaged = _deleted(tmp_path), _triaged()
-    llm = FakeLLM([_claim((2, 2), CHECK.strip())])
-    result = verify(ctx, triaged, ELIGIBLE, llm)
-    assert result.obtained
-    assert result.envelopes[0].given_material == []
+NOTHING = NotSent(None, NotSentReason.NOTHING_TO_SEND)
+NEEDS_APPROVAL = Manifest.model_validate({"human_approval_paths": ["app/**"]})
+
+
+@pytest.mark.parametrize("emptied", [False, True], ids=["deleted", "emptied"])
+@pytest.mark.parametrize("manifest", [None, NEEDS_APPROVAL], ids=["any-path", "needs-approval"])
+def test_without_a_line_of_the_head_nothing_is_sent_and_nothing_is_obtained(
+    tmp_path: Path, manifest: Manifest | None, emptied: bool
+) -> None:
+    ctx = _deleted(tmp_path, manifest=manifest)
+    if emptied:
+        ctx = _ctx(tmp_path, "", manifest=manifest)
+    ctx = replace(ctx, changed_files=ctx.changed_files[:1])
+    llm = FakeLLM([Verdict()])
+    result = verify(ctx, _triaged(), ELIGIBLE, llm)
+    assert llm.requests == []
+    assert not result.obtained
+    assert result.not_sent == (HELD_BACK, NOTHING)
+
+
+def test_a_file_emptied_of_blank_lines_lost_nothing(tmp_path: Path) -> None:
+    result = verify(_ctx(tmp_path, "", "\n\n"), _triaged(), ELIGIBLE, FakeLLM([]))
+    assert result.not_sent == (NOTHING,)
+    unknown = verify(_ctx(tmp_path / "b", "", None), _triaged(), ELIGIBLE, FakeLLM([]))
+    assert unknown.not_sent == (HELD_BACK, NOTHING), "the old version cannot be read"
+
+
+@pytest.mark.parametrize("emptied", [False, True], ids=["deleted", "emptied"])
+def test_a_claim_about_a_file_without_lines_does_not_vanish(tmp_path: Path, emptied: bool) -> None:
+    ctx = _beside(_ctx(tmp_path, "")) if emptied else _deleted(tmp_path)
+    claim = _claim((2, 2), CHECK.strip())
+    result = verify(ctx, _triaged(), ELIGIBLE, FakeLLM([claim]))
     assert result.dropped_net_new == 1
-    assert result.not_sent == ()
+    assert result.not_sent == (NotSent(None, NotSentReason.CLAIM_WITHOUT_LINES, PATH),)
+    assert not result.obtained
+    assert verify(ctx, _triaged(), ELIGIBLE, FakeLLM([Verdict()])).obtained
+
+
+def test_a_claim_about_a_file_the_request_did_not_name_is_only_counted(tmp_path: Path) -> None:
+    ctx = replace(_deleted(tmp_path), changed_files=_deleted(tmp_path).changed_files[1:])
+    result = verify(ctx, _triaged(), ELIGIBLE, FakeLLM([_claim((2, 2), CHECK.strip())]))
+    assert (result.dropped_net_new, result.not_sent, result.obtained) == (1, (), True)
+
+
+# ------------------------------------------------------------------ moved to another surface
+
+MOVED = "tests/admin.py"
+SURFACES = {"surfaces": [{"pattern": "tests/**", "surface": "test"}]}
+
+
+def _moved(tmp_path: Path, **manifest: object) -> ReviewContext:
+    ctx = _ctx(tmp_path, manifest=Manifest.model_validate({**SURFACES, **manifest}))
+    (tmp_path / "head/tests").mkdir()
+    (tmp_path / "head" / PATH).rename(tmp_path / "head" / MOVED)
+    change = ChangedFile(path=MOVED, status="renamed", previous_path=PATH)
+    return _beside(replace(ctx, changed_files=(change,)))
+
+
+def test_a_file_moved_off_the_production_surface_counts_as_deleted(tmp_path: Path) -> None:
+    ctx = _moved(tmp_path)
+    shown = _shown(ctx)
+    assert shown[0] == "[the pull request deleted this file]"
+    assert f"-\t{CHECK}" in shown
+    assert [f.path for f in build_material(ctx, _triaged()).files] == [OTHER]
+
+
+@pytest.mark.parametrize("secrets", [None, (MOVED,)], ids=["not-known", "a-secret-in-it"])
+def test_the_scan_names_a_moved_file_by_its_new_path(
+    tmp_path: Path, secrets: tuple[str, ...] | None
+) -> None:
+    ctx = _moved(tmp_path, human_approval_paths=[PATH])
+    assert _shown(ctx, _triaged(secrets))[1:] == [
+        "[5 more lines the pull request removed are not shown]"
+    ]
+    result = verify(ctx, _triaged(secrets), ELIGIBLE, FakeLLM([Verdict()]))
+    assert result.not_sent == (HELD_BACK,)
+    assert not result.obtained, "the old path needs a person's approval"
+
+
+@pytest.mark.parametrize("pattern", [PATH, MOVED], ids=["the-old-path", "the-new-path"])
+def test_a_moved_file_on_a_secret_path_is_named_and_never_read(
+    tmp_path: Path, pattern: str
+) -> None:
+    assert _shown(_moved(tmp_path, secret_paths=[pattern])) == [
+        "[the pull request deleted this file]",
+        "[lines the pull request removed from this file are not shown]",
+    ]
+
+
+def test_a_move_between_other_surfaces_is_not_shown(tmp_path: Path) -> None:
+    surfaces = [{"pattern": "tests/**", "surface": "test"}, {"pattern": PATH, "surface": "test"}]
+    assert build_material(_moved(tmp_path, surfaces=surfaces), _triaged()).removals == ()
+
+
+def test_an_old_path_that_is_there_again_is_compared_with_its_old_version(tmp_path: Path) -> None:
+    ctx = _moved(tmp_path)
+    (tmp_path / "head" / PATH).write_text(HEAD, encoding="utf-8")
+    again = ChangedFile(path=PATH, status="added")
+    shown = _shown(replace(ctx, changed_files=(*ctx.changed_files, again)))
+    assert shown[0] == "1\tdef remove(user, name):"
+    assert f"-\t{CHECK}" in shown
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        ChangedFile(path=MOVED, status="renamed"),
+        ChangedFile(path="../x.py", status="removed"),
+        ChangedFile(path="app/\udcff.py", status="removed"),
+    ],
+    ids=["a-move-from-nowhere", "outside", "not-utf-8"],
+)
+def test_a_deleted_file_that_cannot_be_named_is_listed(tmp_path: Path, change: ChangedFile) -> None:
+    ctx = _moved(tmp_path)
+    ctx = replace(ctx, changed_files=(change, ctx.changed_files[-1]))
+    result = verify(ctx, _triaged(), ELIGIBLE, FakeLLM([Verdict()]))
+    assert result.not_sent == (NotSent(None, NotSentReason.REMOVED_LINES, None),)
+    assert not result.obtained
+
+
+# ------------------------------------------------------------------ a head that is not text
+
+
+def test_what_a_file_lost_is_shown_when_it_is_not_text_any_more(tmp_path: Path) -> None:
+    conf = "app/auth.yaml"
+    ctx = _beside(_ctx(tmp_path))
+    (tmp_path / "base" / conf).write_text("auth: required\nroute: /pay\n", encoding="utf-8")
+    (tmp_path / "head" / conf).write_bytes(b"route: /pay\n# \xff\n")
+    change = ChangedFile(path=conf, status="modified")
+    ctx = replace(ctx, changed_files=(change, ctx.changed_files[-1]))
+    assert _shown(ctx, path=conf) == [
+        "[this file is not text any more, so its lines are not shown]",
+        "-\tauth: required",
+    ]
+
+
+def test_an_image_that_changed_has_no_removed_line(tmp_path: Path) -> None:
+    logo = "app/logo.png"
+    ctx = _beside(_ctx(tmp_path, manifest=NEEDS_APPROVAL))
+    (tmp_path / "base" / logo).write_bytes(b"\x89PNG\x00\xff\n")
+    (tmp_path / "head" / logo).write_bytes(b"\x89PNG\x00\xfe\n")
+    change = ChangedFile(path=logo, status="modified")
+    ctx = replace(ctx, changed_files=(change, ctx.changed_files[-1]))
+    result = verify(ctx, _triaged(), ELIGIBLE, FakeLLM([Verdict()]))
+    assert result.not_sent == (NotSent(None, NotSentReason.NOT_TEXT, logo),)
+    assert result.obtained
 
 
 def test_a_deleted_file_off_the_production_surface_is_not_shown(tmp_path: Path) -> None:
@@ -371,6 +529,10 @@ SECRETS = {
     "an address": "db = 'postgres://admin:hunter2-prod@db/x'",
     "an address without a user": "db = 'redis://:hunter2-prod@db/0'",
     "a value on the next line": "TOKEN = 'abc' \\\n    'hunter2-prod'",
+    "a value in brackets": "PASSWORD = ('hunter2-prod')",
+    "a value in brackets on the next line": "PASSWORD = (\n    'hunter2-prod'\n)",
+    "values in a list": "API_KEYS = ['hunter2-prod']",
+    "a name at the end of a long line": f"x = '{'y' * 2_000}'; TOKEN = \\\n    'hunter2-prod'",
 }
 
 
@@ -400,11 +562,47 @@ def test_outside_python_a_value_needs_no_quotes(tmp_path: Path, line: str) -> No
     ctx = replace(
         _ctx(tmp_path), changed_files=(ChangedFile(path="app/conf.yaml", status="modified"),)
     )
-    assert _shown(ctx) == [
+    assert _shown(ctx, path="app/conf.yaml") == [
         "1\ta: 1",
         "2\tb: 2",
         ONE_MORE,
     ]
+
+
+def test_a_line_over_the_limit_is_held_back_and_the_lines_around_it_are_shown(
+    tmp_path: Path,
+) -> None:
+    fits, over = "x" * 1_000, "y" * 1_001
+    ctx = _ctx(tmp_path, HEAD, BASE.replace(CHECK, f"{CHECK}\n{fits}\n{over}"))
+    shown = _shown(ctx)
+    assert f"-\t{CHECK}" in shown
+    assert f"-\t{fits}" in shown
+    assert shown[-1] == ONE_MORE
+    assert _held_back(ctx) == (PATH,)
+
+
+@pytest.mark.parametrize(
+    "piece",
+    [
+        "a1",
+        "token",
+        "key:",
+        "key: ",
+        "a://b:",
+        "://:",
+        "password ",
+        "password'",
+        "key=(",
+        "_key",
+    ],
+)
+def test_the_search_for_a_secret_takes_time_in_step_with_the_text(piece: str) -> None:
+    """A hundred thousand characters; the square of that would take minutes."""
+    text = piece * (100_000 // len(piece))
+    start = time.process_time()
+    for python in (True, False):
+        holds_a_secret(text, python=python)
+    assert time.process_time() - start < 5
 
 
 @pytest.mark.parametrize(
@@ -415,6 +613,7 @@ def test_outside_python_a_value_needs_no_quotes(tmp_path: Path, line: str) -> No
         "    for key in keys:",
         "    monkey = 'a'",
         "    require(user, 'admin')",
+        "    allow('ssh://git@host/x', 'http://host:80/x')",
         "    # the password is checked below",
     ],
 )
@@ -450,13 +649,24 @@ def test_no_character_of_the_data_starts_a_line_the_input_did_not(tmp_path: Path
         (chunk,) = _parts(ctx).chunks
         text = render(chunk.parts, DIGEST_DELIMITER)
         assert text.splitlines() == text.split("\n")[:-1], ascii(mark)
-        assert ascii(mark)[1:-1] in text
+        assert f"a = 1  # x -\t{CHECK}" in text
+
+
+def test_no_character_makes_the_input_longer(tmp_path: Path) -> None:
+    for mark in "\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\r":
+        assert one_line(f"a{mark}b") == "a b"
+    assert one_line("a\r\nb") == "a\r\nb"
+
+
+def test_the_part_of_the_prompt_about_removed_lines_does_not_count_against_the_cap() -> None:
+    """The length is the one of the prompt before it spoke of them."""
+    assert COUNTED_PROMPT_BYTES == 1_939 < len(SYSTEM_PROMPT.encode("utf-8"))
 
 
 def test_a_claim_may_quote_a_line_as_the_input_showed_it(tmp_path: Path) -> None:
-    head = HEAD.replace("store.delete(name)", "store.delete(name)  # \u2028")
+    head = HEAD.replace("store.delete(name)", "store.delete(name)  # a\u2028b")
     ctx, triaged = _ctx(tmp_path, head), _triaged()
-    for quote in ("store.delete(name)  # \\u2028", "store.delete(name)  # \u2028"):
+    for quote in ("store.delete(name)  # a\u2028b", "store.delete(name)  # a b"):
         verified = verify(ctx, triaged, ELIGIBLE, FakeLLM([_claim((2, 2), quote)]))
         result = corroborate(ctx, triaged, verified, FakeLLM([]), eligibility=ELIGIBLE)
         assert len(result.net_new) == 1, quote

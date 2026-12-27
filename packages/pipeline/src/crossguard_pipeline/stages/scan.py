@@ -65,7 +65,7 @@ from ..scanning.model import (
 )
 from ..scanning.suppressions import DEFAULT_READ_LIMIT, suppression_pending
 from ..scanning.targets import ChangedEntry, classify_changed, targets_for
-from ..types import ReviewContext, ScanResult
+from ..types import ChangedFile, ReviewContext, ScanResult
 
 ARTIFACT_PREFIX = "crossguard-artifacts-"
 NO_MERGE_BASE = "no-merge-base-checkout"
@@ -448,10 +448,12 @@ def _files_not_analysed(
     return tuple(ordered)
 
 
-def _base_secret_files(runs: Sequence[ScannerRun]) -> tuple[str, ...] | None:
+def _base_secret_files(
+    changed: Sequence[ChangedFile], runs: Sequence[ScannerRun]
+) -> tuple[str, ...] | None:
     """The changed files whose merge-base version may not be shown to anyone:
-    Gitleaks found a secret in it, did not read it, or passes over its path. ``None`` when its
-    merge-base run is missing or did not finish.
+    Gitleaks found a secret in it, was not given it, did not read it, or passes
+    over its path. ``None`` when its merge-base run is missing or did not finish.
 
     Anchor: the bytes are the merge base's and the rules are the scanner's
     and the default branch's; the pull request writes none of them. A secret
@@ -461,11 +463,13 @@ def _base_secret_files(runs: Sequence[ScannerRun]) -> tuple[str, ...] | None:
     run = next((run for run in runs if run.scanner is Scanner.GITLEAKS), None)
     if run is None or run.head is None or base_failure(run):
         return None
-    if run.base is None:
-        return ()
-    unread = (item.path for item in run.base.evidence if not item.analysed)
+    read = set[str]() if run.base is None else set(run.base.targets)
+    results = () if run.base is None else run.base.results
+    unread = {change.path for change in changed} - read
+    if run.base is not None:
+        unread.update(item.path for item in run.base.evidence if not item.analysed)
     hidden = gitleaks_allowlist_gaps(runs, side=Side.BASE)
-    return tuple(sorted({*(result.file for result in run.base.results), *unread, *hidden}))
+    return tuple(sorted({*(result.file for result in results), *unread, *hidden}))
 
 
 def assemble_scan(
@@ -545,5 +549,5 @@ def assemble_scan(
         ),
         sarif_refs=tuple(sorted(sarif_refs)),
         files_not_analysed=_files_not_analysed(entries, sast_gaps, gitleaks_allowlist_gaps(runs)),
-        base_secret_files=_base_secret_files(runs),
+        base_secret_files=_base_secret_files(ctx.changed_files, runs),
     )

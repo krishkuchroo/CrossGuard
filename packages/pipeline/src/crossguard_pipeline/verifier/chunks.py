@@ -86,7 +86,7 @@ def _add_removals(material: Material, chunks: list[Chunk], limit: int) -> tuple[
     """Put what files lost into the room the chunks have left, in place, and
     say of which files not every removed line is shown.
 
-    A deleted or emptied file gets a block without head lines, in the first
+    A file without head lines, such as a deleted one, gets a block, in the first
     chunk with room for it or in a new one at the end. Then the lines are
     added rank by rank over all files (``Removal.shown``), so that a guard one
     file lost is shown before a comment of another. A later rank takes no line
@@ -160,7 +160,8 @@ def plan_chunks(material: Material, limit: int) -> ChunkPlan:
 
     What files lost comes after that and changes none of it (``_add_removals``):
     the chunks of the head are the ones a plan without removals would have, and
-    a chunk that holds nothing but deleted files stands after them.
+    a chunk that holds nothing but deleted files stands after them. Without a
+    chunk of the head there is none, since a claim could cite no line.
     """
     by_file: dict[str, list[FindingEntry]] = {}
     for entry in material.findings:
@@ -182,5 +183,8 @@ def plan_chunks(material: Material, limit: int) -> ChunkPlan:
         current.add(file, findings, file_size, entry_sizes)
     if current.files:
         chunks.append(current.close())
-    held_back = _add_removals(material, chunks, limit)
+    if chunks:
+        held_back = _add_removals(material, chunks, limit)
+    else:
+        held_back = tuple(r.path for r in material.removals if r.lines or not r.known)
     return ChunkPlan(chunks=tuple(chunks), left_out=tuple(left_out), held_back=held_back)

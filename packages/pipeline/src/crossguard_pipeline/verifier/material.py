@@ -12,11 +12,12 @@ matches the manifest's ``secret_paths``. Findings in such a file are listed as
 not sent, and the gate, which gets no verdict for them, leaves them open.
 
 Besides lines of the head commit, the lines a changed file lost are shown, at
-the place they stood and marked as removed, and a file that was deleted or
-emptied is named. Their text is the merge base's. It is held back, and their
-number shown instead, when the merge-base version of the file holds a secret or
-is not known to hold none, and for neighbouring lines that look like they hold
-one: a secret that the pull request removes is in no finding of the head.
+the place they stood and marked as removed, and a file that was deleted,
+emptied or moved off the production surface is named. Their text is the merge
+base's. It is held back, and their number shown instead, when the merge-base
+version of the file holds a secret or is not known to hold none, and for
+neighbouring lines that look like they hold one: a secret that the pull request
+removes is in no finding of the head.
 
 The removed lines are kept apart from the lines of the head (``Removal``). The
 requests are planned for the head alone, and removed text only fills the room
@@ -61,20 +62,26 @@ may take in a request. Over it they are left out whole, never cut."""
 REMOVED_MAX_BYTES: Final = 12_000
 """The most bytes of removed text shown for one file."""
 
-_CREDENTIALS_URL: Final = re.compile(r"[A-Za-z][\w+.-]*://[^\s/@'\"]*:[^\s/@'\"]+@")
-_SECRET_NAME: Final = (
-    r"(?:(?i:\w*(?:password|passwd|passphrase|pwd|secret|token|credential)\w*)"
-    r"|(?i:(?:\w*_|\b)key\w*)|\w*[a-z]Key\w*)"
+REMOVED_LINE_MAX_CHARS: Final = 1_000
+"""A longer removed line is never shown, and is not searched for a secret."""
+
+_LINE_TAIL_CHARS: Final = 100
+"""What is still read of such a line: a name at its end may stand for a value
+on the next one."""
+
+_CREDENTIALS_URL: Final = re.compile(r"[\w+.-]://([^\s/@'\"]*)@")
+_WORD: Final = re.compile(r"\w+")
+_SECRET_NAME: Final = re.compile(
+    r"(?i:password|passwd|passphrase|pwd|secret|token|credential|(?:^|_)key)|[a-z]Key"
 )
-_SECRET_LITERAL: Final = re.compile(
-    rf"{_SECRET_NAME}['\"\]]*\s*(?::[^=\n'\"]{{0,60}})?[=:!]=?=?\s*(?:[rbuf]{{0,2}}['\"][^'\"]|\S)"
-)
-_CODE_LITERAL: Final = re.compile(
-    rf"{_SECRET_NAME}['\"\]]*\s*(?::[^=\n'\"]{{0,60}})?[=:!]=?=?\s*[rbufRBUF]{{0,2}}['\"][^'\"]"
-)
-"""A literal that is assigned to, compared with or keyed by a name such as
-``password`` or ``api_key``. In Python the value is a string literal; in any
-other file it may stand without quotes."""
+_ASSIGNED: Final = r"['\"\]]*\s*(?::[^=\n'\"]{0,60})?[=:!]=?=?"
+_VALUE: Final = re.compile(rf"{_ASSIGNED}\s{{0,100}}\S")
+_LITERAL: Final = re.compile(rf"{_ASSIGNED}[\s(\[{{\\]{{0,100}}[rbufRBUF]{{0,2}}['\"][^'\"]")
+"""What follows a name such as ``password`` or ``api_key`` when a literal is
+assigned to it, compared with it or keyed by it. In Python the value is a
+string literal, also one after an opening bracket; in any other file it may
+stand without quotes. Each part is bounded or stops at the next word, so the
+search takes time linear in the text."""
 
 _GUARD: Final = re.compile(
     r"^@|^(?:if|elif|else|while|assert|raise|return|except|with|match|case|throw|unless)\b"
@@ -275,22 +282,28 @@ def _rank(line: str) -> int:
     return 1 if _CALL.search(text) else 2
 
 
-def _holds_a_secret(text: str, *, python: bool) -> bool:
+def holds_a_secret(text: str, *, python: bool) -> bool:
     """Whether neighbouring removed lines look like they hold a secret that no
     scanner has a rule for: an address with a password in it, or a literal
     next to a name such as ``password``, ``secret``, ``token`` or ``key``.
     Wide on purpose: a pull request that cleans up a password must not be what
     sends it out, and lines that are held back are counted and listed."""
-    literal = _CODE_LITERAL if python else _SECRET_LITERAL
-    return bool(_CREDENTIALS_URL.search(text) or literal.search(text))
+    if any(":" in found[1][:-1] for found in _CREDENTIALS_URL.finditer(text)):
+        return True
+    value = _LITERAL if python else _VALUE
+    return any(
+        _SECRET_NAME.search(word[0]) and value.match(text, word.end())
+        for word in _WORD.finditer(text)
+    )
 
 
 def removed_lines(
     changes: LineChanges, base: bytes, *, python: bool, may_show: bool
 ) -> tuple[RemovedLine, ...]:
     """The lines the head lost, blank ones left out. None has a text without
-    ``may_show``, when the merge base is not text, or in a run that looks like
-    it holds a secret (``_holds_a_secret``)."""
+    ``may_show``, when the merge base is not text, when it is longer than
+    ``REMOVED_LINE_MAX_CHARS``, or in a run that looks like it holds a secret
+    (``holds_a_secret``)."""
     lines = split_lines(base, python=python)
     try:
         base.decode("utf-8")
@@ -300,9 +313,15 @@ def removed_lines(
     found: list[RemovedLine] = []
     for run in changes.removed:
         texts = [line.decode("utf-8", "replace") for line in lines[run.first - 1 : run.last]]
-        shown = may_show and text_file and not _holds_a_secret("\n".join(texts), python=python)
+        long = [len(text) > REMOVED_LINE_MAX_CHARS for text in texts]
+        searched = "\n".join(
+            text[-_LINE_TAIL_CHARS:] if cut else text for text, cut in zip(texts, long, strict=True)
+        )
+        shown = may_show and text_file and not holds_a_secret(searched, python=python)
         found.extend(
-            RemovedLine(run.at, run.first + index, _rank(text), text if shown else None)
+            RemovedLine(
+                run.at, run.first + index, _rank(text), text if shown and not long[index] else None
+            )
             for index, text in enumerate(texts)
             if text.strip()
         )
@@ -382,6 +401,8 @@ class _Builder:
         self._heads: dict[str, _Head | None] = {}
         self._ranges: dict[str, list[tuple[int, int]]] = {}
         self._removals: dict[str, Removal] = {}
+        self._moved_off: list[ChangedFile] = []
+        """Renames to a path that is on no production surface."""
         self._base_secret_files = triaged.base_secret_files
         self._entries: list[FindingEntry] = []
         self._not_sent: list[NotSent] = []
@@ -459,13 +480,16 @@ class _Builder:
         changed is computed from the merge base's and the head's bytes. Which
         merge-base files hold a secret comes from the scan of the merge base. A
         file that cannot be compared counts as changed throughout. A file
-        whose lines cannot be shown is listed, never skipped in silence.
+        whose lines cannot be shown is listed, never skipped in silence. A file
+        that was moved off the production surface is kept for ``add_changes``.
         """
         path = entry.path
         if not usable_path(path):
             self._not_sent.append(NotSent(None, NotSentReason.UNREADABLE_FILE, None))
             return
         if self._manifest.surface_for(path) is not SurfaceClass.PRODUCTION:
+            if entry.status == "renamed" or entry.previous_path is not None:
+                self._moved_off.append(entry)
             return
         refusal = self._refusal(path)
         if refusal is not None:
@@ -476,6 +500,10 @@ class _Builder:
             binary = head is not None and not head.python
             reason = NotSentReason.NOT_TEXT if binary else NotSentReason.UNREADABLE_FILE
             self._not_sent.append(NotSent(None, reason, path))
+            old = entry.previous_path or path
+            base = None if head is None else self._base(old)
+            if base is not None and _head(old, base).lines is not None:
+                self._add_removal(entry, head, FileState.NOT_TEXT)
             return
         count = len(head.lines)
         windows = changed_windows(entry, head.data, self._base, python=head.python, count=count)
@@ -492,52 +520,66 @@ class _Builder:
         An added file has none, unless the diff lists its path as removed too.
         A version that cannot be read is a removal of which nothing is known.
         """
-        root, path = self._ctx.merge_base_dir, entry.path
-        old = entry.previous_path or path
+        old = entry.previous_path or entry.path
+        root = self._ctx.merge_base_dir
         if root is None or (entry.status == "added" and self._base(old) is None):
             return
+        self._lose(entry.path, old, head, state, scanned_as=entry.path)
+
+    def _lose(
+        self, path: str, old: str, head: _Head | None, state: FileState, *, scanned_as: str
+    ) -> None:
+        """Keep what ``path`` lost against the merge base's ``old``. The scan of
+        the merge base names that version ``scanned_as``."""
         base = self._base(old)
         if base is None:
             self._removals[path] = Removal(path, state, (), known=False)
             return
-        python = is_python_file(old, base[:_SNIFF_BYTES])
-        if head is not None:
-            python = head.python
+        python = is_python_file(old, base[:_SNIFF_BYTES]) if head is None else head.python
         known = self._base_secret_files
         lines = removed_lines(
             line_changes(base, b"" if head is None else head.data, python=python),
             base,
             python=python,
-            may_show=known is not None and path not in known,
+            may_show=known is not None and scanned_as not in known,
         )
         if lines or state is not FileState.CHANGED:
             self._removals[path] = Removal(path, state, lines)
 
-    def _add_deletion(self, entry: ChangedFile) -> None:
-        """A deleted file on a production surface: its name and what it held.
-        A file no line may be read from is named, and its lines are not known."""
-        path = entry.path
-        if not usable_path(path):
+    def _add_deletion(self, path: str | None, *, now: str) -> None:
+        """A file the production surface no longer has: its name and what it
+        held. ``now`` is the path the change lists, which for a file that was
+        moved is the new one. A file no line may be read from is named, and its
+        lines are not known. A path that cannot be written down is listed."""
+        if path is None or not usable_path(path):
+            self._not_sent.append(NotSent(None, NotSentReason.REMOVED_LINES, None))
             return
         if self._manifest.surface_for(path) is not SurfaceClass.PRODUCTION:
             return
-        if self._refusal(path) is not None:
+        if self._refusal(now) is not None:
             self._removals[path] = Removal(path, FileState.DELETED, (), known=False)
-            return
-        self._add_removal(entry, None, FileState.DELETED)
+        elif self._ctx.merge_base_dir is not None:
+            self._lose(path, path, None, FileState.DELETED, scanned_as=now)
 
     def add_changes(self) -> None:
         """Every changed file once. A path that is listed as removed and as
-        something else counts as the other."""
-        seen: set[str] = set()
+        something else counts as the other. A file that was moved to a path on
+        another surface counts as deleted at its old one."""
+        seen: set[str | None] = set()
         for entry in self._ctx.changed_files:
             if entry.status != "removed" and entry.path not in seen:
                 seen.add(entry.path)
                 self._add_change(entry)
-        for entry in self._ctx.changed_files:
-            if entry.status == "removed" and entry.path not in seen:
-                seen.add(entry.path)
-                self._add_deletion(entry)
+        gone: list[tuple[str | None, str]] = [
+            (entry.path, entry.path)
+            for entry in self._ctx.changed_files
+            if entry.status == "removed"
+        ]
+        gone.extend((entry.previous_path, entry.path) for entry in self._moved_off)
+        for old, now in gone:
+            if old not in seen:
+                seen.add(old)
+                self._add_deletion(old, now=now)
 
     def _files(self) -> tuple[FileLines, ...]:
         files: list[FileLines] = []

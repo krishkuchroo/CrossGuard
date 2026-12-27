@@ -314,7 +314,8 @@ class ScanResult:
     files_not_analysed: tuple[str, ...] = ()
     base_secret_files: tuple[str, ...] | None = None
     """The changed files, by their path at the head, whose merge-base version
-    holds a secret or was not read for one. ``None`` when the merge base was
+    holds a secret or was not read for one, which includes every added file.
+    ``None`` when the merge base was
     not scanned for secrets, so nothing is known about any of them."""
 
 
@@ -371,8 +372,13 @@ class NotSentReason(StrEnum):
     ANSWER_OVER_CAP = "answer_over_cap"
     """Its request was answered, and an entry of the answer was dropped because
     a text of it is over a cap. Names neither a finding nor a file."""
+    CLAIM_WITHOUT_LINES = "claim_without_lines"
+    """Its request was answered, and a finding of the model's own about this file
+    was dropped: the pull request deleted or emptied the file, or left it
+    without text, so there is no line of the head to cite."""
     NOTHING_TO_SEND = "nothing_to_send"
-    """The run had no line of any file to show. Names neither a finding nor a file."""
+    """The run had no line of the head of any file to show. Names neither a
+    finding nor a file."""
 
 
 @dataclass(frozen=True)
