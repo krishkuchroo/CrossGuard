@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Final, NamedTuple
 
 from crossguard_contracts import (
+    Enforce,
     Finding,
     FindingClass,
     FindingKind,
@@ -138,6 +139,13 @@ def cited_rule(manifest: Manifest | None, cited: str | None) -> str | None:
     return next((rule.id for rule in manifest.rules if rule.id == cited), None)
 
 
+def blocking_rules(manifest: Manifest | None) -> frozenset[str]:
+    """The ids of the default branch manifest's rules with ``enforce: block``."""
+    if manifest is None:
+        return frozenset()
+    return frozenset(rule.id for rule in manifest.rules if rule.enforce is Enforce.BLOCK)
+
+
 class _Scopes:
     """The definitions of each head file that is Python, parsed at most once.
 
@@ -238,11 +246,13 @@ def _repeats(pending: PendingFinding, earlier: PendingFinding) -> bool:
 def net_new_findings(ctx: ReviewContext, verified: VerifyResult, head: HeadFiles) -> NetNewOutcome:
     """The model's own findings of a run, as findings that code wrote.
 
-    The claims are walked in call order: the envelopes in order, and in each
-    the claims in order. A claim that fails ``place_claim`` becomes nothing
-    and is counted under its reason. A claim that repeats an earlier kept one
-    is merged into it and counted: the first claim's lines, rule and envelope
-    stay. A claim at the place of a scanner finding is a finding of its own.
+    The claims that cite a rule which blocks are walked first and then the
+    others, each group in call order: the envelopes in order, and in each the
+    claims in order. A claim that fails ``place_claim`` becomes nothing and is
+    counted under its reason. A claim that repeats a kept one is merged into it
+    and counted: the kept claim's lines, rule and envelope stay. So a claim
+    that could block is never merged into one that could not. A claim at the
+    place of a scanner finding is a finding of its own.
     ``build_findings`` then gives the ids and the order: two findings with one
     fingerprint get occurrence indexes in the order of their lines.
     """
@@ -252,19 +262,25 @@ def net_new_findings(ctx: ReviewContext, verified: VerifyResult, head: HeadFiles
     merged = 0
     kept: list[tuple[PendingFinding, NetNewFinding, int]] = []
     by_fingerprint: dict[str, list[PendingFinding]] = {}
-    for envelope_index, envelope in enumerate(verified.envelopes):
-        for claim in envelope.verdict.net_new_findings:
-            placed = place_claim(claim, envelope, head, changed)
-            if isinstance(placed, GroundingDetail):
-                drops[placed.value] += 1
-                continue
-            pending = writer.pending(claim, placed.file, placed.number)
-            earlier = by_fingerprint.setdefault(pending.fingerprint, [])
-            if any(_repeats(pending, other) for other in earlier):
-                merged += 1
-                continue
-            earlier.append(pending)
-            kept.append((pending, claim, envelope_index))
+    blocking = blocking_rules(ctx.manifest)
+    claims = [
+        (claim, envelope, index)
+        for index, envelope in enumerate(verified.envelopes)
+        for claim in envelope.verdict.net_new_findings
+    ]
+    claims.sort(key=lambda entry: entry[0].manifest_rule not in blocking)
+    for claim, envelope, envelope_index in claims:
+        placed = place_claim(claim, envelope, head, changed)
+        if isinstance(placed, GroundingDetail):
+            drops[placed.value] += 1
+            continue
+        pending = writer.pending(claim, placed.file, placed.number)
+        earlier = by_fingerprint.setdefault(pending.fingerprint, [])
+        if any(_repeats(pending, other) for other in earlier):
+            merged += 1
+            continue
+        earlier.append(pending)
+        kept.append((pending, claim, envelope_index))
 
     made = {
         _place(pending.fingerprint, pending.lines): (claim, pending.manifest_rule, index)

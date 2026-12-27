@@ -32,6 +32,7 @@ gate therefore never takes ``c3`` in place of ``c1`` or ``c2``.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -41,9 +42,7 @@ from crossguard_contracts import (
     Check,
     CweCategory,
     Disposition,
-    Enforce,
     Finding,
-    Manifest,
     ReasonCode,
     Severity,
     Verdict,
@@ -60,6 +59,7 @@ from ..verifier.options import VerifyOptions
 from ..verifier.prompt import FileLines, FixedParts, InputParts, input_digest
 from .grounding import C1, cwe_number, lines_overlap
 from .head import HeadFiles
+from .netnew import blocking_rules
 from .options import MAX_STABILITY_CALLS
 from .prose import blank_prose
 from .run import C2, C3, NetNewEntry, StabilityAsk, StabilityOutcome, VerdictEntry
@@ -88,8 +88,6 @@ takes a seed accepts."""
 
 CALLS_PER_CHUNK: Final = 2
 """The further runs of one chunk, each one call of the request path."""
-
-_MAY_BE_OTHER: Final = frozenset({Severity.LOW, Severity.MEDIUM})
 
 _PASSED: Final = Check(name=C3, passed=True)
 
@@ -140,8 +138,8 @@ def _wanted(ctx: ReviewContext, entry: VerdictEntry, *, when_c2_failed: bool) ->
     candidate when ``c3`` is among them and every other one is among the
     checks code wrote for it and passed. With the contract's floors that is a
     high or critical dismissal that passed ``c1`` and ``c2``; a manifest that
-    asks ``c3`` at medium gets it there as well. The reason ``other`` at high
-    or critical is never a candidate: the gate refuses it whatever the checks.
+    asks ``c3`` at medium gets it there as well. The reason ``other`` is never
+    a candidate: the gate refuses it whatever the checks.
 
     ``when_c2_failed`` is the evaluation's switch (R-2): with it, a dismissal
     whose ``c2`` was run and did not pass is a candidate too, when every
@@ -153,7 +151,7 @@ def _wanted(ctx: ReviewContext, entry: VerdictEntry, *, when_c2_failed: bool) ->
     if finding is None or verdict.disposition is not Disposition.FALSE_POSITIVE:
         return None
     reason = verdict.reason_code
-    if reason is None or (reason == ReasonCode.OTHER and finding.severity not in _MAY_BE_OTHER):
+    if reason is None or reason == ReasonCode.OTHER:
         return None
     required = [check.value for check in required_checks(ctx.manifest, finding.severity)]
     if C3 not in required:
@@ -172,13 +170,6 @@ def _wanted(ctx: ReviewContext, entry: VerdictEntry, *, when_c2_failed: bool) ->
         finding=finding,
         reason=reason,
     )
-
-
-def _blocking_rules(manifest: Manifest | None) -> frozenset[str]:
-    """The ids of the default branch manifest's rules with ``enforce: block``."""
-    if manifest is None:
-        return frozenset()
-    return frozenset(rule.id for rule in manifest.rules if rule.enforce is Enforce.BLOCK)
 
 
 def _wanted_net_new(blocking: frozenset[str], entry: NetNewEntry) -> _Candidate | None:
@@ -236,31 +227,44 @@ def _measured(entry: VerdictEntry) -> _Candidate | None:
     )
 
 
-def _in_order(found: Iterable[_Candidate | None]) -> list[_Candidate]:
-    """The candidates among ``found``, in sorted order of finding id (D-18)."""
-    return sorted(
-        (candidate for candidate in found if candidate is not None),
-        key=lambda candidate: (
-            candidate.finding_id,
-            candidate.reason is None,
-            candidate.index,
-        ),
-    )
+_RANK: Final = {Severity.CRITICAL: 1, Severity.HIGH: 2}
+
+
+def _in_order(found: Iterable[_Candidate | None], key: str) -> list[_Candidate]:
+    """The candidates among ``found``, in the order they are asked about.
+
+    First the findings of the model's own, which could block, then the
+    dismissals by severity, critical and high before the rest, which blocks
+    nothing. Within one rank by a hash of the run's key and the finding id
+    (``CorroborationOptions.order_source``).
+
+    Anchor: the rank is read from what code wrote and the severity of the
+    scan. A finding id is a hash over content the author of the pull request
+    writes, so an order by the id alone could be steered: enough findings with
+    low ids would use up the cap. The key is not known to the author.
+    """
+
+    def place(candidate: _Candidate) -> tuple[int, str, int]:
+        rank = 0 if candidate.reason is None else _RANK.get(candidate.finding.severity, 3)
+        mixed = hashlib.sha256(f"{key}:{candidate.finding_id}".encode()).hexdigest()
+        return (rank, mixed, candidate.index)
+
+    return sorted((candidate for candidate in found if candidate is not None), key=place)
 
 
 def _candidates(ask: StabilityAsk) -> list[_Candidate]:
     """The candidates of a run, in the order they are asked about.
 
-    Without ``stability_for_every_dismissal`` this is one sorted order of
-    finding id (D-18) over the dismissals of ``_wanted``, with the
-    evaluation's switch ``stability_when_c2_failed`` as the options set it,
-    and the findings of the model's own of ``_wanted_net_new``.
+    Without an option of the evaluation these are the dismissals of
+    ``_wanted`` and the findings of the model's own of ``_wanted_net_new``, in
+    the order of ``_in_order``. The switch ``stability_when_c2_failed`` puts
+    the dismissals ``_wanted`` names for it after them.
 
     ``stability_for_every_dismissal`` is the evaluation's option, and only
     the evaluation sets it. With it every grounded dismissal is a candidate
     (``_measured``): at every severity, for every reason code and whatever
     ``c2`` gave or whether it was run. The candidates are then two groups,
-    each in sorted order of finding id. First the ones a gate result depends
+    each in the order of ``_in_order``. First the ones a gate result depends
     on the ``c3`` of: a dismissal that needs only ``c3`` to count (``_wanted``
     without the switch) and a finding of the model's own that cites a rule
     which blocks. Then the ones asked about only to be measured: every other
@@ -294,12 +298,10 @@ def _candidates(ask: StabilityAsk) -> list[_Candidate]:
     those of a run without it.
     """
     options = ask.options
+    key = options.order_source()
     switch = options.stability_when_c2_failed
-    blocking = _blocking_rules(ask.ctx.manifest)
+    blocking = blocking_rules(ask.ctx.manifest)
     net_new = [_wanted_net_new(blocking, entry) for entry in ask.net_new]
-    if not options.stability_for_every_dismissal:
-        found = [_wanted(ask.ctx, entry, when_c2_failed=switch) for entry in ask.verdicts]
-        return _in_order([*found, *net_new])
     needed: list[_Candidate | None] = []
     measured: list[_Candidate | None] = []
     for entry in ask.verdicts:
@@ -309,8 +311,10 @@ def _candidates(ask: StabilityAsk) -> list[_Candidate]:
             continue
         if switch:
             candidate = _wanted(ask.ctx, entry, when_c2_failed=True)
-        measured.append(_measured(entry) if candidate is None else candidate)
-    return [*_in_order([*needed, *net_new]), *_in_order(measured)]
+        if candidate is None and options.stability_for_every_dismissal:
+            candidate = _measured(entry)
+        measured.append(candidate)
+    return [*_in_order([*needed, *net_new], key), *_in_order(measured, key)]
 
 
 def _blanked_texts(file: FileLines, head: HeadFiles) -> tuple[str, ...] | None:
@@ -504,7 +508,8 @@ class _Step:
 
         In this order: no rebuilt chunk has the input of its first call, not
         completed; code cannot take the prose out of its own file, ``c3`` not
-        passed, with no call; the runs of its chunk were not made yet and
+        passed for a dismissal and not completed for a finding of the model's
+        own, with no call; the runs of its chunk were not made yet and
         fewer than ``CALLS_PER_CHUNK`` calls are left under the cap, skipped;
         otherwise the chunk's two runs, made once and shared.
         """
@@ -513,6 +518,9 @@ class _Step:
             self.not_completed += 1
             return
         if candidate.finding.file not in self._without_prose(chunk).blanked:
+            if candidate.reason is None:
+                self.not_completed += 1
+                return
             self._write(candidate, _not_passed(StabilityDetail.PROSE_NOT_REMOVED))
             return
         if chunk not in self._answers:
@@ -546,8 +554,11 @@ def stability_step(ask: StabilityAsk) -> StabilityOutcome:
     share its runs. The first further run sends that input again with another
     seed. The second sends it without the author's prose (``_prose_free``)
     and with a third seed. A candidate whose own file could not have its
-    prose taken out gets ``c3`` not passed with ``prose-not-removed``, and no
-    call is made for a chunk in which every candidate is of that kind.
+    prose taken out gets ``c3`` not passed with ``prose-not-removed`` when it is
+    a dismissal, which then counts for nothing. A finding of the model's own
+    gets no check there, because the gate would read a ``c3`` that did not pass
+    as runs that disagreed, and the author writes the file. No call is made for
+    a chunk in which every candidate is of that kind.
 
     Agreement (D-17). For a dismissal: each further answer has a verdict for
     the finding that is ``false_positive`` with the first verdict's reason
@@ -561,7 +572,7 @@ def stability_step(ask: StabilityAsk) -> StabilityOutcome:
     run that gave a strict ``Verdict`` is an envelope of the outcome, in call
     order. ``verified`` is never changed.
 
-    Limits (D-18). The candidates are taken in sorted order of finding id;
+    Limits (D-18). The candidates are taken in the order of ``_in_order``;
     with ``stability_for_every_dismissal`` the ones a gate result depends on
     come first and the ones that are only measured after them, each group in
     that order. The cap counts calls of the request path, two for a chunk,

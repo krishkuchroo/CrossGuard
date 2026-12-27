@@ -11,6 +11,7 @@ import io
 import json
 import os
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
 
@@ -33,7 +34,7 @@ from crossguard_pipeline.reasons import (
     Trees,
     check_reason,
 )
-from crossguard_pipeline.reasons.sinks import Sink, find_sink
+from crossguard_pipeline.reasons.sinks import Sink, SinkFamily, find_sink
 from crossguard_testkit import examples
 
 RECORDING = Path(__file__).resolve().parent.parent / "fixtures/recordings/python_findings"
@@ -311,6 +312,7 @@ B603 = ("bandit", "B603", "CWE-78")
 SQL = ("semgrep", "crossguard.python.sql-string-build", "CWE-89")
 YAML = ("semgrep", "crossguard.python.yaml-load", "CWE-502")
 ANCHOR = "app.security.clean"
+FOR_ALL = {ANCHOR: frozenset(SinkFamily)}
 SECURITY = (
     "def clean(value):\n    if not value.isalnum():\n        raise ValueError\n    return value\n"
 )
@@ -367,7 +369,7 @@ def test_no_input_makes_a_checker_raise_or_confirm(tmp_path: Path, source: bytes
     (tmp_path / "app").mkdir()
     (tmp_path / "app" / "mod.py").write_bytes(source)
     tree = PythonTree.load(tmp_path, max_bytes=LIMIT)
-    trees = Trees(head=tree, reference=tree, sanitizers=(ANCHOR,))
+    trees = Trees(head=tree, reference=tree, sanitizers=FOR_ALL)
     finding = _finding(SHELL, WHOLE_FILE)
     started = time.monotonic()
     for reason in CHECKED:
@@ -405,7 +407,7 @@ class _Raising:
 def test_a_checker_that_raises_inside_answers_cannot_confirm() -> None:
     broken = cast(PythonTree, _Raising())
     argv = 'import subprocess\n\n\ndef f(x):\n    return subprocess.run(["ls", x])  # sink\n'
-    trees = Trees(head=broken, reference=broken, sanitizers=(ANCHOR,))
+    trees = Trees(head=broken, reference=broken, sanitizers=FOR_ALL)
     outcome = check_reason(
         ReasonCode.SAFE_API_VARIANT, _finding(B603, _marked(argv)), argv.encode(), trees=trees
     )
@@ -417,7 +419,9 @@ def test_a_checker_that_raises_inside_answers_cannot_confirm() -> None:
     finding = _finding(SHELL, _marked(call), file=VIEWS)
     reason = ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION
     assert check_reason(reason, finding, call.encode(), trees=trees) == CANNOT
-    odd = Trees(head=broken, reference=None, sanitizers=cast(tuple[str, ...], (None, 3)))
+    odd = Trees(
+        head=broken, reference=None, sanitizers=cast(Mapping[str, frozenset[SinkFamily]], (None, 3))
+    )
     assert check_reason(reason, finding, call.encode(), trees=odd) == CANNOT
 
 
@@ -555,7 +559,7 @@ MATRIX: dict[str, tuple[ReasonCode, tuple[str, str, str], str, frozenset[ReasonC
 def _matrix_trees(root: Path, src: str) -> Trees:
     head = _write(root / "head", {"app/security.py": SECURITY, VIEWS: src})
     reference = _write(root / "reference", {"app/security.py": SECURITY})
-    return Trees(head=head, reference=reference, sanitizers=(ANCHOR,))
+    return Trees(head=head, reference=reference, sanitizers=FOR_ALL)
 
 
 @pytest.mark.parametrize("case", list(MATRIX), ids=list(MATRIX))
@@ -634,13 +638,15 @@ def _package_sources() -> list[Path]:
         "bindings.py",
         "constant.py",
         "dispatch.py",
+        "options.py",
         "outcome.py",
         "query.py",
         "safe_api.py",
         "sanitizer.py",
         "sinks.py",
+        "statement.py",
+        "texts.py",
         "unreachable.py",
-        "values.py",
     ]
     return sources
 

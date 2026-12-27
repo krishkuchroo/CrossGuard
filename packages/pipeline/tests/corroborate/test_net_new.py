@@ -470,7 +470,7 @@ def test_the_kept_rule_id_is_the_manifests_own_string() -> None:
     ("with_c3", "rule", "row"),
     [
         (True, BLOCK_RULE, "gate.net-new-blocking"),
-        (False, BLOCK_RULE, "gate.net-new-advisory"),
+        (False, BLOCK_RULE, "gate.net-new-unconfirmed"),
         (True, ADVISE_RULE, "gate.net-new-advisory"),
         (True, "a rule the model made up", "gate.net-new-advisory"),
     ],
@@ -615,9 +615,42 @@ def test_the_same_claim_twice_in_one_call_is_one_finding(tmp_path: Path) -> None
     again = _claim(lines=(5, 6), rationale="said twice", rule=BLOCK_RULE)
     result = _run(tmp_path, _claim(), again, manifest=RULES)
     entry = _one(result)
-    assert entry.finding.lines == LineRange(start=5, end=5)
-    assert entry.manifest_rule is None, "the first claim's rule stays"
+    assert entry.manifest_rule == BLOCK_RULE
+    assert entry.finding.lines == LineRange(start=5, end=6), "the lines of the claim that blocks"
     assert (result.merged_net_new, result.dropped_ungrounded) == (1, 0)
+
+
+BLOCKS = _claim(rule=BLOCK_RULE)
+WEAKER = {
+    "no-rule": _claim(symbol="read_entry"),
+    "an-advising-rule": _claim(symbol="read_entry", rule=ADVISE_RULE),
+    "a-made-up-rule": _claim(rule="no-such-rule"),
+    "an-advising-rule-on-wider-lines": _claim(lines=(4, 6), rule=ADVISE_RULE),
+    "no-rule-on-wider-lines": _claim(lines=(4, 6)),
+}
+
+
+@pytest.mark.parametrize("weaker", list(WEAKER.values()), ids=list(WEAKER))
+@pytest.mark.parametrize("order", ["before", "after", "around"])
+def test_a_claim_that_blocks_is_never_lost_in_one_that_does_not(
+    tmp_path: Path, weaker: NetNewFinding, order: str
+) -> None:
+    claims = {
+        "before": [weaker, BLOCKS],
+        "after": [BLOCKS, weaker],
+        "around": [weaker, BLOCKS, weaker],
+    }[order]
+    result = _run(tmp_path, *claims, manifest=RULES)
+    entry = _one(result)
+    assert entry.manifest_rule == entry.finding.manifest_rule == BLOCK_RULE
+    assert entry.finding.lines == LineRange(start=5, end=5)
+    assert result.merged_net_new == len(claims) - 1
+
+
+def test_of_claims_that_all_do_not_block_the_first_stays(tmp_path: Path) -> None:
+    result = _run(tmp_path, _claim(), _claim(lines=(5, 6), rule=ADVISE_RULE), manifest=RULES)
+    entry = _one(result)
+    assert (entry.manifest_rule, entry.finding.lines) == (None, LineRange(start=5, end=5))
 
 
 def test_the_same_claim_from_two_calls_is_one_finding_of_the_first(tmp_path: Path) -> None:
@@ -835,7 +868,9 @@ def test_marker_texts_of_a_claim_reach_no_finding_no_check_and_no_log(
     lines[4] = f"    {MARKER_SYMBOL} = pickle.loads(blob)  # {MARKER}"
     ctx = _ctx(tmp_path, head={PATH: _text(lines)})
     triaged = _triaged(_scanner())
-    grounded = _claim(quote=f"# {MARKER}", symbol=MARKER_SYMBOL, rationale=f"{MARKER} r")
+    grounded = _claim(
+        quote=f"pickle.loads(blob)  # {MARKER}", symbol=MARKER_SYMBOL, rationale=f"{MARKER} r"
+    )
     dropped = [
         _claim(quote=f"{MARKER} q", rationale=f"{MARKER} r"),
         _claim(quote="pickle.loads(blob)", symbol=f"{MARKER_SYMBOL}_x", rationale=f"{MARKER} r"),

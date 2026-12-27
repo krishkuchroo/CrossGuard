@@ -10,6 +10,7 @@ a clock that is a counter and a sleep that moves it.
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib
 import json
 import logging
@@ -352,6 +353,9 @@ def _net_new_stage(
     )
 
 
+UNCONFIRMED = ("gate.net-new-unconfirmed", Resolution.NEEDS_PERSON)
+
+
 def _net_new_row(stage: _Stage, result: CorroborationResult) -> tuple[str, Resolution | None]:
     gated = stage.gate(result)
     (finding,) = [f for f in gated.findings if f.kind is FindingKind.LLM_NET_NEW]
@@ -616,7 +620,19 @@ def test_two_candidates_of_one_chunk_share_two_requests_and_each_gets_its_own_c3
     assert len(result.stability_envelopes) == 2
 
 
-NINE = [(f"f{n}f{n}f{n}:0", f"app/m{n}.py") for n in range(1, 10)]
+def _place(finding_id: str) -> str:
+    """Where a finding id stands among equal candidates, with the key ``k``."""
+    return hashlib.sha256(f"k:{finding_id}".encode()).hexdigest()
+
+
+def _key() -> str:
+    return "k"
+
+
+NINE = sorted(
+    ((f"f{n}f{n}f{n}:0", f"app/m{n}.py") for n in range(1, 10)), key=lambda pair: _place(pair[0])
+)
+"""Nine findings in the order they are asked about."""
 
 
 def _nine(tmp_path: Path) -> _Stage:
@@ -639,7 +655,7 @@ def _nine(tmp_path: Path) -> _Stage:
             break
     assert limit is not None
     manifest = Manifest.model_validate({"gate": {"limits": {"max_diff_bytes": limit}}})
-    answers = [_answer(_dismissal(finding_id, path)) for finding_id, path in NINE]
+    answers = [_answer(_dismissal(finding_id, path)) for finding_id, path in sorted(NINE)]
     stage = _stage(tmp_path, head, findings, answers, manifest=manifest)
     assert len(stage.verified.envelopes) == 9
     return stage
@@ -663,11 +679,11 @@ def _further_answers(pairs: Sequence[tuple[str, str]]) -> list[Verdict]:
         (-5, 0, 9),
     ],
 )
-def test_the_cap_on_calls_leaves_out_the_greatest_finding_ids_and_counts_them(
+def test_the_cap_on_calls_leaves_out_the_last_in_the_runs_order_and_counts_them(
     tmp_path: Path, cap: int | None, requests: int, skipped: int
 ) -> None:
     stage = _nine(tmp_path)
-    options = CorroborationOptions(verify=stage.options)
+    options = CorroborationOptions(verify=stage.options, order_source=_key)
     if cap is not None:
         options = replace(options, max_stability_calls=cap)
     assert MAX_STABILITY_CALLS == 16
@@ -679,25 +695,25 @@ def test_the_cap_on_calls_leaves_out_the_greatest_finding_ids_and_counts_them(
     assert result.stability_skipped_by_cap == skipped
     assert result.stability_not_completed == 0
     with_c3 = [e.verdict.finding_id for e in result.verdicts if C3 in e.checks]
-    assert with_c3 == [finding_id for finding_id, _ in NINE[: 9 - skipped]]
+    assert set(with_c3) == {finding_id for finding_id, _ in NINE[: 9 - skipped]}
     without = [e for e in result.verdicts if e.verdict.finding_id not in with_c3]
     assert all(entry.checks == (C1, C2) for entry in without)
     assert len(result.stability_envelopes) == requests
 
 
-def test_the_candidates_are_taken_in_sorted_order_of_finding_id_whatever_the_call_order(
+def test_the_candidates_are_taken_in_the_runs_order_whatever_the_call_order(
     tmp_path: Path,
 ) -> None:
     stage = _nine(tmp_path)
     backwards = replace(stage.verified, envelopes=tuple(reversed(stage.verified.envelopes)))
     stage = replace(stage, verified=backwards)
     stage.first = len(stage.llm.requests)
-    options = CorroborationOptions(verify=stage.options, max_stability_calls=4)
+    options = CorroborationOptions(verify=stage.options, max_stability_calls=4, order_source=_key)
 
     result = stage.corroborate(*_further_answers(NINE[:2]), options=options)
 
-    with_c3 = sorted(e.verdict.finding_id for e in result.verdicts if C3 in e.checks)
-    assert with_c3 == [NINE[0][0], NINE[1][0]]
+    with_c3 = {e.verdict.finding_id for e in result.verdicts if C3 in e.checks}
+    assert with_c3 == {NINE[0][0], NINE[1][0]}
     assert result.stability_skipped_by_cap == 7
 
 
@@ -929,8 +945,9 @@ def test_only_the_candidate_whose_own_file_cannot_be_blanked_fails_for_it(tmp_pa
     assert PROSE not in stage.further[1].input_text
     assert "pickle.loads(blob)" not in stage.further[1].input_text
     assert result.verdicts[0].checks == (C1, C2, C3)
-    assert result.net_new[0].checks == (C1, NOT_REMOVED)
-    assert _net_new_row(stage, result) == ("gate.net-new-advisory", Resolution.ADVISORY)
+    assert result.net_new[0].checks == (C1,), "no run could be made, so none disagreed"
+    assert result.stability_not_completed == 1
+    assert _net_new_row(stage, result) == UNCONFIRMED
 
 
 def test_a_chunk_whose_only_candidate_is_in_such_a_file_gets_no_call(tmp_path: Path) -> None:
@@ -941,8 +958,72 @@ def test_a_chunk_whose_only_candidate_is_in_such_a_file_gets_no_call(tmp_path: P
     result = stage.corroborate(_answer(claims=[claim]), _answer(claims=[claim]))
 
     assert stage.further == []
-    assert result.net_new[0].checks == (C1, NOT_REMOVED)
-    assert (result.stability_not_completed, result.stability_skipped_by_cap) == (0, 0)
+    assert result.net_new[0].checks == (C1,)
+    assert (result.stability_not_completed, result.stability_skipped_by_cap) == (1, 0)
+    assert _net_new_row(stage, result) == UNCONFIRMED
+
+
+@pytest.mark.parametrize("left_out_by", ["the-cap", "the-deadline", "answers-that-are-none"])
+def test_a_claim_that_could_block_and_got_no_stability_check_needs_a_person(
+    tmp_path: Path, left_out_by: str
+) -> None:
+    """Each of the three can be brought about by the author of the pull request."""
+    stage = _net_new_stage(tmp_path, _claim())
+    options = CorroborationOptions(verify=stage.options)
+    answers: list[Scripted] = []
+    if left_out_by == "the-cap":
+        options = replace(options, max_stability_calls=1)
+    elif left_out_by == "the-deadline":
+        options = replace(options, verify=replace(stage.options, deadline=stage.options.clock()))
+    else:
+        answers = [MALFORMED_NOT_JSON] * 3
+
+    result = stage.corroborate(*answers, options=options)
+
+    assert result.net_new[0].checks == (C1,)
+    assert result.stability_not_completed + result.stability_skipped_by_cap == 1
+    assert _net_new_row(stage, result) == UNCONFIRMED
+
+
+def test_eight_dismissals_do_not_take_the_calls_of_a_claim_that_could_block(
+    tmp_path: Path,
+) -> None:
+    """Eight files whose findings are rightly dismissed, and one claim that
+    cites a blocking rule: whatever the ids and the key, the claim goes first."""
+    eight = NINE[:8]
+    claim = _claim()
+    head = {path: _module() for _, path in eight} | {LEDGER: _ledger()}
+    base = {path: _module() for _, path in eight} | {LEDGER: _ledger("json")}
+    findings = [_finding(finding_id, path) for finding_id, path in eight]
+    answer = _answer(*(_dismissal(finding_id, path) for finding_id, path in eight), claims=[claim])
+    rules = RULES.model_dump(mode="json")
+    for limit in range(300, 4_000, 20):
+        rules["gate"]["limits"]["max_diff_bytes"] = limit
+        manifest = Manifest.model_validate(rules)
+        try:
+            stage = _stage(
+                tmp_path / str(limit), head, findings, [answer] * 9, base=base, manifest=manifest
+            )
+        except AssertionError:
+            continue
+        break
+    else:
+        raise AssertionError("no request size gives one request for each file")
+
+    for key in ("k", "another", "a third"):
+        options = CorroborationOptions(verify=stage.options, order_source=lambda key=key: key)
+        result = stage.corroborate(*[answer] * 16, options=options)
+        assert result.net_new[0].checks == (C1, C3), key
+        assert _net_new_row(stage, result) == ("gate.net-new-blocking", Resolution.BLOCKING)
+        assert result.stability_skipped_by_cap == 1
+        assert sum(C3 in entry.checks for entry in result.verdicts) == 7
+
+
+def test_the_default_order_is_drawn_anew_for_every_run() -> None:
+    draw = CorroborationOptions().order_source
+    drawn = {draw() for _ in range(50)}
+    assert len(drawn) == 50
+    assert all(len(key) == 32 for key in drawn)
 
 
 def test_such_a_candidate_is_not_counted_against_the_cap(tmp_path: Path) -> None:

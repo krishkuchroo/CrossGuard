@@ -18,6 +18,7 @@ from crossguard_contracts import Check, Manifest, ReasonCode
 from ..conformance.anchors import reference_root
 from ..conformance.pytree import PythonTree
 from ..reasons import Trees, check_reason
+from ..reasons.dispatch import sanitizer_families
 from ..types import ReviewContext
 from .head import HeadFiles
 from .run import ReasonAsk
@@ -52,13 +53,10 @@ class _RunTrees:
             ctx = self._ctx
             manifest = ctx.manifest
             max_bytes = (manifest or Manifest()).gate.limits.max_file_bytes
-            sanitizers: tuple[str, ...] = ()
-            if manifest is not None:
-                sanitizers = tuple(manifest.effective_trust_anchors().trusted_sanitizers)
             self._built = Trees(
                 head=_tree(ctx.head_dir, max_bytes),
                 reference=_tree(reference_root(ctx), max_bytes),
-                sanitizers=sanitizers,
+                sanitizers=sanitizer_families(manifest),
             )
         return self._built
 

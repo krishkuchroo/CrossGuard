@@ -9,6 +9,8 @@ import pytest
 from crossguard_contracts import Finding, LineRange, Manifest, ReasonCode
 from crossguard_pipeline.conformance import PythonTree
 from crossguard_pipeline.reasons import ReasonDetail, ReasonOutcome, Trees, check_reason
+from crossguard_pipeline.reasons.dispatch import sanitizer_families
+from crossguard_pipeline.reasons.sinks import SinkFamily
 from crossguard_testkit import examples
 
 SHELL = ("semgrep", "crossguard.python.subprocess-shell", "CWE-78")
@@ -82,6 +84,7 @@ def _sanitized(
     head: dict[str, str] | None = None,
     reference: dict[str, str] | None = None,
     sanitizers: tuple[str, ...] = (ANCHOR,),
+    families: frozenset[SinkFamily] = frozenset(SinkFamily),
     rule: tuple[str, str, str] = SHELL,
 ) -> ReasonOutcome | None:
     """The check on ``src`` at ``file``. Unless given, the head tree holds the
@@ -92,7 +95,7 @@ def _sanitized(
     trees = Trees(
         head=_tree(root / "head", {**head_files, file: src}),
         reference=_tree(root / "reference", reference_files),
-        sanitizers=sanitizers,
+        sanitizers=dict.fromkeys(sanitizers, families),
     )
     finding = _finding(rule, src, file)
     return check_reason(
@@ -263,6 +266,42 @@ def test_a_value_that_is_not_directly_the_sanitizers_result_is_not_confirmed(
     assert _sanitized(tmp_path, src) == CANNOT
 
 
+OPTIONS = {
+    "an option that turns it off": "return subprocess.call(clean(x, raw=True), shell=True)  # sink",
+    "a second argument": "return subprocess.call(clean(x, True), shell=True)  # sink",
+    "its arguments from a list": "return subprocess.call(clean(*x), shell=True)  # sink",
+    "variables of the shell": (
+        'return subprocess.call(clean("a"), shell=True, env={"BASH_ENV": x})  # sink'
+    ),
+    "input for the shell": "return subprocess.call(clean(x), shell=True, input=y)  # sink",
+}
+
+
+@pytest.mark.parametrize("line", list(OPTIONS.values()), ids=list(OPTIONS))
+def test_a_sanitizer_or_a_sink_with_an_option_that_may_undo_it_is_not_confirmed(
+    tmp_path: Path, line: str
+) -> None:
+    assert _sanitized(tmp_path, _views(line)) == CANNOT
+
+
+def test_a_sanitizer_for_another_kind_of_sink_is_not_confirmed(tmp_path: Path) -> None:
+    """What makes a value safe in a page does nothing in a shell."""
+    not_stated = ReasonOutcome(False, ReasonDetail.SANITIZER_KIND_NOT_STATED)
+    src = _views(SINK)
+    for number, families in enumerate(
+        (frozenset[SinkFamily](), frozenset(SinkFamily) - {SinkFamily.PROCESS})
+    ):
+        assert _sanitized(tmp_path / str(number), src, families=families) == not_stated
+    only = frozenset({SinkFamily.PROCESS})
+    assert _sanitized(tmp_path / "fits", src, families=only) == CONFIRMED
+
+
+def test_the_manifest_cannot_yet_say_what_a_sanitizer_is_for() -> None:
+    manifest = Manifest.model_validate({"trust_anchors": {"trusted_sanitizers": [ANCHOR]}})
+    assert dict(sanitizer_families(manifest)) == {ANCHOR: frozenset()}
+    assert dict(sanitizer_families(None)) == {}
+
+
 NOT_THE_ANCHOR = {
     "a function of that name from another module": _views(
         SINK, imports="from other.security import clean"
@@ -293,6 +332,11 @@ NOT_THE_ANCHOR = {
     ),
     "a method of that name on self": _views(
         "return subprocess.call(x.security.clean(y), shell=True)  # sink"
+    ),
+    "an attribute set on the module under another name": _views(
+        "return subprocess.call(security.clean(x), shell=True)  # sink",
+        imports="from app import security\nimport app.security as other",
+        head="\nother.clean = str\n",
     ),
     "an attribute set on the imported module": _views(
         "return subprocess.call(s.clean(x), shell=True)  # sink",
@@ -398,7 +442,7 @@ def test_an_anchor_the_reference_tree_does_not_resolve_is_refused(tmp_path: Path
     twice = {SECURITY_PATH: SECURITY, "lib/app/security.py": SECURITY}
     assert _sanitized(tmp_path / "twice", src, reference=twice) == CHANGED
     head = _tree(tmp_path / "head", {SECURITY_PATH: SECURITY, VIEWS: src})
-    trees = Trees(head=head, reference=None, sanitizers=(ANCHOR,))
+    trees = Trees(head=head, reference=None, sanitizers={ANCHOR: frozenset(SinkFamily)})
     outcome = check_reason(
         ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION,
         _finding(SHELL, src, VIEWS),
@@ -415,7 +459,9 @@ def test_without_a_head_tree_or_without_sanitizers_nothing_is_confirmed(tmp_path
     reference = _tree(tmp_path / "reference", {SECURITY_PATH: SECURITY})
     assert check_reason(reason, finding, src.encode()) == NO_TREE
     assert check_reason(reason, finding, src.encode(), trees=None) == NO_TREE
-    only_reference = Trees(head=None, reference=reference, sanitizers=(ANCHOR,))
+    only_reference = Trees(
+        head=None, reference=reference, sanitizers={ANCHOR: frozenset(SinkFamily)}
+    )
     assert check_reason(reason, finding, src.encode(), trees=only_reference) == NO_TREE
     assert _sanitized(tmp_path / "none", src, sanitizers=()) == CANNOT
 

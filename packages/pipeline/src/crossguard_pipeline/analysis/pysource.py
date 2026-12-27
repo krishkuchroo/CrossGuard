@@ -9,6 +9,7 @@ Python's recursion limit.
 from __future__ import annotations
 
 import ast
+import hashlib
 import re
 import warnings
 from collections.abc import Sequence
@@ -85,6 +86,23 @@ class Scope:
 _DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
+MAX_SCOPE_NAME: Final = 400
+"""The most characters of a ``Scope.qualname``. A longer one is held as a hash."""
+
+
+def _qualified(prefix: str, name: str) -> str:
+    """``prefix.name``, or a hash of it when it is over ``MAX_SCOPE_NAME``.
+
+    A source of 1 MB can nest names so that the full qualified names take
+    gigabytes. The hash still tells two scopes apart, and it starts with a
+    character no name has, so ``safe_qualname`` refuses it and what is in it.
+    """
+    full = f"{prefix}.{name}" if prefix else name
+    if len(full) <= MAX_SCOPE_NAME:
+        return full
+    return "#" + hashlib.sha256(full.encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def scope_spans(tree: ast.Module) -> tuple[Scope, ...]:
     """Every function, method and class at any depth, in visiting order."""
     spans: list[Scope] = []
@@ -93,7 +111,7 @@ def scope_spans(tree: ast.Module) -> tuple[Scope, ...]:
         node, prefix = stack.pop()
         child_prefix = prefix
         if isinstance(node, _DEFS):
-            qualname = f"{prefix}.{node.name}" if prefix else node.name
+            qualname = _qualified(prefix, node.name)
             kind = ScopeKind.CLASS if isinstance(node, ast.ClassDef) else ScopeKind.FUNCTION
             start = min([node.lineno, *(d.lineno for d in node.decorator_list)])
             end = node.end_lineno if node.end_lineno is not None else node.lineno

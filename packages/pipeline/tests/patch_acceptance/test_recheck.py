@@ -238,6 +238,50 @@ def test_a_statement_built_on_a_line_of_its_own_is_confirmed_only_when_it_is_fix
     assert outcome.detail == (expected or ReasonCode.PARAMETERIZED_QUERY.value)
 
 
+@pytest.mark.parametrize(
+    ("head", "sink", "fixed"),
+    [
+        (
+            SQL_HEAD,
+            SQL_SINK,
+            'cur.execute("select * from t " + "where name = \'%s\'", name)',
+        ),
+        (
+            "def find(client, name):\n"
+            '    db = "main"\n'
+            "    client.execute(db, f\"select * from t where name = '{name}'\")\n",
+            "client.execute(db, f\"select * from t where name = '{name}'\")",
+            "client.execute(db, f\"select * from t where name = '{name}' limit 1\")",
+        ),
+    ],
+    ids=["quotes-round-the-placeholder", "the-text-in-another-argument"],
+)
+@pytest.mark.parametrize("rule", [SQL, B608])
+def test_a_patch_that_only_looks_parameterised_is_refused(
+    tmp_path: Path, rule: tuple[str, str, str], head: str, sink: str, fixed: str
+) -> None:
+    assert not _recheck(tmp_path, rule, head, sink, fixed).passed
+
+
+def test_a_fixed_statement_that_a_patch_never_runs_is_not_confirmed(tmp_path: Path) -> None:
+    fixed = (
+        'sql = "select * from t where name = %s"\n    if False:\n        cur.execute(sql, (name,))'
+    )
+    assert _recheck(tmp_path, B608, SQL_STEPS, SQL_STEPS_BODY, fixed) == EXCLUDED
+
+
+def test_a_second_call_on_the_line_that_runs_the_string_is_refused(tmp_path: Path) -> None:
+    head = SQL_STEPS.replace("(cur, name)", "(cur, name, raw)").replace(
+        "    cur.execute(sql)", "    n = 1\n    cur.execute(sql)"
+    )
+    body = SQL_STEPS_BODY.replace("    cur.execute(sql)", "    n = 1\n    cur.execute(sql)")
+    fixed = (
+        'sql = "select * from t where name = %s"\n    n = 1\n'
+        "    cur.execute(sql, (name,)); cur.execute(raw % name)"
+    )
+    assert not _recheck(tmp_path, B608, head, body, fixed).passed
+
+
 @pytest.mark.parametrize("rule", [SHELL, B602])
 def test_a_shell_call_made_a_list_argv_without_a_shell_is_confirmed(
     tmp_path: Path, rule: tuple[str, str, str]
@@ -258,9 +302,10 @@ def test_a_yaml_load_given_the_librarys_own_safe_loader_is_confirmed(
     )
 
 
-def test_an_argument_that_became_the_result_of_an_unchanged_sanitizer_is_confirmed(
+def test_a_sanitizer_put_in_by_a_patch_confirms_nothing_until_its_kind_is_known(
     tmp_path: Path,
 ) -> None:
+    """The manifest names the function and cannot say which sink it is for."""
     outcome = _recheck(
         tmp_path,
         EVAL,
@@ -270,7 +315,7 @@ def test_an_argument_that_became_the_result_of_an_unchanged_sanitizer_is_confirm
         others=TREE,
         manifest=SANITIZERS,
     )
-    assert outcome == _confirmed(ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION)
+    assert outcome == _refused("cannot-confirm")
 
 
 # The two forms that never confirm a patch (judgment call J-49).
@@ -318,6 +363,7 @@ def test_other_hard_coded_arguments_are_not_confirmed_either(
         "if 0:\n        " + SQL_FIXED,
         "if True:\n        pass\n    else:\n        " + SQL_FIXED,
         "while False:\n        " + SQL_FIXED,
+        'sql = "select * from t where name = %s"\n    if False:\n        cur.execute(sql, (name,))',
     ],
 )
 def test_a_call_in_a_confirmed_form_under_a_branch_that_never_runs_is_not_confirmed(

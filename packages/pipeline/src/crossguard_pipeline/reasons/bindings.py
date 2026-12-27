@@ -111,20 +111,26 @@ class LocalNames:
         self._counts: Counter[str] = Counter()
         self._assigned: dict[str, Bound] = {}
         self._loads: dict[str, list[ast.Name]] = {}
+        self._inner: set[str] = set()
+        """The names a nested scope reads. It can keep the variable, and change it
+        through the function object without a binding statement."""
         self._place: dict[ast.AST, tuple[int, int]] = {}
         """For each statement, the statement list it is in and its index there."""
         self._list_places(function)
-        stack: list[ast.AST] = list(ast.iter_child_nodes(function))
+        stack: list[tuple[ast.AST, bool]] = [(n, False) for n in ast.iter_child_nodes(function)]
         while stack:
-            node = stack.pop()
+            node, nested = stack.pop()
+            nested = nested or isinstance(node, NESTED_SCOPE)
             self._counts.update(bound_names(node))
             found = assigned(node)
             if found is not None and isinstance(node, ast.stmt):
                 self._assigned[found[0]] = Bound(found[1], node)
             if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 self._loads.setdefault(node.id, []).append(node)
+                if nested:
+                    self._inner.add(node.id)
             self._list_places(node)
-            stack.extend(ast.iter_child_nodes(node))
+            stack.extend((child, nested) for child in ast.iter_child_nodes(node))
 
     def _list_places(self, node: ast.AST) -> None:
         for _, field in ast.iter_fields(node):
@@ -155,12 +161,13 @@ class LocalNames:
         and a ``global`` or ``nonlocal`` declaration, nested functions
         included. That is stricter than Python's scoping and errs toward None.
         A name Python may rename in a class body is never read, and neither is
-        a name of the module, which any other module can set.
+        a name of the module, which any other module can set, nor one that a
+        nested function, class or comprehension reads.
 
         The caller sees to it that ``at`` sits in the function's own scope;
         between ``at`` and the function no other scope is crossed.
         """
-        if renamed_in_a_class(name) or self._counts[name] != 1:
+        if renamed_in_a_class(name) or self._counts[name] != 1 or name in self._inner:
             return None
         found = self._assigned.get(name)
         if found is None:

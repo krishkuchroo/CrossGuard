@@ -14,12 +14,14 @@ import pytest
 
 from crossguard_contracts import Finding, LineRange, ReasonCode
 from crossguard_pipeline.reasons import ReasonDetail, ReasonOutcome, check_reason
+from crossguard_pipeline.reasons.statement import binds_values
 from crossguard_testkit import examples
 
 SHELL = ("semgrep", "crossguard.python.subprocess-shell", "CWE-78")
 SQL = ("semgrep", "crossguard.python.sql-string-build", "CWE-89")
 B608 = ("bandit", "B608", "CWE-89")
 B310 = ("bandit", "B310", "CWE-22")
+B603 = ("bandit", "B603", "CWE-78")
 
 CONFIRMED = ReasonOutcome(True, None)
 CANNOT = ReasonOutcome(False, ReasonDetail.CANNOT_CONFIRM)
@@ -140,6 +142,23 @@ NOT_STEPS = {
         'd = "/"', 'cmd = "ls " + d', "def g():", f"    {RUN}", "return g"
     ),
     "a name that names itself": _f('cmd = cmd + "ls"', RUN),
+    "a step a nested function can reach": _f(
+        'cmd = "ls"', "def g():", "    return cmd", "g.__closure__[0].cell_contents = x", RUN
+    ),
+    "a step a nested function reads": _f('cmd = "ls"', "def g():", "    return cmd", "y(g)", RUN),
+    "a step a lambda reads": _f('cmd = "ls"', "y(lambda: cmd)", RUN),
+    "a step changed through the frame": _f(
+        'cmd = "ls"',
+        'sys._getframe().f_locals["cmd"] = x',
+        RUN,
+        top="import subprocess\nimport sys",
+    ),
+    "a step changed by a trace function": _f(
+        "sys.settrace(y)", 'cmd = "ls"', RUN, top="import subprocess\nimport sys"
+    ),
+    "a number made a character": _f("n = 36", 'cmd = "echo %cC" % n', RUN),
+    "a number formatted as a character": _f("n = 36", 'cmd = f"echo {n:c}C"', RUN),
+    "a width without a bound": _f('cmd = "%999999999d" % 1', RUN),
 }
 
 
@@ -256,10 +275,6 @@ BUILT = {
     "run on the next reported line": (
         CONSTANT,
         _f('sql = "select a from " + "t"  # sink', "cur.execute(sql)  # sink"),
-    ),
-    "run only in a dead branch": (
-        DEAD,
-        _f('sql = "select a from " + x  # sink', "if False:", "    cur.execute(sql)"),
     ),
 }
 
@@ -381,6 +396,46 @@ NOT_FOLLOWED = {
         _f('sql = "select a from " + "t"  # sink', "cur.executescript(sql)"),
         NO_SINK,
     ),
+    "all variables are read at once": (
+        _f('sql = "select a from " + "t"  # sink', "cur.execute(sql)", "y(**locals())"),
+        NO_SINK,
+    ),
+    "a variable is read by its name": (
+        _f('sql = "select a from " + "t"  # sink', "cur.execute(sql)", "y(vars()['sql'])"),
+        NO_SINK,
+    ),
+    "code reads the variable": (
+        _f('sql = "select a from " + "t"  # sink', "cur.execute(sql)", 'exec("y(sql)")'),
+        NO_SINK,
+    ),
+    "the string is a key": (
+        _f('sql = y["select a from " + "t"]  # sink', "cur.execute(sql)"),
+        NO_SINK,
+    ),
+    "the string is an operand": (
+        _f('sql = y | "select a from t"  # sink', "cur.execute(sql)"),
+        NO_SINK,
+    ),
+    "the string is on the right of an unknown value": (
+        _f('sql = y + "select a from t"  # sink', "cur.execute(sql)"),
+        NO_SINK,
+    ),
+    "the string is a format": (
+        _f('sql = f"{y:select a from t}"  # sink', "cur.execute(sql)"),
+        NO_SINK,
+    ),
+    "the string is a key inside a format call": (
+        _f('sql = "{}".format(y["select a from t"])  # sink', "cur.execute(sql)"),
+        NO_SINK,
+    ),
+    "the string is one of a list": (
+        _f('sql = ["select a from " + "t"]  # sink', "cur.execute(sql)"),
+        NO_SINK,
+    ),
+    "a second call stands where it is run": (
+        _f('sql = "select a from " + "t"  # sink', "cur.execute(sql); cur.execute(x)"),
+        NO_SINK,
+    ),
     "it is run in a nested function": (
         _f('sql = "select a from " + "t"  # sink', "def g():", "    cur.execute(sql)", "g()"),
         NO_SINK,
@@ -404,6 +459,13 @@ NOT_FOLLOWED = {
 def test_a_string_that_may_go_elsewhere_is_not_followed(src: str, expected: ReasonOutcome) -> None:
     for reason in (CONSTANT, QUERY, DEAD, SANITIZED):
         assert _ask(reason, B608, src) == expected, reason
+
+
+def test_where_a_followed_string_is_run_says_nothing_about_the_string() -> None:
+    """It was built before the call, so a dead call does not make it unused."""
+    for value in ('"select a from " + x', '"select a from " + "t"'):
+        src = _f(f"sql = {value}  # sink", "if False:", "    cur.execute(sql)")
+        assert _ask(DEAD, B608, src) == CANNOT
 
 
 def test_only_a_rule_that_reports_strings_follows_one() -> None:
@@ -479,3 +541,226 @@ def test_a_module_of_the_checkout_is_not_the_library_wherever_the_file_is(file: 
     """At the top of the checkout the relative import has the library's name."""
     src = _f(LITERAL, top="from . import subprocess")
     assert _ask(CONSTANT, SHELL, src, file=file) == NO_SINK
+
+
+# ------------------------------------------------------------------ fixed text that is not harmless
+
+EVAL = ("semgrep", "crossguard.python.eval-exec", "CWE-95")
+B102 = ("bandit", "B102", "CWE-78")
+B307 = ("bandit", "B307", "CWE-78")
+YAML = ("semgrep", "crossguard.python.yaml-load", "CWE-502")
+SSRF = ("semgrep", "crossguard.python.ssrf", "CWE-918")
+PATHS = ("semgrep", "crossguard.python.path-traversal", "CWE-22")
+B605 = ("bandit", "B605", "CWE-78")
+
+NOT_HARMLESS = {
+    "code that reads a variable": (EVAL, _f('exec("import os; os.system(x)")  # sink')),
+    "code in a name": (B102, _f('code = "y(x)"', "exec(code)  # sink")),
+    "code that reads what it is given": (B307, _f('eval("eval(s)", {"s": x})  # sink')),
+    "code that reads one name": (EVAL, _f('eval("x")  # sink')),
+    "code that calls through attributes": (
+        EVAL,
+        _f("eval(\"''.__class__.__mro__[1].__subclasses__()\")  # sink"),
+    ),
+    "code that is no expression": (EVAL, _f('exec("a = 1")  # sink')),
+    "a variable of the shell from outside": (
+        SHELL,
+        _f('subprocess.run("eval \\"$C\\"", shell=True, env={"C": x})  # sink'),
+    ),
+    "a variable of the shell set elsewhere": (
+        SHELL,
+        _f('os.system("echo $C")  # sink', top="import os"),
+    ),
+    "another command in the command": (
+        SHELL,
+        _f('os.system("echo `cat f`")  # sink', top="import os"),
+    ),
+    "a variable in one part of the command": (
+        SHELL,
+        _f('a = "$"', 'subprocess.run("echo " + a + "C", shell=True)  # sink'),
+    ),
+    "input for the shell": (SHELL, _f('subprocess.run("sh", shell=True, input=x)  # sink')),
+    "a stream for the shell": (SHELL, _f('subprocess.run("sh", shell=True, stdin=x)  # sink')),
+    "a pipe for the shell": (
+        SHELL,
+        _f('subprocess.Popen("sh", shell=True, stdin=subprocess.PIPE)  # sink'),
+    ),
+    "a directory from outside": (SHELL, _f('subprocess.run("make", shell=True, cwd=x)  # sink')),
+    "a function run before the command": (
+        SHELL,
+        _f('subprocess.run("ls", shell=True, preexec_fn=x)  # sink'),
+    ),
+    "a pipe to write to": (B605, _f('os.popen("sh", "w")  # sink', top="import os")),
+    "yaml that names a type": (
+        YAML,
+        _f('yaml.load("!!python/name:os.system")  # sink', top="import yaml"),
+    ),
+    "a request through a proxy from outside": (
+        SSRF,
+        _f('requests.get("https://example.org", proxies=x)  # sink', top="import requests"),
+    ),
+    "a file opened by a function from outside": (PATHS, _f('open("notes.txt", opener=x)  # sink')),
+    "a statement whose value a wrapper may join": (
+        SQL,
+        _f('cur.execute("select a from t where b = \'%s\'" + "", x)  # sink'),
+    ),
+}
+
+
+@pytest.mark.parametrize(("rule", "src"), list(NOT_HARMLESS.values()), ids=list(NOT_HARMLESS))
+def test_fixed_text_that_can_still_do_something_with_an_input_is_not_confirmed(
+    rule: tuple[str, str, str], src: str
+) -> None:
+    assert _ask(CONSTANT, rule, src) == CANNOT
+
+
+HARMLESS = {
+    "a command with fixed options": (
+        SHELL,
+        _f(
+            'subprocess.run("ls -l", shell=True, cwd="/srv", env={"LANG": "C"}, check=True)  # sink'
+        ),
+    ),
+    "a dollar sign without a shell": (B603, _f('subprocess.run(["echo", "$C"])  # sink')),
+    "arithmetic": (EVAL, _f('eval("(1 + 2) * 3")  # sink')),
+    "a request with a value among its parameters": (
+        SSRF,
+        _f(
+            'requests.get("https://example.org", params={"q": x}, timeout=3)  # sink',
+            top="import requests",
+        ),
+    ),
+    "a file with a mode": (PATHS, _f('open("notes.txt", "w", encoding="utf-8")  # sink')),
+}
+
+
+@pytest.mark.parametrize(("rule", "src"), list(HARMLESS.values()), ids=list(HARMLESS))
+def test_fixed_text_with_harmless_options_is_confirmed(
+    rule: tuple[str, str, str], src: str
+) -> None:
+    assert _ask(CONSTANT, rule, src) == CONFIRMED
+
+
+# ------------------------------------------------------------------ is the value bound
+
+BINDS = [
+    "select a from t where b = %s",
+    "select a from t where b = %(b)s and c in (%(c)s, %(d)s)",
+    "select a from t where lower(b) = lower(?) limit ?",
+    "select a, 'it''s' from t where b like :b -1",
+    "insert into t (a, b) values (%s, %s)",
+    "update t set a = $1, b = coalesce($2, b) where c = $3::int;",
+    "with n as (select a from t where b = ?) select a from n",
+    "delete from t where a between ? and ?",
+]
+DOES_NOT_BIND = [
+    "select a from t where b = '%s'",
+    'select a from t where b = "?"',
+    "select a from t where b = '' and c = 'x%(b)s'",
+    "select a from t where b = '%s' and c = %s",
+    "select a from %s",
+    "select a from t join ? on 1 = 1",
+    "insert into %s values (1)",
+    "update ? set a = 1",
+    "select a from t_%s",
+    "select a from t where b = %s_x",
+    "exec sp_executesql ?",
+    "exec run @a = ?",
+    "exec run a = ?",
+    "execute immediate ?",
+    "call run(?)",
+    "do ?",
+    "select * from dblink(%s, 'x')",
+    "select query_to_xml(%s, true, true, '')",
+    "select load_extension(?)",
+    "select f(lower(?))",
+    "select 1; select ?",
+    "select a from t where b = ? -- '",
+    "select a from t where b = /* ' */ ?",
+    "select a from t where b = '\\' or c = ? or d = '",
+    "select a from t where b = $$x$$ and c = ?",
+    "select a from t where b = 'open and c = ?",
+    "select a from t where b = {} and c = ?",
+    "select a from t where b = %d and c = ?",
+    "select a from t where b = 1",
+    "select a from t where (b = ?",
+    "",
+]
+
+
+@pytest.mark.parametrize("text", BINDS)
+def test_a_placeholder_where_a_driver_binds_a_value_is_accepted(text: str) -> None:
+    assert binds_values(text)
+    assert _ask(QUERY, SQL, _f(f"cur.execute({text!r}, x)  # sink")) == CONFIRMED
+
+
+@pytest.mark.parametrize("text", DOES_NOT_BIND)
+def test_a_statement_that_may_not_bind_its_values_is_refused(text: str) -> None:
+    assert not binds_values(text)
+    for reason in (QUERY, CONSTANT):
+        assert _ask(reason, SQL, _f(f"cur.execute({text!r}, x)  # sink")) == CANNOT
+
+
+VALUE = 'cur.execute("select a from t where b = %s", {})  # sink'
+NOT_BOUND = {
+    "a value marked as sql": _f(
+        VALUE.format("(AsIs(x),)"), top="from psycopg2.extensions import AsIs"
+    ),
+    "a value marked as sql under another name": _f(
+        VALUE.format("(plain(x),)"), top="from psycopg2.extensions import AsIs as plain"
+    ),
+    "a marked value in a name": _f("v = db.raw(x)", VALUE.format("(v,)")),
+    "a marked value by keyword": _f(
+        'cur.execute("select a from t where b = :b", params={"b": sql.Identifier(x)})  # sink'
+    ),
+    "a function execute of the file": _f(VALUE.format("(x,)"))
+    + "\n\nclass Db:\n    def execute(self, q, a):\n        return self.run(q % a)\n",
+}
+
+
+@pytest.mark.parametrize("src", list(NOT_BOUND.values()), ids=list(NOT_BOUND))
+def test_a_value_that_is_put_into_the_statement_as_it_is_is_refused(src: str) -> None:
+    assert _ask(QUERY, SQL, src) == CANNOT
+
+
+# ------------------------------------------------------------------ known gaps
+
+GAPS = {
+    "a variable changed through the frame by another module": (
+        CONSTANT,
+        SHELL,
+        _f('cmd = "ls"', "note(x)", RUN, top="import subprocess\nfrom app.h import note"),
+    ),
+    "a name put together at run time": (
+        CONSTANT,
+        SHELL,
+        _f(
+            'cmd = "ls"',
+            'y(getattr(sys, "_get" + "frame")(), x)',
+            RUN,
+            top="import subprocess\nimport sys",
+        ),
+    ),
+    "a wrapper of another module that formats its values in": (
+        QUERY,
+        SQL,
+        _f(VALUE.format("(x,)"), top="from app.db import cur"),
+    ),
+    "a value another module marked as sql": (
+        QUERY,
+        SQL,
+        _f(VALUE.format("(marked(x),)"), top="from app.db import marked"),
+    ),
+}
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="known gap: what a function of another module does to a local variable, to a "
+    "statement or to a value is not read",
+)
+@pytest.mark.parametrize(("reason", "rule", "src"), list(GAPS.values()), ids=list(GAPS))
+def test_what_another_module_does_out_of_sight_is_not_confirmed(
+    reason: ReasonCode, rule: tuple[str, str, str], src: str
+) -> None:
+    assert _ask(reason, rule, src) == CANNOT

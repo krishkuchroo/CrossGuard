@@ -6,10 +6,12 @@ from __future__ import annotations
 import ast
 import io
 import tokenize
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Final
 
-from crossguard_contracts import Finding, ReasonCode
+from crossguard_contracts import Finding, Manifest, ReasonCode
 
 from ..analysis.pysource import is_python_file, parse_module
 from ..conformance.pytree import PythonTree
@@ -27,13 +29,27 @@ class Trees:
     """The trees a checker may read besides the finding's own file.
 
     ``head`` is the head checkout's tree and ``reference`` the default
-    branch's, else the merge base's. ``sanitizers`` are the qualified names of
-    ``manifest.effective_trust_anchors().trusted_sanitizers`` of the
-    default-branch manifest."""
+    branch's, else the merge base's. ``sanitizers`` holds the qualified names
+    of the default-branch manifest's trusted sanitizers, each with the sink
+    families it is for (``sanitizer_families``)."""
 
     head: PythonTree | None
     reference: PythonTree | None
-    sanitizers: tuple[str, ...] = ()
+    sanitizers: Mapping[str, frozenset[SinkFamily]] = MappingProxyType({})
+
+
+def sanitizer_families(manifest: Manifest | None) -> Mapping[str, frozenset[SinkFamily]]:
+    """The trusted sanitizers of the default-branch manifest, each with the
+    sink families it makes a value safe for.
+
+    The manifest lists names and has no field that says what a function is
+    for, and a name is no proof of it. So each has no family, and none is
+    confirmed until the contract can say it.
+    """
+    if manifest is None:
+        return MappingProxyType({})
+    names = manifest.effective_trust_anchors().trusted_sanitizers
+    return MappingProxyType({name: frozenset[SinkFamily]() for name in names})
 
 
 _EVERY_FAMILY: Final = frozenset(SinkFamily)
@@ -102,7 +118,8 @@ def _check(
     elif reason is ReasonCode.PARAMETERIZED_QUERY:
         confirmed = parameterized_query(sink)
     elif reason is ReasonCode.UNREACHABLE_BRANCH:
-        confirmed = unreachable_branch(sink)
+        # A followed string was built before the call and may be used up by then.
+        confirmed = not sink.followed and unreachable_branch(sink)
     else:
         confirmed = False
     return None if confirmed else ReasonDetail.CANNOT_CONFIRM
