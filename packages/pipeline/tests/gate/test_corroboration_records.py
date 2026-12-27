@@ -173,11 +173,32 @@ def test_an_ungrounded_dismissal_leaves_the_finding_open_and_names_c1_and_c2(
     assert not [check for check in record.checks if check.name.startswith("not-run.")]
 
 
-@pytest.mark.parametrize("severity", [Severity.LOW, Severity.MEDIUM])
-def test_a_low_or_medium_dismissal_with_c2_not_passed_is_dismissed_and_names_both(
-    severity: Severity,
+OPINION = ("model-opinion.false_positive", False, ReasonCode.CONSTANT_INPUT.value)
+
+
+@pytest.mark.parametrize(
+    ("checks", "missing"),
+    [((C1, C2_FAILED), ("c2", False, "cannot-confirm")), ((C1,), ("not-run.c2", False, "absent"))],
+    ids=["failed", "not-run"],
+)
+def test_a_medium_finding_stays_a_warning_without_c2_and_shows_the_models_opinion(
+    checks: tuple[Check, ...], missing: tuple[str, bool, str]
 ) -> None:
-    record, finding, _ = _decided(severity, C1, C2_FAILED)
+    record, finding, _ = _decided(Severity.MEDIUM, *checks, reason=ReasonCode.CONSTANT_INPUT)
+
+    assert record.rule_id == "gate.sast-low-open"
+    assert finding.resolution is Resolution.ADVISORY
+    assert _lines(record) == [missing, OPINION, ("c1", True, "")]
+
+
+def test_a_medium_dismissal_with_c1_and_c2_is_dismissed() -> None:
+    record, _, _ = _decided(Severity.MEDIUM, C1, C2)
+    assert record.rule_id == "gate.dismissed"
+    assert _lines(record) == [("c1", True, ""), ("c2", True, "")]
+
+
+def test_a_low_dismissal_with_c2_not_passed_is_dismissed_and_names_both() -> None:
+    record, finding, _ = _decided(Severity.LOW, C1, C2_FAILED)
 
     assert record.rule_id == "gate.dismissed"
     assert finding.resolution is Resolution.OK
@@ -214,11 +235,15 @@ def test_a_verdict_with_the_reason_other_has_no_line_named_c2(severity: Severity
 
     assert _named(record, "c2") == []
     assert not [check for check in record.checks if check.name == "not-run.c2"]
+    assert record.checks[0] == Check(name="reason_code.other", passed=False)
+    opinion = Check(name="model-opinion.false_positive", passed=False, detail="other")
     if severity in (Severity.LOW, Severity.MEDIUM):
-        assert record.rule_id == "gate.dismissed"
+        assert record.rule_id == "gate.sast-low-open"
+        assert finding.resolution is Resolution.ADVISORY
+        assert opinion in record.checks
     else:
         assert finding.resolution is Resolution.BLOCKING
-        assert record.checks[0] == Check(name="reason_code.other", passed=False)
+        assert opinion not in record.checks
 
 
 @pytest.mark.parametrize(
@@ -309,7 +334,7 @@ def _claim(*checks: Check) -> CorroborationResult:
         ),
         (
             (C1,),
-            "gate.net-new-advisory",
+            "gate.net-new-unconfirmed",
             [
                 ("not-run.c3", False, "absent"),
                 ("c1", True, ""),
@@ -355,6 +380,8 @@ def test_a_net_new_findings_record_tells_not_run_from_failed(
     assert _lines(record) == lines
     blocking = row == "gate.net-new-blocking"
     assert (result.findings[0].resolution is Resolution.BLOCKING) is blocking
+    person = row == "gate.net-new-unconfirmed"
+    assert (result.findings[0].resolution is Resolution.NEEDS_PERSON) is person
 
 
 # ------------------------------------------------------------------ C4 (D-21)

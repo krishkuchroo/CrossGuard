@@ -105,6 +105,9 @@ def _evidence(finding: Finding) -> list[Evidence]:
     return [Evidence(file=finding.file, lines=finding.lines)]
 
 
+_NET_NEW_ROWS = frozenset({Row.NET_NEW_BLOCKING, Row.NET_NEW_UNCONFIRMED, Row.NET_NEW_ADVISORY})
+
+
 def _is_verdict(candidate: FindingVerdict, verdict: FindingVerdict) -> bool:
     return (
         candidate.finding_id == verdict.finding_id
@@ -125,7 +128,7 @@ def _model_call(
         for envelope in envelopes:
             if any(_is_verdict(v, outcome.verdict) for v in envelope.verdict.verdicts):
                 return envelope.model_id, envelope.prompt_version
-    elif (outcome.table_row or outcome.row) in (Row.NET_NEW_BLOCKING, Row.NET_NEW_ADVISORY):
+    elif (outcome.table_row or outcome.row) in _NET_NEW_ROWS:
         calls = {(e.model_id, e.prompt_version) for e in envelopes}
         if len(calls) == 1:
             return calls.pop()

@@ -234,11 +234,11 @@ def test_a_verdict_for_an_id_its_call_was_not_given_becomes_nothing(tmp_path: Pa
         ("cur.execute(query)", "gate.sast-low-open", Resolution.ADVISORY, False),
     ],
 )
-def test_through_the_gate_only_a_grounded_dismissal_closes_a_medium_finding(
+def test_through_the_gate_only_a_grounded_dismissal_closes_a_low_finding(
     tmp_path: Path, quote: str, row: str, resolution: Resolution, c1: bool
 ) -> None:
     ctx = _ctx(tmp_path)
-    triaged = _triaged(_finding(severity=Severity.MEDIUM))
+    triaged = _triaged(_finding(severity=Severity.LOW))
     verified = _verified(_envelope(_claim(quote=quote)))
     corroborated = corroborate(ctx, triaged, verified, _never_called(), eligibility=ELIGIBLE)
 

@@ -13,6 +13,7 @@ a clock that is a counter and a sleep that moves it.
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -72,6 +73,7 @@ C1_FAILED, C2_FAILED, C3_FAILED = ("c1", False), ("c2", False), ("c3", False)
 
 DISMISSED = ("gate.dismissed", Resolution.OK, Resolution.OK, ResolutionReason.DISMISSED)
 HIGH_OPEN = ("gate.sast-high-open", Resolution.BLOCKING, Resolution.BLOCKING, ResolutionReason.OPEN)
+LOW_OPEN = ("gate.sast-low-open", Resolution.ADVISORY, Resolution.ADVISORY, ResolutionReason.OPEN)
 
 LEDGER = "app/ledger.py"
 BLOCK_RULE = "tenant-isolation"
@@ -138,9 +140,19 @@ class _Case:
         )
 
 
+def _place(finding_id: str) -> str:
+    """Where a finding id stands among equal candidates, with the key ``k``."""
+    return hashlib.sha256(f"k:{finding_id}".encode()).hexdigest()
+
+
+def _key() -> str:
+    return "k"
+
+
 def _cases(count: int, **kind: object) -> tuple[_Case, ...]:
-    """``count`` cases of one kind, with ids that sort before ``NEEDED``'s."""
-    return tuple(_Case(f"a{n}a{n}a{n}:0", **kind) for n in range(1, count + 1))  # type: ignore[arg-type]
+    """``count`` cases of one kind, in the order they are asked about."""
+    cases = [_Case(f"a{n}a{n}a{n}:0", **kind) for n in range(1, count + 1)]  # type: ignore[arg-type]
+    return tuple(sorted(cases, key=lambda case: _place(case.finding_id)))
 
 
 LOW = _Case("b1b1b1:0", Severity.LOW)
@@ -164,8 +176,7 @@ MIXED = (
     CRITICAL,
 )
 NEEDED = _Case("z9z9z9:0")
-"""A high dismissal that passed ``c1`` and ``c2``: the gate needs ``c3`` for it.
-Its id sorts after every other id of this file."""
+"""A high dismissal that passed ``c1`` and ``c2``: the gate needs ``c3`` for it."""
 
 MEASURED_KINDS: dict[str, dict[str, object]] = {
     "low": {"severity": Severity.LOW},
@@ -254,6 +265,7 @@ class _Stage:
         options = CorroborationOptions(
             verify=self.options if verify_options is None else verify_options,
             stability_when_c2_failed=when_c2_failed,
+            order_source=_key,
         )
         if cap is not None:
             options = replace(options, max_stability_calls=cap)
@@ -462,29 +474,24 @@ def test_without_the_option_only_the_candidates_of_before_are_asked_about(
 
     result = stage.corroborate(calls=2 * (len(for_the_switch) + 1), when_c2_failed=when_c2_failed)
 
-    assert _asked(result) == _twice([*for_the_switch, NEEDED])
+    assert _asked(result) == _twice([NEEDED, *for_the_switch])
     marks = _marks(result)
-    assert [case.finding_id for case in stage.cases if _has_c3(marks[case.finding_id])] == [
+    assert {case.finding_id for case in stage.cases if _has_c3(marks[case.finding_id])} == {
         case.finding_id for case in (*for_the_switch, NEEDED)
-    ]
+    }
     assert _counts(result) == (0, 0)
 
 
-def test_without_the_option_the_cap_cuts_the_one_sorted_order_as_before(tmp_path: Path) -> None:
-    """Pins the order of a run that sets ``stability_when_c2_failed`` alone:
-    one sorted order, in which a dismissal asked about for the switch stands
-    before one the gate needs ``c3`` for, as it did before the option."""
+def test_the_switch_takes_no_call_from_a_dismissal_the_gate_needs_c3_for(tmp_path: Path) -> None:
     measured = _cases(8, literal=False)
     stage = _stage(tmp_path, [*measured, NEEDED], alone=True)
 
     result = stage.corroborate(calls=16, when_c2_failed=True)
 
-    assert _asked(result) == _twice(measured)
+    assert _asked(result) == _twice([NEEDED, *measured[:7]])
     assert _counts(result) == (0, 1)
-    assert _marks(result)[NEEDED.finding_id] == [C1, C2]
-    gated = stage.gate(result)
-    assert _rows(gated)[NEEDED.finding_id] == HIGH_OPEN
-    assert _lines(gated, NEEDED) == [("not-run.c3", False), C1, C2]
+    assert _marks(result)[NEEDED.finding_id] == [C1, C2, C3]
+    assert _rows(stage.gate(result))[NEEDED.finding_id] == DISMISSED
 
 
 # ------------------------------------------------------------------ the option on: who is asked
@@ -650,7 +657,8 @@ def test_every_finding_of_a_mixed_run_resolves_the_same_with_the_option_on_and_o
     assert with_it.published_conclusion is without.published_conclusion
     if manifest is None and agree:
         rows = _rows(with_it)
-        assert rows[LOW.finding_id] == rows[MEDIUM.finding_id] == DISMISSED
+        assert rows[LOW.finding_id] == DISMISSED
+        assert rows[MEDIUM.finding_id] == rows[LOW_OTHER.finding_id] == LOW_OPEN
         assert rows[HIGH.finding_id] == rows[CRITICAL.finding_id] == DISMISSED
         assert rows[HIGH_C2_FAILED.finding_id] == rows[HIGH_OTHER.finding_id] == HIGH_OPEN
 
@@ -678,7 +686,7 @@ def test_sixteen_calls_worth_of_measured_dismissals_take_no_call_from_the_one_th
     assert _rows(stage.gate(result))[NEEDED.finding_id] == DISMISSED
 
 
-def test_each_of_the_two_groups_is_asked_about_in_sorted_order_of_finding_id(
+def test_each_of_the_two_groups_is_asked_about_by_severity_and_then_by_the_runs_key(
     tmp_path: Path,
 ) -> None:
     second = _Case("y8y8y8:0", Severity.CRITICAL)
@@ -739,7 +747,6 @@ def test_a_finding_of_the_models_own_that_cites_a_blocking_rule_is_asked_about_f
     result = stage.corroborate(calls=2, every=True, cap=2, claims=[claim])
 
     (entry,) = result.net_new
-    assert low.finding_id < entry.finding.finding_id, "one sorted order would ask the low one first"
     assert [list(e.given_finding_ids) for e in result.stability_envelopes] == [[], []]
     assert [(check.name, check.passed) for check in entry.checks] == [C1, C3]
     assert _marks(result)[low.finding_id] == [C1, C2]
@@ -797,7 +804,8 @@ def test_a_measured_c3_that_was_not_run_is_no_line_of_the_record_and_no_failed_c
     assert _rows(gated) == _rows(off.gate(plain))
     if case.severity in (Severity.LOW, Severity.MEDIUM):
         assert not [name for name, _ in lines if name.startswith("not-run.")]
-        assert _rows(gated)[case.finding_id] == DISMISSED
+        c2_passed = C2 in _marks(plain)[case.finding_id]
+        assert _rows(gated)[case.finding_id] == (DISMISSED if c2_passed else LOW_OPEN)
 
 
 def test_the_dismissal_the_gate_needs_c3_for_keeps_its_own_line_when_the_cap_left_it_out(
