@@ -7,76 +7,68 @@ import ast
 from typing import Final
 
 from .sinks import Sink
-from .statement import binds_values
-from .texts import Scope, fixed_text, scope_of
+from .statement import placeholders
+from .texts import fixed_text, scope_of
 
 _NOT_BOUND: Final = frozenset(
     {
-        *("AsIs", "RawSQL", "SQL", "Identifier", "Composed", "Raw", "raw", "text"),
-        *("literal_column", "literal", "Literal", "UnsafeString", "mark_safe"),
+        *("getquoted", "__conform__", "register_adapter", "AsIs", "RawSQL", "Raw", "raw"),
+        *("SQL", "Identifier", "Composed", "literal_column", "UnsafeString"),
     }
 )
-"""Names of wrappers that a driver or a library puts into the statement as they
-are. The list cannot be complete."""
-
-_NEVER_BOUND: Final = frozenset({"AsIs", "RawSQL", "register_adapter"})
-"""Of these a mention anywhere in the file is enough to refuse."""
+"""Names through which a value becomes part of the statement instead of being
+bound. A file that mentions one gets no confirmation about a statement."""
 
 
-def _calls_a_wrapper(value: ast.expr, scope: Scope | None) -> bool:
-    """Whether a value is, or holds, a call of a wrapper that is not bound,
-    here or where the function binds a name in it."""
-    stack: list[tuple[ast.AST, bool]] = [(value, True)]
+def _is_data(value: ast.expr) -> bool:
+    """Names, attributes and literals, and tuples, lists and dicts of these."""
+    stack: list[ast.expr | None] = [value]
     while stack:
-        node, follow = stack.pop()
-        if isinstance(node, ast.Call):
-            func = node.func
-            if isinstance(func, ast.Attribute) and func.attr in _NOT_BOUND:
-                return True
-            if isinstance(func, ast.Name) and func.id in _NOT_BOUND:
-                return True
-        if follow and isinstance(node, ast.Name) and scope is not None:
-            found = scope.names.bound(node.id, scope.at)
-            if found is not None:
-                stack.append((found.value, False))
-        stack.extend((child, follow) for child in ast.iter_child_nodes(node))
-    return False
+        node = stack.pop()
+        if isinstance(node, ast.Tuple | ast.List):
+            stack.extend(node.elts)
+        elif isinstance(node, ast.Dict):
+            stack.extend([*node.keys, *node.values])
+        elif isinstance(node, ast.Attribute):
+            stack.append(node.value)
+        elif not isinstance(node, ast.Name | ast.Constant):
+            return False
+    return True
+
+
+def statement_values(sink: Sink) -> int | None:
+    """How many values the fixed statement at the sink leaves to the driver;
+    None when it is not fixed, not of the shape ``statement`` accepts, or the
+    file has an ``execute`` of its own or a way to mark a value as SQL."""
+    names = sink.names
+    own_method = names.counts.get("execute", 0) or "execute" in names.stored
+    if own_method or names.words & _NOT_BOUND:
+        return None
+    text = fixed_text(sink.argument, scope_of(sink))
+    return placeholders(text) if isinstance(text, str) else None
 
 
 def parameterized_query(sink: Sink) -> bool:
     """Whether the query at the sink is fixed text with its values handed over
     as a separate argument, where the driver binds them.
 
-    Confirmed when the sink argument is a string built from literals alone
-    (``texts.fixed_text``, names of the function's own scope included), the
-    call has a second positional argument or a keyword argument, with no
-    starred and no ``**`` argument anywhere in the call, and the text is a
-    statement whose placeholders stand where a value is bound
-    (``statement.binds_values``). The rules that report a query fire on one
-    that is put together, never on a plain literal, so what is asked here is
-    whether any part it is put together from can vary. A query of bytes is
-    refused, and so is a value a wrapper marks as SQL, and a file that defines
-    a function ``execute`` of its own.
+    Confirmed when the sink argument is a string built from literals alone, it
+    is a statement of the accepted shape with at least one placeholder
+    (``statement_values``), and the call has further arguments, each of which
+    is a name, an attribute, a literal, or a tuple, list or dict of these. A
+    call as a value, a starred and a ``**`` argument are refused. The rules
+    that report a query fire on one that is put together, never on a plain
+    literal, so what is asked here is whether any part of it can vary.
 
     Anchor: the sink is the scanner finding's own (``find_sink``), and the
     answer rests on the head file's ``ast`` alone. The pull request can change
     that file, and with it only whether fixed text stands there.
 
-    Gaps, each with a strict expected-fail test: an object of another module
-    whose ``execute`` formats its values in, and a value another module wrapped.
+    Gaps, each with a strict expected-fail test, since one file is read: an
+    object of another module whose ``execute`` formats its values in, and a
+    value that another module marked as SQL.
     """
-    call = sink.call
-    if any(isinstance(arg, ast.Starred) for arg in call.args):
+    values = [*sink.call.args[1:], *(keyword.value for keyword in sink.call.keywords)]
+    if not values or any(keyword.arg is None for keyword in sink.call.keywords):
         return False
-    if any(keyword.arg is None for keyword in call.keywords):
-        return False
-    if len(call.args) < 2 and not call.keywords:
-        return False
-    if sink.names.words & _NEVER_BOUND or sink.names.counts.get(sink.callee.name, 0):
-        return False
-    scope = scope_of(sink)
-    values = [*call.args[1:], *(keyword.value for keyword in call.keywords)]
-    if any(_calls_a_wrapper(value, scope) for value in values):
-        return False
-    text = fixed_text(sink.argument, scope)
-    return isinstance(text, str) and binds_values(text)
+    return all(_is_data(value) for value in values) and bool(statement_values(sink))

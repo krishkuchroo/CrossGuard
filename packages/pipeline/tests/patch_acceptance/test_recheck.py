@@ -270,6 +270,42 @@ def test_a_fixed_statement_that_a_patch_never_runs_is_not_confirmed(tmp_path: Pa
     assert _recheck(tmp_path, B608, SQL_STEPS, SQL_STEPS_BODY, fixed) == EXCLUDED
 
 
+FIXED_STEPS = 'sql = "select * from t where name = %s"\n    cur.execute(sql, (name,))'
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        "\n    cur.execute(raw % name)",
+        "; cur.execute(raw % name)",
+        "\n    n = 1\n    cur.executescript(raw)",
+        "\n    cur.executemany(raw, name)",
+        "\n    execute(raw)",
+        "\n    if name:\n        cur.execute(raw, (name,))",
+    ],
+)
+def test_a_patch_that_adds_a_call_that_runs_a_statement_is_refused(
+    tmp_path: Path, more: str
+) -> None:
+    good = _recheck(tmp_path / "good", B608, SQL_STEPS, SQL_STEPS_BODY, FIXED_STEPS)
+    assert good.passed
+    outcome = _recheck(tmp_path / "more", B608, SQL_STEPS, SQL_STEPS_BODY, FIXED_STEPS + more)
+    assert not outcome.passed
+
+
+def test_a_patch_that_changes_another_call_that_runs_a_statement_is_refused(
+    tmp_path: Path,
+) -> None:
+    other = "\n\ndef more(cur, name):\n    cur.execute(TOP, (name,))\n"
+    head = SQL_STEPS + other
+    kept = _recheck(tmp_path / "kept", B608, head, SQL_STEPS_BODY, FIXED_STEPS)
+    assert kept.passed, "a call the patch leaves alone is no new one"
+    whole = head.removeprefix("def find(cur, name):\n    ").rstrip("\n")
+    fixed = whole.replace(SQL_STEPS_BODY, FIXED_STEPS)
+    changed = fixed.replace("cur.execute(TOP, (name,))", "cur.execute(TOP % name)")
+    assert not _recheck(tmp_path / "changed", B608, head, whole, changed).passed
+
+
 def test_a_second_call_on_the_line_that_runs_the_string_is_refused(tmp_path: Path) -> None:
     head = SQL_STEPS.replace("(cur, name)", "(cur, name, raw)").replace(
         "    cur.execute(sql)", "    n = 1\n    cur.execute(sql)"
@@ -341,7 +377,6 @@ def test_a_patch_that_hard_codes_the_argument_is_not_confirmed(tmp_path: Path) -
     [
         (SHELL, SHELL_HEAD, SHELL_SINK, 'return subprocess.run("ls -l", shell=True)'),
         (SQL, SQL_HEAD, SQL_SINK, 'cur.execute("select * from t")'),
-        (YAML, YAML_HEAD, "yaml.load(text)", 'yaml.load("a: 1")'),
         (
             SHELL,
             SHELL_HEAD,
@@ -579,7 +614,7 @@ def test_no_text_of_the_file_or_the_diff_is_in_an_outcome_or_a_log(
         "safe_api_variant",
         "sink-gone",
         "cannot-confirm",
-        "excluded-form",
+        "cannot-confirm",
         "sink-gone",
     ]
     seen = repr(outcomes) + caplog.text

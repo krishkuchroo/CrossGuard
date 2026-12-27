@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from .bindings import LocalNames
-from .sinks import Sink, local_names
+from .sinks import Sink
 
 MAX_DEPTH: Final = 200
 """An expression nested deeper than this has no text here."""
@@ -58,12 +58,10 @@ class Scope:
 
 def scope_of(sink: Sink) -> Scope | None:
     """The scope of the sink's arguments; None when the call does not sit in a
-    function's own scope, or the file can reach a function's names from
-    outside it (``sinks.local_names``). No name is read then."""
+    function's own scope. No name is read then."""
     if sink.function is None or not sink.direct:
         return None
-    names = local_names(sink.names, sink.function)
-    return None if names is None else Scope(names, sink.call)
+    return Scope(LocalNames(sink.function, sink.names.parents), sink.call)
 
 
 class _Reader:

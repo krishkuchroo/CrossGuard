@@ -1,10 +1,6 @@
-"""What a call may be given next to its sink argument without changing what that
-argument means.
-
-Each table is a list of what is known to be harmless. An option that is not on
-it, one that Python or a library adds later included, keeps every reason from
-being confirmed.
-"""
+"""What a call may be given next to its sink argument, and which programs a
+command may name. Both are short lists of what is known to be harmless;
+everything else keeps a reason from being confirmed."""
 
 from __future__ import annotations
 
@@ -12,87 +8,64 @@ import ast
 from typing import Final
 
 from .sinks import SUBPROCESS_CALLEES, Sink, SinkFamily
-from .texts import Scope, fixed_text, fixed_texts
 
-_PROCESS_FREE: Final = frozenset(
+PROGRAMS: Final = frozenset(
     {
-        *("args", "shell", "capture_output", "check", "text", "timeout", "encoding", "errors"),
-        *("universal_newlines", "stdout", "stderr", "bufsize", "close_fds", "pipesize"),
-        *("start_new_session", "restore_signals", "creationflags", "umask"),
+        *("ls", "echo", "printf", "cat", "head", "tail", "wc", "stat", "du", "df", "grep"),
+        *("basename", "dirname", "realpath", "readlink", "sha256sum", "whoami", "uname", "pwd"),
+        "true",
+        "false",
     }
 )
-"""Options of ``subprocess`` that say how a program is waited for and where its
-output goes. ``shell`` is read by the checkers themselves."""
+"""Programs that run, load, fetch and write nothing an argument could name.
+``git``, ``tar``, ``find``, ``sort`` and every interpreter do."""
 
-_PROCESS_FIXED: Final = frozenset({"cwd", "env", "input", "stdin"})
-"""Options that hand the program something it reads or runs: a directory with
-its files, its variables (``PATH`` among them), its input. Only a fixed value
-is harmless. ``executable`` and ``preexec_fn`` are on neither list."""
+_DIRECTORIES: Final = ("/bin/", "/usr/bin/")
 
-_URL_FREE: Final = frozenset(
-    {
-        *("url", "params", "data", "json", "headers", "timeout", "verify", "cert", "files"),
-        *("allow_redirects", "follow_redirects", "stream", "cookies", "auth", "content"),
-        *("context", "cafile", "capath", "cadefault"),
-    }
-)
-"""Options of a request that do not choose where it goes, as a proxy would."""
-
-_OPEN_FREE: Final = frozenset(
-    {"file", "mode", "buffering", "encoding", "errors", "newline", "closefd"}
-)
+_ANY_VALUE: Final = {
+    SinkFamily.PROCESS: frozenset({"args", "timeout", "stdout", "stderr"}),
+    SinkFamily.URL: frozenset({"url", "params", "data", "json", "timeout"}),
+}
+"""The options that may have any value. Every other one has to be a literal."""
 
 
-def _is_none(value: ast.expr) -> bool:
-    return isinstance(value, ast.Constant) and value.value is None
-
-
-def _fixed(sink: Sink, name: str, value: ast.expr, scope: Scope | None) -> bool:
-    if _is_none(value) or fixed_text(value, scope) is not None:
-        return True
-    if name == "env" and isinstance(value, ast.Dict):
-        keys = [key for key in value.keys if key is not None]
-        return (
-            len(keys) == len(value.keys) and fixed_texts([*keys, *value.values], scope) is not None
-        )
-    return name == "stdin" and sink.names.library(value) == "subprocess.DEVNULL"
+def known_program(name: object) -> bool:
+    """Whether ``name`` is a program of the list, bare or in a system directory."""
+    if not isinstance(name, str):
+        return False
+    for directory in _DIRECTORIES:
+        name = name.removeprefix(directory)
+    return name in PROGRAMS
 
 
 def runs_a_shell(sink: Sink) -> bool:
     """Whether the call at a process sink may hand its argument to a shell."""
     if sink.callee not in SUBPROCESS_CALLEES:
         return True
-    for keyword in sink.call.keywords:
-        if keyword.arg == "shell":
-            value = keyword.value
-            return not (isinstance(value, ast.Constant) and value.value is False)
-    return False
+    given = [keyword.value for keyword in sink.call.keywords if keyword.arg == "shell"]
+    return any(not isinstance(v, ast.Constant) or v.value is not False for v in given)
 
 
-def plain_call(sink: Sink, scope: Scope | None) -> bool:
-    """Whether every other argument of the call at the sink is one of the
-    harmless options for its family.
+def plain_call(sink: Sink) -> bool:
+    """Whether every other argument of the call at the sink is harmless: an
+    option of ``_ANY_VALUE``, or a literal.
 
-    ``subprocess``: one positional argument at most (the later ones are
-    ``bufsize``, ``executable`` and more), and the options of the two tables
-    above. ``os.system`` and ``os.popen``: the command alone. A request and
-    ``open``: their own tables. The other families have no option that changes
-    what the sink argument means, or their checker reads the arguments itself.
+    At a process sink the command is the only positional argument, since the
+    third can name another program, ``stdin`` may be ``subprocess.DEVNULL``,
+    and ``executable`` is refused whatever it is.
     """
-    call = sink.call
-    names = [keyword.arg for keyword in call.keywords]
-    if None in names or any(isinstance(arg, ast.Starred) for arg in call.args):
+    process = sink.family is SinkFamily.PROCESS
+    keywords = sink.call.keywords
+    if process and len(sink.call.args) > 1:
         return False
-    if sink.family is SinkFamily.PROCESS:
-        if sink.callee not in SUBPROCESS_CALLEES:
-            return len(call.args) + len(names) == 1
-        return len(call.args) <= 1 and all(
-            keyword.arg in _PROCESS_FREE
-            or (keyword.arg in _PROCESS_FIXED and _fixed(sink, keyword.arg, keyword.value, scope))
-            for keyword in call.keywords
-        )
-    if sink.family is SinkFamily.URL:
-        return _URL_FREE.issuperset(names)
-    if sink.family is SinkFamily.PATH and sink.callee.name == "open":
-        return _OPEN_FREE.issuperset(names)
-    return True
+    others = [arg for arg in sink.call.args if arg is not sink.argument]
+    for keyword in keywords:
+        if keyword.arg is None or keyword.arg == "executable":
+            return False
+        if keyword.value is sink.argument or keyword.arg in _ANY_VALUE.get(sink.family, ()):
+            continue
+        library = sink.names.library(keyword.value) if process and keyword.arg == "stdin" else None
+        if library == "subprocess.DEVNULL":
+            continue
+        others.append(keyword.value)
+    return all(isinstance(other, ast.Constant) for other in others)

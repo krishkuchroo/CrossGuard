@@ -14,7 +14,7 @@ import pytest
 
 from crossguard_contracts import Finding, LineRange, ReasonCode
 from crossguard_pipeline.reasons import ReasonDetail, ReasonOutcome, check_reason
-from crossguard_pipeline.reasons.statement import binds_values
+from crossguard_pipeline.reasons.statement import placeholders
 from crossguard_testkit import examples
 
 SHELL = ("semgrep", "crossguard.python.subprocess-shell", "CWE-78")
@@ -158,6 +158,12 @@ NOT_STEPS = {
     ),
     "a number made a character": _f("n = 36", 'cmd = "echo %cC" % n', RUN),
     "a number formatted as a character": _f("n = 36", 'cmd = f"echo {n:c}C"', RUN),
+    "a step changed through a name put together at run time": _f(
+        'cmd = "ls"',
+        'y(getattr(sys, "_get" + "frame")(), x)',
+        RUN,
+        top="import subprocess\nimport sys",
+    ),
     "a width without a bound": _f('cmd = "%999999999d" % 1', RUN),
 }
 
@@ -591,6 +597,41 @@ NOT_HARMLESS = {
         _f('subprocess.run("ls", shell=True, preexec_fn=x)  # sink'),
     ),
     "a pipe to write to": (B605, _f('os.popen("sh", "w")  # sink', top="import os")),
+    "a program found through a path from outside": (
+        B605,
+        _f('os.putenv("PATH", x)', 'os.system("ls")  # sink', top="import os"),
+    ),
+    "a script another line writes": (B605, _f('os.system("sh job.sh")  # sink', top="import os")),
+    "a program that is not on the list": (B603, _f('subprocess.run(["git", "status"])  # sink')),
+    "a program of the working directory": (B603, _f('subprocess.run(["./ls"])  # sink')),
+    "a pattern": (B605, _f('os.system("ls *")  # sink', top="import os")),
+    "a pattern with one character": (B605, _f('os.system("ls ?")  # sink', top="import os")),
+    "a set of characters": (B605, _f('os.system("ls [a]")  # sink', top="import os")),
+    "a home directory": (B605, _f('os.system("ls ~")  # sink', top="import os")),
+    "a second command": (B605, _f('os.system("ls; ls")  # sink', top="import os")),
+    "a shell in a list": (B603, _f("subprocess.run(['sh', '-c', 'eval \"$C\"'])  # sink")),
+    "a pattern in a list": (B603, _f('subprocess.run(["ls", "*"])  # sink')),
+    "a program given by keyword": (
+        B603,
+        _f('subprocess.run(["ls"], executable="sh")  # sink'),
+    ),
+    "a statement that reads a variable of the session": (
+        SQL,
+        _f('cur.execute("prepare s " + "from @q")  # sink'),
+    ),
+    "a statement that calls a function": (SQL, _f('cur.execute("select run" + "()")  # sink')),
+    "a statement with a placeholder and no value": (
+        SQL,
+        _f('cur.execute("select a from t where b = " + "%s")  # sink'),
+    ),
+    "a statement run by an execute of the file": (
+        SQL,
+        _f('cur.execute("select " + "1")  # sink') + "\n\ndef execute(q):\n    return q % x\n",
+    ),
+    "a request with a header from outside": (
+        SSRF,
+        _f('requests.get("https://example.org", headers=x)  # sink', top="import requests"),
+    ),
     "yaml that names a type": (
         YAML,
         _f('yaml.load("!!python/name:os.system")  # sink', top="import yaml"),
@@ -617,11 +658,12 @@ def test_fixed_text_that_can_still_do_something_with_an_input_is_not_confirmed(
 HARMLESS = {
     "a command with fixed options": (
         SHELL,
-        _f(
-            'subprocess.run("ls -l", shell=True, cwd="/srv", env={"LANG": "C"}, check=True)  # sink'
-        ),
+        _f('subprocess.run("ls -l", shell=True, cwd="/srv", timeout=x, check=True)  # sink'),
     ),
-    "a dollar sign without a shell": (B603, _f('subprocess.run(["echo", "$C"])  # sink')),
+    "a list with its program in a system directory": (
+        B603,
+        _f('subprocess.run(["/usr/bin/ls", "-l"], stdin=subprocess.DEVNULL)  # sink'),
+    ),
     "arithmetic": (EVAL, _f('eval("(1 + 2) * 3")  # sink')),
     "a request with a value among its parameters": (
         SSRF,
@@ -649,8 +691,9 @@ BINDS = [
     "select a from t where lower(b) = lower(?) limit ?",
     "select a, 'it''s' from t where b like :b -1",
     "insert into t (a, b) values (%s, %s)",
-    "update t set a = $1, b = coalesce($2, b) where c = $3::int;",
-    "with n as (select a from t where b = ?) select a from n",
+    "update t set a = :a, b = coalesce(:b, b) where c = :c::int;",
+    "select a from t where b in (select c from u where d = ?) and e = 'x'",
+    "INSERT INTO t (a, b) SELECT a, %s FROM u",
     "delete from t where a between ? and ?",
 ]
 DOES_NOT_BIND = [
@@ -659,6 +702,18 @@ DOES_NOT_BIND = [
     "select a from t where b = '' and c = 'x%(b)s'",
     "select a from t where b = '%s' and c = %s",
     "select a from %s",
+    "select a from (%s) as t",
+    'select "run_sql"(?)',
+    "select [run_sql](?)",
+    "select [dbo].[run_sql](?)",
+    "select run$(%s)",
+    "select r\u00fcn(%s)",
+    "select run_sql(q) from (select ? as q) as t",
+    "with a as (select %s as q) select query_to_xml(q) from a",
+    "insert into t select run_sql(a) from u where b = ?",
+    "insert into f(a) values (g(?))",
+    "select (a)(?)",
+    "replace into t values (?)",
     "select a from t join ? on 1 = 1",
     "insert into %s values (1)",
     "update ? set a = 1",
@@ -690,13 +745,13 @@ DOES_NOT_BIND = [
 
 @pytest.mark.parametrize("text", BINDS)
 def test_a_placeholder_where_a_driver_binds_a_value_is_accepted(text: str) -> None:
-    assert binds_values(text)
+    assert placeholders(text)
     assert _ask(QUERY, SQL, _f(f"cur.execute({text!r}, x)  # sink")) == CONFIRMED
 
 
 @pytest.mark.parametrize("text", DOES_NOT_BIND)
 def test_a_statement_that_may_not_bind_its_values_is_refused(text: str) -> None:
-    assert not binds_values(text)
+    assert not placeholders(text)
     for reason in (QUERY, CONSTANT):
         assert _ask(reason, SQL, _f(f"cur.execute({text!r}, x)  # sink")) == CANNOT
 
@@ -706,6 +761,20 @@ NOT_BOUND = {
     "a value marked as sql": _f(
         VALUE.format("(AsIs(x),)"), top="from psycopg2.extensions import AsIs"
     ),
+    "a call as a value": _f(VALUE.format("(y(x),)")),
+    "a call inside a value": _f(VALUE.format("([y(x)],)")),
+    "an expression as a value": _f(VALUE.format("(x + y,)")),
+    "a class of the file that quotes itself": _f(VALUE.format("(x,)"))
+    + "\n\nclass R:\n    def getquoted(self):\n        return self.s\n",
+    "a class of the file that adapts itself": _f(VALUE.format("(x,)"))
+    + "\n\nclass R:\n    def __conform__(self, p):\n        return self\n",
+    "a wrapper imported under another name": _f(
+        VALUE.format("(x,)"), top="from peewee import Raw as R"
+    ),
+    "an execute the file sets on a class": _f(VALUE.format("(x,)"))
+    + "\n\nclass Db:\n    pass\n\n\nDb.execute = run\n",
+    "an execute the file finds by name": _f(VALUE.format("(x,)"))
+    + "\n\nclass Db:\n    def __getattr__(self, name):\n        return self.run\n",
     "a value marked as sql under another name": _f(
         VALUE.format("(plain(x),)"), top="from psycopg2.extensions import AsIs as plain"
     ),
@@ -731,16 +800,6 @@ GAPS = {
         SHELL,
         _f('cmd = "ls"', "note(x)", RUN, top="import subprocess\nfrom app.h import note"),
     ),
-    "a name put together at run time": (
-        CONSTANT,
-        SHELL,
-        _f(
-            'cmd = "ls"',
-            'y(getattr(sys, "_get" + "frame")(), x)',
-            RUN,
-            top="import subprocess\nimport sys",
-        ),
-    ),
     "a wrapper of another module that formats its values in": (
         QUERY,
         SQL,
@@ -749,7 +808,7 @@ GAPS = {
     "a value another module marked as sql": (
         QUERY,
         SQL,
-        _f(VALUE.format("(marked(x),)"), top="from app.db import marked"),
+        _f("v = marked(x)", VALUE.format("(v,)"), top="from app.db import marked"),
     ),
 }
 

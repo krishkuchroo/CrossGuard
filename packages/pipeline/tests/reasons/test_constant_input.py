@@ -49,7 +49,6 @@ def _shell(*body: str, head: str = "def f(x, y='-l'):") -> str:
 
 LITERALS = [
     '"ls -l"',
-    'b"ls -l"',
     '"ls " "-l"',
     '"ls " + "-l"',
     '"ls " + "-l" + " " + "/tmp"',
@@ -58,7 +57,7 @@ LITERALS = [
     '"ls {}".format("-l")',
     '"ls {} {flag}".format("-a", flag="-l")',
     "f\"ls {'-l'}\"",
-    "f\"ls {'-l'!r:>{4}} {3:02d}\"",
+    "f\"ls {'-l':>{4}} {3:02d}\"",
     '" ".join(["ls", "-l"])',
     '" ".join(("ls", "-l"))',
     '" ".join(["ls", "-" + "l"]) + " /tmp"',
@@ -81,7 +80,6 @@ def test_an_argument_built_from_literals_is_confirmed(argument: str) -> None:
 BOUND_ONCE = [
     'cmd = "ls -l"',
     'cmd: str = "ls -l"',
-    'cmd = b"ls"',
     'cmd = "ls " + "-l"',
     'cmd = "ls %s" % "-l"',
     'cmd = "ls {}".format("-l")',
@@ -100,7 +98,7 @@ def test_a_name_bound_once_before_the_sink_to_a_string_form_is_confirmed(binding
     assert _constant(nested) == CONFIRMED
 
 
-def test_the_confirmed_forms_hold_at_every_family() -> None:
+def test_the_confirmed_forms_hold_at_the_families_that_have_one() -> None:
     cases = {
         EVAL: 'def f():\n    return eval("1 + 1")  # sink\n',
         SQL: 'def f(cur):\n    return cur.execute("select 1")  # sink\n',
@@ -109,11 +107,15 @@ def test_the_confirmed_forms_hold_at_every_family() -> None:
             "import requests\n\n\ndef f():\n"
             '    return requests.get("https://example.org")  # sink\n'
         ),
-        YAML: 'import yaml\n\n\ndef f():\n    return yaml.load("a: 1")  # sink\n',
         B603: 'import subprocess\n\n\ndef f():\n    return subprocess.run(["ls", "-l"])  # sink\n',
     }
     for rule, src in cases.items():
         assert _constant(src, rule) == CONFIRMED, rule
+
+
+def test_yaml_can_name_what_it_makes_and_is_never_confirmed_for_being_fixed() -> None:
+    src = 'import yaml\n\n\ndef f():\n    return yaml.load("a: 1")  # sink\n'
+    assert _constant(src, YAML) == CANNOT
 
 
 def test_bytes_to_unpickle_are_a_program_and_never_confirmed() -> None:
@@ -251,5 +253,5 @@ def test_a_look_alike_is_not_confirmed(src: str) -> None:
 def test_a_deep_concatenation_is_not_confirmed_and_a_shallow_one_is() -> None:
     deep = " + ".join(['"a"'] * 5000)
     assert _constant(_shell(f"return subprocess.call({deep}, shell=True)  # sink")) == CANNOT
-    shallow = " + ".join(['"a"'] * 150)
+    shallow = " + ".join(['"ls "', *['"a"'] * 150])
     assert _constant(_shell(f"return subprocess.call({shallow}, shell=True)  # sink")) == CONFIRMED

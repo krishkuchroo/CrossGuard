@@ -503,12 +503,12 @@ MATRIX: dict[str, tuple[ReasonCode, tuple[str, str, str], str, frozenset[ReasonC
         ReasonCode.PARAMETERIZED_QUERY,
         SQL,
         _views('return cur.execute("select * from t where a = %s", (x,))  # sink'),
-        frozenset({ReasonCode.CONSTANT_INPUT}),
+        frozenset(),
     ),
     "an argv with a name in it": (
         ReasonCode.SAFE_API_VARIANT,
         B603,
-        _views('return subprocess.run(["git", "show", x])  # sink'),
+        _views('return subprocess.run(["ls", "-l", x])  # sink'),
         frozenset(),
     ),
     "a yaml load with the library's loader": (
@@ -554,6 +554,33 @@ MATRIX: dict[str, tuple[ReasonCode, tuple[str, str, str], str, frozenset[ReasonC
         frozenset(),
     ),
 }
+
+
+WORDS = {
+    "a name": "print(vars())",
+    "an attribute": "sys._getframe()",
+    "an attribute that is stored": "f.__dict__ = {}",
+    "an imported name": "from unittest.mock import patch",
+    "an imported module": "import builtins as b",
+    "a word in a string": "print('the f_locals of a frame')",
+    "a word in bytes": "print(b'PATH of environ')",
+    "a dotted name in a string": "print('os.environ')",
+    "a function of the file": "def __getattr__(name):\n    return name",
+}
+
+
+@pytest.mark.parametrize("line", list(WORDS.values()), ids=list(WORDS))
+def test_one_word_of_the_list_ends_every_confirmation_in_the_file(
+    tmp_path: Path, line: str
+) -> None:
+    for number, (own, rule, src, _) in enumerate(MATRIX.values()):
+        for place, text in (("after", f"{src}\n\n{line}\n"), ("before", f"{line}\n\n{src}")):
+            compile(text, "case", "exec")
+            trees = _matrix_trees(tmp_path / f"{number}-{place}", text)
+            outcome = check_reason(
+                own, _finding(rule, _marked(text), file=VIEWS), text.encode(), trees=trees
+            )
+            assert outcome == _not(ReasonDetail.CANNOT_CONFIRM), (own, place)
 
 
 def _matrix_trees(root: Path, src: str) -> Trees:

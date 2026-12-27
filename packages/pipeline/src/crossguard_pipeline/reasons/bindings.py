@@ -30,7 +30,7 @@ NESTED_SCOPE: Final = (
 """The nodes whose inside is not the scope they stand in."""
 
 
-def _root(node: ast.expr) -> str | None:
+def root_name(node: ast.expr) -> str | None:
     while isinstance(node, ast.Attribute | ast.Subscript):
         node = node.value
     return node.id if isinstance(node, ast.Name) else None
@@ -47,7 +47,7 @@ def bound_names(node: ast.AST) -> Iterator[str]:
         if not isinstance(node.ctx, ast.Load):
             yield node.id
     elif isinstance(node, ast.Attribute | ast.Subscript):
-        root = None if isinstance(node.ctx, ast.Load) else _root(node)
+        root = None if isinstance(node.ctx, ast.Load) else root_name(node)
         if root is not None:
             yield root
     elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
