@@ -63,7 +63,6 @@ from ..scanning.model import (
     Side,
     ToolRun,
     gitleaks_allowlisted,
-    gitleaks_takes_for_archive,
 )
 from ..scanning.suppressions import DEFAULT_READ_LIMIT, suppression_pending
 from ..scanning.targets import ChangedEntry, classify_changed, deleted_targets, targets_for
@@ -395,6 +394,24 @@ def _entry_findings(ctx: ReviewContext, entries: Sequence[ChangedEntry]) -> list
     return pending
 
 
+def _secret_coverage(runs: Sequence[ScannerRun]) -> list[PendingFinding]:
+    """A blocking unscannable_content finding for each target at the head that
+    Gitleaks was not handed: a real archive, whose content it cannot read
+    here, or a copy that could not be written. The rule id is the reason. A path
+    of its default allowlist has none, that gap is stated in the ledger."""
+    refused = {
+        item.path: item.reason
+        for run in runs
+        if run.scanner is Scanner.GITLEAKS and run.head is not None
+        for item in run.head.evidence
+        if not item.analysed
+    }
+    return [
+        policy_pending(FindingKind.UNSCANNABLE_CONTENT, tool=STAGE_TOOL, rule_id=reason, file=path)
+        for path, reason in refused.items()
+    ]
+
+
 def _python_coverage(
     entries: Sequence[ChangedEntry], runs: Sequence[ScannerRun]
 ) -> list[PendingFinding]:
@@ -470,8 +487,8 @@ def _base_secret_files(
 ) -> tuple[str, ...] | None:
     """The changed files whose merge-base version may not be shown to anyone:
     Gitleaks found a secret in it, was not given it, did not read it, or passes
-    over its path or its name. ``None`` when its merge-base run is missing or
-    did not finish. When the run over the deleted files did not finish, they
+    over its path, or it is an archive. ``None`` when its merge-base run is
+    missing or did not finish. When the run over the deleted files did not finish, they
     count as not read.
 
     Anchor: the bytes are the merge base's and the rules are the scanner's
@@ -485,7 +502,7 @@ def _base_secret_files(
     done = [r for r in (run.base, run.deleted) if r is not None and r.status is RunStatus.OK]
     read = {path for r in done for path in r.targets}
     unsafe = {change.path for change in changed} - read
-    unsafe.update(p for p in read if gitleaks_allowlisted(p) or gitleaks_takes_for_archive(p))
+    unsafe.update(p for p in read if gitleaks_allowlisted(p))
     unsafe.update(item.path for r in done for item in r.evidence if not item.analysed)
     unsafe.update(result.file for r in done for result in r.results)
     return tuple(sorted(unsafe))
@@ -517,6 +534,7 @@ def assemble_scan(
     config = config or ScanConfig()
     entries = classify_changed(ctx)
     pending: list[PendingFinding] = _entry_findings(ctx, entries)
+    pending.extend(_secret_coverage(runs))
     pending.extend(_python_coverage(entries, runs))
     if ctx.head_dir is not None:
         pending.extend(

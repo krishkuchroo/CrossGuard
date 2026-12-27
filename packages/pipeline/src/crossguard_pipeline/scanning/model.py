@@ -85,18 +85,6 @@ def gitleaks_allowlisted(path: str) -> bool:
     return any(pattern.search(path) for pattern in GITLEAKS_ALLOWLISTED_PATHS)
 
 
-_ARCHIVE_NAME: Final = re.compile(
-    r"\.(?:(?:7z|br|bz2|gz|lz4|mz|rar|s2|sz|tar|xz|zip|zst|zz)[^/]*|lz)$", re.IGNORECASE
-)
-
-
-def gitleaks_takes_for_archive(path: str) -> bool:
-    """Whether Gitleaks passes over the file because its name says archive. It
-    goes by the name alone, and one of these suffixes anywhere in it is
-    enough: ``conf.zip.py`` is not read. Tried with the pinned version."""
-    return _ARCHIVE_NAME.search(path) is not None
-
-
 DEFAULT_TIMEOUT_S: Final = 120.0
 """Per tool invocation (spec 5.2 "Default limits")."""
 

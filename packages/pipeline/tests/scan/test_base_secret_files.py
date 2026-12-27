@@ -195,17 +195,6 @@ def test_only_deleted_files_with_a_valid_path_are_scanned_apart(tmp_path: Path) 
     assert other.head is not None and other.deleted is None, "no other scanner reads them"
 
 
-NOT_READ = ["x.zip", "conf.zip.py", "X.ZIP.py", "a/b.tar.gz", "m.br", "m.brx.yaml", "x.lz", "x.7z"]
-READ = ["zip.py", "a.zip/x.py", "b.tar.d/y.py", "x.lzx.py", "tar", "app/barrier.py", "x.py"]
-
-
-def test_a_file_named_like_an_archive_counts_as_one_with_a_secret(tmp_path: Path) -> None:
-    """Gitleaks says nothing about these and reads the others; tried with the pinned version."""
-    base = _side(Side.BASE, targets=(PATH, *NOT_READ, *READ))
-    result = _scan(tmp_path, ScannerRun(Scanner.GITLEAKS, _side(Side.HEAD), base))
-    assert result.base_secret_files == tuple(sorted(NOT_READ))
-
-
 @pytest.mark.parametrize(
     "runs",
     [

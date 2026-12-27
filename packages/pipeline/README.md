@@ -28,6 +28,16 @@ C2 confirms a small set of forms that are known to be safe and refuses everythin
 
 Each of these gaps has a test that is expected to fail (`tests/reasons`, `tests/patch_acceptance`). The sentence shown with a dismissal names the first gap as well.
 
+## What the secret scan reads
+
+Gitleaks passes over a file whose name holds the suffix of an archive, or whose first bytes look like a program. Such a file is handed to it under another name and with an empty line in front, so that it is read; a finding names the real path and line. A real archive, told by its content, is not read: a changed one is the blocking finding `unscannable_content` with the rule `archive`.
+
+Known limits:
+
+- What Gitleaks' own allowlist of paths hides, such as `node_modules/` or a `.png`, is not read. The ledger says so.
+- Brotli and zlib leave no mark in the content. A file compressed that way under a harmless name counts as scanned.
+- An exact file name in the allowlist of the default branch's `.gitleaks.toml` does not fit the other name. An entry for its directory does, and so does `.gitleaksignore`.
+
 ## What a model sees of a removal
 
 The input shows the lines a changed file lost, and names files that were deleted, emptied or moved off the production surface. Removed text is held back when the old version of the file holds a secret or was not scanned for one, when a line has more than 1,000 characters, and where it looks like a secret. The input then says how many lines are missing, and the summary names the file.

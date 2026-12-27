@@ -15,11 +15,13 @@ import json
 import re
 import shutil
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 
 from .fs import PathKind, RunDirs, classify_path, read_regular
+from .handover import Copy
 from .model import (
     AdapterError,
     Side,
@@ -213,20 +215,34 @@ def _default_branch_file(default_branch_dir: Path | None, name: str) -> bytes | 
         return None
 
 
-def rewrite_gitleaksignore(data: bytes) -> bytes:
+def rewrite_gitleaksignore(data: bytes, copies: Mapping[str, Copy] | None = None) -> bytes:
     """Prefix every entry with ``tree/``: Gitleaks matches entries against the
-    paths it reports, and it scans from the workspace root above ``tree/``."""
+    paths it reports, and it scans from the workspace root above ``tree/``. An
+    entry about a file of ``copies`` gets the name and the line of the copy."""
+    renamed = {
+        copy.path.encode("utf-8", "surrogateescape"): (
+            path.encode("utf-8", "surrogateescape"),
+            copy.shift,
+        )
+        for path, copy in (copies or {}).items()
+    }
     out: list[bytes] = []
     for line in data.splitlines():
         entry = line.strip()
         if not entry or entry.startswith(b"#"):
             out.append(line)
             continue
+        path, *rest = entry.rsplit(b":", 2)
+        if path in renamed and len(rest) == 2 and rest[1].isdigit():
+            name, shift = renamed[path]
+            entry = b":".join((name, rest[0], str(int(rest[1]) + shift).encode("ascii")))
         out.append(_IGNORE_TREE_PREFIX + entry)
     return b"\n".join(out) + b"\n"
 
 
-def prepare_gitleaks_trusted(dirs: RunDirs, default_branch_dir: Path | None) -> tuple[Path, Path]:
+def prepare_gitleaks_trusted(
+    dirs: RunDirs, default_branch_dir: Path | None, copies: Mapping[str, Copy] | None = None
+) -> tuple[Path, Path]:
     """Write the Gitleaks config and ignore directory into ``dirs.trusted``.
 
     The config is the default branch's ``.gitleaks.toml`` when it is a regular
@@ -244,5 +260,5 @@ def prepare_gitleaks_trusted(dirs: RunDirs, default_branch_dir: Path | None) -> 
     ignore_dir.mkdir()
     ignore = _default_branch_file(default_branch_dir, ".gitleaksignore")
     if ignore is not None:
-        (ignore_dir / ".gitleaksignore").write_bytes(rewrite_gitleaksignore(ignore))
+        (ignore_dir / ".gitleaksignore").write_bytes(rewrite_gitleaksignore(ignore, copies))
     return config, ignore_dir
