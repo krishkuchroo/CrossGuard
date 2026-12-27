@@ -574,10 +574,10 @@ def test_a_further_answer_without_a_verdict_for_the_finding_fails_c3(tmp_path: P
     ("first", "source", "severity"),
     [
         (_dismissal(quote="subprocess.call(elsewhere)"), None, Severity.HIGH),
-        (_dismissal(quote=PARAMETER_CALL), _source(PARAMETER_CALL, "cmd"), Severity.HIGH),
+        (_dismissal(quote=PARAMETER_CALL), _source(PARAMETER_CALL, "cmd"), Severity.CRITICAL),
         (_dismissal(), None, Severity.MEDIUM),
         (_dismissal(), None, Severity.LOW),
-        (_dismissal(ReasonCode.OTHER), None, Severity.HIGH),
+        (_dismissal(ReasonCode.OTHER), None, Severity.CRITICAL),
         (_confirmed(), None, Severity.HIGH),
         (_needs_human(), None, Severity.CRITICAL),
     ],

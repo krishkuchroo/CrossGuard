@@ -404,31 +404,34 @@ class _Raising:
         raise RuntimeError(name)
 
 
-def test_a_checker_that_raises_inside_answers_cannot_confirm() -> None:
+RAISED = ReasonOutcome(False, ReasonDetail.CHECK_ERROR)
+
+
+def test_a_checker_that_raises_inside_answers_check_error() -> None:
     broken = cast(PythonTree, _Raising())
     argv = 'import subprocess\n\n\ndef f(x):\n    return subprocess.run(["ls", x])  # sink\n'
     trees = Trees(head=broken, reference=broken, sanitizers=FOR_ALL)
     outcome = check_reason(
         ReasonCode.SAFE_API_VARIANT, _finding(B603, _marked(argv)), argv.encode(), trees=trees
     )
-    assert outcome == CANNOT
+    assert outcome == RAISED
     call = (
         "import subprocess\nfrom app.security import clean\n\n\ndef f(x):\n"
         "    return subprocess.call(clean(x), shell=True)  # sink\n"
     )
     finding = _finding(SHELL, _marked(call), file=VIEWS)
     reason = ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION
-    assert check_reason(reason, finding, call.encode(), trees=trees) == CANNOT
+    assert check_reason(reason, finding, call.encode(), trees=trees) == RAISED
     odd = Trees(
         head=broken, reference=None, sanitizers=cast(Mapping[str, frozenset[SinkFamily]], (None, 3))
     )
-    assert check_reason(reason, finding, call.encode(), trees=odd) == CANNOT
+    assert check_reason(reason, finding, call.encode(), trees=odd) == RAISED
 
 
 @pytest.mark.parametrize(
     "error", [RecursionError, MemoryError, ValueError, KeyError, AssertionError]
 )
-def test_an_error_anywhere_below_the_guard_is_cannot_confirm(
+def test_an_error_anywhere_below_the_guard_is_check_error(
     monkeypatch: pytest.MonkeyPatch, error: type[Exception]
 ) -> None:
     def explode(*args: object, **kwargs: object) -> None:
@@ -439,7 +442,7 @@ def test_an_error_anywhere_below_the_guard_is_cannot_confirm(
         with monkeypatch.context() as patch:
             patch.setattr(f"crossguard_pipeline.reasons.dispatch.{target}", explode)
             for reason in CHECKED:
-                assert check_reason(reason, finding, LITERAL_SRC.encode()) == CANNOT, target
+                assert check_reason(reason, finding, LITERAL_SRC.encode()) == RAISED, target
             assert check_reason(ReasonCode.OTHER, finding, LITERAL_SRC.encode()) is None
 
 
@@ -450,10 +453,10 @@ def test_arguments_of_the_wrong_kind_do_not_raise() -> None:
     assert check_reason(cast(ReasonCode, None), finding, source) == CANNOT
     assert check_reason(cast(ReasonCode, "other"), finding, source) is None
     for reason in CHECKED:
-        assert check_reason(reason, cast(Finding, object()), source) == CANNOT
-        assert check_reason(reason, cast(Finding, None), source) == CANNOT
-        assert check_reason(reason, finding, cast(bytes, LITERAL_SRC)) == CANNOT
-        assert check_reason(reason, finding, cast(bytes, 7)) == CANNOT
+        assert check_reason(reason, cast(Finding, object()), source) == RAISED
+        assert check_reason(reason, cast(Finding, None), source) == RAISED
+        assert check_reason(reason, finding, cast(bytes, LITERAL_SRC)) == RAISED
+        assert check_reason(reason, finding, cast(bytes, 7)) == RAISED
         outcome = check_reason(reason, finding, source, trees=cast(Trees, "trees"))
         assert isinstance(outcome, ReasonOutcome)
         assert outcome.confirmed is (reason is ReasonCode.CONSTANT_INPUT)

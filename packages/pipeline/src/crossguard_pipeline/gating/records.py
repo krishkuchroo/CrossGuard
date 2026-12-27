@@ -37,7 +37,7 @@ from crossguard_contracts import (
 from ..run_audit import RunAudit
 from ..types import NotSent, NotSentReason
 from ..verifier.options import MAX_CHUNKS
-from .commands import IgnoredCommand
+from .commands import IgnoredCommand, IgnoredReason
 from .patches import AssignedPatch, IgnoredInput, IgnoredInputReason
 from .table import ROWS, Row, RowOutcome
 
@@ -262,17 +262,20 @@ def _row_checks(rows: Sequence[Row]) -> list[Check]:
     ]
 
 
-def run_record_draft(run_id: str, conclusion: Conclusion, rows: Sequence[Row]) -> DecisionRecord:
+def run_record_draft(
+    run_id: str, conclusion: Conclusion, rows: Sequence[Row], notes: Sequence[Check] = ()
+) -> DecisionRecord:
     """The record of the run's conclusion, still without its event id.
 
     ``rows`` holds the row of every new finding. ``detail`` of a check is how many
-    findings fell in its row.
+    findings fell in its row. ``notes`` are further lines, for commands that name
+    no finding of the run (``ignored_command_checks``).
     """
     return DecisionRecord(
         decision=conclusion,
         rule_id=CONCLUSION_RULE_ID,
         subject=Subject(kind=SubjectKind.RUN, id=subject_id(SubjectKind.RUN, run_id)),
-        checks=_row_checks(rows),
+        checks=[*_row_checks(rows), *notes],
         would_change_if=_RUN_WOULD_CHANGE_IF[conclusion],
         audit_event_id=_NOT_EMITTED,
     )
@@ -304,6 +307,28 @@ def ignored_command_body(item: IgnoredCommand) -> dict[str, JsonValue]:
     if item.finding_held:
         body["finding_id"] = command.finding_id
     return body
+
+
+IGNORED_COMMAND = "command-not-counted"
+"""Starts the name of a line for commands that did not count. The kind of the
+command and the reason follow, each after a dot."""
+
+
+def ignored_command_checks(ignored: Iterable[IgnoredCommand]) -> list[Check]:
+    """One line for each kind of command and reason, in enum order, with how many
+    there were as the detail. Every word is an enum value or a number, so a
+    comment, which anyone can write, adds at most ten lines and none of its text."""
+    counts = Counter((item.command.kind, item.reason) for item in ignored)
+    return [
+        Check(
+            name=f"{IGNORED_COMMAND}.{kind.value}.{reason.value}",
+            passed=False,
+            detail=str(counts[kind, reason]),
+        )
+        for kind in ReviewCommandKind
+        for reason in IgnoredReason
+        if counts[kind, reason]
+    ]
 
 
 def ignored_commands_left_out_body(count: int) -> dict[str, JsonValue]:

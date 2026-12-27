@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Final
 
 from crossguard_contracts import (
@@ -134,6 +134,9 @@ class StabilityOutcome:
     """One envelope for each call that returned a valid verdict, in call order."""
     not_completed: int = 0
     skipped_by_cap: int = 0
+    no_c3: Mapping[int, str] = field(default_factory=dict[int, str])
+    """For a verdict that was to be asked about again and got no check, why, by
+    entry index."""
 
 
 StabilityStep = Callable[[StabilityAsk], StabilityOutcome]
@@ -305,6 +308,7 @@ def run_corroboration(
             CorroboratedVerdict(
                 verdict=entry.verdict,
                 checks=(*entry.checks, *_named(outcome.verdict_checks, entry.index, C3)),
+                no_c3=outcome.no_c3.get(entry.index, ""),
             )
             for entry in entries
         ),

@@ -248,7 +248,8 @@ def test_the_rows_follow_the_verdict_and_the_gate(
         return row.k, row.n
 
     # The verifier calls both false positives. Both findings stay: a dismissal needs c2 at high and
-    # at medium severity, and c2 failed for both.
+    # at medium severity, and c2 failed for both. The high one goes to a person, since c1 and c3
+    # passed.
     for level, real, trap in (
         (Level.RAW, 1, 1),
         (Level.DISPOSITION, 0, 0),
@@ -256,10 +257,12 @@ def test_the_rows_follow_the_verdict_and_the_gate(
     ):
         assert share(Measure.TRUE_POSITIVE_RATE, level) == (real, 1)
         assert share(Measure.FALSE_POSITIVE_RATE, level) == (trap, 1)
-    assert share(Measure.VULNERABLE_BLOCKED, Level.GATE) == (1, 1)
+    assert share(Measure.VULNERABLE_BLOCKED, Level.GATE) == (0, 1)
+    assert share(Measure.VULNERABLE_BLOCKED_OR_PERSON, Level.GATE) == (1, 1)
     assert share(Measure.TRAP_BLOCKED, Level.GATE) == (0, 1)
     # The checks have the names that the scoring looks for, and c3 ran although c2 had failed.
-    assert checks_of(stored(tmp_path), ONE) == {"c1": True, "c2": False, "c3": True}
+    opinion = {"model-opinion.false_positive": False}
+    assert checks_of(stored(tmp_path), ONE) == {"c1": True, "c2": False, "c3": True} | opinion
     for level, k in (("c1", 1), ("c1-c3", 1), ("c1-c2-c3", 0)):
         assert share(Measure.UNSAFE_DISMISSALS, Level.DISPOSITION, level) == (k, 1)
     assert share(Measure.REASONS_CONFIRMED, Level.DISPOSITION) == (0, 2)

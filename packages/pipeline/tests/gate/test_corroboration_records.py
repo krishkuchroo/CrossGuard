@@ -256,7 +256,8 @@ def test_a_verdict_with_the_reason_other_has_no_line_named_c2(severity: Severity
     ("checks", "first"),
     [
         ((C1_FAILED, C2, C3), C1_FAILED),
-        ((C1, C2_FAILED, C3), C2_FAILED),
+        ((C1, C2_FAILED, C3_FAILED), C2_FAILED),
+        ((C1_FAILED, C2_FAILED, C3), C1_FAILED),
         ((C1, C2, C3_FAILED), C3_FAILED),
         ((C1, C2_FAILED), C2_FAILED),
         ((C2, C3), Check(name="not-run.c1", passed=False, detail="absent")),
@@ -285,8 +286,8 @@ def test_the_line_for_a_required_check_that_does_not_count(
 
 
 def test_the_row_the_resolution_and_the_conclusion_are_those_of_every_combination() -> None:
-    """Only the name and the detail of a line changed: a high dismissal is ok
-    exactly when all three checks were run and passed."""
+    """A high dismissal is ok exactly when all three checks were run and passed,
+    and is left to a person exactly when only c2 was run and failed."""
     passed, failed = (C1, C2, C3), (C1_FAILED, C2_FAILED, C3_FAILED)
     for mask in range(27):
         states = [(mask // 3**place) % 3 for place in range(3)]
@@ -295,13 +296,39 @@ def test_the_row_the_resolution_and_the_conclusion_are_those_of_every_combinatio
             if state:
                 checks.append(passed[place] if state == 1 else failed[place])
         record, finding, result = _decided(Severity.HIGH, *checks)
-        dismissed = states == [1, 1, 1]
+        dismissed, for_a_person = states == [1, 1, 1], states == [1, 2, 1]
         assert (record.rule_id == "gate.dismissed") is dismissed, states
         assert (finding.resolution is Resolution.OK) is dismissed
         assert (result.would_conclude is Conclusion.SUCCESS) is dismissed
-        if not dismissed:
+        assert (record.rule_id == "gate.sast-high-called-false") is for_a_person, states
+        assert (finding.resolution is Resolution.NEEDS_PERSON) is for_a_person
+        assert (result.would_conclude is Conclusion.ACTION_REQUIRED) is for_a_person
+        if not dismissed and not for_a_person:
             assert record.rule_id == "gate.sast-high-open"
             assert finding.resolution is Resolution.BLOCKING
+            assert result.would_conclude is Conclusion.FAILURE
+
+
+@pytest.mark.parametrize(
+    ("checks", "reason", "first"),
+    [
+        ((C1, C2_FAILED, C3), ReasonCode.CONSTANT_INPUT, ("c2", False, "cannot-confirm")),
+        ((C1, C3), ReasonCode.OTHER, ("reason_code.other", False, "")),
+    ],
+    ids=["c2-failed", "other"],
+)
+def test_the_record_of_a_finding_left_to_a_person(
+    checks: tuple[Check, ...], reason: ReasonCode, first: tuple[str, bool, str]
+) -> None:
+    record, finding, result = _decided(Severity.HIGH, *checks, reason=reason)
+
+    assert record.rule_id == "gate.sast-high-called-false"
+    assert finding.resolution is record.decision is Resolution.NEEDS_PERSON
+    opinion = ("model-opinion.false_positive", False, reason.value)
+    assert _lines(record)[:2] == [first, opinion]
+    assert _named(record, "c1") == [C1] and _named(record, "c3") == [C3]
+    assert "an approver approved it" in record.would_change_if
+    assert result.would_conclude is Conclusion.ACTION_REQUIRED
 
 
 def test_the_stages_own_detail_is_on_the_record_and_on_the_stage_result() -> None:

@@ -449,7 +449,7 @@ def test_an_anchor_the_reference_tree_does_not_resolve_is_refused(tmp_path: Path
         src.encode(),
         trees=trees,
     )
-    assert outcome == CHANGED
+    assert outcome == NO_TREE, "nothing was compared"
 
 
 def test_without_a_head_tree_or_without_sanitizers_nothing_is_confirmed(tmp_path: Path) -> None:

@@ -432,6 +432,10 @@ class CorroboratedVerdict:
 
     verdict: FindingVerdict
     checks: tuple[Check, ...] = ()
+    no_c3: str = ""
+    """Why there is no ``c3`` for a verdict the stability step was to ask about
+    again: a word of ``corroboration.NoStability``. Empty when there is one, or
+    when the step had no use for it."""
 
 
 @dataclass(frozen=True)

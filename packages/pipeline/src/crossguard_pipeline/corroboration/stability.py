@@ -4,9 +4,10 @@ A verdict that would change the gate once ``c3`` passed is asked about twice
 more: once with the same input and another seed, and once with the author's
 prose taken out of the input and a third seed. ``c3`` passes only when both
 further answers say what the first said. Such a verdict is a dismissal that
-passed every other check its severity requires, or a finding of the model's
-own that is grounded and cites a rule of the default branch's manifest with
-``enforce: block``.
+passed every other check its severity requires; a dismissal of a high finding
+that only ``c2`` did not confirm, which ``c3`` takes from blocked to a person
+(``gating.table.called_false``); or a finding of the model's own that is
+grounded and cites a rule of the default branch's manifest with ``enforce: block``.
 
 The evaluation has two options that ask about more dismissals, so that it can
 measure them: ``stability_when_c2_failed`` and
@@ -27,13 +28,14 @@ exception.
 
 Agreement of several runs of one model lowers random error and nothing more:
 a model that is wrong for a reason every run shares agrees with itself. The
-gate therefore never takes ``c3`` in place of ``c1`` or ``c2``.
+gate therefore never dismisses on ``c3`` in place of ``c1`` or ``c2``. With ``c1``
+and ``c3`` alone a high finding is left to a person.
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Final
@@ -51,7 +53,8 @@ from crossguard_contracts import (
 )
 
 from ..analysis.pysource import split_lines
-from ..gating.table import required_checks
+from ..gating.table import called_false, required_checks
+from ..ports import LLMErrorKind
 from ..reasons import cwe_category
 from ..types import ReviewContext
 from ..verifier import call
@@ -73,6 +76,28 @@ class StabilityDetail(StrEnum):
     PROSE_NOT_REMOVED = "prose-not-removed"
     """Code could not take the comments and docstrings out of the finding's
     own file, so no run without the author's prose could be made for it."""
+
+
+class NoStability(StrEnum):
+    """Why a verdict that was to be asked about again got no ``c3``. A closed
+    list of words this package writes; the gate puts one on the record."""
+
+    CAP = "left-out-by-the-cap"
+    """The calls of the run were used up."""
+    DEADLINE = "the-time-ran-out"
+    USAGE_LIMIT = "the-usage-limit"
+    """The provider's limit was reached and did not end in the time left."""
+    NO_ANSWER = "no-valid-answer"
+    """No provider answered, or no answer was a valid verdict."""
+    INPUT = "the-input-changed"
+    """The input of the first call could not be built again."""
+
+
+_WAITED: Final[Mapping[LLMErrorKind | None, NoStability]] = {
+    LLMErrorKind.USAGE_LIMIT: NoStability.USAGE_LIMIT,
+    LLMErrorKind.RATE_LIMIT: NoStability.DEADLINE,
+    LLMErrorKind.TIMEOUT: NoStability.DEADLINE,
+}
 
 
 DEFAULT_STABILITY_BUDGET_S: Final = 240.0
@@ -130,6 +155,8 @@ class _Candidate:
     """The reason code of the first verdict; ``None`` for a finding of the model's own."""
     places: tuple[LineRange, ...] = ()
     """For a finding of the model's own, the lines of every claim it was made from."""
+    for_a_person: bool = False
+    """``c3`` can only take it from blocked to a person, not dismiss it."""
 
 
 def _wanted(ctx: ReviewContext, entry: VerdictEntry, *, when_c2_failed: bool) -> _Candidate | None:
@@ -171,6 +198,30 @@ def _wanted(ctx: ReviewContext, entry: VerdictEntry, *, when_c2_failed: bool) ->
         envelope_index=entry.envelope_index,
         finding=finding,
         reason=reason,
+    )
+
+
+def _wanted_for_a_person(ctx: ReviewContext, entry: VerdictEntry) -> _Candidate | None:
+    """The candidate for a dismissal that a passed ``c3`` would take from
+    blocked to a person, or ``None``. What that needs is the table's
+    ``called_false``, asked with a ``c3`` that passed in place of none.
+
+    Anchor: as for ``_wanted``. A dismissal that ``c3`` could still dismiss is
+    ``_wanted`` and is looked at first.
+    """
+    verdict, finding = entry.verdict, entry.finding
+    if finding is None:
+        return None
+    required = required_checks(ctx.manifest, finding.severity)
+    if not called_false(finding.severity, verdict, (*entry.checks, _PASSED), required):
+        return None
+    return _Candidate(
+        finding_id=finding.finding_id,
+        index=entry.index,
+        envelope_index=entry.envelope_index,
+        finding=finding,
+        reason=verdict.reason_code,
+        for_a_person=True,
     )
 
 
@@ -237,9 +288,12 @@ def _in_order(found: Iterable[_Candidate | None], key: str) -> list[_Candidate]:
     """The candidates among ``found``, in the order they are asked about.
 
     First the findings of the model's own, which could block, then the
-    dismissals by severity, critical and high before the rest, which blocks
-    nothing. Within one rank by a hash of the run's key and the finding id
-    (``CorroborationOptions.order_source``).
+    dismissals by severity, critical and high before the high ones that can only
+    go to a person, and those before the rest, which blocks nothing. So the calls
+    for a person take none of the cap from a finding that blocks. They can take
+    one from a dismissal of a medium finding when the manifest asks for ``c3``
+    there: it then stays a warning. Within one rank by a hash of the run's key and
+    the finding id (``CorroborationOptions.order_source``).
 
     Anchor: the rank is read from what code wrote and the severity of the
     scan. A finding id is a hash over content the author of the pull request
@@ -248,7 +302,9 @@ def _in_order(found: Iterable[_Candidate | None], key: str) -> list[_Candidate]:
     """
 
     def place(candidate: _Candidate) -> tuple[int, str, int]:
-        rank = 0 if candidate.reason is None else _RANK.get(candidate.finding.severity, 3)
+        rank = 0 if candidate.reason is None else _RANK.get(candidate.finding.severity, 4)
+        if candidate.for_a_person:
+            rank = 3
         mixed = hashlib.sha256(f"{key}:{candidate.finding_id}".encode()).hexdigest()
         return (rank, mixed, candidate.index)
 
@@ -259,8 +315,8 @@ def _candidates(ask: StabilityAsk) -> list[_Candidate]:
     """The candidates of a run, in the order they are asked about.
 
     Without an option of the evaluation these are the dismissals of
-    ``_wanted`` and the findings of the model's own of ``_wanted_net_new``, in
-    the order of ``_in_order``. The switch ``stability_when_c2_failed`` puts
+    ``_wanted`` and ``_wanted_for_a_person`` and the findings of the model's own of
+    ``_wanted_net_new``, in the order of ``_in_order``. The switch ``stability_when_c2_failed`` puts
     the dismissals ``_wanted`` names for it after them.
 
     ``stability_for_every_dismissal`` is the evaluation's option, and only
@@ -269,7 +325,7 @@ def _candidates(ask: StabilityAsk) -> list[_Candidate]:
     ``c2`` gave or whether it was run. The candidates are then two groups,
     each in the order of ``_in_order``. First the ones a gate result depends
     on the ``c3`` of: a dismissal that needs only ``c3`` to count (``_wanted``
-    without the switch) and a finding of the model's own that cites a rule
+    without the switch), one it takes to a person and a finding of the model's own that cites a rule
     which blocks. Then the ones asked about only to be measured: every other
     grounded dismissal, and with the switch a dismissal ``_wanted`` names for
     it (with the contract's floors, which require ``c1`` at every severity,
@@ -279,11 +335,11 @@ def _candidates(ask: StabilityAsk) -> list[_Candidate]:
     asked about exactly as in a run with neither option.
 
     The option changes no gate result. A candidate of the second group is a
-    grounded dismissal ``_wanted`` does not name without the switch, which is
-    one of three: its reason code is ``other`` at high or critical, which the
-    table refuses before it reads a check; its severity does not require
-    ``c3``, so the table does not read it; or another check its severity
-    requires did not pass, which the table refuses whatever ``c3`` says. In
+    grounded dismissal that is in neither of those, which is one of three: its
+    reason code is ``other`` at critical, which the table refuses before it reads
+    a check; its severity does not require ``c3``, so the table does not read it;
+    or another check it needs is missing or did not pass, which the table refuses
+    whatever ``c3`` says. In
     each the row is the same with a ``c3``, without one and whatever it
     says; only the lines of the record differ. A candidate of the second group
     that the cap left out, or whose runs were not completed, gets no check
@@ -309,6 +365,8 @@ def _candidates(ask: StabilityAsk) -> list[_Candidate]:
     measured: list[_Candidate | None] = []
     for entry in ask.verdicts:
         candidate = _wanted(ask.ctx, entry, when_c2_failed=False)
+        if candidate is None:
+            candidate = _wanted_for_a_person(ask.ctx, entry)
         if candidate is not None:
             needed.append(candidate)
             continue
@@ -454,6 +512,10 @@ class _Step:
         self.envelopes: list[VerdictEnvelope] = []
         self.verdict_checks: dict[int, Check] = {}
         self.net_new_checks: dict[int, Check] = {}
+        self.no_c3: dict[int, str] = {}
+        self._ended: dict[int, NoStability] = {}
+        """For a chunk whose runs gave no verdict, why."""
+        self._why = NoStability.NO_ANSWER
         self.not_completed = 0
         self.skipped_by_cap = 0
 
@@ -486,6 +548,7 @@ class _Step:
         time left. Only a run that gave a strict ``Verdict`` leaves an envelope.
         """
         left = self._deadline - self._options.clock()
+        self._why = NoStability.DEADLINE
         if not left > 0:
             return None
         options = replace(self._options, call_timeout_s=min(self._options.call_timeout_s, left))
@@ -493,6 +556,7 @@ class _Step:
         answer = call.ask_chunk(
             self._ask.llm, parts, seed=seed, options=options, deadline=self._deadline
         )
+        self._why = _WAITED.get(answer.error_kind, NoStability.NO_ANSWER)
         if answer.envelope is None or not answer.strict or answer.over_cap:
             return None
         self.envelopes.append(answer.envelope)
@@ -510,6 +574,15 @@ class _Step:
             return None
         return first, second
 
+    def _none(self, candidate: _Candidate, why: NoStability) -> None:
+        """Count a candidate that gets no check, and keep why for a verdict."""
+        if why is NoStability.CAP:
+            self.skipped_by_cap += 1
+        else:
+            self.not_completed += 1
+        if candidate.reason is not None:
+            self.no_c3[candidate.index] = why.value
+
     def _write(self, candidate: _Candidate, check: Check) -> None:
         checks = self.net_new_checks if candidate.reason is None else self.verdict_checks
         checks[candidate.index] = check
@@ -526,7 +599,7 @@ class _Step:
         """
         chunk = self._chunk_of(candidate)
         if chunk is None:
-            self.not_completed += 1
+            self._none(candidate, NoStability.INPUT)
             return
         if candidate.finding.file not in self._without_prose(chunk).blanked:
             if candidate.reason is None:
@@ -536,12 +609,13 @@ class _Step:
             return
         if chunk not in self._answers:
             if self._calls_left < CALLS_PER_CHUNK:
-                self.skipped_by_cap += 1
+                self._none(candidate, NoStability.CAP)
                 return
             self._answers[chunk] = self._run(chunk)
+            self._ended[chunk] = self._why
         answers = self._answers[chunk]
         if answers is None:
-            self.not_completed += 1
+            self._none(candidate, self._ended[chunk])
             return
         agreed = all(_agrees(candidate, answer) for answer in answers)
         self._write(candidate, _PASSED if agreed else _not_passed(StabilityDetail.RUNS_DISAGREE))
@@ -551,9 +625,10 @@ def stability_step(ask: StabilityAsk) -> StabilityOutcome:
     """Run the stability check where it can change the gate, and say what was done.
 
     Candidates (D-15): a dismissal that needs only ``c3`` to count
-    (``_wanted``; with the evaluation's switch also one whose ``c2`` failed)
-    and a grounded finding of the model's own that cites a rule which blocks
-    (``_wanted_net_new``). With the evaluation's option
+    (``_wanted``; with the evaluation's switch also one whose ``c2`` failed), a
+    dismissal of a high finding that ``c3`` takes from blocked to a person
+    (``_wanted_for_a_person``) and a grounded finding of the model's own that
+    cites a rule which blocks (``_wanted_net_new``). With the evaluation's option
     ``stability_for_every_dismissal`` every other grounded dismissal is a
     candidate too (``_measured``), asked about after those; the option changes
     no gate result (``_candidates``). No candidate, or a run that is known to
@@ -604,7 +679,7 @@ def stability_step(ask: StabilityAsk) -> StabilityOutcome:
     the request, a CWE category of the contract's severity map and line
     numbers. The pull request and the model choose none of these. They do
     choose what the runs answer, and agreement of runs of one model lowers
-    random error only: the gate never takes ``c3`` in place of ``c1`` or
+    random error only: the gate never dismisses on ``c3`` in place of ``c1`` or
     ``c2``.
     """
     eligibility = ask.eligibility
@@ -622,4 +697,5 @@ def stability_step(ask: StabilityAsk) -> StabilityOutcome:
         envelopes=tuple(step.envelopes),
         not_completed=step.not_completed,
         skipped_by_cap=step.skipped_by_cap,
+        no_c3=step.no_c3,
     )
