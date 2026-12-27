@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -111,8 +111,7 @@ def targets_for(
     regular Python files that are not notebooks. OSV-Scanner: the changed
     regular files whose name it recognises (``is_osv_dependency_file``; the
     name at the head decides, on both sides). On the merge-base side a
-    modified or renamed file is read from its previous path, and Gitleaks also
-    gets the deleted files, after the others. ``max_file_bytes``
+    modified or renamed file is read from its previous path. ``max_file_bytes``
     is not applied here: an over-cap Python file stays a target and the copy
     into the workspace refuses it, so its evidence says why (D-32).
     """
@@ -124,15 +123,12 @@ def targets_for(
         found = _side_targets(entries, side, python_only=True)
     elif scanner is Scanner.OSV:
         found = _side_targets(entries, side, dependency_only=True)
-    found.sort(key=lambda t: t.path)
-    if scanner is Scanner.GITLEAKS and side is Side.BASE:
-        found.extend(_deleted_targets(entries, {target.path for target in found}))
-    return tuple(found)
+    return tuple(sorted(found, key=lambda t: t.path))
 
 
-def _deleted_targets(entries: Sequence[ChangedEntry], taken: Collection[str]) -> list[Target]:
-    """The deleted files, sorted, but for a path that is a target already. They
-    have no result at the head to compare with. They are read so that the text
-    of a deleted file is shown to a model only when it holds no secret."""
+def deleted_targets(entries: Sequence[ChangedEntry]) -> tuple[Target, ...]:
+    """The deleted files, sorted. They have no result at the head to compare
+    with. Gitleaks reads them, in a call of their own, so that the text of a
+    deleted file is shown to a model only when it holds no secret."""
     gone = {e.change.path for e in entries if e.valid and e.change.status == "removed"}
-    return [Target(path, path) for path in sorted(gone - set(taken))]
+    return tuple(Target(path, path) for path in sorted(gone))

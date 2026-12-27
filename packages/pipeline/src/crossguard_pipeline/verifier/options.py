@@ -36,6 +36,11 @@ MODEL_ID_UNREPORTED = "unreported"
 DEFAULT_OLLAMA_MAX_BYTES = 32_000
 """System prompt and input together, in UTF-8 bytes, for a call to ``ollama``."""
 
+OLLAMA_REMOVED_MAX_BYTES = 4_000
+"""The most bytes of removed lines in one request to ``ollama``. They come on
+top of a request that fits without them, and text such as a table of numbers
+can take a token for each byte."""
+
 
 class Completer(Protocol):
     """One answer for one request, with whatever waiting the caller allowed.

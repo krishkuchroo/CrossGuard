@@ -129,10 +129,8 @@ def _holds_code(wanted: str, cited_text: str, offset: int, code: Spans) -> bool:
 
 def _quoted(wanted: str, cited_text: str, removed: str) -> bool:
     """Whether a claim's quote is in the cited lines, or in the lines removed
-    there, as the input showed them: with the characters some reader takes for
-    a line end written as escapes (``prompt.one_line``)."""
-    shown = one_line(wanted)
-    return shown in one_line(cited_text) or shown in one_line(removed)
+    there, as the input showed them (``prompt.one_line``)."""
+    return wanted in one_line(cited_text) or wanted in one_line(removed)
 
 
 def _continues_identifier(char: str) -> bool:
@@ -243,7 +241,7 @@ def _text_detail(
         _symbol_found(symbol, cited_text)
         or _symbol_found(symbol, removed)
         or _names_definition(symbol, head, file, cited_lines)
-        or (one_line(wanted) in one_line(removed) and _names_any_definition(symbol, head, file))
+        or (wanted in one_line(removed) and _names_any_definition(symbol, head, file))
     ):
         return None
     # A claim is not lost for a letter Python reads as another one.
@@ -399,7 +397,7 @@ class ChangedWindows:
         if path not in self._removed:
             self._removed[path] = self._removed_lines(path)
         return "\n".join(
-            line.text or ""
+            (line.text or "").removesuffix("\r")
             for line in self._removed[path]
             if line.at == 0 or lines.start <= line.at <= lines.end + 1
         )

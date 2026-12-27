@@ -32,6 +32,8 @@ Each of these gaps has a test that is expected to fail (`tests/reasons`, `tests/
 
 The input shows the lines a changed file lost, and names files that were deleted, emptied or moved off the production surface. Removed text is held back when the old version of the file holds a secret or was not scanned for one, when a line has more than 1,000 characters, and where it looks like a secret. The input then says how many lines are missing, and the summary names the file.
 
+A character that YAML, JavaScript or another language takes for a line end, such as a lone carriage return, is shown as `␤`, since code can follow it after a comment.
+
 Known limits:
 
 - A guard that the change keeps in a function nobody calls counts as moved, not as removed. No line is marked, and only the code itself shows it.

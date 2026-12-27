@@ -37,7 +37,7 @@ from ..providers.recovery import complete_with_recovery
 from ..types import NotSent, NotSentReason, ReviewContext, TriageResult
 from .chunks import Chunk, plan_chunks
 from .material import build_material
-from .options import MODEL_ID_UNREPORTED, VerifyOptions
+from .options import MODEL_ID_UNREPORTED, OLLAMA_REMOVED_MAX_BYTES, VerifyOptions
 from .prompt import (
     COUNTED_PROMPT_BYTES,
     DELIMITER_RE,
@@ -103,7 +103,8 @@ def run_chunks(
 
     The material is ``build_material`` for the escalated findings and the
     changed lines, with or without the author's text as ``options`` says; the
-    byte limit is ``byte_limit``; the split is ``plan_chunks``. Equal
+    byte limit is ``byte_limit``; the split is ``plan_chunks``, with
+    ``OLLAMA_REMOVED_MAX_BYTES`` for ``ollama``. Equal
     arguments and an unchanged checkout give equal chunks, which is what lets
     a later stage rebuild the input of an earlier call and compare it with
     the digest on that call's envelope.
@@ -115,7 +116,11 @@ def run_chunks(
     its own text, and chooses none of the rest.
     """
     material = build_material(ctx, triaged, include_author_text=options.include_author_text)
-    plan = plan_chunks(material, byte_limit(ctx.manifest or Manifest(), llm, options))
+    plan = plan_chunks(
+        material,
+        byte_limit(ctx.manifest or Manifest(), llm, options),
+        removed_limit=OLLAMA_REMOVED_MAX_BYTES if llm.provider is Provider.OLLAMA else None,
+    )
     not_sent = list(material.not_sent)
     not_sent.extend(NotSent(None, NotSentReason.REMOVED_LINES, path) for path in plan.held_back)
     for chunk in plan.left_out:

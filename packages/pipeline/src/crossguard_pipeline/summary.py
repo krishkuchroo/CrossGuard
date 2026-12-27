@@ -408,16 +408,27 @@ def _file_sections(record: RunRecord, coverage: Sequence[CoverageEntry]) -> list
     ]
 
 
-def _removed_section(not_sent: Sequence[NotSent]) -> _Section:
-    """The files of which a model did not see every line the pull request removed."""
-    wanted = NotSentReason.REMOVED_LINES
-    files = [entry.file or "" for entry in not_sent if entry.reason is wanted]
+def _not_sent_section(not_sent: Sequence[NotSent], reason: NotSentReason, heading: str) -> _Section:
+    """The files ``not_sent`` lists for ``reason``, each once. ``heading`` is
+    one of the constants below."""
+    files = list(dict.fromkeys(entry.file or "" for entry in not_sent if entry.reason is reason))
 
     def items() -> Iterator[list[str]]:
         return ([f"- {inert(path, limit=_PATH_LIMIT)}"] for path in files)
 
-    heading = f"## Removed lines a model was not shown in full, by file ({_literal(len(files))})"
-    return _Section(heading, len(files), items)
+    return _Section(heading + f" ({_literal(len(files))})", len(files), items)
+
+
+_NOT_SENT_HEADINGS = (
+    (
+        NotSentReason.REMOVED_LINES,
+        "## Removed lines a model was not shown in full, by file",
+    ),
+    (
+        NotSentReason.CLAIM_WITHOUT_LINES,
+        "## Files with no lines left that a dropped finding of the model is about",
+    ),
+)
 
 
 _NO_LEDGER = (
@@ -566,7 +577,8 @@ def render_summary(
 
     ``not_sent`` is what the verify stage did not show a model. The record has
     no field for it either. Of it the summary names the files of which not
-    every removed line was shown.
+    every removed line was shown, and those a dropped finding of the model's
+    own is about because they have no lines any more.
 
     The ledger head is the one before this run was added: the run's own chain
     is finished after the run, so the ledger does not hold it yet. Nothing is
@@ -600,7 +612,7 @@ def render_summary(
         before_files,
         *files,
         after_files,
-        _removed_section(not_sent),
+        *(_not_sent_section(not_sent, *names) for names in _NOT_SENT_HEADINGS),
         _patch_section(record),
         _proof_section(record, records, proofs),
         tail,

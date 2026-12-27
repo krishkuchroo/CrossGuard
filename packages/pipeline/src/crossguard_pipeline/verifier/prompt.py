@@ -25,13 +25,17 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
+LINE_END_MARK: Final = "\u2424"
+"""Shown in place of a character that YAML, JavaScript or another language takes
+for a line end and this input does not. ``one_line`` puts it there."""
+
 PROMPT_VERSION: Final = "verifier-3"
 """Changes whenever ``SYSTEM_PROMPT`` or the layout of the input changes."""
 
 COUNTED_PROMPT_BYTES: Final = 1_939
 """The bytes of ``SYSTEM_PROMPT`` that count against the byte cap of ``ollama``:
 its length before it spoke of removed lines. The rest goes on top of the cap,
-so that no change is cut earlier for it. It is about 1,000 bytes, and the cap
+so that no change is cut earlier for it. It is about 1,200 bytes, and the cap
 is about two bytes for each token of the provider's window."""
 
 SYSTEM_PROMPT: Final = (
@@ -51,7 +55,9 @@ SYSTEM_PROMPT: Final = (
     "the line number, a tab and the text. A line that starts with a minus sign and a tab is "
     "one the pull request took away: it stood at that place before and is not in the head "
     "commit. A line in square brackets says that a file was deleted or emptied, or that lines "
-    "are not shown. Give one verdict for each listed finding, under "
+    f"are not shown. The mark {LINE_END_MARK} stands for a character that some languages take for "
+    "the end of a line, so what follows it can be a line of its own, also after a comment. "
+    "Give one verdict for each listed finding, under "
     "its finding_id: true_positive when the code has the weakness, false_positive when it "
     "does not, needs_human when the lines shown do not let you decide. A true_positive or a "
     "false_positive names the file, the lines and the symbol it rests on and quotes the "
@@ -102,14 +108,20 @@ GAP_LINE: Final = "[lines not shown]"
 
 NO_PLACE_LINE: Final = "[removed lines whose place is not known]"
 
-_SEPARATORS: Final = re.compile("[\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029]|\r(?!\n)")
+_LINE_ENDS: Final = re.compile("[\x85\u2028\u2029]|\r(?!\n|\\Z)")
+_BLANKS: Final = re.compile(f"[\x0b\x0c\x1c\x1d\x1e{LINE_END_MARK}]")
 
 
 def one_line(text: str) -> str:
-    """``text`` with a blank for every character that some reader takes for a
-    line end, but for ``\\n``. A line of a file then looks like one line to
-    whoever reads the input, and never takes more bytes than it had."""
-    return _SEPARATORS.sub(" ", text)
+    """``text`` as one line to whoever reads the input, but for its ``\\n``.
+
+    A character that some language takes for a line end becomes
+    ``LINE_END_MARK``: what follows it may be code after a comment, which no
+    scanner reads in such a file. A character that only a reader of text takes
+    for one becomes a blank, and so does the mark itself, so that no text can
+    pass for a line end. A carriage return at the end of a line stays.
+    """
+    return _LINE_ENDS.sub(LINE_END_MARK, _BLANKS.sub(" ", text))
 
 
 REMOVED_MARK: Final = "-\t"

@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Final
 
-from .material import Material
+from .material import Material, removed_size
 from .prompt import (
     FileLines,
     FileState,
@@ -82,7 +82,9 @@ _RANKS: Final = (-1, 0, 1, 2, 3)
 """First only how much each file lost, then its lines by their rank."""
 
 
-def _add_removals(material: Material, chunks: list[Chunk], limit: int) -> tuple[str, ...]:
+def _add_removals(
+    material: Material, chunks: list[Chunk], limit: int, removed_limit: int
+) -> tuple[str, ...]:
     """Put what files lost into the room the chunks have left, in place, and
     say of which files not every removed line is shown.
 
@@ -90,7 +92,7 @@ def _add_removals(material: Material, chunks: list[Chunk], limit: int) -> tuple[
     chunk with room for it or in a new one at the end. Then the lines are
     added rank by rank over all files (``Removal.shown``), so that a guard one
     file lost is shown before a comment of another. A later rank takes no line
-    back.
+    back. The removed lines of one chunk take at most ``removed_limit`` bytes.
     """
     files = [list(chunk.parts.files) for chunk in chunks]
     sizes = [chunk.size for chunk in chunks]
@@ -112,6 +114,7 @@ def _add_removals(material: Material, chunks: list[Chunk], limit: int) -> tuple[
         placed[removal.path] = (index, len(files[index]))
         files[index].append(block)
         sizes[index] += size
+    lost = [0] * len(files)
     left: dict[str, int | None] = {removal.path: None for removal in material.removals}
     for rank in _RANKS:
         for removal in material.removals:
@@ -122,13 +125,15 @@ def _add_removals(material: Material, chunks: list[Chunk], limit: int) -> tuple[
             bare = replace(file, removed=(), withheld=0)
             others = sizes[index] - file_bytes(file)
             room = limit - others - file_bytes(bare)
+            free = removed_limit - lost[index] + _removed_bytes(file)
             # First as if everything fits, and then with room for the notes.
             for reserved in (0, _NOTES_BYTES):
-                runs, withheld = removal.shown(max(0, room - reserved), rank)
+                runs, withheld = removal.shown(max(0, min(free, room - reserved)), rank)
                 changed = replace(bare, removed=runs, withheld=withheld)
                 size = others + file_bytes(changed)
                 if size <= limit and _lines(changed) >= _lines(file):
                     files[index][place], sizes[index] = changed, size
+                    lost[index] = removed_limit - free + _removed_bytes(changed)
                     left[removal.path] = withheld
                     break
     for index, chunk in enumerate(chunks):
@@ -141,11 +146,15 @@ def _lines(file: FileLines) -> int:
     return sum(len(run.texts) for run in file.removed)
 
 
+def _removed_bytes(file: FileLines) -> int:
+    return sum(removed_size(text) for run in file.removed for text in run.texts)
+
+
 _NOTES_BYTES: Final = 120
 """More than the lines in square brackets of one file take."""
 
 
-def plan_chunks(material: Material, limit: int) -> ChunkPlan:
+def plan_chunks(material: Material, limit: int, *, removed_limit: int | None = None) -> ChunkPlan:
     """Chunks of whole files, each at most ``limit`` UTF-8 bytes once rendered.
 
     Files are taken in sorted path order and a chunk is filled until the next
@@ -161,7 +170,8 @@ def plan_chunks(material: Material, limit: int) -> ChunkPlan:
     What files lost comes after that and changes none of it (``_add_removals``):
     the chunks of the head are the ones a plan without removals would have, and
     a chunk that holds nothing but deleted files stands after them. Without a
-    chunk of the head there is none, since a claim could cite no line.
+    chunk of the head there is none, since a claim could cite no line. With
+    ``removed_limit`` the removed lines of one chunk take at most so many bytes.
     """
     by_file: dict[str, list[FindingEntry]] = {}
     for entry in material.findings:
@@ -184,7 +194,9 @@ def plan_chunks(material: Material, limit: int) -> ChunkPlan:
     if current.files:
         chunks.append(current.close())
     if chunks:
-        held_back = _add_removals(material, chunks, limit)
+        held_back = _add_removals(
+            material, chunks, limit, limit if removed_limit is None else removed_limit
+        )
     else:
         held_back = tuple(r.path for r in material.removals if r.lines or not r.known)
     return ChunkPlan(chunks=tuple(chunks), left_out=tuple(left_out), held_back=held_back)

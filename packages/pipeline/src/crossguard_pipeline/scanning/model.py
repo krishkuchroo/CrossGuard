@@ -85,6 +85,18 @@ def gitleaks_allowlisted(path: str) -> bool:
     return any(pattern.search(path) for pattern in GITLEAKS_ALLOWLISTED_PATHS)
 
 
+_ARCHIVE_NAME: Final = re.compile(
+    r"\.(?:(?:7z|br|bz2|gz|lz4|mz|rar|s2|sz|tar|xz|zip|zst|zz)[^/]*|lz)$", re.IGNORECASE
+)
+
+
+def gitleaks_takes_for_archive(path: str) -> bool:
+    """Whether Gitleaks passes over the file because its name says archive. It
+    goes by the name alone, and one of these suffixes anywhere in it is
+    enough: ``conf.zip.py`` is not read. Tried with the pinned version."""
+    return _ARCHIVE_NAME.search(path) is not None
+
+
 DEFAULT_TIMEOUT_S: Final = 120.0
 """Per tool invocation (spec 5.2 "Default limits")."""
 
@@ -216,6 +228,9 @@ class ScannerRun:
 
     ``head`` is None when the scanner had no applicable file. ``base_unavailable``
     is a code-written reason when the merge-base side could not be scanned.
+    ``deleted`` is the run of Gitleaks over the files the pull request deletes,
+    also on the merge-base side. It makes no finding, and when it fails nothing
+    but the text of those files is affected.
     """
 
     scanner: Scanner
@@ -223,6 +238,7 @@ class ScannerRun:
     base: ToolRun | None
     base_unavailable: str = ""
     cap_skipped: tuple[str, ...] = ()
+    deleted: ToolRun | None = None
 
 
 class AdapterError(ValueError):

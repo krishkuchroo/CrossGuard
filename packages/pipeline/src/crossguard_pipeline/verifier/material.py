@@ -93,6 +93,11 @@ _COMMENT: Final = ("#", "//", "/*", "*", "--", '"""', "'''")
 _SNIFF_BYTES: Final = 256
 
 
+def removed_size(text: str) -> int:
+    """The bytes a removed line takes in the input."""
+    return len(f"{REMOVED_MARK}{one_line(text)}\n".encode())
+
+
 class RemovedLine(NamedTuple):
     """One line the head no longer has. Blank lines are none."""
 
@@ -128,7 +133,7 @@ class Removal:
         for line in sorted(self.lines, key=lambda line: (line.rank, line.order)):
             if line.text is None or line.rank > rank:
                 continue
-            size = len(f"{REMOVED_MARK}{one_line(line.text)}\n".encode())
+            size = removed_size(line.text)
             if size <= left:
                 left -= size
                 chosen.append(line)
