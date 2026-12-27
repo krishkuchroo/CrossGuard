@@ -571,6 +571,13 @@ WORDS = {
     "the name of an argument": "print(modules=1)",
     "an attribute looked up by a literal name": "print(getattr(sys, 'modules'))",
     "an attribute looked up by a built name": "print(getattr(sys, 'mod' + 'ules'))",
+    "a name built in a list": "print(getattr(*[sys, 'mod' + 'ules'], 'name'))",
+    "the annotations of a function": "print(f.__annotations__)",
+    "the types of a function": "print(typing.get_type_hints(f))",
+    "the annotations, by a function": "print(inspect.get_annotations(f))",
+    "a class that is given its subscript": "class A:\n    __class_getitem__ = print",
+    "a docstring that is read": "'the modules'\nprint(__doc__)",
+    "a docstring that is read by a function": "'the modules'\nprint(inspect.getdoc(f))",
     "a getter": "print(operator.attrgetter('mod' + 'ules'))",
     "a name resolved from a string": "print(pkgutil.resolve_name('sub' + 'process'))",
     "a name located from a string": "print(pydoc.locate('sub' + 'process'))",
@@ -597,6 +604,7 @@ HONEST = {
     "a docstring with a word": '"""Queries for the modules."""',
     "a string of its own": "'vars and locals'",
     "a comment with a word": "# globals() is not used here",
+    "a docstring nobody reads": "def g():\n    'Names of the modules.'",
     "an attribute with a literal name": "print(getattr(o, 'name', None))",
 }
 
@@ -610,7 +618,7 @@ def test_a_word_that_does_nothing_ends_no_confirmation(tmp_path: Path, line: str
         assert check_reason(own, finding, text.encode(), trees=trees) == CONFIRMED, own
 
 
-def test_a_word_about_the_environment_ends_the_confirmation_of_a_process_alone(
+def test_a_word_about_the_environment_ends_what_a_process_or_a_proxy_can_change(
     tmp_path: Path,
 ) -> None:
     for word in ("os.environ['A']", "os.environb", "os.putenv('A', 'b')", "'environ'"):
@@ -619,8 +627,9 @@ def test_a_word_about_the_environment_ends_the_confirmation_of_a_process_alone(
             trees = _matrix_trees(tmp_path / f"{len(word)}-{number}", text)
             finding = _finding(rule, _marked(text), file=VIEWS)
             outcome = check_reason(own, finding, text.encode(), trees=trees)
-            process = SINK_TABLE[rule[0], rule[1]].family is SinkFamily.PROCESS
-            assert outcome == (_not(ReasonDetail.CANNOT_CONFIRM) if process else CONFIRMED), own
+            family = SINK_TABLE[rule[0], rule[1]].family
+            reads_it = family in (SinkFamily.PROCESS, SinkFamily.URL)
+            assert outcome == (_not(ReasonDetail.CANNOT_CONFIRM) if reads_it else CONFIRMED), own
 
 
 def _matrix_trees(root: Path, src: str) -> Trees:

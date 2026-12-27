@@ -629,6 +629,16 @@ NOT_HARMLESS = {
         SQL,
         _f('cur.execute("select " + "1")  # sink') + "\n\ndef execute(q):\n    return q % x\n",
     ),
+    "a statement run by an execute a pattern binds": (
+        SQL,
+        _f('cur.execute("select " + "1")  # sink')
+        + "\n\nclass Db:\n    match run:\n        case execute:\n            pass\n",
+    ),
+    "a statement run by an execute of another module": (
+        SQL,
+        _f('cur.execute("select " + "1")  # sink')
+        + "\n\nclass Db:\n    from app.fmt import run as execute\n",
+    ),
     "a request with a header from outside": (
         SSRF,
         _f('requests.get("https://example.org", headers=x)  # sink', top="import requests"),
@@ -640,6 +650,12 @@ NOT_HARMLESS = {
     "a request through a proxy from outside": (
         SSRF,
         _f('requests.get("https://example.org", proxies=x)  # sink', top="import requests"),
+    ),
+    "a request through a proxy set for the process": (
+        SSRF,
+        _f("os.environ.update(http_proxy=x)", 'requests.get("http://example.org")  # sink').replace(
+            "import subprocess", "import os\nimport requests"
+        ),
     ),
     "a file opened by a function from outside": (PATHS, _f('open("notes.txt", opener=x)  # sink')),
     "a statement whose value a wrapper may join": (
@@ -706,6 +722,8 @@ DOES_NOT_BIND = [
     "select a from t where b = '' and c = 'x%(b)s'",
     "select a from t where b = '%s' and c = %s",
     "select evil . lower (%s)",
+    "select evil. lower (%s)",
+    "select a from t where b = ? and c = evil. d",
     'select "evil".lower(%s)',
     "select evil.lower(%s)",
     "select a from t where b = ? and c = evil .d",
