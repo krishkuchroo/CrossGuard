@@ -218,7 +218,8 @@ def _default_branch_file(default_branch_dir: Path | None, name: str) -> bytes | 
 def rewrite_gitleaksignore(data: bytes, copies: Mapping[str, Copy] | None = None) -> bytes:
     """Prefix every entry with ``tree/``: Gitleaks matches entries against the
     paths it reports, and it scans from the workspace root above ``tree/``. An
-    entry about a file of ``copies`` gets the name and the line of the copy."""
+    entry about a file of ``copies`` gets the name and the line of the copy, and
+    one that names a copy is dropped: it was made for another file."""
     renamed = {
         copy.path.encode("utf-8", "surrogateescape"): (
             path.encode("utf-8", "surrogateescape"),
@@ -226,16 +227,22 @@ def rewrite_gitleaksignore(data: bytes, copies: Mapping[str, Copy] | None = None
         )
         for path, copy in (copies or {}).items()
     }
+    names = {name for name, _ in renamed.values()}
     out: list[bytes] = []
     for line in data.splitlines():
         entry = line.strip()
         if not entry or entry.startswith(b"#"):
             out.append(line)
             continue
-        path, *rest = entry.rsplit(b":", 2)
-        if path in renamed and len(rest) == 2 and rest[1].isdigit():
+        parts = entry.split(b":")
+        heads = [b":".join(parts[:end]) for end in range(1, len(parts))]
+        path = next((head for head in heads if head in renamed), None)
+        if path is not None and re.fullmatch(rb"[1-9][0-9]{0,8}", parts[-1]):
             name, shift = renamed[path]
-            entry = b":".join((name, rest[0], str(int(rest[1]) + shift).encode("ascii")))
+            line_number = str(int(parts[-1]) + shift).encode("ascii")
+            entry = name + entry[len(path) : -len(parts[-1])] + line_number
+        elif any(head in names for head in heads):
+            continue
         out.append(_IGNORE_TREE_PREFIX + entry)
     return b"\n".join(out) + b"\n"
 

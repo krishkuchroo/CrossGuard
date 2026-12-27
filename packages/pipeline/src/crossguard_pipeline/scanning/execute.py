@@ -122,8 +122,7 @@ def _run_gitleaks(req: _Request) -> ToolRun:
     version = gitleaks_version(req.config.runner, dirs, req.config.timeout_s)
     sarif_refs: list[str] = []
     results: list[RawResult] = []
-    allowed = {t.path for t in req.targets} - {c.path for c in req.copies.values()}
-    allowed.update(req.copies)
+    allowed = {*(t.path for t in req.targets), *req.copies}
     try:
         for call in gitleaks_calls(
             dirs,
@@ -166,7 +165,8 @@ def _run_gitleaks(req: _Request) -> ToolRun:
                         finding_class=FindingClass.SECRET,
                         file=copy.path,
                         lines=(first, last),
-                        column=item.start_column,
+                        # Gitleaks counts the columns of its first line from one less.
+                        column=item.start_column - (copy.shift > 0 and first == 1),
                         cwes=(GITLEAKS_CWE,),
                         tool_rating=GITLEAKS_RATING,
                         fingerprint=fingerprint(
@@ -571,9 +571,9 @@ def run_scanner(
     analysed, with the refusal reason. For Semgrep and Bandit a target over
     ``max_file_bytes`` is refused the same way with reason ``over-size-cap``,
     so the tool never sees it (D-32); Gitleaks targets are not capped. For
-    Gitleaks a real archive is refused as well, and a file it would pass over
-    for its name or its first bytes is handed over so that it reads it
-    (``handover``).
+    Gitleaks a real archive is listed as not analysed as well, and a file it
+    would pass over for its name or its first bytes is handed over so that it
+    reads it (``handover``).
     """
     dirs: RunDirs | None = None
     try:
@@ -596,7 +596,7 @@ def run_scanner(
         adapter = _ADAPTERS.get(scanner)
         if adapter is None:
             return _failed(scanner, side, copied, RunStatus.TOOL_ERROR, "internal-error")
-        if not copied:
+        if not copied and not copies:
             return ToolRun(
                 scanner=scanner,
                 side=side,

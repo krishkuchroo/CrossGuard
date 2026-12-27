@@ -30,13 +30,15 @@ Each of these gaps has a test that is expected to fail (`tests/reasons`, `tests/
 
 ## What the secret scan reads
 
-Gitleaks passes over a file whose name holds the suffix of an archive, or whose first bytes look like a program. Such a file is handed to it under another name and with an empty line in front, so that it is read; a finding names the real path and line. A real archive, told by its content, is not read: a changed one is the blocking finding `unscannable_content` with the rule `archive`.
+Gitleaks passes over a file whose name holds the suffix of an archive, or whose first bytes look like a program. Such a file is handed to it as a copy with another name and an empty line in front, so that it is read; a finding names the real path and line. A changed real archive, told by its content, is the blocking finding `unscannable_content` with the rule `archive`. It is read as text all the same, so a secret that can be seen in it is named as well. Above 10 MB that is done only when it looks like text.
+
+One case goes by the name: a file that ends in `.br` and is not text counts as an archive, since brotli leaves no mark in the content.
 
 Known limits:
 
 - What Gitleaks' own allowlist of paths hides, such as `node_modules/` or a `.png`, is not read. The ledger says so.
-- Brotli and zlib leave no mark in the content. A file compressed that way under a harmless name counts as scanned.
-- An exact file name in the allowlist of the default branch's `.gitleaks.toml` does not fit the other name. An entry for its directory does, and so does `.gitleaksignore`.
+- What no mark tells from other bytes counts as scanned: brotli or zlib under any other name, `.lzma` with unusual settings, encrypted text. So does text in UTF-16, in which Gitleaks finds nothing.
+- For a copy, an entry in the allowlist of the default branch's `.gitleaks.toml` holds when it is about the directory or the last ending, and not when it is about the name. An entry in `.gitleaksignore` holds.
 
 ## What a model sees of a removal
 
