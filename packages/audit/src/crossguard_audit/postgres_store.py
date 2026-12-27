@@ -1,9 +1,9 @@
 """Postgres chain store: psycopg 3, for the service (phase 2).
 
 The same two tables as the SQLite store, with the stored event as TEXT. Each public method
-opens its own connection from an injectable ``connect`` callable and runs in one
-transaction (``with conn:`` commits on success, rolls back on an exception, then closes);
-there is no pooling yet. Appends to one chain are serialised by ``INSERT ... ON CONFLICT DO
+runs in one transaction, which is committed on success and rolled back on an exception.
+Connections come from an injectable ``connect`` callable and are kept (``connections``).
+Appends to one chain are serialised by ``INSERT ... ON CONFLICT DO
 NOTHING`` followed by ``SELECT ... FOR UPDATE`` on the chain's row, and the primary key
 ``(chain_id, seq)`` is the backstop. ``finish`` always locks the run chain first and the
 ledger chain second, so two finishes cannot deadlock. The contract is on ``ChainStore``.
@@ -15,7 +15,8 @@ which can carry a host or user name.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Generator
+from contextlib import contextmanager
 
 import psycopg
 from psycopg.rows import TupleRow
@@ -35,6 +36,7 @@ from ._sql import (
     SELECT_EVENT_AT,
     SELECT_STORED,
 )
+from .connections import Connect, KeptConnections, connect_with
 from .errors import (
     AuditError,
     ChainFinishedError,
@@ -43,9 +45,6 @@ from .errors import (
     StoreUnavailableError,
 )
 from .store import LEDGER_CHAIN_ID, ChainHead, LedgerSeal, Seal, check_sealed
-
-Connect = Callable[[], psycopg.Connection[TupleRow]]
-"""Opens a new connection. The store closes it after one operation."""
 
 _ChainRow = tuple[int, str | None, str | None, bool, int | None]
 
@@ -69,24 +68,20 @@ class PostgresChainStore:
     def __init__(self, dsn: str | None = None, *, connect: Connect | None = None) -> None:
         if (dsn is None) == (connect is None):
             raise ValueError("give exactly one of the parameters dsn and connect")
-        if connect is not None:
-            self._connect: Connect = connect
-        else:
-            given = dsn or ""
-
-            def _from_dsn() -> psycopg.Connection[TupleRow]:
-                return psycopg.connect(given)
-
-            self._connect = _from_dsn
+        self._kept = KeptConnections(connect_with(dsn or "") if connect is None else connect)
 
     def __repr__(self) -> str:
         return "PostgresChainStore(<connection settings hidden>)"
 
-    def _open(self) -> psycopg.Connection[TupleRow]:
+    @contextmanager
+    def _open(self) -> Generator[psycopg.Connection[TupleRow]]:
+        """A connection, inside one transaction."""
         try:
-            return self._connect()
+            conn = self._kept.take()
         except psycopg.OperationalError:
             raise StoreUnavailableError("cannot connect to the Postgres audit store") from None
+        with self._kept.transaction(conn):
+            yield conn
 
     @staticmethod
     def _chain_row_for_update(
