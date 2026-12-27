@@ -131,4 +131,6 @@ def sanitized_by_trusted_function(sink: Sink, trees: Trees | None) -> ReasonDeta
                 return None
             return ReasonDetail.SANITIZER_KIND_NOT_STATED
         changed = True
+    if changed and trees.reference is None:
+        return ReasonDetail.NO_TREE
     return ReasonDetail.ANCHOR_CHANGED if changed else ReasonDetail.CANNOT_CONFIRM

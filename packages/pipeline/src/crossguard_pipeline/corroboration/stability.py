@@ -35,7 +35,7 @@ and ``c3`` alone a high finding is left to a person.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Final
@@ -85,10 +85,19 @@ class NoStability(StrEnum):
     CAP = "left-out-by-the-cap"
     """The calls of the run were used up."""
     DEADLINE = "the-time-ran-out"
+    USAGE_LIMIT = "the-usage-limit"
+    """The provider's limit was reached and did not end in the time left."""
     NO_ANSWER = "no-valid-answer"
     """No provider answered, or no answer was a valid verdict."""
     INPUT = "the-input-changed"
     """The input of the first call could not be built again."""
+
+
+_WAITED: Final[Mapping[LLMErrorKind | None, NoStability]] = {
+    LLMErrorKind.USAGE_LIMIT: NoStability.USAGE_LIMIT,
+    LLMErrorKind.RATE_LIMIT: NoStability.DEADLINE,
+    LLMErrorKind.TIMEOUT: NoStability.DEADLINE,
+}
 
 
 DEFAULT_STABILITY_BUDGET_S: Final = 240.0
@@ -547,8 +556,7 @@ class _Step:
         answer = call.ask_chunk(
             self._ask.llm, parts, seed=seed, options=options, deadline=self._deadline
         )
-        waited = answer.error_kind not in (None, LLMErrorKind.UNAVAILABLE)
-        self._why = NoStability.DEADLINE if waited else NoStability.NO_ANSWER
+        self._why = _WAITED.get(answer.error_kind, NoStability.NO_ANSWER)
         if answer.envelope is None or not answer.strict or answer.over_cap:
             return None
         self.envelopes.append(answer.envelope)

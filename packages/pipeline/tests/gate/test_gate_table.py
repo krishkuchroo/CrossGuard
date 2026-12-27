@@ -556,7 +556,7 @@ def test_c1_and_c3_are_needed_for_a_person_whatever_the_floor_says(missing: str)
     assert not called_false(Severity.HIGH, verdict, _checks(results), ())
 
 
-def test_a_check_that_raised_is_a_missing_check() -> None:
+def test_a_check_that_never_looked_at_the_code_is_a_missing_check() -> None:
     entry = CALLED_FALSE.entry()
 
     def with_c2(detail: str) -> CorroboratedVerdict:
@@ -570,8 +570,8 @@ def test_a_check_that_raised_is_a_missing_check() -> None:
 
     for detail in ReasonDetail:
         row = resolve_row(_finding(), _inputs(verdicts=[with_c2(detail.value)])).row
-        raised = detail is ReasonDetail.CHECK_ERROR
-        assert row is (Row.SAST_HIGH_OPEN if raised else Row.SAST_HIGH_CALLED_FALSE), detail
+        never_ran = detail.value in {"check-error", "no-tree", "file-not-parsed", "not-python"}
+        assert row is (Row.SAST_HIGH_OPEN if never_ran else Row.SAST_HIGH_CALLED_FALSE), detail
         low = _finding(severity=Severity.LOW)
         assert resolve_row(low, _inputs(verdicts=[with_c2(detail.value)])).row is Row.SAST_LOW_OPEN
 

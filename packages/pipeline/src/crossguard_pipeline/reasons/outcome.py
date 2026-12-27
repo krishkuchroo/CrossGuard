@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Final
 
 from crossguard_contracts import Check, CorroborationCheck
 
@@ -26,14 +27,29 @@ class ReasonDetail(StrEnum):
     REASON_NOT_FOR_THIS_SINK = "reason-not-for-this-sink"
     CANNOT_CONFIRM = "cannot-confirm"
     CHECK_ERROR = "check-error"
-    """The checker raised, so it gave no answer. A dismissal it backs does not
-    count, and the gate takes it for a check that is missing."""
+    """The checker raised, so it gave no answer."""
     ANCHOR_CHANGED = "anchor-changed"
     """The sanitizer is a trust anchor whose module differs from the reference tree's."""
     NO_TREE = "no-tree"
+    """A tree the checker reads was not there or could not be loaded."""
     SANITIZER_KIND_NOT_STATED = "sanitizer-kind-not-stated"
     """The sanitizer is unchanged, and the manifest does not say that it is for
     this family of sink."""
+
+
+NEVER_RAN: Final = frozenset(
+    {
+        ReasonDetail.CHECK_ERROR,
+        ReasonDetail.NO_TREE,
+        ReasonDetail.FILE_NOT_PARSED,
+        ReasonDetail.NOT_PYTHON,
+    }
+)
+"""The words of a check that did not look at the code: it raised, or what it reads
+was not there or is nothing it can read. The gate takes one for a missing check when
+it decides whether a person is asked. Every other word is an answer: the checker
+looked and did not confirm, or (``rule-not-in-table``) code holds no check for the
+rule, as it holds none for the reason ``other``."""
 
 
 @dataclass(frozen=True)

@@ -402,9 +402,11 @@ def _note_ignored(
     finding they name, so that no decision of a person is dropped without a word.
 
     The lines are ``gating.ignored_command_checks``: a kind, a reason of the
-    closed list and a count. Returned are the lines for the commands that name no
-    finding with a record of its own, which go on the run's record. The id such a
-    comment typed is not repeated.
+    closed list and a count. Returned are the lines that go on the run's record:
+    for the commands that name no finding with a record of its own, and for every
+    command of a person who is no approver. Anyone can comment, so those are told
+    once for the run and add nothing to a finding. The id a comment typed is not
+    repeated.
     """
     holders = Counter(finding.finding_id for finding in findings)
     places = {
@@ -414,7 +416,10 @@ def _note_ignored(
     }
     by_place: dict[int | None, list[IgnoredCommand]] = {}
     for item in ignored:
-        by_place.setdefault(places.get(item.command.finding_id), []).append(item)
+        place = places.get(item.command.finding_id)
+        if item.reason is IgnoredReason.NOT_AN_APPROVER:
+            place = None
+        by_place.setdefault(place, []).append(item)
     elsewhere = ignored_command_checks(by_place.pop(None, []))
     for index, items in by_place.items():
         entry = decided[index] if index is not None else None

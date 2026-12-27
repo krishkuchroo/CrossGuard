@@ -7,6 +7,7 @@ import ast
 import dataclasses
 import html
 import importlib
+import itertools
 import re
 import types
 import typing
@@ -739,12 +740,6 @@ APPROVE, WAIVE = ReviewCommandKind.APPROVE, ReviewCommandKind.WAIVE
             _command(WAIVE),
             "`waive`: 1, because this finding waits for no command, so there is nothing to write",
         ),
-        (
-            _finding(),
-            _command(WAIVE, by=OUTSIDER),
-            "`waive`: 1, because its author is no approver in the default branch's manifest. "
-            "An approver has to write it",
-        ),
         *(
             (
                 _finding(finding_class=FindingClass.SECRET),
@@ -755,7 +750,7 @@ APPROVE, WAIVE = ReviewCommandKind.APPROVE, ReviewCommandKind.WAIVE
             for kind in (WAIVE, APPROVE)
         ),
     ],
-    ids=["approve-blocks", "waive-person", "low", "outsider", "waive-secret", "approve-secret"],
+    ids=["approve-blocks", "waive-person", "low", "waive-secret", "approve-secret"],
 )
 def test_a_command_that_did_not_count_is_named_with_what_to_write_instead(
     finding: Finding, command: ReviewCommand, said: str
@@ -779,7 +774,21 @@ def test_a_command_for_an_id_two_findings_share_is_named_on_the_run() -> None:
     assert noted == [[], [], ["command-not-counted.waive.wrong_resolution"]]
 
 
-def test_commands_that_name_no_finding_of_the_run_are_counted_without_their_id() -> None:
+NO_APPROVER = (
+    "not written by an approver. An approver writes `/crossguard waive` where a finding blocks, "
+    "`/crossguard approve` where it needs a person, and nothing for a secret"
+)
+NO_ONE_FINDING = "- Commands that belong to no one finding:"
+
+
+def _run_lines(text: str) -> list[str]:
+    """The lines about commands in the first section, without their common start."""
+    why = _section(text, WHY)
+    start = "  - commands that did not count, "
+    return [line.removeprefix(start) for line in why if line.startswith(start)]
+
+
+def test_commands_that_belong_to_no_one_finding_are_counted_without_their_id() -> None:
     old = _finding(B, novelty=Novelty.PRE_EXISTING)
     commands = [
         _command(WAIVE, "typed-by-anyone", comment=1),
@@ -788,17 +797,67 @@ def test_commands_that_name_no_finding_of_the_run_are_counted_without_their_id()
         _command(WAIVE, "typed", by=OUTSIDER, comment=4),
     ]
     text = render_summary(_gated(_finding(), old, commands=commands))
-    why = _section(text, WHY)
-    start = why.index("- Commands that name no finding judged in this run:")
-    assert why[start + 1 : start + 4] == [
-        "  - commands that did not count, `approve`: 1, because it names a finding that is not "
-        "judged in this run, so there is nothing to write",
-        "  - commands that did not count, `waive`: 1, because its author is no approver in the "
-        "default branch's manifest. An approver has to write it",
-        "  - commands that did not count, `waive`: 2, because it names no finding of this run. "
-        "Copy the id of the finding from this summary",
+    assert NO_ONE_FINDING in _section(text, WHY)
+    assert _run_lines(text) == [
+        "`approve`: 1, because the finding is not new, or two findings have the id. No command "
+        "counts then",
+        f"`waive`: 1, because {NO_APPROVER}",
+        "`waive`: 2, because it names no finding of this run. Copy the id of the finding from "
+        "this summary",
     ]
     assert "typed" not in text
+
+
+@pytest.mark.parametrize("kind", [WAIVE, APPROVE])
+@pytest.mark.parametrize(
+    "finding",
+    [
+        _finding(),
+        _finding(finding_class=FindingClass.SECRET),
+        _policy(FindingKind.PROTECTED_FILE_CHANGED, A),
+        _finding(severity=Severity.LOW),
+    ],
+    ids=["blocks", "secret", "person", "low"],
+)
+def test_the_advice_to_someone_who_is_no_approver_fits_every_finding(
+    finding: Finding, kind: ReviewCommandKind
+) -> None:
+    """It never says that an approver should write the same command."""
+    text = render_summary(_gated(finding, commands=[_command(kind, by=OUTSIDER)]))
+    assert _run_lines(text) == [f"`{kind.value}`: 1, because {NO_APPROVER}"]
+    assert text.count("did not count") == 1, "and nothing at the finding"
+
+
+def test_comments_by_anyone_do_not_change_which_findings_are_shown() -> None:
+    findings = [_finding(f"{n:04d}:0") for n in range(90)]
+    flood = [
+        _command(kind, finding_id, by=OUTSIDER, comment=n + 1)
+        for n, (finding_id, kind) in enumerate(
+            itertools.product([*(f.finding_id for f in findings), "typed"], (WAIVE, APPROVE) * 3)
+        )
+    ]
+    quiet = render_summary(_gated(*findings, ledger_head=LEDGER_HEAD))
+    loud = render_summary(_gated(*findings, ledger_head=LEDGER_HEAD, commands=flood))
+    heading = "## Blocking (90)"
+    assert _counts(quiet, heading)[1] > 0, "there are more than fit"
+    assert _section(loud, heading) == _section(quiet, heading)
+    assert len(_run_lines(loud)) == 2 and _run_lines(quiet) == []
+
+
+def test_the_room_kept_for_such_lines_is_enough_for_all_of_them() -> None:
+    record = _gated(_finding())
+    noted = [
+        Check(name=f"command-not-counted.{kind.value}.{word}", passed=False, detail="9" * 9)
+        for kind in ReviewCommandKind
+        for word in ("not_an_approver", "unknown_finding", "wrong_resolution")
+    ]
+    run = record.decisions[-1].model_copy(update={"checks": noted})
+    text = render_summary(record.model_copy(update={"decisions": [*record.decisions[:-1], run]}))
+    why = _section(text, WHY)
+    start = why.index(NO_ONE_FINDING)
+    lines = why[start : start + 1 + len(noted)]
+    assert all("did not count" in line for line in lines[1:])
+    assert sum(len(line.encode()) + 1 for line in lines) <= 1_050
 
 
 def test_a_command_that_counted_is_not_named_and_a_later_one_is() -> None:
@@ -807,23 +866,6 @@ def test_a_command_that_counted_is_not_named_and_a_later_one_is() -> None:
     text = render_summary(_gated(_finding(), commands=[first, later]))
     said = "`waive`: 1, because an earlier command for this finding counts"
     assert f"  - commands that did not count, {said}" in text.split("\n")
-
-
-def test_a_flood_of_comments_adds_a_line_for_each_kind_and_reason_and_no_more() -> None:
-    flood = [
-        _command(kind, finding_id, by=OUTSIDER, comment=n)
-        for n in range(1, 2_001)
-        for kind, finding_id in ((WAIVE, A), (APPROVE, "typed"))
-    ]
-    record = _gated(_finding(), commands=flood)
-    lines = [line for line in render_summary(record).split("\n") if "did not count" in line]
-    assert len(lines) == 2
-    assert all(": 2000, because its author is no approver" in line for line in lines)
-    names = [c.name for d in record.decisions for c in d.checks if "not-counted" in c.name]
-    assert names == [
-        "command-not-counted.waive.not_an_approver",
-        "command-not-counted.approve.not_an_approver",
-    ]
 
 
 def test_every_reason_has_words_of_its_own_for_the_summary() -> None:

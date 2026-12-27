@@ -539,9 +539,13 @@ def test_a_provider_that_raises_a_typed_error_leaves_the_check_not_completed(
 
     assert failing.requests, "the first further run was tried"
     assert result.verdicts[0].checks == (C1, C2)
-    gone = kind is LLMErrorKind.UNAVAILABLE
-    why = NoStability.NO_ANSWER if gone else NoStability.DEADLINE
-    assert result.verdicts[0].no_c3 == why.value
+    words = {
+        LLMErrorKind.UNAVAILABLE: "no-valid-answer",
+        LLMErrorKind.USAGE_LIMIT: "the-usage-limit",
+        LLMErrorKind.RATE_LIMIT: "the-time-ran-out",
+        LLMErrorKind.TIMEOUT: "the-time-ran-out",
+    }
+    assert result.verdicts[0].no_c3 == words[kind]
     assert result.stability_not_completed == 1
     assert result.stability_envelopes == ()
     assert sum(stage.time.slept) <= DEFAULT_STABILITY_BUDGET_S

@@ -45,7 +45,7 @@ from crossguard_contracts import (
     Severity,
 )
 
-from ..reasons.outcome import ReasonDetail
+from ..reasons.outcome import NEVER_RAN
 from ..types import CorroboratedNetNew, CorroboratedVerdict
 
 
@@ -160,8 +160,7 @@ ROWS: Mapping[Row, RowRule] = MappingProxyType(
         Row.SAST_HIGH_OPEN: _open(
             Resolution.BLOCKING,
             "the flagged code changed, or a false-positive verdict passed every required "
-            "check (at severity high, every one but c2 leaves it to a person), or an approver "
-            "waived it",
+            "check, or an approver waived it",
         ),
         Row.SAST_HIGH_CALLED_FALSE: _open(
             Resolution.NEEDS_PERSON,
@@ -378,10 +377,10 @@ def called_false(
     ``c1``, ``c3`` and every other required check passed, and only ``c2`` did not.
 
     ``c2`` has to have been run and failed, or the reason is ``other``, the one
-    that has no checker. A ``c2`` that is absent for any other reason, or whose
-    checker raised (``check-error``), is a check that is missing, and so is an
-    absent ``c1`` or ``c3``: then it is false, and the finding blocks. Critical is
-    never taken from blocked.
+    that has no checker. A ``c2`` that is absent for any other reason, or that never
+    looked at the code (``reasons.outcome.NEVER_RAN``), is a check that is missing,
+    and so is an absent ``c1`` or ``c3``: then it is false, and the finding blocks.
+    Critical is never taken from blocked.
 
     A model alone gets nothing dismissed by this. Its three answers choose which
     human step is asked for: a person must act before a merge either way.
@@ -403,7 +402,7 @@ def called_false(
         case ReasonCode.OTHER:
             return True
         case _:
-            ran = [check.detail != ReasonDetail.CHECK_ERROR for check in checks if check.name == c2]
+            ran = [check.detail not in NEVER_RAN for check in checks if check.name == c2]
             return bool(ran) and all(ran)
 
 

@@ -266,9 +266,7 @@ def _why(record: RunRecord, records: _Records) -> list[str]:
             "- This result would change if "
             f"{inert(records.run.would_change_if, limit=_CHANGE_LIMIT)}"
         )
-        elsewhere = _command_lines(records.run, _NOT_JUDGED)
-        if elsewhere:
-            lines.extend(["- Commands that name no finding judged in this run:", *elsewhere])
+        lines.extend(_run_command_lines(records.run))
     if record.analysis_obtained:
         lines.append("- Model analysis: obtained")
     elif record.analysis_not_obtained_reason is not None:
@@ -337,10 +335,11 @@ _NOTHING_TO_WRITE = "this finding waits for no command, so there is nothing to w
 _SECRET_STAYS = (
     "a secret is never approved or waived. Take the value out of the pull request and replace it"
 )
-_NOT_JUDGED = "it names a finding that is not judged in this run, so there is nothing to write"
+_NOT_JUDGED = "the finding is not new, or two findings have the id. No command counts then"
 _COMMAND_REASONS: Mapping[str, str] = {
     IgnoredReason.NOT_AN_APPROVER.value: (
-        "its author is no approver in the default branch's manifest. An approver has to write it"
+        "not written by an approver. An approver writes `/crossguard waive` where a finding "
+        "blocks, `/crossguard approve` where it needs a person, and nothing for a secret"
     ),
     IgnoredReason.SUPERSEDED.value: "an earlier command for this finding counts",
     IgnoredReason.SECRET_NOT_WAIVABLE.value: _SECRET_STAYS,
@@ -349,6 +348,17 @@ _COMMAND_REASONS: Mapping[str, str] = {
     ),
 }
 """What the summary says about each reason a command did not count. Constants."""
+
+
+def _run_command_lines(run: DecisionRecord) -> list[str]:
+    """The commands the gate noted for the run and not for one finding."""
+    lines = _command_lines(run, _NOT_JUDGED)
+    return ["- Commands that belong to no one finding:", *lines] if lines else []
+
+
+_RUN_COMMANDS_BYTES = 1_050
+"""Set aside for ``_run_command_lines`` in every summary, whether there are any or
+not. Anyone can write such a comment, so none of them may cost a finding its place."""
 
 
 def _instead(finding: Finding) -> str:
@@ -717,7 +727,8 @@ def render_summary(
         _proof_section(record, records, proofs),
         tail,
     ]
-    room = SUMMARY_MAX_BYTES - _cost(head)
+    written = [] if records.run is None else _run_command_lines(records.run)
+    room = SUMMARY_MAX_BYTES - _cost(head) + _cost(written) - _RUN_COMMANDS_BYTES
     for block in blocks:
         if isinstance(block, _Section):
             if block.count:
