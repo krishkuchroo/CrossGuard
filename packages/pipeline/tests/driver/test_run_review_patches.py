@@ -56,7 +56,7 @@ from crossguard_pipeline import (
     run_review,
     stages,
 )
-from crossguard_pipeline.patch_requests import prompts
+from crossguard_pipeline.patch_requests import LineEdit, PatchAnswer, prompts
 from crossguard_pipeline.verifier import SYSTEM_PROMPT
 from crossguard_testkit import FakeLLM, FakePatchSandbox, examples, skeleton_ports
 from crossguard_testkit.fixtures import load_webhook
@@ -85,9 +85,13 @@ PROOF = ProofTest(
 PROPOSAL = PatchProposal(
     target_finding_ids=[NET_NEW_ID],
     unified_diff=(
-        f"--- a/{LEDGER}\n+++ b/{LEDGER}\n@@ -6 +6 @@\n"
-        "-    record = pickle.loads(blob)\n+    record = json.loads(blob)\n"
+        f"--- a/{LEDGER}\n+++ b/{LEDGER}\n@@ -3,5 +3,5 @@\n \n \n def read_entry(blob):\n"
+        "-    record = pickle.loads(blob)\n+    record = json.loads(blob)\n     return record\n"
     ),
+)
+ANSWER = PatchAnswer(
+    finding_id=NET_NEW_ID,
+    edits=[LineEdit(first_line=6, last_line=6, new_lines=["    record = json.loads(blob)"])],
 )
 
 
@@ -374,7 +378,7 @@ def test_the_stage_functions_return_the_tuples_of_the_functions_run_review_calls
     )
     options = PatchOptions(verify=OPTIONS)
 
-    def asked(answer: ProofTest | PatchProposal) -> FakeLLM:
+    def asked(answer: ProofTest | PatchAnswer) -> FakeLLM:
         return FakeLLM([answer])
 
     staged = stages.request_proof(ctx, findings, grounded, ELIGIBLE, asked(PROOF), options=options)
@@ -383,10 +387,10 @@ def test_the_stage_functions_return_the_tuples_of_the_functions_run_review_calls
     assert (full.asked, full.dropped, full.not_asked) == (1, (), ())
 
     staged_patches = stages.propose_patch(
-        ctx, findings, grounded, ELIGIBLE, asked(PROPOSAL), options=options
+        ctx, findings, grounded, ELIGIBLE, asked(ANSWER), options=options
     )
     full_patches = propose_patches(
-        ctx, findings, grounded, ELIGIBLE, asked(PROPOSAL), options=options
+        ctx, findings, grounded, ELIGIBLE, asked(ANSWER), options=options
     )
     assert staged_patches == full_patches.proposals == (PROPOSAL,)
     assert full_patches.asked == 1
@@ -487,6 +491,7 @@ def test_the_names_of_the_patch_stages_are_public_and_no_prompt_is() -> None:
         "PatchDetail",
         "ProofDrop",
         "NotAsked",
+        "AnswerRefusal",
         "PatchCounts",
         "ProofRequests",
         "PatchRequests",

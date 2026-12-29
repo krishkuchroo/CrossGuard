@@ -34,9 +34,13 @@ from crossguard_pipeline.patch_requests import (
     DEFAULT_PATCH_BUDGET_S,
     MAX_DIFF_BYTES,
     MAX_PATCH_CALLS,
+    AnswerRefusal,
     NotAsked,
+    PatchAnswer,
     PatchOptions,
     PatchRequests,
+    finding_input,
+    head_file,
     patch_candidates,
     prompts,
     propose_patches,
@@ -63,10 +67,12 @@ ID = "aaa111:0"
 PATH = "app/db.py"
 LINE = 14
 SINK = '    cur.execute(f"SELECT * FROM t WHERE id = {item_id}")'
+FIXED = '    cur.execute("SELECT * FROM t WHERE id = %s", (item_id,))'
 DIFF = (
-    f"--- a/{PATH}\n+++ b/{PATH}\n@@ -{LINE} +{LINE} @@\n"
-    f"-{SINK}\n"
-    '+    cur.execute("SELECT * FROM t WHERE id = %s", (item_id,))\n'
+    f"--- a/{PATH}\n+++ b/{PATH}\n@@ -{LINE - 3},7 +{LINE - 3},7 @@\n"
+    f" # line {LINE - 3}\n # line {LINE - 2}\n # line {LINE - 1}\n"
+    f"-{SINK}\n+{FIXED}\n"
+    f" # line {LINE + 1}\n # line {LINE + 2}\n # line {LINE + 3}\n"
 )
 MANIFEST = Manifest.model_validate(
     {
@@ -215,8 +221,9 @@ def _ctx(
     return ReviewContext(pr=pr, manifest=manifest, head_dir=head, changed_files=changed)
 
 
-def _patch(*finding_ids: str, diff: str = DIFF) -> str:
-    return json.dumps({"target_finding_ids": list(finding_ids), "unified_diff": diff})
+def _patch(finding_id: str, line: int = LINE, last: int | None = None, new: str = FIXED) -> str:
+    edit = {"first_line": line, "last_line": last or line, "new_lines": [new]}
+    return json.dumps({"finding_id": finding_id, "edits": [edit]})
 
 
 def _counts(*pairs: tuple[NotAsked, int]) -> tuple[DroppedCount, ...]:
@@ -234,7 +241,7 @@ def _asked_ids(llm: FakeLLM) -> list[str]:
 
 
 def _confirmed(count: int) -> tuple[tuple[Finding, ...], CorroborationResult]:
-    findings = tuple(_scanner(f"s{index}:0", line=index + 3) for index in range(count))
+    findings = tuple(_scanner(f"s{index}:0", line=index + 5) for index in range(count))
     return findings, _corroborated(*(_verdict(f.finding_id) for f in findings))
 
 
@@ -279,7 +286,7 @@ def test_a_confirmed_scanner_finding_gets_one_request_and_one_proposal(tmp_path:
     (request,) = llm.requests
     assert request.purpose == "patch"
     assert request.system_prompt is prompts.PATCH_SYSTEM_PROMPT
-    assert request.json_schema == PatchProposal.model_json_schema()
+    assert request.json_schema == PatchAnswer.model_json_schema()
     assert (request.seed, request.model_id) == (11, "model-under-test")
     assert result == PatchRequests(
         proposals=(PatchProposal(target_finding_ids=[ID], unified_diff=DIFF),), asked=1
@@ -416,7 +423,7 @@ def test_the_three_kinds_are_asked_in_one_sorted_order_of_finding_id(tmp_path: P
     net_new = _net_new("b:0", line=5)
     findings = (_route("c:0", line=30), net_new, _scanner("a:0"), _scanner("d:0", line=20))
     corroborated = _corroborated(_verdict("d:0"), _verdict("a:0"), net_new=(net_new,))
-    llm = FakeLLM([_patch(i) for i in ("a:0", "b:0", "c:0", "d:0")])
+    llm = FakeLLM([_patch("a:0"), _patch("b:0"), _patch("c:0", line=30), _patch("d:0")])
     result = propose_patches(
         _ctx(tmp_path), findings, corroborated, ELIGIBLE, llm, options=_options()
     )
@@ -452,34 +459,25 @@ def test_the_options_can_only_lower_the_cap(tmp_path: Path, calls: int, requests
 
 
 @pytest.mark.parametrize(
-    "answer",
+    ("answer", "word"),
     [
-        _patch(ID, "other:0"),
-        _patch("other:0"),
-        _patch(),
-        _patch(ID, ID),
-        _patch(ID, diff="+" * (MAX_DIFF_BYTES + 1)),
-        _patch(ID, diff=""),
-        json.dumps({"target_finding_ids": ID, "unified_diff": DIFF}),
-        json.dumps({"target_finding_ids": [ID], "unified_diff": DIFF, "accepted": True}),
-        _patch(ID) + " trailing words",
-        MALFORMED_NOT_JSON,
-    ],
-    ids=[
-        "two-ids",
-        "other-id",
-        "no-id",
-        "id-twice",
-        "long-diff",
-        "empty-diff",
-        "id-not-a-list",
-        "unknown-field",
-        "trailing",
-        "not-json",
+        (_patch("other:0"), AnswerRefusal.OTHER_FINDING),
+        (_patch(ID, new="+" * MAX_DIFF_BYTES), AnswerRefusal.TOO_LARGE),
+        (_patch(ID, line=3, last=2), AnswerRefusal.REVERSED_RANGE),
+        (_patch(ID, line=LINE + 11), AnswerRefusal.OUTSIDE_SHOWN_LINES),
+        (_patch(ID, new=SINK), AnswerRefusal.CHANGES_NOTHING),
+        (_patch(ID, new=f"{LINE}\t{FIXED}"), AnswerRefusal.COPIED_LINE_NUMBER),
+        (_patch(ID, new=FIXED + "\r"), AnswerRefusal.UNUSABLE_CHARACTER),
+        (
+            json.dumps({"target_finding_ids": [ID], "unified_diff": DIFF}),
+            AnswerRefusal.NOT_THE_SCHEMA,
+        ),
+        (_patch(ID) + " trailing words", AnswerRefusal.NOT_THE_SCHEMA),
+        (MALFORMED_NOT_JSON, AnswerRefusal.NOT_THE_SCHEMA),
     ],
 )
-def test_an_answer_that_is_not_one_proposal_for_the_asked_finding_is_not_valid(
-    tmp_path: Path, answer: str
+def test_an_answer_that_is_refused_is_asked_for_again_and_counted_by_its_reason(
+    tmp_path: Path, answer: str, word: AnswerRefusal
 ) -> None:
     llm = FakeLLM([answer, answer, answer, _patch(ID)])
     result = propose_patches(
@@ -489,6 +487,72 @@ def test_an_answer_that_is_not_one_proposal_for_the_asked_finding_is_not_valid(
     assert result.proposals == ()
     assert result.not_asked == _counts((NotAsked.NO_VALID_ANSWER, 1))
     assert (result.asked, result.schema_retries) == (1, 2)
+    assert result.refused_answers == (DroppedCount(word.value, 3),)
+
+
+def test_the_reasons_of_every_finding_are_counted_together_in_sorted_order(tmp_path: Path) -> None:
+    findings, corroborated = _confirmed(2)
+    first = [_patch("s0:0", new="a\rb"), MALFORMED_NOT_JSON, _patch("s0:0", line=3)]
+    llm = FakeLLM([*first, MALFORMED_NOT_JSON, _patch("s1:0", line=4)])
+    result = propose_patches(
+        _ctx(tmp_path), findings, corroborated, ELIGIBLE, llm, options=_options()
+    )
+    assert len(result.proposals) == 2 and result.not_asked == ()
+    assert result.refused_answers == (
+        DroppedCount("not-the-schema", 2),
+        DroppedCount("unusable-character", 1),
+    )
+
+
+def test_only_lines_the_call_was_shown_can_be_named(tmp_path: Path) -> None:
+    for line, kept in ((LINE - 11, 0), (LINE - 10, 1), (LINE + 10, 1), (LINE + 11, 0)):
+        llm = FakeLLM([_patch(ID, line=line)] * 3)
+        result = propose_patches(
+            _ctx(tmp_path),
+            (_scanner(),),
+            _corroborated(_verdict()),
+            ELIGIBLE,
+            llm,
+            options=_options(),
+        )
+        assert f"\n{line}\t" in llm.requests[0].input_text or not kept
+        assert len(result.proposals) == kept
+
+
+def test_a_file_with_a_carriage_return_inside_a_line_is_not_asked_about(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path, {PATH: _source().replace("# line 2\n", "# line\r2\n").encode()})
+    llm = FakeLLM([_patch(ID)])
+    result = propose_patches(
+        ctx, (_scanner(),), _corroborated(_verdict()), ELIGIBLE, llm, options=_options()
+    )
+    assert llm.requests == []
+    assert result == PatchRequests(not_asked=_counts((NotAsked.UNREADABLE_FILE, 1)))
+
+
+def test_the_lines_of_the_diff_are_those_of_a_file_with_crlf(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path, {PATH: _source().replace("\n", "\r\n").encode()})
+    llm = FakeLLM([_patch(ID)])
+    (proposal,) = propose_patch(
+        ctx, (_scanner(),), _corroborated(_verdict()), ELIGIBLE, llm, options=_options()
+    )
+    assert f"\n-{SINK}\r\n+{FIXED}\r\n" in proposal.unified_diff
+    assert "\r" not in llm.requests[0].input_text
+
+
+def test_a_file_that_is_no_longer_the_one_that_was_shown_gives_no_head_file(
+    tmp_path: Path,
+) -> None:
+    ctx = _ctx(tmp_path)
+    parts = finding_input(ctx, (_scanner(),), _scanner(), slice_line="{}", context_lines=3)
+    assert not isinstance(parts, NotAsked)
+    held = head_file(ctx, parts)
+    assert held is not None and (held.path, held.first, held.last) == (PATH, LINE - 3, LINE + 3)
+    _ctx(tmp_path, {PATH: "# one more line\n" + _source()})
+    assert head_file(ctx, parts) is None
+    _ctx(tmp_path, {PATH: "# short\n"})
+    assert head_file(ctx, parts) is None
+    (tmp_path / "head" / PATH).unlink()
+    assert head_file(ctx, parts) is None
 
 
 def test_a_valid_answer_after_an_invalid_one_is_kept_with_the_id_code_wrote(tmp_path: Path) -> None:
@@ -501,24 +565,14 @@ def test_a_valid_answer_after_an_invalid_one_is_kept_with_the_id_code_wrote(tmp_
     assert result.schema_retries == 1
 
 
-@pytest.mark.parametrize(
-    "diff",
-    [
-        "--- /dev/null\n+++ b/app/new.py\n@@ -0,0 +1 @@\n+import os\n",
-        "this is not a diff at all",
-        f"--- a/{PATH}\n+++ b/{PATH}\n@@ -1 +1 @@\n-# line 1\n+import subprocess\n",
-        "diff --git a/conftest.py b/conftest.py\nnew file mode 100644\n",
-    ],
-    ids=["creates-a-file", "not-a-diff", "adds-an-import", "start-up-file"],
-)
-def test_a_diff_is_handed_on_as_it_is_because_acceptance_is_not_decided_here(
-    tmp_path: Path, diff: str
-) -> None:
-    llm = FakeLLM([_patch(ID, diff=diff)])
+@pytest.mark.parametrize("new", ["import os", "}{ this is no Python", "# noqa", "def f(:"], ids=str)
+def test_what_a_change_does_is_not_judged_here(tmp_path: Path, new: str) -> None:
+    llm = FakeLLM([_patch(ID, new=new)])
     result = propose_patches(
         _ctx(tmp_path), (_scanner(),), _corroborated(_verdict()), ELIGIBLE, llm, options=_options()
     )
-    assert result.proposals == (PatchProposal(target_finding_ids=[ID], unified_diff=diff),)
+    (proposal,) = result.proposals
+    assert proposal.unified_diff == DIFF.replace(f"+{FIXED}\n", f"+{new}\n")
 
 
 # --- the limits, as for a proof (D-02, D-04, D-06) ------------------------------------------

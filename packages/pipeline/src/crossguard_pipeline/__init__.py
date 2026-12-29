@@ -24,8 +24,8 @@ two model calls, the caps ``MAX_PROOF_CALLS``, ``MAX_PATCH_CALLS`` and
 ``MAX_SANDBOX_RUNS``, and the scan configuration of the re-scan);
 ``run_review`` takes it as ``patch_options``. ``request_proofs`` and
 ``propose_patches`` are the two model stages with their counts
-(``ProofRequests``, ``PatchRequests``; ``NotAsked`` and ``ProofDrop`` are
-the closed lists of their reasons), and ``patch_counts`` gives the
+(``ProofRequests``, ``PatchRequests``; ``NotAsked``, ``ProofDrop`` and
+``AnswerRefusal`` are the closed lists of their reasons), and ``patch_counts`` gives the
 ``PatchCounts`` of what ``verify_patch`` returned. All of them are on
 ``ReviewOutcome`` (``proof_requests``, ``patch_requests``, ``patches``,
 ``patch_counts``). ``PatchCheck`` names the checks of a ``PatchVerification``
@@ -77,6 +77,7 @@ from .corroboration.stability import StabilityDetail
 from .oneshot import ReviewOutcome, run_review
 from .patch_acceptance.outcome import PatchCheck, PatchDetail
 from .patch_acceptance.verification import PatchCounts, patch_counts
+from .patch_requests.edits import AnswerRefusal
 from .patch_requests.material import NotAsked
 from .patch_requests.options import (
     MAX_PATCH_CALLS,
@@ -176,6 +177,7 @@ __all__ = [
     "STAGE_ORDER",
     "STUB_STAGES",
     "TOOL_PINS",
+    "AnswerRefusal",
     "AnthropicApiProvider",
     "AuditSinkPort",
     "ChangedFile",

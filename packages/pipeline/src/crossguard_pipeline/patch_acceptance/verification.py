@@ -48,6 +48,14 @@ NO_FAILED_CHECK: Final = "no-failed-check"
 """The key ``patch_counts`` files a refused result under when none of its
 checks says not passed (a result this module did not make)."""
 
+NO_KNOWN_CHECK: Final = "no-known-check"
+NO_KNOWN_DETAIL: Final = "no-known-detail"
+"""What ``patch_counts`` writes in the place of a check's name or detail that
+is no word of ``PatchCheck`` or ``PatchDetail``."""
+
+_KNOWN_CHECKS: Final = frozenset({*CHECK_ORDER, NO_FAILED_CHECK})
+_KNOWN_DETAILS: Final = frozenset(detail.value for detail in PatchDetail)
+
 _PASSED = Outcome(True)
 
 
@@ -472,6 +480,12 @@ class PatchCounts:
     refused: tuple[DroppedCount, ...] = ()
     """The results that are neither, by the name of their first check that
     is not passed, sorted by that name."""
+    refused_details: tuple[DroppedCount, ...] = ()
+    """The same results by that check and its detail, as ``name:detail``
+    (``patch.shape:too-many-lines``), sorted."""
+    unconfirmed_details: tuple[DroppedCount, ...] = ()
+    """The suggestions by the detail that says why no check could confirm
+    them (``no-check-available``), sorted."""
     sandbox_runs: int = 0
     """Calls of the sandbox port, the ones that raised included: the results
     with a ``patch.sandbox`` check that is neither ``left-out-by-cap`` nor
@@ -493,6 +507,20 @@ def _sandbox_detail(patch: PatchVerification) -> str | None:
     return None
 
 
+def _first_failed(patch: PatchVerification) -> tuple[str, str]:
+    """The name and the detail of a result's first check that is not passed.
+    Of the detail only a word of ``PatchDetail`` is handed on."""
+    for check in patch.checks:
+        if check.passed is not True:
+            known = check.detail in _KNOWN_DETAILS
+            return check.name, check.detail if known else NO_KNOWN_DETAIL
+    return NO_FAILED_CHECK, NO_KNOWN_DETAIL
+
+
+def _counted(counts: Counter[str]) -> tuple[DroppedCount, ...]:
+    return tuple(DroppedCount(reason, count) for reason, count in sorted(counts.items()))
+
+
 def patch_counts(patches: Sequence[PatchVerification]) -> PatchCounts:
     """The counts of what ``verify_proposals`` returned.
 
@@ -500,19 +528,25 @@ def patch_counts(patches: Sequence[PatchVerification]) -> PatchCounts:
     tuple, as the worker does, can compute them from what it stored. Read are
     ``accepted``, ``unverified_suggestion``, ``proof``, ``proof_holds`` and
     the names, results and details of the checks: all written by code, none
-    of them text of a diff, a proof or a tool. A result that is both a
+    of them text of a diff, a proof or a tool. In the two counts by detail a
+    word that is not of the closed lists is replaced. A result that is both a
     suggestion and accepted counts as a suggestion, as the gate reads it.
     """
     refused: Counter[str] = Counter()
+    refused_details: Counter[str] = Counter()
+    unconfirmed: Counter[str] = Counter()
     accepted = suggestions = 0
     for patch in patches:
+        failed, detail = _first_failed(patch)
         if patch.unverified_suggestion:
             suggestions += 1
+            unconfirmed[detail] += 1
         elif patch.accepted is True:
             accepted += 1
         else:
-            failed = next((c.name for c in patch.checks if c.passed is not True), NO_FAILED_CHECK)
             refused[failed] += 1
+            name = failed if failed in _KNOWN_CHECKS else NO_KNOWN_CHECK
+            refused_details[f"{name}:{detail}"] += 1
     details = [_sandbox_detail(patch) for patch in patches]
     capped = PatchDetail.LEFT_OUT_BY_CAP.value
     not_called = (None, capped, PatchDetail.CHECK_ERROR.value)
@@ -520,7 +554,9 @@ def patch_counts(patches: Sequence[PatchVerification]) -> PatchCounts:
         proposals=len(patches),
         accepted=accepted,
         suggestions=suggestions,
-        refused=tuple(DroppedCount(name, count) for name, count in sorted(refused.items())),
+        refused=_counted(refused),
+        refused_details=_counted(refused_details),
+        unconfirmed_details=_counted(unconfirmed),
         sandbox_runs=sum(1 for detail in details if detail not in not_called),
         sandbox_errors=sum(1 for d in details if d == PatchDetail.SANDBOX_ERROR.value),
         left_out_by_cap=sum(1 for detail in details if detail == capped),

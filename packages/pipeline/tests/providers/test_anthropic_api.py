@@ -15,7 +15,8 @@ from typing import Any, cast
 
 import pytest
 
-from crossguard_contracts import PatchProposal, ProofTest, Provider, Verdict
+from crossguard_contracts import ProofTest, Provider, Verdict
+from crossguard_pipeline.patch_requests import PatchAnswer
 from crossguard_pipeline.ports import LLMError, LLMErrorKind, LLMRequest
 from crossguard_pipeline.providers import anthropic_api, errors, select
 from crossguard_pipeline.providers.anthropic_api import AnthropicApiProvider, accepted_schema
@@ -180,7 +181,7 @@ def _keywords(node: object, *, names: bool = False) -> set[str]:
     return found
 
 
-@pytest.mark.parametrize("contract", [Verdict, PatchProposal, ProofTest])
+@pytest.mark.parametrize("contract", [Verdict, PatchAnswer, ProofTest])
 def test_sent_schema_has_no_keyword_the_documentation_says_is_refused(contract: Any) -> None:
     schema: dict[str, object] = contract.model_json_schema()
 

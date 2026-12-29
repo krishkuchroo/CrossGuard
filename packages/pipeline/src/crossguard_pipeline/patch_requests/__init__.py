@@ -3,19 +3,21 @@
 A proof and a patch are data a model wrote after reading untrusted code. This
 package fixes by code which findings a model is asked about (``select``),
 what each call is shown (``material``), how the request is made (``call``,
-``prompts``, ``options``), what is kept of an answer (``validate``) and
-which proofs may be handed on (``proof_rules``). ``run`` puts them together
-and counts what was left out.
+``prompts``, ``options``), what is kept of an answer (``validate``), how a
+patch answer becomes a diff (``edits``) and which proofs may be handed on
+(``proof_rules``). ``run`` puts them together and counts what was left out.
 
 Nothing here decides whether a patch is accepted, applies one or runs a test.
 The two system prompts are not exported from here: other packages may record
 a prompt's version name and nothing of its text.
 """
 
+from .edits import MAX_EDITS, AnswerRefusal, HeadFile, LineEdit, PatchAnswer
 from .material import (
     REQUIRES_KEY,
     NotAsked,
     finding_input,
+    head_file,
     patch_slice,
     proof_paths,
     proof_slice,
@@ -52,6 +54,7 @@ __all__ = [
     "DEFAULT_PROOF_BUDGET_S",
     "MAX_ANSWER_BYTES",
     "MAX_DIFF_BYTES",
+    "MAX_EDITS",
     "MAX_PATCH_CALLS",
     "MAX_PROOF_CALLS",
     "MAX_PROOF_SOURCE_BYTES",
@@ -62,13 +65,18 @@ __all__ = [
     "REQUIRES_KEY",
     "RUNNER_SHADOW_NAMES",
     "STARTUP_NAMES",
+    "AnswerRefusal",
+    "HeadFile",
+    "LineEdit",
     "NotAsked",
+    "PatchAnswer",
     "PatchOptions",
     "PatchRequests",
     "ProofDrop",
     "ProofRequests",
     "ReasonCount",
     "finding_input",
+    "head_file",
     "parse_patch",
     "parse_proof",
     "patch_candidates",

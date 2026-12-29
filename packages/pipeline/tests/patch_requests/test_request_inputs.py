@@ -240,9 +240,9 @@ def _proof(finding_id: str = "n1:0") -> str:
     )
 
 
-def _patch(finding_id: str) -> str:
-    diff = f"--- a/{PATH}\n+++ b/{PATH}\n@@ -{LINE} +{LINE} @@\n-old\n+new\n"
-    return json.dumps({"target_finding_ids": [finding_id], "unified_diff": diff})
+def _patch(finding_id: str, line: int = LINE, new: str = "new") -> str:
+    edit = {"first_line": line, "last_line": line, "new_lines": [new]}
+    return json.dumps({"finding_id": finding_id, "edits": [edit]})
 
 
 def _delimiter(input_text: str) -> str:
@@ -286,7 +286,9 @@ def _both(
     asked_proofs = [f.finding_id for f in findings if f.kind is FindingKind.LLM_NET_NEW]
     llm = FakeLLM([_proof(i) for i in sorted(asked_proofs)])
     proofs = request_proofs(ctx, findings, corroborated, ELIGIBLE, llm, options=_options())
-    llm.push(*(_patch(f.finding_id) for f in sorted(findings, key=lambda f: f.finding_id)))
+    for finding in sorted(findings, key=lambda f: f.finding_id):
+        assert finding.lines is not None
+        llm.push(_patch(finding.finding_id, finding.lines.start))
     patches = propose_patches(ctx, findings, corroborated, ELIGIBLE, llm, options=_options())
     return llm, proofs, patches
 
@@ -404,7 +406,7 @@ def test_the_proof_call_is_given_nothing_of_a_patch(tmp_path: Path) -> None:
         "test_paths": ["tests/**"],
     }
     assert "finding_requires" not in proof_request.input_text
-    assert "unified_diff" not in json.dumps(proof_request.json_schema)
+    assert "new_lines" not in json.dumps(proof_request.json_schema)
     for name in ("request_proofs", "proof_candidates", "proof_slice", "proof_refusal"):
         signature = inspect.signature(getattr(package, name))
         assert not any("patch" in p.lower() or "propos" in p.lower() for p in signature.parameters)
@@ -745,10 +747,8 @@ def test_through_run_review_every_proof_request_comes_before_the_first_patch_req
             "test_source": "def test_x(client):\n    assert client is not None\n",
         }
     )
-    patches = [
-        json.dumps({"target_finding_ids": [i], "unified_diff": "--- a/x\n+++ b/x\n"})
-        for i in sorted((shell_id, claim_id))
-    ]
+    # Both patches are ones that no check lets through: the file does not parse any more.
+    patches = [_patch(i, 5, "}") for i in sorted((shell_id, claim_id))]
     after, llm = run("after", [_verdict_for(shell_id), proof, *patches], patch_stages=True)
 
     purposes = [request.purpose for request in llm.requests]

@@ -1,16 +1,20 @@
-"""Reading the answer of a proof or a patch call: a strict contract object
-within this package's caps, or nothing (spec 5.1).
+"""Reading the answer of a proof or a patch call: a strict object within this
+package's caps, or nothing (spec 5.1).
 
 An answer is untrusted text written by a model that read untrusted text. The
 two functions here are the only place it is read. Each keeps an answer only
-when it is exactly one ``ProofTest`` or ``PatchProposal`` that names the one
-finding the call asked about, and returns a new contract object in which code
-wrote the finding id and the other fields are the answer's, unchanged. Nothing
-of an answer is repaired, cut or completed.
+when it is exactly one object of its schema that names the one finding the
+call asked about, and returns a new contract object in which code wrote the
+finding id. Nothing of an answer is repaired, cut or completed.
 
-Why an answer was refused is not reported: no text of an answer goes into an
-error, a log or a count. What a kept proof or diff says is judged elsewhere
-(``proof_rules`` for a proof; the acceptance checks for a diff).
+A proof is a ``ProofTest``, whose other fields are the answer's, unchanged. A
+patch is a ``PatchAnswer``: line numbers and new lines, from which
+``edits.build_diff`` makes the diff of the ``PatchProposal``.
+
+No text of an answer goes into an error, a log or a count. Why a patch answer
+was refused is told as one word of a closed list (``AnswerRefusal``). What a
+kept proof or diff says is judged elsewhere (``proof_rules`` for a proof; the
+acceptance checks for a diff).
 """
 
 from __future__ import annotations
@@ -18,6 +22,8 @@ from __future__ import annotations
 from typing import Final
 
 from crossguard_contracts import PatchProposal, ProofTest
+
+from .edits import AnswerRefusal, HeadFile, PatchAnswer, build_diff
 
 MAX_ANSWER_BYTES: Final = 200_000
 """A raw answer of more UTF-8 bytes is not read at all. Room for either text
@@ -27,7 +33,7 @@ MAX_PROOF_SOURCE_BYTES: Final = 20_000
 """The most UTF-8 bytes of a proof's ``test_source``."""
 
 MAX_DIFF_BYTES: Final = 20_000
-"""The most UTF-8 bytes of a proposal's ``unified_diff``."""
+"""The most UTF-8 bytes of the diff built for a proposal."""
 
 
 def _too_long(raw: str) -> bool:
@@ -64,27 +70,31 @@ def parse_proof(raw: str, finding_id: str) -> ProofTest | None:
         return None
 
 
-def parse_patch(raw: str, finding_id: str) -> PatchProposal | None:
-    """The answer as a ``PatchProposal`` for ``finding_id`` alone, or ``None``.
+def parse_patch(raw: str, finding_id: str, head: HeadFile) -> PatchProposal | AnswerRefusal:
+    """A ``PatchProposal`` for ``finding_id`` alone, whose diff code built from
+    the answer, or the word that says why there is none.
 
-    ``None`` when the text is over ``MAX_ANSWER_BYTES``, is not one strict
-    ``PatchProposal``, cannot be written back as JSON, has a ``unified_diff``
-    over ``MAX_DIFF_BYTES``, or its ``target_finding_ids`` is anything but the
-    one-element list of ``finding_id``. Whether the diff is a diff, and what
-    it changes, is not looked at here.
+    Refused: a text over ``MAX_ANSWER_BYTES``; one that is not one strict
+    ``PatchAnswer`` (no coercion, no unknown field, nothing after the
+    document); another finding than ``finding_id``; what ``build_diff``
+    refuses; and a built diff over ``MAX_DIFF_BYTES``. What the diff changes
+    is judged by the acceptance checks and not here.
 
-    Anchor: ``finding_id`` is the id of the one finding code put into the
-    request. The returned object carries that id as code holds it.
+    Anchors: ``finding_id`` is the id of the one finding code put into the
+    request, and ``head`` the file code read and showed. The returned object
+    carries both as code holds them.
     """
     try:
         if _too_long(raw):
-            return None
-        answer = PatchProposal.model_validate_json(raw, strict=True)
-        answer.model_dump_json()
-        if len(answer.unified_diff.encode("utf-8")) > MAX_DIFF_BYTES:
-            return None
-        if answer.target_finding_ids != [finding_id]:
-            return None
-        return PatchProposal(target_finding_ids=[finding_id], unified_diff=answer.unified_diff)
+            return AnswerRefusal.TOO_LARGE
+        answer = PatchAnswer.model_validate_json(raw, strict=True)
+        if answer.finding_id != finding_id:
+            return AnswerRefusal.OTHER_FINDING
+        diff = build_diff(head, answer.edits)
+        if isinstance(diff, AnswerRefusal):
+            return diff
+        if len(diff.encode("utf-8")) > MAX_DIFF_BYTES:
+            return AnswerRefusal.TOO_LARGE
+        return PatchProposal(target_finding_ids=[finding_id], unified_diff=diff)
     except (ValueError, RecursionError):
-        return None
+        return AnswerRefusal.NOT_THE_SCHEMA

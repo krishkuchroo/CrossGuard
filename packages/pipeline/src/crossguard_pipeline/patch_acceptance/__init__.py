@@ -53,6 +53,8 @@ from .tree import (
 from .verification import (
     CHECK_ORDER,
     NO_FAILED_CHECK,
+    NO_KNOWN_CHECK,
+    NO_KNOWN_DETAIL,
     PatchCounts,
     patch_counts,
     verify_proposals,
@@ -67,6 +69,8 @@ __all__ = [
     "MAX_PATCH_BYTES",
     "NO_CONFIRMING_CHECK",
     "NO_FAILED_CHECK",
+    "NO_KNOWN_CHECK",
+    "NO_KNOWN_DETAIL",
     "RESCAN_SCANNERS",
     "RUNNER_SHADOW_NAMES",
     "STARTUP_FILE_NAMES",

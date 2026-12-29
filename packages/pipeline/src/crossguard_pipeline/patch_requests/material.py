@@ -42,6 +42,7 @@ from ..scanning.fs import read_regular
 from ..types import ChangedFile, ReviewContext
 from ..verifier.material import manifest_slice, usable_path
 from ..verifier.prompt import FileLines, FindingEntry, FixedParts, InputParts, json_line
+from .edits import HeadFile
 
 _SNIFF_BYTES: Final = 256
 
@@ -65,7 +66,8 @@ class NotAsked(StrEnum):
     UNREADABLE_FILE = "unreadable-file"
     """No text could be read: an invalid path, a symlink, a missing file, a
     file over the size limit or one that is not UTF-8 text, or a first line
-    the file does not have."""
+    the file does not have. For a patch also a file with a carriage return
+    inside a line, whose lines ``git`` counts otherwise."""
     NO_LOCATION = "no-location"
     """The finding names no file or no lines."""
     NO_TEST_SURFACE = "no-test-surface"
@@ -107,12 +109,10 @@ def _on_secret_path(manifest: Manifest, changed_files: Sequence[ChangedFile], pa
     return any(match_any(manifest.secret_paths, name) for name in names)
 
 
-def _head_lines(root: Path | None, path: str, max_bytes: int) -> tuple[str, ...] | None:
-    """The head file's lines as the verify stage counts them, or ``None``.
-
-    ``None`` for no checkout, anything but a regular file reached without a
-    symlink, a file over ``max_bytes``, a NUL byte and bytes that are not UTF-8.
-    """
+def _head_bytes(root: Path | None, path: str, max_bytes: int) -> bytes | None:
+    """The head file, or ``None`` for no checkout, anything but a regular file
+    reached without a symlink, a file over ``max_bytes``, a NUL byte and bytes
+    that are not UTF-8."""
     if root is None:
         return None
     try:
@@ -125,6 +125,11 @@ def _head_lines(root: Path | None, path: str, max_bytes: int) -> tuple[str, ...]
         data.decode("utf-8")
     except UnicodeDecodeError:
         return None
+    return data
+
+
+def _lines_of(path: str, data: bytes) -> tuple[str, ...]:
+    """The lines of a head file as the verify stage counts them."""
     python = is_python_file(path, data[:_SNIFF_BYTES])
     return tuple(line.decode("utf-8") for line in split_lines(data, python=python))
 
@@ -171,8 +176,9 @@ def finding_input(
     manifest = ctx.manifest or Manifest()
     if _on_secret_path(manifest, ctx.changed_files, file):
         return NotAsked.SECRET_PATH
-    text = _head_lines(ctx.head_dir, file, manifest.gate.limits.max_file_bytes)
-    if text is None or lines.start > len(text):
+    data = _head_bytes(ctx.head_dir, file, manifest.gate.limits.max_file_bytes)
+    text = () if data is None else _lines_of(file, data)
+    if lines.start > len(text):
         return NotAsked.UNREADABLE_FILE
     around = max(0, context_lines)
     first, last = max(1, lines.start - around), min(len(text), lines.end + around)
@@ -191,6 +197,25 @@ def finding_input(
         ),
         files=(FileLines(path=file, ranges=((first, last),), texts=text[first - 1 : last]),),
     )
+
+
+def head_file(ctx: ReviewContext, parts: InputParts) -> HeadFile | None:
+    """The whole head file of a patch call, for the diff that is built from the
+    answer, with the lines ``parts`` shows of it.
+
+    ``None`` when the file cannot be read, when the lines at those numbers are
+    not the ones ``parts`` holds, and for a file ``HeadFile.of`` refuses.
+
+    Anchors: the path and the numbers are the ones code put into ``parts``;
+    the bytes are the head checkout's, read as ``finding_input`` reads them.
+    """
+    (shown,) = parts.files
+    ((first, last),) = shown.ranges
+    limit = (ctx.manifest or Manifest()).gate.limits.max_file_bytes
+    data = _head_bytes(ctx.head_dir, shown.path, limit)
+    if data is None or _lines_of(shown.path, data)[first - 1 : last] != shown.texts:
+        return None
+    return HeadFile.of(shown.path, data, (first, last))
 
 
 def proof_paths(manifest: Manifest | None) -> tuple[str, ...]:

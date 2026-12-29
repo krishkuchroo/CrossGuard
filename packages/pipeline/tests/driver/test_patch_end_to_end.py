@@ -66,7 +66,7 @@ from crossguard_pipeline import (
     run_review,
     stages,
 )
-from crossguard_pipeline.patch_requests import prompts
+from crossguard_pipeline.patch_requests import LineEdit, PatchAnswer, prompts
 from crossguard_testkit import FakeGitHub, FakeLLM, FakePatchSandbox, RecordingAuditSink
 from crossguard_testkit.fake_llm import Scripted
 from crossguard_testkit.fixtures import load_webhook
@@ -458,10 +458,22 @@ def _diff(after: str, before: str = HEAD, path: str = PATH) -> str:
     return "".join(lines)
 
 
-def _proposal(
-    finding_id: str, after: str = FIXED, before: str = HEAD, path: str = PATH
-) -> Scripted:
-    return PatchProposal(target_finding_ids=[finding_id], unified_diff=_diff(after, before, path))
+def _answer(finding_id: str, after: str = FIXED, before: str = HEAD) -> PatchAnswer:
+    """The answer of the patch call that turns ``before`` into ``after``. Lines
+    are added by giving back the line before them, or the first line of the file."""
+    old, new = before.splitlines(), after.splitlines()
+    edits: list[LineEdit] = []
+    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
+    for tag, start, end, new_start, new_end in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag == "insert" and start:
+            start, new_start = start - 1, new_start - 1
+        elif tag == "insert":
+            end, new_end = end + 1, new_end + 1
+        lines = new[new_start:new_end]
+        edits.append(LineEdit(first_line=start + 1, last_line=end, new_lines=lines))
+    return PatchAnswer(finding_id=finding_id, edits=edits)
 
 
 def _v3(
@@ -476,7 +488,7 @@ def _v3(
     proposal that turns the file into ``after``."""
     ctx, config = _ctx(tmp_path), _config(rule)
     finding_id = _finding_id(ctx, config, tmp_path)
-    return _run(ctx, config, [_confirmed(finding_id), _proposal(finding_id, after)], sandbox)
+    return _run(ctx, config, [_confirmed(finding_id), _answer(finding_id, after)], sandbox)
 
 
 def _no_patch(run: Run, finding: Finding) -> None:
@@ -662,20 +674,21 @@ def test_a_pre_existing_finding_in_the_same_file_does_not_stand_in_the_way(
     ctx = _ctx(tmp_path, {OLD_PATH: OLD + added}, base={**BASE, OLD_PATH: OLD})
     config = _config()
     finding_id = _finding_id(ctx, config, tmp_path)
-    proposal = _proposal(
-        finding_id, OLD + added.replace(BUILT, PARAMETERISED), OLD + added, OLD_PATH
-    )
+    fixed = OLD + added.replace(BUILT, PARAMETERISED)
+    answer = _answer(finding_id, fixed, OLD + added)
     verdict = _confirmed(finding_id)
     verdict.verdicts[0] = verdict.verdicts[0].model_copy(
         update={"cited_file": OLD_PATH, "cited_lines": LineRange(start=7, end=7)}
     )
 
-    run = _run(ctx, config, [verdict, proposal])
+    run = _run(ctx, config, [verdict, answer])
 
     kept = [f for f in run.outcome.record.findings if f.novelty is Novelty.PRE_EXISTING]
     assert [f.file for f in kept] == [OLD_PATH]
     finding = run.new()
-    assert run.decided(finding).accepted_patch == proposal
+    assert run.decided(finding).accepted_patch == PatchProposal(
+        target_finding_ids=[finding_id], unified_diff=_diff(fixed, OLD + added, OLD_PATH)
+    )
     assert len(run.sandbox.requests) == 1
 
 
@@ -690,8 +703,54 @@ def test_a_sandbox_port_that_raises_ends_the_run_with_its_conclusion_and_no_patc
     counts = run.outcome.patch_counts
     assert (counts.proposals, counts.accepted, counts.sandbox_errors) == (1, 0, 1)
     assert counts.refused == (DroppedCount("patch.sandbox", 1),)
+    assert counts.refused_details == (DroppedCount("patch.sandbox:sandbox-error", 1),)
     for text in run.stored():
         assert "MARKER_RAISED_2291" not in text and "RuntimeError" not in text
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (HEAD.replace("\n", "\r\n"), FIXED.replace("\n", "\r\n")),
+        (HEAD.rstrip("\n"), FIXED.rstrip("\n")),
+        (
+            HEAD.replace("def ", "NOTE = 1\n\n\ndef "),
+            FIXED.replace("def ", "NOTE = 2\n\n\ndef "),
+        ),
+    ],
+    ids=["crlf", "no-final-newline", "two-ranges"],
+)
+def test_a_patch_built_from_an_answer_goes_through_every_check(
+    tmp_path: Path, before: str, after: str
+) -> None:
+    ctx, config = _ctx(tmp_path, {PATH: before}), _config()
+    finding_id = _finding_id(ctx, config, tmp_path)
+    line = before.split("\n").index(next(x for x in before.split("\n") if QUOTE in x)) + 1
+    verdict = _confirmed(finding_id)
+    verdict.verdicts[0] = verdict.verdicts[0].model_copy(
+        update={"cited_lines": LineRange(start=line, end=line)}
+    )
+    answer = _answer(finding_id, after, before)
+    assert len(answer.edits) == (2 if "NOTE" in before else 1)
+
+    run = _run(ctx, config, [verdict, answer])
+
+    assert run.outcome.patch_counts == PatchCounts(proposals=1, accepted=1, sandbox_runs=1)
+    assert run.outcome.patch_requests.refused_answers == ()
+    accepted = run.decided(run.new()).accepted_patch
+    assert (
+        accepted is not None
+        and accepted.unified_diff == run.outcome.patches[0].proposal.unified_diff
+    )
+
+
+def test_a_refused_patch_says_which_check_and_why_on_the_outcome(tmp_path: Path) -> None:
+    run = _v3(tmp_path, REMOVED)
+
+    counts = run.outcome.patch_counts
+    assert counts.refused == (DroppedCount("patch.original-finding", 1),)
+    assert counts.refused_details == (DroppedCount("patch.original-finding:sink-gone", 1),)
+    assert counts.unconfirmed_details == ()
 
 
 # ------------------------------------------------------------------ no check could confirm
@@ -736,9 +795,9 @@ def _net_new_run(tmp_path: Path, result: PatchSandboxResult) -> Run:
     )
     finding_id = learn.new(FindingKind.LLM_NET_NEW).finding_id
     proof = ProofTest(target_finding_id=finding_id, test_file=PROOF_PATH, test_source=PROOF_SOURCE)
-    proposal = _proposal(finding_id, LEDGER_FIXED, LEDGER_HEAD, LEDGER)
+    answer = _answer(finding_id, LEDGER_FIXED, LEDGER_HEAD)
     ctx = _ctx(tmp_path / "run", {LEDGER: LEDGER_HEAD}, manifest=LEDGER_MANIFEST)
-    return _run(ctx, _config(), [_claim(), proof, proposal], FakePatchSandbox(result))
+    return _run(ctx, _config(), [_claim(), proof, answer], FakePatchSandbox(result))
 
 
 def test_success_criteria_1_and_2_a_proof_is_asked_for_before_any_patch_and_counts_when_it_holds(
@@ -826,8 +885,8 @@ def _route_run(tmp_path: Path, after: str) -> Run:
     (violation,) = [
         f for f in stages.manifest_checks(ctx) if f.kind is FindingKind.ROUTE_AUTH_VIOLATION
     ]
-    proposal = _proposal(violation.finding_id, after, HEAD_ADMIN, ADMIN_PATH)
-    return _run(ctx, _config(), [Verdict(), proposal])
+    answer = _answer(violation.finding_id, after, HEAD_ADMIN)
+    return _run(ctx, _config(), [Verdict(), answer])
 
 
 def test_a_route_without_its_dependency_stays_blocking_and_carries_the_accepted_patch(
@@ -871,5 +930,9 @@ def test_the_outcome_counts_an_accepted_patch_and_a_suggestion(tmp_path: Path) -
     assert accepted.proof_requests == ProofRequests()
 
     suggested = _v3(tmp_path / "suggested", rule=OWN_RULE).outcome
-    assert suggested.patch_counts == PatchCounts(proposals=1, suggestions=1)
+    assert suggested.patch_counts == PatchCounts(
+        proposals=1,
+        suggestions=1,
+        unconfirmed_details=(DroppedCount("no-check-available", 1),),
+    )
     assert suggested.patch_counts.sandbox_runs == 0

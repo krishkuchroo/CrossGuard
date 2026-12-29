@@ -55,6 +55,8 @@ from crossguard_pipeline import (
 from crossguard_pipeline.patch_acceptance import (
     CHECK_ORDER,
     NO_FAILED_CHECK,
+    NO_KNOWN_CHECK,
+    NO_KNOWN_DETAIL,
     PatchCounts,
     PatchDetail,
     check_place,
@@ -1264,6 +1266,12 @@ def test_the_counts_say_what_happened_to_every_proposal(tmp_path: Path) -> None:
             DroppedCount("patch.original-finding", 1),
             DroppedCount("patch.target", 1),
         ),
+        refused_details=(
+            DroppedCount("patch.added-lines:adds-import", 1),
+            DroppedCount("patch.original-finding:sink-gone", 1),
+            DroppedCount("patch.target:unknown-finding", 1),
+        ),
+        unconfirmed_details=(DroppedCount("excluded-form", 1),),
         sandbox_runs=2,
         sandbox_errors=0,
         left_out_by_cap=0,
@@ -1272,6 +1280,64 @@ def test_the_counts_say_what_happened_to_every_proposal(tmp_path: Path) -> None:
     )
     adapter = TypeAdapter(PatchCounts)
     assert adapter.validate_json(adapter.dump_json(patch_counts(patches))) == patch_counts(patches)
+
+
+def _judged(*checks: Check, suggestion: bool = False) -> PatchVerification:
+    proposal = PatchProposal(target_finding_ids=["x:0"], unified_diff=_diff(FIXED))
+    return PatchVerification(
+        proposal=proposal, accepted=False, checks=checks, unverified_suggestion=suggestion
+    )
+
+
+def test_two_reasons_of_one_check_are_told_apart() -> None:
+    shape = [
+        _judged(Check(name="patch.shape", passed=False, detail=word))
+        for word in ("too-many-lines", "other-file", "too-many-lines")
+    ]
+    counts = patch_counts(shape)
+    assert counts.refused == (DroppedCount("patch.shape", 3),)
+    assert counts.refused_details == (
+        DroppedCount("patch.shape:other-file", 1),
+        DroppedCount("patch.shape:too-many-lines", 2),
+    )
+
+
+@pytest.mark.parametrize("detail", list(PatchDetail))
+def test_every_detail_word_reaches_the_counts(detail: PatchDetail) -> None:
+    line = Check(name="patch.place", passed=False, detail=detail.value)
+    assert patch_counts([_judged(line)]).refused_details == (
+        DroppedCount(f"patch.place:{detail.value}", 1),
+    )
+    assert patch_counts([_judged(line, suggestion=True)]).unconfirmed_details == (
+        DroppedCount(detail.value, 1),
+    )
+
+
+def test_a_name_or_a_detail_that_is_no_word_of_the_lists_is_not_repeated() -> None:
+    odd = [
+        _judged(Check(name="patch.shape", passed=False, detail=DIFF_MARKER)),
+        _judged(Check(name="patch.shape", passed=False)),
+        _judged(Check(name=DIFF_MARKER, passed=False, detail="other-file")),
+        _judged(),
+        _judged(Check(name="patch.shape", passed=False, detail=DIFF_MARKER), suggestion=True),
+    ]
+    counts = patch_counts(odd)
+    assert counts.refused_details == (
+        DroppedCount(f"{NO_FAILED_CHECK}:{NO_KNOWN_DETAIL}", 1),
+        DroppedCount(f"{NO_KNOWN_CHECK}:other-file", 1),
+        DroppedCount(f"patch.shape:{NO_KNOWN_DETAIL}", 2),
+    )
+    assert counts.unconfirmed_details == (DroppedCount(NO_KNOWN_DETAIL, 1),)
+    assert DIFF_MARKER not in repr((counts.refused_details, counts.unconfirmed_details))
+
+
+def test_the_details_add_up_to_the_refusals_and_the_suggestions() -> None:
+    failed = Check(name="patch.applies", passed=False, detail="does-not-apply")
+    none = Check(name="patch.original-finding", passed=False, detail="no-check-available")
+    counts = patch_counts([_judged(failed), _judged(none, suggestion=True), _judged(none)])
+    assert sum(entry.count for entry in counts.refused_details) == 2
+    assert sum(entry.count for entry in counts.refused) == 2
+    assert sum(entry.count for entry in counts.unconfirmed_details) == counts.suggestions == 1
 
 
 def test_the_counts_of_nothing_are_the_defaults() -> None:

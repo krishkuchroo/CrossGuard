@@ -20,6 +20,18 @@ A new run asks the model again, so such a finding can change between "blocked" a
 
 C2 confirms a small set of forms that are known to be safe and refuses everything else. A form it refuses wrongly stays open for a person.
 
+## How a patch comes about
+
+The model gives line numbers and the new lines, and code builds the unified diff from the head file. The model names no file and writes no context. An answer is refused, never repaired, when it
+
+- names a line it was not shown, a range that ends before it starts, or one line twice;
+- holds a line break, a control character or a character nobody sees in a new line, or starts one with the line number of the input;
+- replaces lines that end in two different ways, changes nothing, or is too large.
+
+A file with a carriage return inside a line is not asked about, since `git` counts its lines otherwise.
+
+A diff that code built is checked like any other: it has to pass every acceptance check and then the tests. `PatchRequests.refused_answers` counts the refused answers by reason. `PatchCounts.refused_details` names the check that refused a patch and why, and `unconfirmed_details` says why a suggestion could not be confirmed.
+
 ## Known gaps
 
 **C2 reads the file of the finding and no other.** So it does not see:

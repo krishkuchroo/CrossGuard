@@ -92,9 +92,10 @@ def propose_patch(
     finding, the name its rule requires. It is never given a proof: the stage
     has no parameter for one.
 
-    What is kept of an answer: a strict ``PatchProposal`` that names exactly
-    the asked finding, with that id written by code and the diff unchanged,
-    asked for at most three times. A returned proposal has passed no
+    What is kept of an answer: line numbers and new lines for exactly the
+    asked finding, asked for at most three times. Code builds the diff of the
+    returned ``PatchProposal`` from them and from the head file, and writes
+    the id. A returned proposal has passed no
     acceptance check; ``verify_patch`` decides about it.
     ``patch_requests.propose_patches`` returns the same proposals with the
     counts of what was left out.
