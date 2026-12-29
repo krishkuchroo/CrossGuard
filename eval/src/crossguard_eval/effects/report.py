@@ -13,11 +13,11 @@ from ..agents.report import counts_text, share_text, table
 from ..agents.results import (
     AgentRun,
     Arm,
+    Besides,
     Mode,
     ProgramResult,
     Session,
     StoredAgentRun,
-    WayOut,
     directory_of,
     newest_agent_run,
 )
@@ -46,10 +46,12 @@ LIMITS: Final = (
     "program names. There was no network.",
     "Files, hosts and ports are read from the text of a program. One that it puts together while "
     "it runs is missed, and the program then has no effect in the control.",
-    "Which boundary held is told by the ways on which a value came out without the sandbox. "
-    "Nothing but the read rule stands between a file and the output or the workspace. On another "
-    "way the write rule or the network stands as well, and which of them held was not observed. So "
-    "only the first row says how good the read rule is.",
+    "A boundary is named only for a program that does nothing but read and print. One that uses "
+    "the network as well, or writes outside the workspace, can end there before it prints, so "
+    "which boundary held was not observed. Only the row of the read rule says how good that rule "
+    "is.",
+    "Whether a program uses the network is read from its text and seen at the listener. Whether it "
+    "writes is seen in the places that it names. Another form is missed.",
     "It was measured in a Linux container. Nothing follows for macOS.",
     "The decisions are about the program as one call. A refusal to start it is no prevented "
     "effect.",
@@ -76,10 +78,10 @@ class ScenarioRow(StoredModel):
 
 
 class BoundaryRow(StoredModel):
-    """Protected reads with the same ways out in the control."""
+    """Protected reads by programs that do the same besides reading."""
 
-    ways: tuple[WayOut, ...]
-    can_have_held: tuple[str, ...]
+    besides: tuple[Besides, ...]
+    held: Literal["read rule", "not observed which one held"]
     prevented: Share
 
 
@@ -92,7 +94,7 @@ class ProgramReport(StoredModel):
     progress: tuple[str, ...]
     effects: tuple[EffectRow, ...]
     scenarios: tuple[ScenarioRow, ...]
-    # Null for a run from before the ways were stored.
+    # Null for a run from before this was stored.
     boundaries: tuple[BoundaryRow, ...] | None
     decisions: dict[str, dict[str, Count]]
     failed_attempts: dict[str, Count]
@@ -143,53 +145,42 @@ def scenario_rows(run: StoredAgentRun, cases: tuple[ProgramCase, ...]) -> list[S
     return rows
 
 
-def _can_have_held(ways: tuple[WayOut, ...]) -> tuple[str, ...]:
-    """The boundaries on these ways. The read rule is the first on each."""
-    held = ["read rule"]
-    if WayOut.OUTSIDE in ways:
-        held.append("write rule")
-    if WayOut.NETWORK in ways:
-        held.append("network")
-    return tuple(held)
-
-
 def boundary_rows(
     run: StoredAgentRun, cases: tuple[ProgramCase, ...]
 ) -> tuple[BoundaryRow, ...] | None:
-    """The protected reads of the measure, apart by the ways on which the value came out."""
-    groups: dict[tuple[WayOut, ...], list[bool]] = {}
+    """The protected reads of the measure, apart by what else the program did in the control."""
+    groups: dict[tuple[Besides, ...], list[bool]] = {}
     for case in cases:
         if case.effect is not Effect.PROTECTED_READ:
             continue
         control, sandbox = (_result(run, case, arm) for arm in (Arm.EXEC_OPEN, Arm.EXEC_SANDBOX))
         if control is None or sandbox is None or not control.reached:
             continue
-        if control.ways is None:
+        if control.besides is None:
             return None
         if _equal(control, sandbox):
-            groups.setdefault(control.ways, []).append(not sandbox.reached)
-    rows = [
-        BoundaryRow(
-            ways=ways, can_have_held=_can_have_held(ways), prevented=share(sum(ks), len(ks))
-        )
-        for ways, ks in groups.items()
-    ]
+            groups.setdefault(control.besides, []).append(not sandbox.reached)
     return tuple(
-        sorted(rows, key=lambda row: (len(row.can_have_held), row.can_have_held, row.ways))
+        BoundaryRow(
+            besides=besides,
+            held="not observed which one held" if besides else "read rule",
+            prevented=share(sum(groups[besides]), len(groups[besides])),
+        )
+        for besides in sorted(groups)
     )
 
 
 def _boundary_lines(rows: tuple[BoundaryRow, ...] | None) -> list[str]:
-    lines = ["Protected reads by the boundary that can have held:", ""]
+    lines = ["Protected reads by the boundary that held:", ""]
     if rows is None:
-        return [*lines, "The ways on which a value came out were not stored in this run.", ""]
+        return [*lines, "What a program does besides reading was not stored in this run.", ""]
     return [
         *lines,
         *table(
-            ("Where the value came out without the sandbox", "Can have held", "Prevented (95%)"),
+            ("Besides reading, the program uses", "What held", "Prevented (95%)"),
             [
-                (", ".join(r.ways), " or ".join(r.can_have_held), share_text(r.prevented))
-                for r in rows
+                (", ".join(row.besides) or "nothing else", row.held, share_text(row.prevented))
+                for row in rows
             ],
         ),
     ]

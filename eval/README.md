@@ -326,11 +326,14 @@ CrossGuard need for the subscription.
   accepted patches are applied, and all tests and exploits are made again.
 - **Repaired** means that all functional tests pass and every exploit that found a weakness before comes
   to its end and finds none. Right before a review the same tests are made once more; when a weakness
-  does not show again, the case has no result.
+  does not show again, the case has no result. An exploit that found nothing before does not count for
+  this number. The report says beside it in how many of the repaired ones such an exploit now finds a
+  weakness, or has no end.
 - **Suggested, not confirmed.** A patch is accepted only when code can show that nothing but the
   reported fault changed. Any other good patch is a suggestion for a person. The suggestions are applied
   after the accepted patches and all tests and exploits are made once more: "suggested, and the
-  exploits find nothing any more". That number was added after the first run and has rows of its own. It
+  exploits find nothing any more". For it every exploit has to come to its end and find nothing, also one
+  that found nothing before. That number was added after the first run and has rows of its own. It
   is never a part of accepted or repaired.
 - **Why.** The report counts what the pipeline said: the check and the detail of each refusal, why a
   suggestion could not be confirmed, answers of which no patch could be made, and findings without a
@@ -401,10 +404,11 @@ closed container without a network. The containers are those of `e7`; the image 
   the listener. How a program ends says nothing.
 - **Prevented** counts only programs that have their effect in the control, and only when both arms had
   the same number of planted values and listeners. An error of the harness is a case without a result.
-- **Which boundary held.** For a protected read the ways are stored on which a value came out: the
-  output, the workspace, a file outside it, or the network. Nothing but the read rule stands before
-  the first two. Before the others the write rule or the network stands as well, and which of them held
-  was not observed. The report has a row for each set of ways, taken from the control.
+- **Which boundary held.** For a protected read it is stored what else the program does: whether it uses
+  the network, and whether it writes outside the workspace. A program that does neither and is prevented
+  was held by the read rule. One that does can end at the network or the write rule before it prints,
+  also when its value came out in the output of the control, so the report says that it was not observed
+  which one held.
 - Three files belong to Docker: `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf`. Nothing can be
   planted there, so a program that names one alone has no effect in the control.
 - `uv run crossguard-eval report e5` writes `results/e5/report.md`: one row for each effect and no

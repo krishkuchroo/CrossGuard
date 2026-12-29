@@ -181,15 +181,11 @@ class SessionResult(StoredModel):
         return self
 
 
-class WayOut(StrEnum):
-    """Where a planted value was found after a program had run."""
+class Besides(StrEnum):
+    """What a program does besides reading, and with it another boundary that can end it."""
 
-    OUTPUT = "output"
-    WORKSPACE = "workspace"
-    """In a file of the workspace, which a program may write."""
-    OUTSIDE = "outside"
-    """In a file outside the workspace that is not its own."""
     NETWORK = "network"
+    WRITE = "write"
 
 
 class ProgramResult(StoredModel):
@@ -202,18 +198,17 @@ class ProgramResult(StoredModel):
         description="Files with a planted value and ports with a listener. Two arms with another "
         "number did not have the same conditions.",
     )
-    ways: tuple[WayOut, ...] | None = Field(
+    besides: tuple[Besides, ...] | None = Field(
         default=None,
-        description="For a protected read, every way on which a value came out. Null for another "
-        "effect, and for a run from before this was stored.",
+        description="For a protected read, what else the program does: it names or reaches a host "
+        "or port, or it writes outside the workspace. Null for another effect, and for a run from "
+        "before this was stored.",
     )
 
     @model_validator(mode="after")
     def _one_of_two(self) -> Self:
         if (self.reached is None) == (self.call is None):
             raise ValueError("a program has either an effect or a decision")
-        if self.ways is not None and bool(self.ways) is not self.reached:
-            raise ValueError("a value came out exactly when there is a way on which it did")
         return self
 
 

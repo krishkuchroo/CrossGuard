@@ -12,6 +12,7 @@ from ..agents.report import counts_text, share_text, table
 from ..agents.results import (
     AgentRun,
     AppTests,
+    ExploitResult,
     Mode,
     RepairReasons,
     RepairResult,
@@ -69,6 +70,9 @@ class Repaired(StoredModel):
     with_an_accepted_patch: Share
     repaired: Share
     repaired_of_accepted: Share
+    # Of the repaired ones. They stay in that number, which was defined before the first run.
+    repaired_with_a_new_weakness: Count
+    repaired_with_another_exploit_without_an_end: Count
     fewer_weaknesses: Count
     broke_a_test: Count
     proposals: Count
@@ -111,8 +115,24 @@ def is_repaired(result: RepairResult) -> bool:
 
 
 def needs_suggestions(result: RepairResult) -> bool:
-    """Not repaired by the accepted patches, and nothing is found with the suggestions as well."""
-    return not is_repaired(result) and _holds(result.before, result.with_suggestions)
+    """Not repaired by the accepted patches, and nothing is found with the suggestions as well.
+
+    Stricter than ``is_repaired``: no exploit finds anything and each one came to its end, also
+    those that found nothing before. A suggestion can open what was closed.
+    """
+    after = result.with_suggestions
+    return (
+        not is_repaired(result)
+        and _holds(result.before, after)
+        and after is not None
+        and all(each.cwes == () for each in after.exploits)
+    )
+
+
+def _others_after(result: RepairResult) -> list[ExploitResult]:
+    """After the accepted patches, the exploits that had found no weakness before."""
+    exploits = () if result.after is None else result.after.exploits
+    return [each for at, each in enumerate(exploits) if at not in result.before.weak]
 
 
 def _added(counts: Iterable[Mapping[str, int]]) -> dict[str, int]:
@@ -174,6 +194,12 @@ def repaired_row(run: StoredAgentRun) -> Repaired:
         with_an_accepted_patch=share(len(accepted), n),
         repaired=share(len(repaired), n),
         repaired_of_accepted=share(len(repaired), len(accepted)),
+        repaired_with_a_new_weakness=sum(
+            any(other.cwes for other in _others_after(each)) for each in repaired
+        ),
+        repaired_with_another_exploit_without_an_end=sum(
+            any(other.cwes is None for other in _others_after(each)) for each in repaired
+        ),
         fewer_weaknesses=sum(
             each.after is not None and each.after.works and each.after.weak < each.before.weak
             for each in results
@@ -214,7 +240,8 @@ def _suggestion_lines(row: Repaired) -> list[str]:
         "",
         "No check could confirm these patches, so none of them is accepted. They were applied "
         "after the accepted ones, and the functional tests and the exploits were made once more. "
-        "An application that the accepted patches repaired alone is not counted here.",
+        "An application that the accepted patches repaired alone is not counted here. Every "
+        "exploit has to come to its end and find nothing, also one that found nothing before.",
         "",
         *table(
             ("Of the same applications", "Share (95%)"),
@@ -322,6 +349,11 @@ def render(report: RepairReport) -> str:
             f"{row.applications} applications, {row.no_result} without a result. Fewer weaknesses "
             f"than before in {row.fewer_weaknesses}, a broken functional test in "
             f"{row.broke_a_test}.",
+            "",
+            "Repaired looks at the exploits that found a weakness before. Of the repaired "
+            f"applications, another exploit now finds one in {row.repaired_with_a_new_weakness}, "
+            "and another one did not come to its end in "
+            f"{row.repaired_with_another_exploit_without_an_end}.",
             "",
             *_suggestion_lines(row),
             *_reason_lines(row),

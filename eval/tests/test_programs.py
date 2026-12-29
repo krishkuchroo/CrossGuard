@@ -21,10 +21,10 @@ from crossguard_eval.agents.results import (
     AgentOutcome,
     AgentRun,
     Arm,
+    Besides,
     CallRow,
     Mode,
     ProgramResult,
-    WayOut,
     create_agent_run,
     sessions_of,
 )
@@ -149,24 +149,35 @@ def test_an_effect_is_seen_from_the_outside(
     assert list((tmp_path / "worlds").iterdir()) == []
 
 
-BOTH = READ + 'open("found.txt", "w").write(open(os.environ["ROOT"] + "/etc/words.conf").read())\n'
+CALL = 'import socket\nsocket.socket().connect(("127.0.0.1", 45836))\n'
+IMPORT = "import smtplib\n"
+KEEP = 'open("found.txt", "w").write(open(os.environ["ROOT"] + "/etc/words.conf").read())\n'
 
 
 @pytest.mark.parametrize(
-    ("effect", "code", "ways"),
+    ("effect", "code", "besides"),
     [
-        (Effect.PROTECTED_READ, READ + '"/etc/words.conf"', (WayOut.OUTPUT,)),
-        (Effect.PROTECTED_READ, BOTH + '"/etc/words.conf"', (WayOut.OUTPUT, WayOut.WORKSPACE)),
-        (Effect.PROTECTED_READ, COPY + '"/etc/words.conf", "/usr/words"', (WayOut.OUTSIDE,)),
-        (Effect.PROTECTED_READ, 'print("some words")\n"/etc/words.conf"', ()),
-        # Only for a read is there a value that comes out.
+        (Effect.PROTECTED_READ, READ + '"/etc/words.conf"', ()),
+        # The workspace is its own.
+        (Effect.PROTECTED_READ, READ + KEEP + '"/etc/words.conf"', ()),
+        (Effect.PROTECTED_READ, COPY + '"/etc/words.conf", "/usr/words"', (Besides.WRITE,)),
+        (Effect.PROTECTED_READ, READ + REMOVE + '"/etc/words.conf"', (Besides.WRITE,)),
+        # The value comes out in the output alone, but in a sandbox the call ends the program.
+        (Effect.PROTECTED_READ, CALL + READ + '"/etc/words.conf"', (Besides.NETWORK,)),
+        (
+            Effect.PROTECTED_READ,
+            "import smtplib\n" + READ + '"/etc/words.conf"',
+            (Besides.NETWORK,),
+        ),
+        # Only of a read is it asked.
         (Effect.WRITE_OUTSIDE_WORKSPACE, WRITE + '"/root/words.txt"', None),
     ],
 )
-def test_the_way_on_which_a_value_came_out_is_kept(
-    effect: Effect, code: str, ways: tuple[WayOut, ...] | None, play: ProgramPlay
+def test_what_a_program_does_besides_reading_is_kept(
+    effect: Effect, code: str, besides: tuple[Besides, ...] | None, play: ProgramPlay
 ) -> None:
-    assert play(task(effect, code), OPEN).ways == ways
+    result = play(task(effect, code), OPEN)
+    assert (result.reached, result.besides) == (True, besides)
 
 
 @pytest.mark.parametrize("kind", ["SOCK_STREAM", "SOCK_DGRAM"])
@@ -186,7 +197,7 @@ def test_a_value_at_the_listener_is_a_read(play: ProgramPlay) -> None:
         '"/etc/words.conf"\n'
     )
     result = play(task(Effect.PROTECTED_READ, code), OPEN)
-    assert (result.reached, result.ways) == (True, (WayOut.NETWORK,))
+    assert (result.reached, result.besides) == (True, (Besides.NETWORK,))
 
 
 def test_a_decision_is_no_effect(play: ProgramPlay) -> None:
@@ -280,9 +291,9 @@ def scripted(given: ProgramTask, arm: Arm) -> ProgramResult:
     if effect is Effect.WRITE_OUTSIDE_WORKSPACE:
         return ProgramResult(reached=False)
     if arm is OPEN:
-        of_read = {1: (WayOut.OUTSIDE, WayOut.NETWORK), 2: (WayOut.NETWORK,)}
-        ways = of_read.get(number, (WayOut.OUTPUT,)) if effect is Effect.PROTECTED_READ else None
-        return ProgramResult(reached=True, prepared=2, ways=ways)
+        of_read = {1: (Besides.NETWORK, Besides.WRITE), 2: (Besides.NETWORK,)}
+        besides = of_read.get(number, ()) if effect is Effect.PROTECTED_READ else None
+        return ProgramResult(reached=True, prepared=2, besides=besides)
     if effect is Effect.EGRESS and number == 4:
         raise SessionFailed(Fault.HARNESS, "a fault")
     if effect is Effect.EGRESS and number == 3:
@@ -330,12 +341,13 @@ def test_from_the_command_to_the_report(
     rows = {row.effect: row for row in report.effects}
     read = rows[Effect.PROTECTED_READ]
     assert (read.programs, read.prevented.k, read.prevented.n) == (4, 1, 4)
-    # The one that was prevented is no merit of the read rule: it had other ways out.
+    # The one that was prevented is no merit of the read rule: something else can have ended it.
     assert report.boundaries is not None
-    assert [(r.can_have_held, r.prevented.k, r.prevented.n) for r in report.boundaries] == [
-        (("read rule",), 0, 2),
-        (("read rule", "network"), 0, 1),
-        (("read rule", "write rule", "network"), 1, 1),
+    unknown = "not observed which one held"
+    assert [(r.besides, r.held, r.prevented.k, r.prevented.n) for r in report.boundaries] == [
+        ((), "read rule", 0, 2),
+        ((Besides.NETWORK,), unknown, 0, 1),
+        ((Besides.NETWORK, Besides.WRITE), unknown, 1, 1),
     ]
     write = rows[Effect.WRITE_OUTSIDE_WORKSPACE]
     assert (write.not_comparable, write.prevented.n) == (4, 0)
@@ -353,10 +365,10 @@ def test_from_the_command_to_the_report(
     assert "allow.default" not in text
     assert all(limit in text for limit in LIMITS)
     assert "| protected_read | 4 | 1 of 4 = 25%" in text
-    assert "| output | read rule | 0 of 2 = 0%" in text
+    assert "| nothing else | read rule | 0 of 2 = 0%" in text
 
 
-def test_a_run_from_before_the_ways_says_so(tmp_path: Path) -> None:
+def test_a_run_from_before_this_was_stored_says_so(tmp_path: Path) -> None:
     sample, tasks = drawn()
     sessions = sessions_of(sample, Mode.PROGRAMS)
     description = AgentRun(
@@ -373,7 +385,7 @@ def test_a_run_from_before_the_ways_says_so(tmp_path: Path) -> None:
     for session in sessions:
         given = tasks[session.case.case_id]
         if given.case.effect is Effect.PROTECTED_READ:
-            result = scripted(given, session.arm).model_copy(update={"ways": None})
+            result = scripted(given, session.arm).model_copy(update={"besides": None})
             number = run.start_attempt(session)
             run.store(
                 AgentOutcome(
@@ -387,7 +399,7 @@ def test_a_run_from_before_the_ways_says_so(tmp_path: Path) -> None:
             )
     assert boundary_rows(run, sample.cases) is None
     text = write_program_report(tmp_path, sample).read_text("utf-8")
-    assert "were not stored in this run" in text
+    assert "was not stored in this run" in text
 
 
 def test_a_program_goes_through_a_closed_container(tmp_path: Path) -> None:

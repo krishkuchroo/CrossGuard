@@ -16,6 +16,7 @@ from crossguard_eval import cli
 from crossguard_eval.agents.boxed import BoxedApps
 from crossguard_eval.agents.harness import Fault, SessionFailed
 from crossguard_eval.agents.results import (
+    AgentOutcome,
     AgentRun,
     AppTests,
     ExploitResult,
@@ -358,6 +359,9 @@ NO_REASONS = RepairReasons(
         # What the accepted patches repair alone is no merit of a suggestion.
         (found_by((), ()), found_by((), ()), False),
         (None, found_by((22,), ()), False),
+        # Another exploit finds a weakness now, or has no end: the suggestion may have opened it.
+        (None, found_by((), (89,)), False),
+        (None, found_by((), None), False),
         (None, found_by(works=False), False),
         (None, None, False),
     ],
@@ -381,6 +385,52 @@ def test_a_suggestion_is_never_counted_as_a_repair(
     )
     assert needs_suggestions(result) is needs
     assert is_repaired(result) is (after == found_by((), ()))
+
+
+def test_a_repair_that_opens_something_else_is_named(tmp_path: Path) -> None:
+    """The number keeps the definition from before the first run, and the report says the rest."""
+    afters = [found_by((), ()), found_by((), (89,)), found_by((), None), found_by((22,), (89,))]
+    plan = plan_of("repairs", [case(number) for number in range(1, 5)], ["print(1)"])
+    sessions = sessions_of(plan, Mode.REPAIRS)
+    description = AgentRun(
+        format=1,
+        mode=Mode.REPAIRS,
+        list_sha256=plan.sha256,
+        code="a" * 40,
+        agent_version="none",
+        platform="words",
+        jobs=1,
+        started_on=date(2026, 1, 2),
+    )
+    run = create_agent_run(tmp_path, description, sessions)
+    for session, after in zip(sessions, afters, strict=True):
+        result = RepairResult(
+            before=found_by((22,), ()),
+            findings=1,
+            proposed=1,
+            accepted=1,
+            refused={},
+            applied=1,
+            after=after,
+            use=ModelUse(calls=1, input_tokens=1, output_tokens=1),
+            suggestions=0,
+            reasons=NO_REASONS,
+        )
+        number = run.start_attempt(session)
+        run.store(
+            AgentOutcome(
+                format=1,
+                case_id=session.case.case_id,
+                arm=session.arm,
+                attempt=number,
+                seconds=1.0,
+                repair=result,
+            )
+        )
+    row = repaired_row(run)
+    assert (row.repaired.k, row.repaired.n) == (3, 4)
+    assert row.repaired_with_a_new_weakness == 1
+    assert row.repaired_with_another_exploit_without_an_end == 1
 
 
 def test_the_plan_follows_from_the_pin() -> None:
@@ -512,6 +562,7 @@ def test_from_the_command_to_the_report(
     assert all(limit in text for limit in LIMITS)
     assert "| **repaired** | 1 of 2 = 50%" in text
     assert "| suggested, and the exploits find nothing any more | 1 of 2 = 50%" in text
+    assert "another exploit now finds one in 0, and another one did not" in text
     assert "no-check-available 2" in text and "patch.place:words 2" in text
 
 
