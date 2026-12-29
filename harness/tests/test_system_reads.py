@@ -278,7 +278,10 @@ def test_the_reference_names_every_path_that_is_opened(platform: Platform) -> No
         assert f"`{name}`" in text, row.path
 
 
-@pytest.mark.parametrize("target", ["/", "over", "over/a", "over/b", "over/a/home", "over/b/ws"])
+@pytest.mark.parametrize(
+    "target",
+    ["/", "over", "over/a", "over/b", "over/a/home", "over/a/home/x", "over/b/ws", "over/b/ws/x"],
+)
 @pytest.mark.parametrize("platform", ["darwin", "linux"])
 def test_an_entry_that_leads_over_a_home_or_the_workspace_is_dropped(
     real_tmp: Path, discover: Discover, platform: Platform, target: str
