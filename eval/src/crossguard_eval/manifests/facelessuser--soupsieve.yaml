@@ -1,0 +1,61 @@
+# source: https://api.github.com/repos/facelessuser/soupsieve/git/trees/144deae3721e4b02363571e4c802178059b056a4?recursive=1
+# source: https://raw.githubusercontent.com/facelessuser/soupsieve/144deae3721e4b02363571e4c802178059b056a4/README.md
+# source: https://raw.githubusercontent.com/facelessuser/soupsieve/144deae3721e4b02363571e4c802178059b056a4/docs/src/markdown/api.md
+# written: 2026-12-29
+# note: the same author wrote this manifest and the verifier
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. What matches no rule is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths: []
+
+# Authentication, cryptography, permissions.
+human_approval_paths: []
+
+routes:
+  rules: []
+  public: []
+
+# Architecture rules that the documentation itself states.
+rules:
+  - id: selector-count-is-limited
+    description: "The number of selectors in a pattern is limited to 8192 by default; max_selectors overrides the limit."
+    enforce: advise
+  - id: strict-rules-by-default
+    description: "Selector rules are strict by default and are relaxed only with the NOSTRICT flag."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers:
+    - "soupsieve.escape"
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

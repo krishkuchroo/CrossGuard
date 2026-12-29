@@ -1,0 +1,77 @@
+# source: https://api.github.com/repos/docutils/docutils/git/trees/7736f5a7cdf287b85204d5ffe50b141e97bf7448?recursive=1
+# source: https://raw.githubusercontent.com/docutils/docutils/7736f5a7cdf287b85204d5ffe50b141e97bf7448/docutils/README.rst
+# source: https://raw.githubusercontent.com/docutils/docutils/7736f5a7cdf287b85204d5ffe50b141e97bf7448/docutils/docs/api/publisher.rst
+# source: https://raw.githubusercontent.com/docutils/docutils/7736f5a7cdf287b85204d5ffe50b141e97bf7448/docutils/docs/user/config.rst
+# source: https://raw.githubusercontent.com/docutils/docutils/7736f5a7cdf287b85204d5ffe50b141e97bf7448/docutils/docs/user/tools.rst
+# source: https://raw.githubusercontent.com/docutils/docutils/7736f5a7cdf287b85204d5ffe50b141e97bf7448/sandbox/README.txt
+# written: 2026-12-29
+# note: the same author wrote this manifest and the verifier
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. What matches no rule is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+  - pattern: "docutils/test/**"
+    surface: test
+  - pattern: "docutils/docs/**"
+    surface: docs
+  - pattern: "docutils/tools/dev/**"
+    surface: tooling
+  - pattern: "docutils/tools/test/**"
+    surface: test
+  - pattern: "sandbox/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "docutils/docutils/parsers/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths: []
+
+routes:
+  rules: []
+  public: []
+
+# Architecture rules that the documentation itself states.
+rules:
+  - id: file-insertion-can-be-disabled
+    description: "With file_insertion_enabled off, directives that insert the contents of external files are replaced by a warning."
+    enforce: advise
+  - id: raw-can-be-disabled
+    description: "With raw_enabled off, the raw directive is replaced by a warning."
+    enforce: advise
+  - id: line-length-is-limited
+    description: "Input lines and substitution definitions longer than line_length_limit are replaced by a warning."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

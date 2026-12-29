@@ -734,7 +734,7 @@ after the day. 164 of them name a CVE, a CWE and exactly one fix commit:
 
 So the set takes every Python package. It is no longer about web frameworks alone, and its numbers are not to
 be added to those of `cve`. No case is in both.
-Its projects have no manifest yet, and `run` names the missing ones and refuses.
+The manifests of its 12 projects were written from the README, the documentation and the list of folders at the commit before each fix, without being told which advisories the set has. For six projects the writer remembered some older vulnerability and wrote from the documentation alone; the documentation of `lxml_html_clean` names a limit of the library itself, which the writer read and did not use.
 
 A commit says its own dates. A fix that lay open in a pull request before the cutoff and was merged as a
 new commit afterwards is not seen.

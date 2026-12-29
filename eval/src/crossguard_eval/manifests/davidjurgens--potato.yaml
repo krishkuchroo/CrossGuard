@@ -1,0 +1,86 @@
+# source: https://api.github.com/repos/davidjurgens/potato/git/trees/37b54a7640b2c6b3680c76f5a3bdeb758c35ff9d?recursive=1
+# source: https://raw.githubusercontent.com/davidjurgens/potato/37b54a7640b2c6b3680c76f5a3bdeb758c35ff9d/README.md
+# source: https://raw.githubusercontent.com/davidjurgens/potato/37b54a7640b2c6b3680c76f5a3bdeb758c35ff9d/docs/llms.txt
+# source: https://raw.githubusercontent.com/davidjurgens/potato/37b54a7640b2c6b3680c76f5a3bdeb758c35ff9d/docs/auth-users/password_management.md
+# source: https://raw.githubusercontent.com/davidjurgens/potato/37b54a7640b2c6b3680c76f5a3bdeb758c35ff9d/docs/auth-users/sso_authentication.md
+# source: https://raw.githubusercontent.com/davidjurgens/potato/37b54a7640b2c6b3680c76f5a3bdeb758c35ff9d/docs/auth-users/roles_and_permissions.md
+# source: https://raw.githubusercontent.com/davidjurgens/potato/37b54a7640b2c6b3680c76f5a3bdeb758c35ff9d/docs/auth-users/passwordless_login.md
+# source: https://raw.githubusercontent.com/davidjurgens/potato/37b54a7640b2c6b3680c76f5a3bdeb758c35ff9d/docs/configuration/configuration.md
+# source: https://raw.githubusercontent.com/davidjurgens/potato/37b54a7640b2c6b3680c76f5a3bdeb758c35ff9d/docs/configuration/config_reference.md
+# source: https://raw.githubusercontent.com/davidjurgens/potato/37b54a7640b2c6b3680c76f5a3bdeb758c35ff9d/docs/configuration/data_format.md
+# source: https://raw.githubusercontent.com/davidjurgens/potato/37b54a7640b2c6b3680c76f5a3bdeb758c35ff9d/docs/configuration/remote_data_sources.md
+# source: https://raw.githubusercontent.com/davidjurgens/potato/37b54a7640b2c6b3680c76f5a3bdeb758c35ff9d/docs/agent-evaluation/coding_agent_annotation.md
+# written: 2026-12-29
+# note: the same author wrote this manifest and the verifier
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. What matches no rule is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "potato/authentication.py"
+  - "potato/auth_backends/**"
+  - "potato/password_reset.py"
+  - "potato/server_utils/rbac.py"
+  - "potato/server_utils/admin_key.py"
+  - "potato/server_utils/html_sanitizer.py"
+  - "potato/data_sources/**"
+  - "potato/coding_agent_sandbox.py"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "potato/authentication.py"
+  - "potato/auth_backends/**"
+  - "potato/password_reset.py"
+  - "potato/server_utils/rbac.py"
+  - "potato/server_utils/admin_key.py"
+
+routes:
+  rules: []
+  public: []
+
+# Architecture rules that the documentation itself states.
+rules:
+  - id: config-inside-task-dir
+    description: "The configuration file must be located within the task_dir, and every path in it is resolved against task_dir and may not leave it."
+    enforce: block
+  - id: item-html-is-sanitized
+    description: "HTML in item text is sanitized against a list of allowed tags; script and everything else is escaped."
+    enforce: advise
+  - id: url-sources-block-private-addresses
+    description: "URL data sources block private and internal IP addresses unless block_private_ips is set to false."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "potato.authentication.UserAuthenticator.authenticate"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []
