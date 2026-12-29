@@ -292,7 +292,7 @@ def test_an_entry_that_leads_over_a_home_or_the_workspace_is_dropped(
         "etc/entry",
         "etc/other",
         private=(str(real_tmp / "over/a/home"),),
-        workspace=str(real_tmp / "over/b"),
+        workspace=str(real_tmp / "over/b/ws"),
     )
     opened = {entry for entry in found if "[" not in entry} - {"/x/agent"}
     assert opened == {str(real_tmp / "etc/other")}
