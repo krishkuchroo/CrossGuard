@@ -420,11 +420,25 @@ def test_the_time_zone_is_found_when_localtime_is_a_copy(
 ) -> None:
     """By its content; the name in ``/etc/timezone`` counts only when the content agrees."""
     copy = str(real_tmp / "copy")
+    (real_tmp / "zoneinfo/Berlin").write_text("Europe/Berlin", encoding="utf-8")
     assert local_timezone(copy, **zones) == "Europe/Berlin"
     Path(zones["named"]).write_text("America/New_York\n", encoding="utf-8")
     assert local_timezone(copy, **zones) == "Europe/Berlin"
     assert local_timezone(str(real_tmp / "own"), **zones) is None
     assert local_timezone(str(real_tmp / "missing"), **zones) is None
+
+
+def test_a_name_that_leads_back_to_localtime_is_no_answer(
+    real_tmp: Path, zones: dict[str, str]
+) -> None:
+    """Debian has ``zoneinfo/localtime``, a link to the file that commands cannot read."""
+    for name, content in (("copy", "Europe/Berlin"), ("own", "made by hand")):
+        (real_tmp / "zoneinfo" / name).symlink_to(real_tmp / name)
+        assert (real_tmp / name).read_text(encoding="utf-8") == content
+        Path(zones["named"]).write_text(name, encoding="utf-8")
+        found = local_timezone(str(real_tmp / name), **zones)
+        assert found == ("Europe/Berlin" if name == "copy" else None)
+    assert timezone_is_lost({}, str(real_tmp / "own"), **zones)
 
 
 def test_a_time_zone_that_commands_cannot_know_is_said(

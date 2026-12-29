@@ -574,7 +574,8 @@ A path is on the list because a program does not work without it. Each entry for
 once, and what stopped working is the reason given; those for Xcode were tried with its tools. Not
 tried, because nothing here uses them: `/etc/gitconfig`, `/Library/Perl`, `/Library/Python`,
 `/Library/Java/JavaVirtualMachines`, `/Library/Frameworks/Python.framework`, `/nix/store`,
-`/var/db/xcode_select_link`, and of Homebrew `sbin`, `libexec`, `include`, `share` and `Frameworks`. **The list for Linux has not been tried yet.**
+`/var/db/xcode_select_link`, and of Homebrew `sbin`, `libexec`, `include`, `share` and `Frameworks`.
+**The list for Linux has not been tried yet.**
 
 | macOS | Needed by |
 | --- | --- |

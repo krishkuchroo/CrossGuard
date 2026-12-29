@@ -144,21 +144,24 @@ def local_timezone(
     wanted = _content(localtime)
     if wanted is None:
         return None
+    root = os.path.realpath(zoneinfo) + os.sep
+
+    def fits(name: str) -> bool:
+        path = os.path.join(zoneinfo, name)
+        # Debian has a name here that is a link back to /etc/localtime.
+        inside = os.path.realpath(path).startswith(root)
+        return _ZONE_NAME.fullmatch(name) is not None and inside and _content(path) == wanted
+
     said = (_content(named) or b"").decode("ascii", "replace").strip()
-    if _ZONE_NAME.fullmatch(said) and _content(os.path.join(zoneinfo, said)) == wanted:
+    if fits(said):
         return said
-    for directory, below, files in os.walk(zoneinfo):
-        below.sort()
-        for file in sorted(files):
-            path = os.path.join(directory, file)
-            name = os.path.relpath(path, zoneinfo)
-            if (
-                _ZONE_NAME.fullmatch(name)
-                and os.path.getsize(path) == len(wanted)
-                and _content(path) == wanted
-            ):
-                return name
-    return None
+    names = [
+        os.path.relpath(os.path.join(directory, file), zoneinfo)
+        for directory, _, files in os.walk(zoneinfo)
+        for file in files
+    ]
+    # Names such as Europe/Berlin first: not every program knows the others.
+    return next(filter(fits, sorted(names, key=lambda name: ("/" not in name, name))), None)
 
 
 def names_localtime(value: str) -> bool:
