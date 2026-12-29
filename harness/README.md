@@ -28,7 +28,7 @@ flowchart TD
 ```
 
 - Commands read the project, the toolchains and a [short list](REFERENCE.md#what-commands-may-read) of
-  system paths. Everything else is closed. The list for Linux has not been tried yet.
+  system paths. Everything else is closed. For Linux this was tried on Ubuntu 24.04 only.
 - "Ask" becomes a deny for proxy tools and when nobody is at the keyboard (`-p`).
 - If the decision point cannot be reached, the call is blocked. The one exception is reading an
   ordinary file in the project.

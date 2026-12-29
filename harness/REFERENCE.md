@@ -451,9 +451,9 @@ so a megabyte brace pattern is denied within a memory and time bound the test st
 One test plays calls to MCP servers; a program named `docker` starts a local stand-in there, so no
 container runs. `harness/tests/test_ordinary_work.py` does the same for reads: ordinary work (python and
 a venv, `uv run pytest`, git, a compiler, node and npm, HTTPS, the time zone) goes on in the sandbox, and
-a file on no list is closed to commands and to the `Read` tool. Both modules are marked `integration` and run with `CROSSGUARD_REAL_CLI=1`. They
-pass on macOS with Claude Code 2.1.353. On Ubuntu 24.04 (x86-64) the first one passed with 2.1.354
-before reads were denied by default; neither has run there since.
+a file on no list is closed to commands and to the `Read` tool. Both modules are marked `integration`
+and run with `CROSSGUARD_REAL_CLI=1`. They pass on macOS with Claude Code 2.1.353 and on Ubuntu 24.04
+(x86-64) with 2.1.354; what that run shows and what it does not is under "What commands may read".
 
 Until then the check had never passed, for two reasons it found:
 
@@ -491,7 +491,9 @@ then if the name shows.
 
 With `TMPDIR` in a place that the sandbox hides, such as a directory below `/home` on Ubuntu 24.04, its
 commands reached no host at all, not even one in `egress_allowlist` (agent 2.1.354). `init` then
-refuses a profile that allows a host. Leave `TMPDIR` unset for such a profile.
+refuses a profile that allows a host. Leave `TMPDIR` unset for such a profile. With `TMPDIR` inside the
+home itself `init` refuses every profile, because the agent's directory then shows in the home (tried on
+Ubuntu 24.04).
 
 An empty directory that is the real one counts as open. Files, and everything on macOS, must be
 refused. On Linux `GIT_SSH_COMMAND` holds the sign-in for the sandbox's own proxy on this machine.
@@ -575,7 +577,7 @@ once, and what stopped working is the reason given; those for Xcode were tried w
 tried, because nothing here uses them: `/etc/gitconfig`, `/Library/Perl`, `/Library/Python`,
 `/Library/Java/JavaVirtualMachines`, `/Library/Frameworks/Python.framework`, `/nix/store`,
 `/var/db/xcode_select_link`, and of Homebrew `sbin`, `libexec`, `include`, `share` and `Frameworks`.
-**The list for Linux has not been tried yet.**
+The list for Linux was tried on one system, see "Tried on Ubuntu 24.04" below the tables.
 
 | macOS | Needed by |
 | --- | --- |
@@ -601,18 +603,41 @@ tried, because nothing here uses them: `/etc/gitconfig`, `/Library/Perl`, `/Libr
 
 | Linux | Needed by |
 | --- | --- |
-| `/usr`, `/bin`, `/sbin`, `/lib*` | the commands, the dynamic linker, libraries and headers |
+| `/usr` | the commands, the dynamic linker, libraries and headers |
+| `/bin`, `/sbin`, `/lib*` | the same, on systems where these are no links into `/usr`; no proof |
 | `/etc/alternatives` | awk, cc, java and other commands that are links through here |
-| `/etc/ld.so.cache`, `/etc/ld.so.conf`, `/etc/ld.so.conf.d` | libraries outside the default directories |
-| `/etc/passwd`, `/etc/group`, `/etc/nsswitch.conf` | git, python and `id`: the names of the account and its groups |
+| `/etc/ld.so.cache`, `/etc/ld.so.conf`, `/etc/ld.so.conf.d` | libraries outside the default directories, and the linker of a compiler; no proof |
+| `/etc/passwd`, `/etc/group` | python, perl and `id`: the names of the account and its groups |
+| `/etc/nsswitch.conf` | the C library, where names do not come from these files alone; no proof |
 | `/etc/hosts`, `/etc/services`, `/etc/protocols` | the name `localhost`, ports and protocols by name |
-| `/etc/ssl/certs`, `/etc/ssl/cert.pem`, `/etc/ssl/openssl.cnf` | HTTPS, `openssl req` |
-| `/etc/pki/tls/certs`, `/etc/pki/tls/cert.pem`, `/etc/pki/tls/openssl.cnf`, `/etc/pki/ca-trust/extracted`, `/etc/crypto-policies` | the same on Fedora |
-| `/etc/ca-certificates/extracted` | the same on Arch |
-| `/etc/gitconfig` | git: settings of the machine |
-| `/etc/java-*` | java on Debian and Ubuntu, whose files are links to here |
-| `/nix/store` | programs installed with Nix |
-| the agent's executable | the sandbox starts a part of it inside itself |
+| `/etc/ssl/certs`, `/etc/ssl/cert.pem`, `/etc/ssl/openssl.cnf` | HTTPS, `openssl req`; no proof for `cert.pem`, which is on Alpine |
+| `/etc/pki/tls/certs`, `/etc/pki/tls/cert.pem`, `/etc/pki/tls/openssl.cnf`, `/etc/pki/ca-trust/extracted`, `/etc/crypto-policies` | the same on Fedora; no proof |
+| `/etc/ca-certificates/extracted` | the same on Arch; no proof |
+| `/etc/gitconfig` | git: settings of the machine; no proof |
+| `/etc/java-*` | java on Debian and Ubuntu, whose files are links to here; no proof |
+| `/nix/store`, and Homebrew's directories below | programs installed with Nix or Homebrew; no proof |
+| the agent's executable | the sandbox starts a part of it inside itself; no proof, it also ran without |
+
+**Tried on Ubuntu 24.04** (x86-64, bubblewrap 0.9.0, Claude Code 2.1.354, on 2026-12-29), and on no other
+Linux:
+
+- Both test modules passed, twice. Shells, python with a venv, `uv run pytest`, git, perl, tar, openssl and
+  HTTPS work in the sandbox. **A compiler, make, node, npm, go, rust, java and ruby were not on the
+  machine, so nothing is shown about them.** Its time zone was UTC, so another zone is not shown either.
+- Ten ways to a closed file (link, hard link, tar, `/proc/self/root`, unmounting and others) were tried
+  against five places: outside every home, the home, `.ssh`, the harness home and a workspace secret.
+  Forty were refused, none was open. Ten have no proof, because they do not work outside the sandbox
+  there either: `/proc/1/root`, and unmounting with `unshare`, which AppArmor stops. Ten of the forty
+  use bubblewrap and end already where they ask for a namespace.
+- Each listed entry that exists there was taken away once. `/etc/alternatives`, `/etc/passwd`, `/etc/group`,
+  `/etc/hosts`, `/etc/services`, `/etc/protocols`, `/etc/ssl/certs`, `/etc/ssl/openssl.cnf`, `/usr` and the
+  agent's temp files are needed. "No proof" in the table means that nothing broke, that the entry is a
+  link into `/usr` there, or that it did not exist. Such an entry stays when another system needs it.
+- With four sessions at once `init` failed in 3 of 18 runs, because one to two of its commands gave an
+  error. In one of the three the sandbox was the same as in a run that passed, so the entry that was
+  taken away is not the cause. A likely one, not proven: the list names the sockets of the agent by a
+  pattern, so a command also gets those of other sessions, and its sandbox does not start when one of
+  them ends at that moment. The command fails; nothing is opened. Run it again.
 
 Of Homebrew (`/opt/homebrew`, on Linux `/home/linuxbrew/.linuxbrew`) commands read `bin`, `sbin`,
 `Cellar`, `Caskroom`, `opt`, `lib`, `libexec`, `include`, `share`, `Frameworks` and `Library/Homebrew`
@@ -646,7 +671,7 @@ the way, so `/etc`, `/tmp`, `/var` and the links that `PATH` leads through are o
 they lead can be seen, what is there cannot. An entry such as `/et[c]` in the settings is one of these;
 the plain `/etc` would open the whole directory. On Linux a listed name that is itself a link, such as
 `/etc/pki/tls/cert.pem` on Fedora, gets the same kind of entry beside its target. That was tried only as
-a function: Fedora, Arch and Alpine have not been tried at all. A link out of a closed directory at the
+a function: Fedora, Arch and Alpine have not been tried at all, and Ubuntu has no such name on the list. A link out of a closed directory at the
 top is gone there: `/etc/os-release` (use `/usr/lib/os-release`), `/etc/resolv.conf`, which nothing needs
 because the sandbox's proxy looks names up, and `/etc/localtime`. So the launcher sets `TZ`, unless it
 names a zone already. When `/etc/localtime` is a copy, the zone with the same content is taken, and
