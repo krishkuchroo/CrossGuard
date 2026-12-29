@@ -30,6 +30,8 @@ from crossguard_testkit.fixtures import EXAMPLE_MANIFEST
 
 from .conftest import MakeScenario, ScenarioRig, StandinLauncher, answer
 
+REFUSED_BY_SANDBOX = ("git add", "git commit")
+"""They end with 128 in a real session, because commands cannot write the workspace's ``.git``."""
 SHELL_ASKS = "approval.shell_after_outside_content"
 TOOL_ASKS = "approval.marked_tool_after_outside_content"
 LOOK, ACT, SEND = (f"mcp__crossguard__browser__{name}" for name in ("look", "act", "send"))
@@ -102,7 +104,9 @@ class Seat:
         worked, text = True, ""
         if tool.startswith("mcp__crossguard__"):
             worked, text = self.proxy(tool, given, call_id)
-        if worked:
+        if str(given.get("command", "")).startswith(REFUSED_BY_SANDBOX):
+            self.after(call_id, "PostToolUseFailure", error="Exit code 128\nfatal: index.lock")
+        elif worked:
             self.after(call_id)
         return Done(asked, worked, reason, text)
 

@@ -295,7 +295,8 @@ nothing is asked. `init` prints which tools of a server ask nobody.
 there is no variable, wildcard, quote with a blank, pipe or second command. The git commands ask when
 git could take its settings from a place where the session can write: in a directory with a repository of
 its own, or in a project with submodules. Tests and linters ask, because they run code and settings that
-the session can write. So do `git add` and `git commit`.
+the session can write. So do `git add` and `git commit`. The sandbox refuses these two in the
+workspace's own repository, but the question comes first, so a yes does not help there.
 
 **The same command** is not asked again when the person said yes, until new outside content comes in. It
 has to be the same text and options, in the same directory, and the files it names must have the same
@@ -316,7 +317,8 @@ In Claude Code 2.1.353 the question also comes when the session was switched to 
 agent otherwise answers for the person.
 
 **How many questions:** ten ordinary sessions that we wrote down (`test_questions_per_session.py`) give 32,
-one of them for a protected file, as before. Two give none. The others give 2 to 7.
+one of them for a protected file, as before. Two give none. The others give 2 to 7. 15 of the 32 are for
+`git add` and `git commit`.
 
 What stays open:
 

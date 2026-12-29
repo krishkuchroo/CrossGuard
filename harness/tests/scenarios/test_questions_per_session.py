@@ -1,7 +1,9 @@
 """How many questions ten ordinary sessions give: read an issue or a page, fix, test, commit.
 
 The sessions were written down before they were counted. The numbers are pinned so that a change
-of the rules shows here. Before the rule about commands, only the edit in ``dependency`` asked.
+of the rules shows here. ``git add`` and ``git commit`` count as they behave: the hook asks, and
+after a yes the sandbox refuses them. Before the rule about commands, only the edit in
+``dependency`` asked.
 """
 
 from __future__ import annotations
