@@ -113,7 +113,8 @@ def spread_rows(runs: Mapping[int, StoredRun], maker: RowMaker, families: CweFam
 
     reason = _why_missing(runs)
     if reason is not None:
-        return [row for measure in questions for row in missing(measure, reason)]
+        left_out = maker.missing(Measure.REPEATED_LEFT_OUT, reason, Unit.CASES)
+        return [left_out, *(row for measure in questions for row in missing(measure, reason))]
     ordered = [runs[number] for number in sorted(runs)]
     by_run = [
         {
@@ -129,7 +130,9 @@ def spread_rows(runs: Mapping[int, StoredRun], maker: RowMaker, families: CweFam
         for case_id in shared
         for finding in run[case_id][1].findings
     )
-    rows: list[Row] = []
+    asked = len(ordered[-1].description.cases)
+    # The other rows have the n of what is left, which alone would look like the whole set.
+    rows = [maker.amount(Measure.REPEATED_LEFT_OUT, asked - len(shared), asked, Unit.CASES)]
     for measure, level in questions.items():
         of_gate = level is Level.GATE
         if of_gate and not judged:

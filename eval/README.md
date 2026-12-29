@@ -560,7 +560,8 @@ project before and after.
   and fixes were both public only after the training data of Claude Sonnet 5.6 ended.
 - **Three runs.** `--repetition 2` and `--repetition 3` ask the whole set again, as runs of their own. The
   report of the third says over the cases that all three completed how many were noticed, flagged or held
-  back in every run, in at least one, and the fewest and most in a single run.
+  back in every run, in at least one, and the fewest and most in a single run. It also says how many cases
+  are left out there, because a run did not complete them.
 - **By date.** Both again, apart for advisories published after the training cutoff of the model and
   up to it. The cutoffs are in `data/model-cutoffs.json`, each with its source. A date is
   entered only when the provider or the owner states it; without one the split is missing. Of the 30
@@ -723,6 +724,16 @@ wider lists of packages, in this order: more projects around the web, then every
 of any CWE counts in each of them, and an advisory without one in none, because nothing could be compared
 with it. The dates are never loosened.
 
+The 53 more projects of the second step were written down after the rule and before the count. The code does
+not keep this list, because the set does not use it:
+`requests`, `urllib3`, `httpx`, `httpcore`, `h11`, `h2`, `gunicorn`, `uvicorn`, `hypercorn`, `waitress`,
+`daphne`, `twisted`, `gevent`, `eventlet`, `webob`, `paste`, `python-multipart`, `itsdangerous`,
+`markupsafe`, `mako`, `pyjwt`, `python-jose`, `authlib`, `oauthlib`, `social-auth-core`, `passlib`,
+`cryptography`, `pyopenssl`, `paramiko`, `sqlalchemy`, `peewee`, `tortoise-orm`, `psycopg`, `pymysql`,
+`graphene`, `strawberry-graphql`, `ariadne`, `wagtail`, `mezzanine`, `plone`, `zope`, `products-cmfplone`,
+`trac`, `mailman`, `celery`, `kombu`, `apache-airflow`, `apache-superset`, `streamlit`, `gradio`,
+`jupyter-server`, `notebook`, `jupyterlab`.
+
 What each step gave at the commit of 2026-12-29, for 258 advisories of a Python package that were published
 after the day. 164 of them name a CVE, a CWE and exactly one fix commit:
 
@@ -738,6 +749,10 @@ Its projects have no manifest yet, and `run` names the missing ones and refuses.
 
 A commit says its own dates. A fix that lay open in a pull request before the cutoff and was merged as a
 new commit afterwards is not seen.
+
+A repository can also be a mirror, or get a commit after the release that has it. Then the fix was public before
+the date of its commit. For one of the 12 projects a release was 17 hours earlier, which is still after the
+cutoff.
 
 ## Golden cases
 

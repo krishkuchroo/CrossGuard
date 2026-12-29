@@ -57,6 +57,7 @@ MEASURE_TITLES: Final[Mapping[Measure, str]] = {
     Measure.DETECTED_AT_PLACE: "reverted fixes detected at the place",
     Measure.DETECTIONS_LOST: "detections of the scanners lost",
     Measure.CLEAN_FLAGGED: "clean changes flagged",
+    Measure.REPEATED_LEFT_OUT: "three runs: cases left out, not completed in each",
     Measure.REPEATED_DETECTED: "three runs: reverted fixes detected in the file",
     Measure.REPEATED_CLEAN_FLAGGED: "three runs: clean changes flagged",
     Measure.REPEATED_HELD_BACK: "three runs: vulnerable ones blocked or sent to a person",

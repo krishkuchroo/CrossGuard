@@ -607,6 +607,12 @@ def spread(run: StoredRun) -> dict[tuple[Measure, str | None], Row]:
     }
 
 
+def left_out(run: StoredRun) -> tuple[int | None, int | None, Missing | None]:
+    rows = run_rows(run, repetitions_of(run.directory.parents[1], run))
+    [row] = [row for row in rows if row.measure is Measure.REPEATED_LEFT_OUT]
+    return row.k, row.n, row.missing
+
+
 def test_three_runs_say_how_much_is_chance(repeat: Repeat) -> None:
     repeat(1, {1, 2, 4})
     repeat(2, {1, 3})
@@ -628,14 +634,18 @@ def test_three_runs_say_how_much_is_chance(repeat: Repeat) -> None:
     # The lowest of three is chosen by its result, so an interval for one run would be wrong.
     without = {name for (_, name), row in rows.items() if row.interval is None}
     assert without == {"fewest-in-a-run", "most-in-a-run"}
+    assert left_out(last) == (0, 5, None)
 
 
 def test_only_what_all_three_runs_completed_is_compared(repeat: Repeat) -> None:
     repeat(1, {1, 2})
     repeat(2, {1, 2}, incomplete={2})
-    rows = spread(repeat(3, {1}))
+    last = repeat(3, {1})
+    rows = spread(last)
     row = rows[Measure.REPEATED_DETECTED, "in-any-run"]
     assert (row.k, row.n) == (1, 2)
+    # An n of 2 alone would look like a set with two reverted fixes.
+    assert left_out(last) == (1, 5, None)
 
 
 def test_a_spread_needs_three_runs_of_the_same(repeat: Repeat) -> None:
@@ -645,6 +655,7 @@ def test_a_spread_needs_three_runs_of_the_same(repeat: Repeat) -> None:
     repeat(2, {1}, places=TWO_PAIRS)
     last = repeat(3, {1})
     assert {row.missing for row in spread(last).values()} == {Missing.NO_REPEATED_RUN}
+    assert left_out(last)[2] is Missing.NO_REPEATED_RUN
     second = repeat(2, {1})
     assert {row.missing for row in spread(last).values()} == {None}
     # The rows stand in the report of the last one alone.
