@@ -528,8 +528,8 @@ def patch_counts(patches: Sequence[PatchVerification]) -> PatchCounts:
     tuple, as the worker does, can compute them from what it stored. Read are
     ``accepted``, ``unverified_suggestion``, ``proof``, ``proof_holds`` and
     the names, results and details of the checks: all written by code, none
-    of them text of a diff, a proof or a tool. In the two counts by detail a
-    word that is not of the closed lists is replaced. A result that is both a
+    of them text of a diff, a proof or a tool. A name or a detail that
+    is not of the closed lists is replaced. A result that is both a
     suggestion and accepted counts as a suggestion, as the gate reads it.
     """
     refused: Counter[str] = Counter()
@@ -544,8 +544,8 @@ def patch_counts(patches: Sequence[PatchVerification]) -> PatchCounts:
         elif patch.accepted is True:
             accepted += 1
         else:
-            refused[failed] += 1
             name = failed if failed in _KNOWN_CHECKS else NO_KNOWN_CHECK
+            refused[name] += 1
             refused_details[f"{name}:{detail}"] += 1
     details = [_sandbox_detail(patch) for patch in patches]
     capped = PatchDetail.LEFT_OUT_BY_CAP.value

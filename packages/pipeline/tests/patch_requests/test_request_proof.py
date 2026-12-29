@@ -667,6 +667,7 @@ def test_every_reason_of_a_count_is_a_word_of_a_closed_list(tmp_path: Path) -> N
         "secret-file",
         "secret-path",
         "unreadable-file",
+        "lines-too-long",
         "no-location",
         "no-test-surface",
         "over-size",

@@ -588,7 +588,7 @@ def test_a_repository_name_with_control_characters_is_printed_on_one_line(
     out = capsys.readouterr().out
     assert "\x1b" not in out and "\u202e" not in out
     (run_line,) = [line for line in out.splitlines() if line.startswith("run:")]
-    assert "evil\ufffd[2J\ufffdconclusion: success\ufffd/x" in run_line
+    assert "evil{U+001B}[2J{U+000A}conclusion: success{U+202E}/x" in run_line
     assert [line for line in out.splitlines() if line.startswith("conclusion: ")] == [
         "conclusion: failure"
     ]

@@ -49,7 +49,7 @@ from .options import (
 from .prompts import PATCH_SYSTEM_PROMPT, PROOF_SYSTEM_PROMPT
 from .proof_rules import proof_refusal
 from .select import patch_candidates, proof_candidates
-from .validate import parse_patch, parse_proof
+from .validate import MAX_DIFF_BYTES, parse_patch, parse_proof
 
 PATCH_WINDOW_MARGIN: Final = 3
 """Lines shown to the patch call beyond the manifest's patch window on each
@@ -327,7 +327,8 @@ def propose_patches(
     and by nothing else: a proposal that is handed on names the one asked
     finding and carries a diff code built from the head file. A file from
     which no diff could be built (``material.head_file``) is counted as
-    ``unreadable-file`` and not asked about. What the diff does and whether it
+    ``unreadable-file`` and not asked about, and one whose lines around the
+    finding are too long for any diff as ``lines-too-long``. What the diff does and whether it
     is accepted is not decided here.
 
     Anchors: the candidates come from findings, enum values and checks code
@@ -351,6 +352,9 @@ def propose_patches(
         head = head_file(ctx, parts)
         if head is None:
             return NotAsked.UNREADABLE_FILE
+        (asked,) = parts.findings
+        if not head.can_change(asked.start, asked.end, MAX_DIFF_BYTES):
+            return NotAsked.LINES_TOO_LONG
 
         def read(raw: str) -> PatchProposal | None:
             answer = parse_patch(raw, finding_id, head)

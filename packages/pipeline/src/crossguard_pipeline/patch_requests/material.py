@@ -73,6 +73,9 @@ class NotAsked(StrEnum):
     file over the size limit or one that is not UTF-8 text, or a first line
     the file does not have. For a patch also a file with a carriage return
     inside a line, whose lines ``git`` counts otherwise."""
+    LINES_TOO_LONG = "lines-too-long"
+    """The lines around the finding are so long that no diff that changes a line
+    of the finding is under the size cap. Only for a patch."""
     NO_LOCATION = "no-location"
     """The finding names no file or no lines."""
     NO_TEST_SURFACE = "no-test-surface"

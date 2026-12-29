@@ -1328,7 +1328,12 @@ def test_a_name_or_a_detail_that_is_no_word_of_the_lists_is_not_repeated() -> No
         DroppedCount(f"patch.shape:{NO_KNOWN_DETAIL}", 2),
     )
     assert counts.unconfirmed_details == (DroppedCount(NO_KNOWN_DETAIL, 1),)
-    assert DIFF_MARKER not in repr((counts.refused_details, counts.unconfirmed_details))
+    assert counts.refused == (
+        DroppedCount(NO_FAILED_CHECK, 1),
+        DroppedCount(NO_KNOWN_CHECK, 1),
+        DroppedCount("patch.shape", 2),
+    )
+    assert DIFF_MARKER not in repr(counts)
 
 
 def test_the_details_add_up_to_the_refusals_and_the_suggestions() -> None:

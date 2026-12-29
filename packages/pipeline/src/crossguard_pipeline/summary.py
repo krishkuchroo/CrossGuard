@@ -23,7 +23,6 @@ on the same line.
 from __future__ import annotations
 
 import html
-import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -53,6 +52,7 @@ from .gating.table import OPINION_FALSE_POSITIVE, Row
 from .scanning.ledger import NOT_PYTHON_NOTE
 from .scanning.model import Scanner
 from .types import CoverageEntry, NotSent, NotSentReason, PatchVerification
+from .unseen import code_point, is_unseen
 
 SUMMARY_MAX_BYTES = 28_000
 """The most UTF-8 bytes ``render_summary`` returns.
@@ -64,15 +64,8 @@ blanks to each line, at most 2.25 times for the shortest line written here, and
 it puts its own notice in front.
 """
 
-REPLACEMENT = "\ufffd"
 CUT_MARK = " [cut]"
 EMPTY = "(empty)"
-
-_NOT_SHOWN = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
-"""Unicode categories replaced by ``REPLACEMENT``: control characters (line
-ends and tabs among them), format characters (the direction overrides and the
-zero-width ones among them), surrogates, private use, unassigned, and the line
-and paragraph separators."""
 
 _PATH_LIMIT = 300
 _CHANGE_LIMIT = 600
@@ -92,14 +85,16 @@ _WORST_FIRST = (
 
 
 def visible(text: str, *, limit: int = 200) -> str:
-    """``text`` with every character that is not shown replaced, cut to ``limit`` characters.
+    """``text`` cut to ``limit`` characters, with the number of every character
+    nobody sees (``unseen.is_unseen``) in its place, such as ``{U+202E}``. Line
+    ends and tabs are among them.
 
     For text printed to a terminal. It escapes no HTML and no Markdown, so it
-    is never used for the summary. The replacement is one character for one,
-    so the cut is made first and a very long text costs nothing.
+    is never used for the summary. The cut is made first, so a very long text
+    costs nothing.
     """
     kept = text[:limit]
-    shown = "".join(REPLACEMENT if unicodedata.category(c) in _NOT_SHOWN else c for c in kept)
+    shown = "".join(code_point(c) if is_unseen(c) else c for c in kept)
     return shown + CUT_MARK if len(text) > limit else shown
 
 

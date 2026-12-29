@@ -63,7 +63,6 @@ from crossguard_pipeline.types import CoverageEntry, NotSent, NotSentReason, Pat
 from crossguard_testkit import FakeGitHub, examples, skeleton_ports
 from crossguard_testkit.fixtures import load_webhook
 
-REPLACED = "\ufffd"
 LEDGER_HEAD = "cd" * 32
 APPROVER = 1001
 WHY = "## Why this result"
@@ -199,14 +198,21 @@ NOT_SHOWN = {
     "private-use": "\ue000",
     "unassigned": "\u0378",
     "tag-character": "\U000e0001",
+    "variation-selector": "\ufe0f",
+    "grapheme-joiner": "\u034f",
+    "hangul-filler": "\u3164",
+    "braille-blank": "\u2800",
+    "no-break-space": "\u00a0",
+    "wide-space": "\u3000",
 }
 
 
 @pytest.mark.parametrize("name", list(NOT_SHOWN))
-def test_a_character_that_is_not_shown_becomes_the_replacement_character(name: str) -> None:
+def test_a_character_nobody_sees_is_shown_as_its_number(name: str) -> None:
     char = NOT_SHOWN[name]
-    assert visible(f"a{char}b") == f"a{REPLACED}b"
-    assert inert(f"a{char}b") == f"`a{REPLACED}b`"
+    number = f"{{U+{ord(char):04X}}}"
+    assert visible(f"a{char}b") == f"a{number}b"
+    assert inert(f"a{char}b") == f"`a{number}b`"
 
 
 def test_long_text_is_cut_with_a_visible_mark() -> None:
@@ -214,7 +220,7 @@ def test_long_text_is_cut_with_a_visible_mark() -> None:
     assert inert("x" * 1000, limit=200) == "`" + "x" * 200 + " [cut]`"
     assert inert("x" * 200, limit=200) == "`" + "x" * 200 + "`"
     assert visible("x" * 201) == "x" * 200 + " [cut]"
-    assert visible("\n" * 300, limit=3) == REPLACED * 3 + " [cut]"
+    assert visible("\n" * 300, limit=3) == "{U+000A}" * 3 + " [cut]"
 
 
 def test_an_empty_string_is_a_literal_that_says_so() -> None:

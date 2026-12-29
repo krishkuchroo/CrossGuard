@@ -222,7 +222,8 @@ def _random_case(rng: random.Random) -> tuple[bytes, list[Edit], bytes]:
         last = first + rng.randint(0, 3)
         if last > len(lines):
             break
-        new = [rng.choice(words) for _ in range(rng.randint(0, 4))]
+        # A letter that is not ASCII is refused in code, and these files are no Python.
+        new = [rng.choice([w for w in words if w.isascii()]) for _ in range(rng.randint(0, 4))]
         edits.append((first, last, [*new, "end"] if last == len(lines) else new))
         at = last + 1
     left = list(lines)
@@ -318,6 +319,95 @@ def test_a_line_with_a_control_a_line_end_or_an_unseen_character_is_refused(text
     assert _refusal(_answer((3, 3, ["ok", text]))) is AnswerRefusal.UNUSABLE_CHARACTER
 
 
+HIDDEN = {
+    "default-ignorable": "\ufe0f\U000e0101\u034f\u17b5\u3164\u115f\uffa0\u00ad\u180e\u2064\ufff0",
+    "blank": "\u00a0\u3000\u2003\u1680\u2800\U0001d159\U00013441",
+    "private or unassigned": "\ue000\U0010ffff",
+}
+
+
+@pytest.mark.parametrize("char", [char for chars in HIDDEN.values() for char in chars], ids=ascii)
+@pytest.mark.parametrize("line", ['x = "a{}b"', "x = 1  # a{}b", "a{} = 1"])
+def test_a_character_nobody_sees_is_refused_wherever_it_stands(line: str, char: str) -> None:
+    assert _refusal(_answer((3, 3, [line.format(char)]))) is AnswerRefusal.UNUSABLE_CHARACTER
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "    name = 'é 日本 ' + name",
+        "    x = 1  # é 日本 €",
+        '    x = f"é {name} 日本"',
+        '    """é"""',
+    ],
+)
+def test_other_letters_stay_in_strings_and_comments(line: str) -> None:
+    assert f"\n+{line}\n" in _diff((3, 3, [line]))
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "    n\u0430me = 1",
+        "    x = é",
+        '    x = f"{n\u0430me}"',
+        "    x = 1 \u00d7 2",
+        "    x = \u2019a\u2019",
+    ],
+)
+def test_a_letter_that_is_not_ascii_is_refused_in_code(line: str) -> None:
+    assert _refusal(_answer((3, 3, [line]))) is AnswerRefusal.UNUSABLE_CHARACTER
+
+
+def test_a_letter_of_a_name_the_head_file_has_can_be_used_in_a_name() -> None:
+    head = _head(SOURCE.replace(b"name", "prénom".encode()) + "# à\n".encode())
+    assert isinstance(parse_patch(_answer((3, 3, ["    prénom = 1"])), ID, head), PatchProposal)
+    # The one in the comment is in no name.
+    assert _refusal(_answer((3, 3, ["    à = 1"])), head) is AnswerRefusal.UNUSABLE_CHARACTER
+
+
+def test_where_a_string_ends_is_read_from_the_whole_patched_file() -> None:
+    head = _head(b'x = """\none\ntwo\n"""\ny = 1\n')
+    assert isinstance(parse_patch(_answer((2, 2, ["é"])), ID, head), PatchProposal)
+    assert _refusal(_answer((5, 5, ["é"])), head) is AnswerRefusal.UNUSABLE_CHARACTER
+    # Here the same answer ends the string first.
+    opened = _answer((1, 1, ['x = ""']), (2, 2, ["é"]))
+    assert _refusal(opened, head) is AnswerRefusal.UNUSABLE_CHARACTER
+    # And here it makes code of an old line that was text.
+    old = _head('x = """\nn\u0430me = 1\n"""\n'.encode())
+    freed = _answer((1, 1, ["x = 1"]), (3, 3, ["y = 1"]))
+    assert _refusal(freed, old) is AnswerRefusal.UNUSABLE_CHARACTER
+    # What cannot be read as Python counts as code.
+    assert _refusal(_answer((5, 5, ['y = "é'])), head) is AnswerRefusal.UNUSABLE_CHARACTER
+    # Not so when the new lines are ASCII: that it is no Python is for the checks to say.
+    broken = parse_patch(_answer((2, 2, ["}{"])), ID, _head(b"# \xc3\xa9\nx = 1\n"))
+    assert isinstance(broken, PatchProposal)
+
+
+def test_a_line_of_the_head_that_is_given_back_is_not_looked_at() -> None:
+    data = 'a = "x\u00a0y"\nb = 1\n'.encode()
+    got = parse_patch(_answer((1, 2, ['a = "x\u00a0y"', "b = 2"])), ID, _head(data))
+    assert isinstance(got, PatchProposal)
+
+
+def test_a_line_given_back_as_it_was_shown_and_not_as_it_is_is_refused() -> None:
+    ends = 'sep = "a\u2028b"\nb = 1\n'.encode()
+    shown = _answer((1, 2, ['sep = "a\u2424b"', "b = 2"]))
+    assert _refusal(shown, _head(ends)) is AnswerRefusal.UNUSABLE_CHARACTER
+    blank = _answer((1, 2, ["a = 1 ", "b = 2"]))
+    assert _refusal(blank, _head(b"a = 1\x0c\nb = 1\n")) is AnswerRefusal.COPIED_AS_SHOWN
+
+
+def test_whether_any_line_of_the_finding_can_be_changed() -> None:
+    lines = [b"a", b"b", b"c", b"d", b"x" * 1000, b"f"]
+    head = _head(b"\n".join(lines) + b"\n")
+    assert head.can_change(1, 1, 100)
+    assert not head.can_change(2, 2, 100)
+    assert head.can_change(1, 2, 100)
+    assert not head.can_change(2, 99, 100)
+    assert head.can_change(2, 2, 1100)
+
+
 def test_a_lone_surrogate_is_refused() -> None:
     raw = '{"finding_id": "aaa111:0", "edits": [{"first_line": 3, "last_line": 3, "new_lines": '
     assert _refusal(raw + '["a\\ud800"]}]}') in (
@@ -353,10 +443,13 @@ def test_the_size_caps() -> None:
     long = b"".join(b"%06d%s\n" % (n, b"x" * 60) for n in range(400))
     assert _refusal(_answer((1, 400, [])), _head(long)) is AnswerRefusal.TOO_LARGE
     assert _refusal(_answer((3, 3, ["x" * MAX_ANSWER_BYTES]))) is AnswerRefusal.TOO_LARGE
-    fits = "é" * ((MAX_DIFF_BYTES - 400) // 2)
+    fits = "    # " + "é" * ((MAX_DIFF_BYTES - 400) // 2)
     assert len(_diff((3, 3, [fits])).encode("utf-8")) <= MAX_DIFF_BYTES
     # Fewer characters than the cap has bytes, and more bytes than it.
-    assert _refusal(_answer((3, 3, ["é" * (MAX_DIFF_BYTES - 400)]))) is AnswerRefusal.TOO_LARGE
+    assert (
+        _refusal(_answer((3, 3, ["    # " + "é" * (MAX_DIFF_BYTES - 400)])))
+        is AnswerRefusal.TOO_LARGE
+    )
 
 
 def test_an_answer_over_the_cap_is_not_read_even_when_the_rest_is_blanks() -> None:
@@ -412,3 +505,10 @@ def test_the_schema_has_no_place_for_a_file_name() -> None:
     schema = PatchAnswer.model_json_schema()
     names = {*schema["properties"], *schema["$defs"]["LineEdit"]["properties"]}
     assert names == {"finding_id", "edits", "first_line", "last_line", "new_lines"}
+
+
+def test_in_a_file_that_is_not_python_other_letters_are_left_to_the_checks() -> None:
+    head = HeadFile.of("docs/notes.txt", b"a\nb\n", (1, 2))
+    assert head is not None
+    assert isinstance(parse_patch(_answer((1, 1, ["é"])), ID, head), PatchProposal)
+    assert _refusal(_answer((1, 1, ["é\u200b"])), head) is AnswerRefusal.UNUSABLE_CHARACTER

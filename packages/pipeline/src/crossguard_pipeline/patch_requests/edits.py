@@ -14,7 +14,7 @@ acceptance checks get the diff as they get any other.
 from __future__ import annotations
 
 import re
-import unicodedata
+import tokenize
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -22,6 +22,10 @@ from itertools import pairwise
 from typing import Final, Self
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from ..analysis.pysource import is_python_file
+from ..unseen import is_unseen
+from ..verifier.prompt import LINE_END_MARK, one_line
 
 MAX_EDITS: Final = 5
 """The most ranges of one answer. A repair often needs two that do not touch,
@@ -33,9 +37,19 @@ CONTEXT: Final = 3
 
 _NO_NEWLINE: Final = "\\ No newline at end of file\n"
 _COPIED_NUMBER: Final = re.compile(r"\s*[0-9]+\t")
-_UNSEEN: Final = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp"})
-"""Controls, format characters (text direction, zero width), lone surrogates,
-line and paragraph separators. A person who reads the patch sees none of them."""
+_TEXT_TOKENS: Final = frozenset(
+    {
+        tokenize.COMMENT,
+        tokenize.STRING,
+        *(
+            number
+            for number, name in tokenize.tok_name.items()
+            if name in ("FSTRING_MIDDLE", "TSTRING_MIDDLE")
+        ),
+    }
+)
+"""The tokens that are a comment or the text of a string. What stands in the
+braces of an f-string is code."""
 
 
 class LineEdit(BaseModel):
@@ -69,10 +83,14 @@ class AnswerRefusal(StrEnum):
     OUTSIDE_SHOWN_LINES = "outside-shown-lines"
     OVERLAPPING_RANGES = "overlapping-ranges"
     UNUSABLE_CHARACTER = "unusable-character"
-    """A new line holds a line end, a control character other than a tab, or
-    a character that is not seen."""
+    """A new line holds a line end, a character nobody sees (``unseen``), the
+    mark the input shows for one, or, outside strings and comments, a letter
+    that is not ASCII and is in no name of the head file."""
     COPIED_LINE_NUMBER = "copied-line-number"
     """A new line starts with a number and a tab, as the input shows lines."""
+    COPIED_AS_SHOWN = "copied-as-shown"
+    """A new line is an old one as the input shows it, which is not what it is:
+    a character of the old line is shown as a blank."""
     MIXED_LINE_ENDS = "mixed-line-ends"
     """The lines of a range do not all end the same way."""
     CHANGES_NOTHING = "changes-nothing"
@@ -109,6 +127,15 @@ class HeadFile:
             return None
         return cls(path=path, lines=lines, first=first, last=last)
 
+    def can_change(self, first: int, last: int, limit: int) -> bool:
+        """Whether a diff of at most ``limit`` bytes can change one of the lines
+        from ``first`` to ``last``: with the unchanged lines around it."""
+        for at in range(first - 1, min(last, len(self.lines))):
+            around = self.lines[max(0, at - CONTEXT) : at + 1 + CONTEXT]
+            if len("".join(around).encode("utf-8")) <= limit:
+                return True
+        return False
+
 
 @dataclass(frozen=True)
 class _Change:
@@ -127,11 +154,65 @@ def _line_end(line: str) -> str:
 
 
 def _refused_line(text: str) -> AnswerRefusal | None:
-    if any(char != "\t" and unicodedata.category(char) in _UNSEEN for char in text):
+    if LINE_END_MARK in text or any(char != "\t" and is_unseen(char) for char in text):
         return AnswerRefusal.UNUSABLE_CHARACTER
     if _COPIED_NUMBER.match(text):
         return AnswerRefusal.COPIED_LINE_NUMBER
     return None
+
+
+def _refused_new(head: HeadFile, change: _Change) -> AnswerRefusal | None:
+    """Why one of the lines ``change`` brings cannot be used. A line of the
+    answer that is the head file's own, byte for byte, is not among them."""
+    shown = {
+        one_line(text)
+        for text in (line.rstrip("\r\n") for line in head.lines[change.start : change.end])
+        if one_line(text) != text
+    }
+    for line in change.new:
+        text = line.removesuffix("\n").removesuffix("\r")
+        refused = _refused_line(text)
+        if refused is not None:
+            return refused
+        if text in shown:
+            return AnswerRefusal.COPIED_AS_SHOWN
+    return None
+
+
+def _tokens(lines: Sequence[str]) -> list[tokenize.TokenInfo] | None:
+    source = iter(lines)
+    try:
+        return list(tokenize.generate_tokens(lambda: next(source, "")))
+    except (tokenize.TokenError, SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+
+
+def _foreign_code(head: HeadFile, changes: Sequence[_Change]) -> bool:
+    """Whether the patched file has, outside strings and comments, a character
+    that is neither ASCII nor in a name of the head file. Two letters that look
+    alike are two names.
+
+    Both files are read as Python's tokens, since only the whole file says
+    where a string ends. When one cannot be read so, every such character
+    of a new line counts as code. For a file that is not Python nothing is told.
+    """
+    lines: list[str] = []
+    at = 0
+    for change in changes:
+        lines += [*head.lines[at : change.start], *change.new]
+        at = change.end
+    lines += head.lines[at:]
+    if all(line.isascii() for line in lines):
+        return False
+    if not is_python_file(head.path, "".join(head.lines[:1]).encode("utf-8")):
+        return False
+    before, tokens = _tokens(head.lines), _tokens(lines)
+    if before is None or tokens is None:
+        return not all(line.isascii() for change in changes for line in change.new)
+    names = (token.string for token in before if token.type == tokenize.NAME)
+    known = set("".join(names))
+    code = (token.string for token in tokens if token.type not in _TEXT_TOKENS)
+    return any(not (char.isascii() or char in known) for text in code for char in text)
 
 
 def _change(head: HeadFile, edit: LineEdit) -> _Change | AnswerRefusal:
@@ -219,21 +300,24 @@ def build_diff(head: HeadFile, edits: Sequence[LineEdit]) -> str | AnswerRefusal
             return AnswerRefusal.OVERLAPPING_RANGES
     groups: list[list[_Change]] = []
     for edit in ordered:
-        for text in edit.new_lines:
-            refused = _refused_line(text)
-            if refused is not None:
-                return refused
+        if any("\n" in text or "\r" in text for text in edit.new_lines):
+            return AnswerRefusal.UNUSABLE_CHARACTER
         change = _change(head, edit)
         if isinstance(change, AnswerRefusal):
             return change
         if change.start == change.end and not change.new:
             continue
+        refused = _refused_new(head, change)
+        if refused is not None:
+            return refused
         if groups and change.start - groups[-1][-1].end <= 2 * CONTEXT:
             groups[-1].append(change)
         else:
             groups.append([change])
     if not groups:
         return AnswerRefusal.CHANGES_NOTHING
+    if _foreign_code(head, [change for group in groups for change in group]):
+        return AnswerRefusal.UNUSABLE_CHARACTER
     parts = [f"--- a/{head.path}\n+++ b/{head.path}\n"]
     shift = 0
     for group in groups:

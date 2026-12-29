@@ -529,6 +529,23 @@ def test_a_file_with_a_carriage_return_inside_a_line_is_not_asked_about(tmp_path
     assert result == PatchRequests(not_asked=_counts((NotAsked.UNREADABLE_FILE, 1)))
 
 
+def test_a_finding_beside_a_line_too_long_for_any_diff_is_not_asked_about(tmp_path: Path) -> None:
+    for beside, asked in ((LINE + 3, 0), (LINE - 3, 0), (LINE + 4, 1)):
+        long = _source().replace(f"# line {beside}\n", "# " + "x" * MAX_DIFF_BYTES + "\n")
+        llm = FakeLLM([_patch(ID)])
+        result = propose_patches(
+            _ctx(tmp_path, {PATH: long}),
+            (_scanner(),),
+            _corroborated(_verdict()),
+            ELIGIBLE,
+            llm,
+            options=_options(),
+        )
+        assert (len(llm.requests), len(result.proposals)) == (asked, asked)
+        if not asked:
+            assert result.not_asked == _counts((NotAsked.LINES_TOO_LONG, 1))
+
+
 def test_the_lines_of_the_diff_are_those_of_a_file_with_crlf(tmp_path: Path) -> None:
     ctx = _ctx(tmp_path, {PATH: _source().replace("\n", "\r\n").encode()})
     llm = FakeLLM([_patch(ID)])

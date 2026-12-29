@@ -25,12 +25,20 @@ C2 confirms a small set of forms that are known to be safe and refuses everythin
 The model gives line numbers and the new lines, and code builds the unified diff from the head file. The model names no file and writes no context. It is told which lines it may change; a change elsewhere is refused by the check of the place. An answer is refused, never repaired, when it
 
 - names a line it was not shown, a range that ends before it starts, or one line twice;
-- holds a line break, a control character or a character nobody sees in a new line, or starts one with the line number of the input;
+- holds a line break or a character nobody sees in a new line: a control or format character, a blank other than the space and the tab, or one that Unicode calls ignorable or that is an empty glyph by its name;
+- holds, outside strings and comments, a letter that is not ASCII and stands in no name of the head file;
+- gives back a line as the input shows it when the line is another one, or starts a line with its number;
 - replaces lines that end in two different ways, changes nothing, or is too large.
 
-A file with a carriage return inside a line is not asked about, since `git` counts its lines otherwise.
+A file with a carriage return inside a line is not asked about, since `git` counts its lines otherwise. Neither is a finding between lines so long that no diff fits.
 
 A diff that code built is checked like any other: it has to pass every acceptance check and then the tests. `PatchRequests.refused_answers` counts the refused answers by reason. `PatchCounts.refused_details` names the check that refused a patch and why, and `unconfirmed_details` says why a suggestion could not be confirmed.
+
+Known limits:
+
+- The model is told slightly less than the check of the place accepts: a line added before the first of these lines passes. And a blank line added or deleted beside an equal one can count as the last of them, so it can be refused at the edge.
+- `abort(413)` in a patch is refused, since the table refuses a new call of any function named `abort`.
+- A letter that the head file uses in a name can be used in a new name, also when it looks like a Latin one.
 
 ## Known gaps
 
