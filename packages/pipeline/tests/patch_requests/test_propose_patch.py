@@ -9,6 +9,7 @@ from __future__ import annotations
 import inspect
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -557,6 +558,35 @@ def test_the_lines_of_the_diff_are_those_of_a_file_with_crlf(tmp_path: Path) -> 
     )
     assert f"\n-{SINK}\r\n+{FIXED}\r\n" in proposal.unified_diff
     assert "\r" not in llm.requests[0].input_text
+
+
+@pytest.mark.parametrize(
+    ("changed", "at_base", "kept"),
+    [
+        ((), PATH, True),
+        ((), None, False),
+        ((ChangedFile(path=PATH, status="modified"),), PATH, True),
+        ((ChangedFile(path=PATH, status="added"),), None, False),
+        ((ChangedFile(PATH, "renamed", "app/old.py"),), "app/old.py", True),
+        ((ChangedFile(PATH, "renamed", "app/old.py"),), PATH, False),
+        ((ChangedFile(PATH, "renamed", "../old.py"),), PATH, False),
+        ((ChangedFile(PATH, "renamed"),), PATH, False),
+    ],
+)
+def test_a_name_that_is_not_ascii_is_looked_up_in_the_same_file_of_the_merge_base(
+    tmp_path: Path, changed: tuple[ChangedFile, ...], at_base: str | None, kept: bool
+) -> None:
+    text = _source().replace("item_id", "numéro")
+    base = tmp_path / "base"
+    (base / "app").mkdir(parents=True)
+    if at_base is not None:
+        (base / at_base).write_text("numéro = 1\n", encoding="utf-8")
+    ctx = replace(_ctx(tmp_path, {PATH: text}, changed=changed), merge_base_dir=base)
+    llm = FakeLLM([_patch(ID, new=FIXED.replace("item_id", "numéro"))] * 3)
+    result = propose_patches(
+        ctx, (_scanner(),), _corroborated(_verdict()), ELIGIBLE, llm, options=_options()
+    )
+    assert len(result.proposals) == kept
 
 
 def test_a_file_that_is_no_longer_the_one_that_was_shown_gives_no_head_file(

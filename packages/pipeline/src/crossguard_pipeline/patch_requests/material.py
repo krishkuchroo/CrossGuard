@@ -117,8 +117,8 @@ def _on_secret_path(manifest: Manifest, changed_files: Sequence[ChangedFile], pa
     return any(match_any(manifest.secret_paths, name) for name in names)
 
 
-def _head_bytes(root: Path | None, path: str, max_bytes: int) -> bytes | None:
-    """The head file, or ``None`` for no checkout, anything but a regular file
+def _file_bytes(root: Path | None, path: str, max_bytes: int) -> bytes | None:
+    """A file of a checkout, or ``None`` for no checkout, anything but a regular file
     reached without a symlink, a file over ``max_bytes``, a NUL byte and bytes
     that are not UTF-8."""
     if root is None:
@@ -187,7 +187,7 @@ def finding_input(
     manifest = ctx.manifest or Manifest()
     if _on_secret_path(manifest, ctx.changed_files, file):
         return NotAsked.SECRET_PATH
-    data = _head_bytes(ctx.head_dir, file, manifest.gate.limits.max_file_bytes)
+    data = _file_bytes(ctx.head_dir, file, manifest.gate.limits.max_file_bytes)
     text = () if data is None else _lines_of(file, data)
     if lines.start > len(text):
         return NotAsked.UNREADABLE_FILE
@@ -219,18 +219,23 @@ def head_file(ctx: ReviewContext, parts: InputParts) -> HeadFile | None:
     answer, with the lines ``parts`` shows of it.
 
     ``None`` when the file cannot be read, when the lines at those numbers are
-    not the ones ``parts`` holds, and for a file ``HeadFile.of`` refuses.
+    not the ones ``parts`` holds, and for a file ``HeadFile.of`` refuses. With
+    it goes the same file at the merge base, under its old name after a rename,
+    for the names a new line may use.
 
     Anchors: the path and the numbers are the ones code put into ``parts``;
     the bytes are the head checkout's, read as ``finding_input`` reads them.
+    The merge base is a commit the pull request cannot write.
     """
     (shown,) = parts.files
     ((first, last),) = shown.ranges
     limit = (ctx.manifest or Manifest()).gate.limits.max_file_bytes
-    data = _head_bytes(ctx.head_dir, shown.path, limit)
+    data = _file_bytes(ctx.head_dir, shown.path, limit)
     if data is None or _lines_of(shown.path, data)[first - 1 : last] != shown.texts:
         return None
-    return HeadFile.of(shown.path, data, (first, last))
+    old = next(iter(_renamed_from(ctx.changed_files, shown.path)), shown.path)
+    base = None if old is None else _file_bytes(ctx.merge_base_dir, old, limit)
+    return HeadFile.of(shown.path, data, (first, last), base)
 
 
 def proof_paths(manifest: Manifest | None) -> tuple[str, ...]:

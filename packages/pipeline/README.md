@@ -26,7 +26,7 @@ The model gives line numbers and the new lines, and code builds the unified diff
 
 - names a line it was not shown, a range that ends before it starts, or one line twice;
 - holds a line break or a character nobody sees in a new line: a control or format character, a blank other than the space and the tab, or one that Unicode calls ignorable or that is an empty glyph by its name;
-- holds, outside strings and comments, a letter that is not ASCII and stands in no name of the head file;
+- holds, outside strings and comments, anything that is not ASCII, but for a whole name that stands in the file now and stood in it at the merge base, which the pull request cannot write;
 - gives back a line as the input shows it when the line is another one, or starts a line with its number;
 - has a new line of more than 199 characters, since the summary cuts a longer one;
 - replaces lines that end in two different ways, changes nothing, or is too large.
@@ -51,7 +51,7 @@ Known limits:
 - A repair in a module that defines a trust anchor is refused, since the anchor stands for its whole module.
 - The model is told slightly less than the check of the place accepts: a line added before the first of these lines passes. And a blank line added or deleted beside an equal one can count as the last of them, so it can be refused at the edge.
 - `abort(413)` in a patch is refused, since the table refuses a new call of any function named `abort`.
-- A letter that the head file uses in a name can be used in a new name, also when it looks like a Latin one.
+- A repair of a line with a name that is not ASCII and that the pull request brings is refused.
 
 ## Known gaps
 

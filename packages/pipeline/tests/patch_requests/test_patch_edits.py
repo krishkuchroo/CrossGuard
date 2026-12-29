@@ -361,11 +361,43 @@ def test_a_letter_that_is_not_ascii_is_refused_in_code(line: str) -> None:
     assert _refusal(_answer((3, 3, [line]))) is AnswerRefusal.UNUSABLE_CHARACTER
 
 
-def test_a_letter_of_a_name_the_head_file_has_can_be_used_in_a_name() -> None:
-    head = _head(SOURCE.replace(b"name", "prénom".encode()) + "# à\n".encode())
-    assert isinstance(parse_patch(_answer((3, 3, ["    prénom = 1"])), ID, head), PatchProposal)
-    # The one in the comment is in no name.
-    assert _refusal(_answer((3, 3, ["    à = 1"])), head) is AnswerRefusal.UNUSABLE_CHARACTER
+OLD_NAMES = SOURCE.replace(b"name", "prénom".encode()) + 'x = f"été"  # été\n'.encode()
+
+
+@pytest.mark.parametrize(
+    ("line", "base", "kept"),
+    [
+        ("    prénom = 1", OLD_NAMES, True),
+        # Not in the file at the merge base: the pull request can have planted it.
+        ("    prénom = 1", SOURCE, False),
+        ("    prénom = 1", None, False),
+        ("    prénom = 1", b"(", False),
+        ("    prénom = 1", b"\xff\n", False),
+        # Another name, though each of its letters is in one that is known.
+        ("    prénoms = 1", OLD_NAMES, False),
+        ("    nomé = 1", OLD_NAMES, False),
+        # A word of a string or a comment is no name.
+        ("    été = 1", OLD_NAMES, False),
+    ],
+)
+def test_a_name_that_is_not_ascii_has_to_be_in_the_file_now_and_at_the_merge_base(
+    line: str, base: bytes | None, kept: bool
+) -> None:
+    head = HeadFile.of(PATH, OLD_NAMES, (1, 9), base)
+    assert head is not None
+    got = parse_patch(_answer((3, 3, [line])), ID, head)
+    assert isinstance(got, PatchProposal) if kept else got is AnswerRefusal.UNUSABLE_CHARACTER
+
+
+def test_a_name_only_the_merge_base_has_is_not_known() -> None:
+    head = HeadFile.of(PATH, SOURCE, (1, 8), OLD_NAMES)
+    assert head is not None and head.known == frozenset()
+
+
+def test_a_name_the_pull_request_brings_may_stay_on_the_lines_a_patch_leaves_alone() -> None:
+    head = HeadFile.of(PATH, OLD_NAMES, (1, 9), SOURCE)
+    assert head is not None
+    assert isinstance(parse_patch(_answer((8, 8, ["    return 2"])), ID, head), PatchProposal)
 
 
 def test_where_a_string_ends_is_read_from_the_whole_patched_file() -> None:
