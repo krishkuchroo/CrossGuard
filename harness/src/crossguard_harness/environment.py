@@ -6,8 +6,10 @@ subprocess scrub leaves GitHub tokens in place, so this one runs in the launcher
 
 from __future__ import annotations
 
+import os
 import re
 import secrets
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -83,6 +85,7 @@ shape is counted too: a new sandbox version fails the probe instead of passing i
 A dot stands for each quote and equals sign. Claude Code asks for approval when an argument of a
 command holds ``name=/path`` with a wildcard, and nobody can answer in the probe session.
 """
+LOCALTIME = "/etc/localtime"
 ROOT_SESSION_VAR = "CROSSGUARD_ROOT_SESSION"
 DISABLE_AUTO_MEMORY_VAR = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 
@@ -108,6 +111,77 @@ def scrub_environment(environ: Mapping[str, str]) -> ScrubResult:
     removed = tuple(sorted(name for name in environ if is_scrubbed_name(name)))
     kept["GIT_TERMINAL_PROMPT"] = "0"
     return ScrubResult(env=kept, removed=removed)
+
+
+_ZONE_NAME = re.compile(r"[A-Za-z0-9_+/-]+")
+
+
+def _content(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
+def local_timezone(
+    localtime: str = LOCALTIME,
+    *,
+    zoneinfo: str = "/usr/share/zoneinfo",
+    named: str = "/etc/timezone",
+) -> str | None:
+    """On Linux the name of the machine's time zone, such as ``Europe/Berlin``; None elsewhere.
+
+    ``/etc/localtime`` is a link out of ``/etc``, which the sandbox there cannot give back. With
+    ``TZ`` a command finds the same zone below ``/usr/share/zoneinfo``. Where it is a copy of such a
+    file, the zone is the one with the same content.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    _, found, name = os.path.realpath(localtime).partition("/zoneinfo/")
+    if found and _ZONE_NAME.fullmatch(name):
+        return name
+    wanted = _content(localtime)
+    if wanted is None:
+        return None
+    root = os.path.realpath(zoneinfo) + os.sep
+
+    def fits(name: str) -> bool:
+        path = os.path.join(zoneinfo, name)
+        # Debian has a name here that is a link back to /etc/localtime.
+        inside = os.path.realpath(path).startswith(root)
+        return _ZONE_NAME.fullmatch(name) is not None and inside and _content(path) == wanted
+
+    said = (_content(named) or b"").decode("ascii", "replace").strip()
+    if fits(said):
+        return said
+    names = [
+        os.path.relpath(os.path.join(directory, file), zoneinfo)
+        for directory, _, files in os.walk(zoneinfo)
+        for file in files
+    ]
+    # Names such as Europe/Berlin first: not every program knows the others.
+    return next(filter(fits, sorted(names, key=lambda name: ("/" not in name, name))), None)
+
+
+def names_localtime(value: str) -> bool:
+    """Whether a ``TZ`` only points to the file that commands on Linux cannot read."""
+    return value.removeprefix(":") == LOCALTIME
+
+
+def timezone_is_lost(
+    environ: Mapping[str, str],
+    localtime: str = LOCALTIME,
+    *,
+    zoneinfo: str = "/usr/share/zoneinfo",
+    named: str = "/etc/timezone",
+) -> bool:
+    """Whether the machine has a time zone that commands do not get, so that they use UTC."""
+    if not sys.platform.startswith("linux") or not os.path.exists(localtime):
+        return False
+    if not names_localtime(environ.get("TZ", LOCALTIME)):
+        return False
+    return local_timezone(localtime, zoneinfo=zoneinfo, named=named) is None
 
 
 def new_root_session() -> str:

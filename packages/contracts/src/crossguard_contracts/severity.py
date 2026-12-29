@@ -58,7 +58,7 @@ def _sast_high(cwe: str, category: CweCategory) -> SeverityRule:
 
 
 DEFAULT_SEVERITY_MAP = SeverityMap(
-    revision="2026-12-20.1",
+    revision="2026-12-29.1",
     rules=[
         _sast_high("CWE-74", CweCategory.INJECTION),
         _sast_high("CWE-79", CweCategory.INJECTION),
@@ -75,6 +75,9 @@ DEFAULT_SEVERITY_MAP = SeverityMap(
         _sast_high("CWE-918", CweCategory.SSRF),
         _sast_high("CWE-306", CweCategory.MISSING_AUTH),
         _sast_high("CWE-862", CweCategory.MISSING_AUTH),
+        # A TLS connection that does not check the certificate. Bandit rates two spellings of it
+        # differently (B501 high, B323 medium).
+        _sast_high("CWE-295", CweCategory.OTHER),
     ],
     tool_rating_fallback={
         "critical": Severity.CRITICAL,

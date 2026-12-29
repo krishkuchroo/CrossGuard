@@ -30,6 +30,7 @@ from .audit_sink import AUDIT_MAX_BYTES
 from .base import HarnessError
 from .decision_store import AUDIT_LOG_NAMES
 from .paths import resolve_harness_home
+from .terminal import visible
 
 EXIT_FOUND = 0
 EXIT_NOT_FOUND = 1
@@ -92,21 +93,7 @@ def plain(value: object) -> str:
     every character that is not printable becomes ``\\xNN``, ``\\uNNNN`` or ``\\UNNNNNNNN``.
     """
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=True)
-    out: list[str] = []
-    for char in text:
-        if char == "\\":
-            out.append("\\\\")
-        elif char.isprintable():
-            out.append(char)
-        else:
-            code = ord(char)
-            if code <= 0xFF:
-                out.append(f"\\x{code:02x}")
-            elif code <= 0xFFFF:
-                out.append(f"\\u{code:04x}")
-            else:
-                out.append(f"\\U{code:08x}")
-    return "".join(out)
+    return visible(text.replace("\\", "\\\\"))
 
 
 def _object(value: object) -> dict[str, object] | None:
