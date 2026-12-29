@@ -350,9 +350,8 @@ def test_audit_event_is_verified_from_its_stored_json() -> None:
         )
 
 
-@pytest.mark.parametrize("cwe", ["CWE-80", "CWE-295"])
-def test_severity_map_rates_these_high_on_production_only(cwe: str) -> None:
-    (rule,) = [rule for rule in DEFAULT_SEVERITY_MAP.rules if rule.cwe == cwe]
+def test_an_unchecked_certificate_is_high_on_production_only() -> None:
+    (rule,) = [rule for rule in DEFAULT_SEVERITY_MAP.rules if rule.cwe == "CWE-295"]
     assert rule.severity_on_production is Severity.HIGH
     assert rule.severity_elsewhere is None
 

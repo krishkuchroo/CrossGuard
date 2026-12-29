@@ -62,7 +62,6 @@ DEFAULT_SEVERITY_MAP = SeverityMap(
     rules=[
         _sast_high("CWE-74", CweCategory.INJECTION),
         _sast_high("CWE-79", CweCategory.INJECTION),
-        _sast_high("CWE-80", CweCategory.INJECTION),
         _sast_high("CWE-89", CweCategory.INJECTION),
         _sast_high("CWE-90", CweCategory.INJECTION),
         _sast_high("CWE-643", CweCategory.INJECTION),
