@@ -292,7 +292,7 @@ SINK_TABLE: Final[Mapping[tuple[str, str], SinkRow]] = MappingProxyType(
             SinkFamily.PROCESS,
             _EXECUTION,
             SUBPROCESS_CALLEES,
-            RowSource.RULE_SET,
+            RowSource.RECORDED,
             also=("subprocess",),
         ),
         (_BANDIT, "B607"): SinkRow(
@@ -318,18 +318,20 @@ SINK_TABLE: Final[Mapping[tuple[str, str], SinkRow]] = MappingProxyType(
     }
 )
 """The rules whose sink this package can find, by tool and rule id as the tool
-prints it: the seven rules of the package's Semgrep rule file and eleven Bandit
+prints it: seven rules of the package's Semgrep rule file and eleven Bandit
 tests that name a call.
 
-Eight rows are backed by a recording of the pinned tools. Three Semgrep rows are
-written from the rule file alone. Seven Bandit rows (``RowSource.RULE_SET``) are
+Nine rows are backed by a recording of the pinned tools. Three Semgrep rows are
+written from the rule file alone. Six Bandit rows (``RowSource.RULE_SET``) are
 written from Bandit's published test ids and CWEs for the pinned version, and no
 recording holds them. A finding whose CWE category is not one its row expects
 is treated as a rule the table does not know, and a callee the pinned tool does
 not report is never found on a finding's lines; so a row that is wrong for the
 pinned version gives cannot-confirm. A rule of a repository's own Semgrep file
 has no row, nor have Bandit tests that name no single callee (``B403``,
-``B404``, ``B105``, ``B604``, ``B606``, ``B609``).
+``B404``, ``B105``, ``B604``, ``B606``, ``B609``), nor the package's own rules
+for a function that is handed on (``loader-as-value``, ``runner-as-value``) and
+for the shell of asyncio (``async-shell``).
 """
 
 _CATEGORIES: Final = {

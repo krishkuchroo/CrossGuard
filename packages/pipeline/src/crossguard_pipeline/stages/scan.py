@@ -324,6 +324,7 @@ def _scanner_pending(
         raw.cwes,
         raw.tool_rating,
         on_production=on_production(raw.file),
+        tool_rule=(raw.scanner.value, raw.rule_id),
     )
     return PendingFinding(
         fingerprint=raw.fingerprint,

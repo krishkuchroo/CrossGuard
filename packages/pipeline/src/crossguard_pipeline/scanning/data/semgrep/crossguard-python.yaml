@@ -17,6 +17,44 @@ rules:
       - pattern: marshal.loads(...)
       - pattern: dill.loads(...)
 
+  - id: crossguard.python.loader-as-value
+    languages: [python]
+    severity: WARNING
+    message: A function that unpickles is handed on as a value, so no rule sees what it is given.
+    metadata:
+      cwe:
+        - "CWE-502: Deserialization of Untrusted Data"
+    pattern-either:
+      # A constant such as HIGHEST_PROTOCOL is looked up this way too.
+      - patterns:
+          - pattern: getattr(pickle, ...)
+          - pattern-not: getattr(pickle, "=~/^[A-Z][A-Z_]*$/", ...)
+      - pattern: getattr(_pickle, ...)
+      - pattern: getattr(dill, ...)
+      - pattern: getattr(marshal, ...)
+      # Anywhere but in a call of one of them.
+      - patterns:
+          - pattern-either:
+              - pattern: pickle.loads
+              - pattern: pickle.load
+              - pattern: pickle.Unpickler
+              - pattern: _pickle.loads
+              - pattern: _pickle.load
+              - pattern: _pickle.Unpickler
+              - pattern: dill.loads
+              - pattern: dill.load
+              - pattern: dill.Unpickler
+              - pattern: marshal.loads
+              - pattern: marshal.load
+          - pattern-not-inside: pickle.loads(...)
+          - pattern-not-inside: pickle.load(...)
+          - pattern-not-inside: pickle.Unpickler(...)
+          - pattern-not-inside: dill.loads(...)
+          - pattern-not-inside: dill.load(...)
+          - pattern-not-inside: dill.Unpickler(...)
+          - pattern-not-inside: marshal.loads(...)
+          - pattern-not-inside: marshal.load(...)
+
   - id: crossguard.python.yaml-load
     languages: [python]
     severity: WARNING
@@ -56,6 +94,66 @@ rules:
       - pattern: subprocess.$FUNC(..., shell=True, ...)
       - pattern: os.system(...)
       - pattern: os.popen(...)
+
+  - id: crossguard.python.runner-as-value
+    languages: [python]
+    severity: WARNING
+    message: A function that starts a program is handed on as a value, so no rule sees what it is given.
+    metadata:
+      cwe:
+        - "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+    pattern-either:
+      # A constant such as CREATE_NO_WINDOW is looked up this way too.
+      - patterns:
+          - pattern: getattr(subprocess, $NAME, ...)
+          - pattern-not: getattr(subprocess, "=~/^[A-Z][A-Z_]*$/", ...)
+      # Anywhere but in a call of one of them.
+      - patterns:
+          - pattern-either:
+              - pattern: subprocess.run
+              - pattern: subprocess.call
+              - pattern: subprocess.check_call
+              - pattern: subprocess.check_output
+              - pattern: subprocess.getoutput
+              - pattern: subprocess.getstatusoutput
+          - pattern-not-inside: subprocess.run(...)
+          - pattern-not-inside: subprocess.call(...)
+          - pattern-not-inside: subprocess.check_call(...)
+          - pattern-not-inside: subprocess.check_output(...)
+          - pattern-not-inside: subprocess.getoutput(...)
+          - pattern-not-inside: subprocess.getstatusoutput(...)
+      # Popen is a type as well: an annotation or a test for it runs nothing.
+      - patterns:
+          - pattern-either:
+              - pattern: $CALL(..., subprocess.Popen, ...)
+              - pattern: $CALL(..., $KEY=subprocess.Popen, ...)
+              - pattern: $NAME = subprocess.Popen
+              - pattern: return subprocess.Popen
+              # Only the name, so that a change further down does not make an old finding new.
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          def $NAME(..., $KEY=subprocess.Popen, ...):
+                              ...
+                      - pattern: |
+                          class $NAME(..., subprocess.Popen, ...):
+                              ...
+                  - focus-metavariable: $NAME
+          - pattern-not: isinstance(...)
+          - pattern-not: issubclass(...)
+          - pattern-not: cast(...)
+          - pattern-not: typing.cast(...)
+
+  - id: crossguard.python.async-shell
+    languages: [python]
+    severity: WARNING
+    message: A command run through the shell can be extended by any shell syntax in its arguments.
+    metadata:
+      cwe:
+        - "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
+    pattern-either:
+      - pattern: asyncio.create_subprocess_shell(...)
+      - pattern: $LOOP.subprocess_shell(...)
 
   - id: crossguard.python.sql-string-build
     languages: [python]

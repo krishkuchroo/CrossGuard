@@ -79,16 +79,22 @@ def severity_for(
     tool_rating: str | None,
     *,
     on_production: bool,
+    tool_rule: tuple[str, str] | None = None,
     severity_map: SeverityMap = DEFAULT_SEVERITY_MAP,
 ) -> tuple[Severity, str | None]:
-    """The normalised severity and the CWE it was chosen for."""
+    """The normalised severity and the CWE it was chosen for.
+
+    ``tool_rule`` is the scanner and its rule. When the map lists it as
+    ``tool_rated``, the tool's rating counts and the row of the CWE does not.
+    """
     rules = {(rule.cwe, rule.finding_class): rule for rule in severity_map.rules}
     chosen = next((c for c in cwes if (c, finding_class) in rules), None)
     if chosen is None and cwes:
         chosen = cwes[0]
     rule = rules.get((chosen, finding_class)) if chosen is not None else None
     severity: Severity | None = None
-    if rule is not None:
+    keeps_rating = tool_rule in {(each.tool, each.rule_id) for each in severity_map.tool_rated}
+    if rule is not None and not keeps_rating:
         severity = rule.severity_on_production if on_production else rule.severity_elsewhere
     if severity is None:
         key = normalise_rating(tool_rating)

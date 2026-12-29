@@ -39,9 +39,23 @@ class SeverityRule(Contract):
     )
 
 
+class ToolRatedRule(Contract):
+    """One rule of one scanner."""
+
+    tool: NonEmptyStr
+    rule_id: NonEmptyStr
+
+
 class SeverityMap(VersionedContract):
     revision: NonEmptyStr = Field(description="Reported with every metric as the rule revision.")
     rules: list[SeverityRule]
+    tool_rated: list[ToolRatedRule] = Field(
+        default_factory=list[ToolRatedRule],
+        description=(
+            "Scanner rules whose findings keep the tool's rating, whatever their CWE says: "
+            "they report something that does no harm by itself."
+        ),
+    )
     tool_rating_fallback: dict[str, Severity] = Field(
         default_factory=dict[str, Severity],
         description="Lower-cased tool rating to normalised severity, for CWEs with no rule.",
@@ -58,7 +72,7 @@ def _sast_high(cwe: str, category: CweCategory) -> SeverityRule:
 
 
 DEFAULT_SEVERITY_MAP = SeverityMap(
-    revision="2026-12-29.1",
+    revision="2026-12-29.2",
     rules=[
         _sast_high("CWE-74", CweCategory.INJECTION),
         _sast_high("CWE-79", CweCategory.INJECTION),
@@ -78,6 +92,13 @@ DEFAULT_SEVERITY_MAP = SeverityMap(
         # A TLS connection that does not check the certificate. Bandit rates two spellings of it
         # differently (B501 high, B323 medium).
         _sast_high("CWE-295", CweCategory.OTHER),
+    ],
+    # Bandit's findings for a line that only imports pickle or subprocess. An import runs nothing,
+    # and what is done with the module has rules of its own, also when a function of it is only
+    # handed on (the package's own Semgrep rules). A few uses are reported by none: README.
+    tool_rated=[
+        ToolRatedRule(tool="bandit", rule_id="B403"),
+        ToolRatedRule(tool="bandit", rule_id="B404"),
     ],
     tool_rating_fallback={
         "critical": Severity.CRITICAL,

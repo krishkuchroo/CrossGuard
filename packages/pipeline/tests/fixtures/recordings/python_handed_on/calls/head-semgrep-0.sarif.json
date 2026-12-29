@@ -1,0 +1,328 @@
+{
+ "version": "2.1.0",
+ "runs": [
+  {
+   "invocations": [
+    {
+     "executionSuccessful": true,
+     "toolExecutionNotifications": []
+    }
+   ],
+   "results": [
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/jobs.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 43,
+         "endLine": 10,
+         "snippet": {
+          "text": "    broker.setup(deserializer=pickle.loads)"
+         },
+         "startColumn": 31,
+         "startLine": 10
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "A function that unpickles is handed on as a value, so no rule sees what it is given."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.loader-as-value"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/jobs.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 31,
+         "endLine": 14,
+         "snippet": {
+          "text": "    pool.submit(subprocess.run, command)"
+         },
+         "startColumn": 17,
+         "startLine": 14
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "A function that starts a program is handed on as a value, so no rule sees what it is given."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.runner-as-value"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/jobs.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 35,
+         "endLine": 22,
+         "snippet": {
+          "text": "    return partial(Popen, command)"
+         },
+         "startColumn": 12,
+         "startLine": 22
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "A function that starts a program is handed on as a value, so no rule sees what it is given."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.runner-as-value"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/jobs.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 36,
+         "endLine": 26,
+         "snippet": {
+          "text": "    return getattr(pickle, \"loads\")(data)"
+         },
+         "startColumn": 12,
+         "startLine": 26
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "A function that unpickles is handed on as a value, so no rule sees what it is given."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.loader-as-value"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/jobs.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 58,
+         "endLine": 30,
+         "snippet": {
+          "text": "    return await asyncio.create_subprocess_shell(command)"
+         },
+         "startColumn": 18,
+         "startLine": 30
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "A command run through the shell can be extended by any shell syntax in its arguments."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.async-shell"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/jobs.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 30,
+         "endLine": 33,
+         "snippet": {
+          "text": "class Loader(pickle.Unpickler):"
+         },
+         "startColumn": 14,
+         "startLine": 33
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "A function that unpickles is handed on as a value, so no rule sees what it is given."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.loader-as-value"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/jobs.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 10,
+         "endLine": 37,
+         "snippet": {
+          "text": "class Job(Popen):"
+         },
+         "startColumn": 7,
+         "startLine": 37
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "A function that starts a program is handed on as a value, so no rule sees what it is given."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.runner-as-value"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/jobs.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 10,
+         "endLine": 42,
+         "snippet": {
+          "text": "def start(command, runner=Popen):"
+         },
+         "startColumn": 5,
+         "startLine": 42
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "A function that starts a program is handed on as a value, so no rule sees what it is given."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.runner-as-value"
+    }
+   ],
+   "tool": {
+    "driver": {
+     "name": "Semgrep OSS",
+     "rules": [
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "fullDescription": {
+        "text": "A command run through the shell can be extended by any shell syntax in its arguments."
+       },
+       "help": {
+        "markdown": "A command run through the shell can be extended by any shell syntax in its arguments.",
+        "text": "A command run through the shell can be extended by any shell syntax in its arguments."
+       },
+       "id": "crossguard.python.async-shell",
+       "name": "crossguard.python.async-shell",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-78: Improper Neutralization of Special Elements used in an OS Command",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: crossguard.python.async-shell"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "fullDescription": {
+        "text": "A function that unpickles is handed on as a value, so no rule sees what it is given."
+       },
+       "help": {
+        "markdown": "A function that unpickles is handed on as a value, so no rule sees what it is given.",
+        "text": "A function that unpickles is handed on as a value, so no rule sees what it is given."
+       },
+       "id": "crossguard.python.loader-as-value",
+       "name": "crossguard.python.loader-as-value",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-502: Deserialization of Untrusted Data",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: crossguard.python.loader-as-value"
+       }
+      },
+      {
+       "defaultConfiguration": {
+        "level": "warning"
+       },
+       "fullDescription": {
+        "text": "A function that starts a program is handed on as a value, so no rule sees what it is given."
+       },
+       "help": {
+        "markdown": "A function that starts a program is handed on as a value, so no rule sees what it is given.",
+        "text": "A function that starts a program is handed on as a value, so no rule sees what it is given."
+       },
+       "id": "crossguard.python.runner-as-value",
+       "name": "crossguard.python.runner-as-value",
+       "properties": {
+        "precision": "very-high",
+        "tags": [
+         "CWE-78: Improper Neutralization of Special Elements used in an OS Command",
+         "security"
+        ]
+       },
+       "shortDescription": {
+        "text": "Semgrep Finding: crossguard.python.runner-as-value"
+       }
+      }
+     ],
+     "semanticVersion": "1.190.0"
+    }
+   }
+  }
+ ],
+ "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json"
+}
