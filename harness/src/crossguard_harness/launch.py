@@ -126,13 +126,17 @@ def validate_passthrough(args: Sequence[str]) -> tuple[str, ...]:
     return tuple(args)
 
 
-def build_session_environment(environ: Mapping[str, str], *, root_session: str) -> ScrubResult:
-    """The scrubbed environment plus the session identifier, the auto-memory switch and, on Linux,
-    the time zone."""
+def build_session_environment(
+    environ: Mapping[str, str], *, root_session: str, temp: str | None = None
+) -> ScrubResult:
+    """The scrubbed environment plus the session identifier, the auto-memory switch, the temp
+    directory of the session and, on Linux, the time zone."""
     scrubbed = scrub_environment(environ)
     env = dict(scrubbed.env)
     env[ROOT_SESSION_VAR] = root_session
     env[DISABLE_AUTO_MEMORY_VAR] = "1"
+    if temp is not None:
+        env.update(CLAUDE_CODE_TMPDIR=temp, TMPDIR=temp)
     zone = local_timezone()
     if zone is not None and names_localtime(env.get("TZ", LOCALTIME)):
         env["TZ"] = zone
@@ -162,6 +166,7 @@ def build_launch_plan(
     passthrough: Sequence[str],
     environ: Mapping[str, str],
     root_session: str,
+    temp: str | None = None,
     hooks_registered: bool = False,
     mcp_proxy: bool = False,
     services: Sequence[SessionService] = (),
@@ -171,7 +176,7 @@ def build_launch_plan(
     """Build the launch without running it. Project and local settings are not loaded."""
     extra = validate_passthrough(passthrough)
     tools = _check_tools(allowed_tools)
-    result = build_session_environment(environ, root_session=root_session)
+    result = build_session_environment(environ, root_session=root_session, temp=temp)
     argv = (
         claude.path,
         "--setting-sources",

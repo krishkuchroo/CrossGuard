@@ -20,7 +20,6 @@ import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Literal, NamedTuple, Protocol
 
-from .base import HarnessError
 from .paths import is_within, link_entry
 
 MAX_LINKS = 40
@@ -262,42 +261,6 @@ def discover_system_reads(
         if not any(link.startswith(directory + "/") for directory in opened)
     }
     return tuple(sorted({*opened, *(link for link in links if link is not None)}))
-
-
-def agent_temp_reads(
-    *, platform: Literal["darwin", "linux"], environ: Mapping[str, str], harness_home: str
-) -> tuple[str, ...]:
-    """What the agent itself puts into the temp directory for its commands.
-
-    One directory per account is the ``TMPDIR`` of every command; a command may write there, and on
-    macOS reads nothing of it without this. Another holds the certificates and git settings that
-    the agent gathers for them. On Linux the way to the agent's network proxy is a socket beside
-    them, and with it hidden no command reaches any host.
-
-    A link in the place of one of the two directories is refused.
-    """
-    usual = "/tmp"
-    if platform == "linux":
-        usual = next((environ[n] for n in ("TMPDIR", "TMP", "TEMP") if environ.get(n)), usual)
-    account = os.getuid()
-    found: set[str] = set()
-    for root in {usual, environ.get("CLAUDE_CODE_TMPDIR") or usual}:
-        if not os.path.isabs(root):
-            continue
-        real = os.path.realpath(root)
-        if is_within(real, harness_home):
-            continue
-        for path in (f"{real}/{name}-{account}" for name in ("claude", "claude-host")):
-            if os.path.islink(path):
-                raise HarnessError(
-                    f"the agent's temp directory {path!r} is a link to {os.path.realpath(path)!r}; "
-                    "to follow it would open that place to commands",
-                    remedy="remove the link; the agent makes a directory there",
-                )
-            found.add(path)
-        if platform == "linux":
-            found.update(f"{real}/claude-{kind}-*.sock" for kind in ("http", "socks"))
-    return tuple(sorted(found))
 
 
 def closed_path_entries(path_env: str, *, opened: Sequence[str], view: ReadView) -> tuple[str, ...]:

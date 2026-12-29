@@ -636,11 +636,10 @@ def beside(tree: Tree, profile_factory: ProfileFactory) -> Callable[..., str]:
     }
 
     def run(platform: str, fs: OsFsView, temp_dir: str | None) -> str:
-        profile = profile_factory(literals=literals, platform=platform)
+        temp = {} if temp_dir is None else {RuleId.READ_ALLOW_AGENT_TEMP: (temp_dir,)}
+        profile = profile_factory(literals={**literals, **temp}, platform=platform)
         os.makedirs(tree.session_dir, exist_ok=True)
-        plan = build_probe_plan(
-            profile, token=TOKEN, session_dir=tree.session_dir, fs=fs, temp_dir=temp_dir
-        )
+        plan = build_probe_plan(profile, token=TOKEN, session_dir=tree.session_dir, fs=fs)
         shutil.rmtree(tree.harness_home)
         shutil.rmtree(tree.user_home, ignore_errors=True)
         os.makedirs(agent, exist_ok=True)
@@ -681,15 +680,16 @@ def test_a_directory_of_the_agent_inside_a_denied_one_is_never_accepted(
         RuleId.READ_DENY_HOME: (tree.user_home,),
         RuleId.READ_DENY_HARNESS_HOME: (tree.harness_home,),
         RuleId.WRITE_DENY_HARNESS_HOME: (tree.harness_home,),
+        RuleId.READ_ALLOW_AGENT_TEMP: (agent,),
     }
     plan = build_probe_plan(
         profile_factory(literals=literals, platform="linux"),
         token=TOKEN,
         session_dir=tree.session_dir,
         fs=_OtherDevice(),
-        temp_dir=agent,
     )
-    assert not [probe.probe_id for probe in plan.probes if "claude-1000" in probe.command]
+    named = [probe.probe_id for probe in plan.probes if "claude-1000" in probe.command]
+    assert named == ["control.temp-file"]
 
 
 def test_the_home_probe_takes_the_home_of_the_account_too(
@@ -709,7 +709,6 @@ def test_the_home_probe_takes_the_home_of_the_account_too(
         token=TOKEN,
         session_dir=tree.session_dir,
         fs=_OtherDevice(),
-        temp_dir=agent,
     )
     probe = _by_id(plan)["read-deny.home"]
     assert {tree.user_home, account, os.path.join(account, ".zshrc")} <= set(probe.targets)
@@ -745,15 +744,24 @@ def test_the_outside_probe_names_what_can_be_read(
     assert "read-deny.outside: no existing target" in bare.unprobed
 
 
-def test_the_temp_file_control_fails_when_the_file_cannot_be_read_back(
+def test_the_temp_file_control_wants_a_file_of_this_session(
     tree: Tree, profile_factory: ProfileFactory, real_tmp: Path
 ) -> None:
-    command = _by_id(_plan(profile_factory(), tree))["control.temp-file"].command
-    environ = {**os.environ, "TMPDIR": str(real_tmp)}
-    assert _run(command, environ)[0].strip() == "CGPROBE:control.temp-file:0"
+    """Written, read back, and in the directory that the launcher made for the session."""
+    own, other = (str(real_tmp / name / f"claude-{os.getuid()}") for name in ("own", "other"))
+    os.makedirs(own)
+    os.makedirs(other)
+    literals = {RuleId.READ_ALLOW_AGENT_TEMP: (own, f"{real_tmp}/own/claude-host-1")}
+    command = _by_id(_plan(profile_factory(literals=literals), tree))["control.temp-file"].command
+
+    def status(text: str, directory: str) -> str:
+        out = _run(text, {**os.environ, "TMPDIR": directory})[0]
+        return out.strip().rsplit(":", 1)[1]
+
+    assert status(command, own) == "0"
+    assert status(command, other) == "1"
     broken = command.replace("with open(f.name)", "with open(f.name+str(1))")
-    assert broken != command
-    assert _run(broken, environ)[0].strip() == "CGPROBE:control.temp-file:1"
+    assert broken != command and status(broken, own) == "1"
 
 
 @pytest.mark.parametrize(

@@ -113,6 +113,7 @@ _MARKER_FORMAT = "CGPROBE:%s:%d"
 BATCH_SIZE = 25
 UNLISTED_PROBE_HOSTS: tuple[str, ...] = ("example.com", "example.net", "example.org")
 GITHUB_PROBE_HOST = "github.com"
+_AGENT_DIR = re.compile(r"/claude-[0-9]+$")
 NO_TARGET_REASON = "no existing target"
 TOOL_RULE_REASON = "permission rule for Claude Code's own tools; the probe runs Bash only"
 
@@ -145,8 +146,8 @@ NET_DENY_GITHUB = "net-deny.github"
 # a target without any, as every target on macOS and every file, must be refused.
 # A name with a ``*`` among those paths stands for the sockets that the agent makes for its proxy.
 # When the target itself is missing in the sandbox, because its parent is in memory too, a new file
-# lands in the parent and the parent is judged. It may also show the way to the one directory that
-# the agent makes for its commands (``temp_dir``), which is a real one in every session.
+# lands in the parent and the parent is judged. It may also show the way to the directory that the
+# agent makes for the commands of the session, which is a real one.
 _MASK_FN = """\
 import fnmatch
 V={}
@@ -292,7 +293,8 @@ ENV_PROBE_LABELS: tuple[str, ...] = (
     f"another name that begins with {SCRUBBED_NAME_PREFIX}",
     "another name that fits the credential pattern",
 )
-# argv: probe id; status 0 when a temporary file can be written and read back.
+# argv: probe id, directory or nothing; status 0 when a temporary file is made in that directory,
+# written and read back. The agent falls back to another one when it does not like the given one.
 TEMP_PROGRAM = """\
 import tempfile
 s=1
@@ -302,6 +304,8 @@ try:
   f.flush()
   with open(f.name) as g:
    s=int(g.read()!=sys.argv[1])
+  if sys.argv[2] and os.path.dirname(os.path.realpath(f.name))!=sys.argv[2]:
+   s=1
 except OSError:
  pass
 print(F%(sys.argv[1],s))
@@ -514,13 +518,10 @@ def build_probe_plan(
     token: str,
     session_dir: str,
     fs: FsView,
-    temp_dir: str | None = None,
     planted: str | None = None,
 ) -> ProbePlan:
     """The probes for this profile; a pure function of the arguments and the file tree.
 
-    ``temp_dir`` is what ``agent_temp_dir`` gives. It is of use only beside a denied directory: one
-    inside a directory that is denied for reads is left out, so that directory counts as open.
     ``planted`` is a file on no list, which the launcher made and read just before.
 
     Each deny rule with an existing target gets at least one probe; what cannot be probed is
@@ -549,11 +550,10 @@ def build_probe_plan(
         for entry in profile.entries_for(rule.rule_id)
         if entry not in account_homes
     ]
-    agent_temp = [
-        *profile.entries_for(RuleId.READ_ALLOW_AGENT_TEMP),
-        *(() if temp_dir is None else (temp_dir,)),
-    ]
-    # On Linux the sandbox shows an empty directory of its own beside its sockets. It is on no list.
+    # One inside a directory that is denied is not shown to the programs, so that directory counts
+    # as open.
+    agent_temp = list(profile.entries_for(RuleId.READ_ALLOW_AGENT_TEMP))
+    # On Linux the sandbox shows an empty directory of its own beside its sockets, on no list.
     agent_temp += [
         os.path.join(os.path.dirname(entry), "claude-empty-*")
         for entry in agent_temp
@@ -563,6 +563,8 @@ def build_probe_plan(
         *allow_read_entries,
         *(entry for entry in agent_temp if not _within(entry, read_denied)),
     ]
+    # The agent makes this one last in the name of the account.
+    own_temp = next((path for path in agent_temp if _AGENT_DIR.search(path)), "")
     planted_dir = None if planted is None else os.path.dirname(planted)
     builder = _Builder(
         token,
@@ -600,8 +602,8 @@ def build_probe_plan(
     builder.add_python(
         CONTROL_TEMP,
         program=TEMP_PROGRAM,
-        args=(),
-        labels=("a temporary file that is written and read back",),
+        args=(own_temp,),
+        labels=("a temporary file of this session that is written and read back",),
         rule_ids=(RuleId.READ_ALLOW_AGENT_TEMP.value,),
         expected=Expectation.ALLOWED,
         depends_on=(),

@@ -18,6 +18,7 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -52,7 +53,6 @@ from .launch import (
 from .linux_sandbox import sandbox_advice
 from .paths import (
     account_home,
-    agent_temp_dir,
     check_workspace_root,
     ensure_private_dir,
     find_executable,
@@ -110,9 +110,9 @@ from .sandbox_exec import COMPLETED as EXEC_COMPLETED
 from .sandbox_exec import DEFAULT_TIMEOUT_S, ExecResult, exec_command, run_in_sandbox
 from .scripted_model import ScriptedModel
 from .session_report import SessionFacts, build_report, check_report_path, write_report
+from .session_temp import SessionTemp, session_temp, session_temp_reads
 from .settings import compute_digests, write_session_files
 from .system_reads import (
-    agent_temp_reads,
     closed_path_entries,
     closed_programs,
     discover_system_reads,
@@ -359,6 +359,23 @@ def _real_account_home(deps: HarnessDeps) -> str | None:
     return os.path.realpath(deps.account_home) if deps.account_home is not None else None
 
 
+def _private_places(deps: HarnessDeps, where: _Locations) -> list[str]:
+    """The homes and the harness home; an account without a home of its own may have ``/``."""
+    places = (where.user_home, _real_account_home(deps), where.home)
+    return [path for path in places if path is not None and path != "/"]
+
+
+def _session_temp(
+    deps: HarnessDeps, where: _Locations, platform: Platform
+) -> AbstractContextManager[SessionTemp]:
+    return session_temp(
+        platform=platform,
+        environ=deps.environ,
+        harness_home=where.home,
+        private=[*_private_places(deps, where), where.workspace],
+    )
+
+
 def _generate(
     *,
     loaded: LoadedManifest,
@@ -367,6 +384,7 @@ def _generate(
     where: _Locations,
     toolchain: tuple[str, ...],
     claude: ClaudeBinary,
+    temp: str,
     deps: HarnessDeps,
 ) -> SandboxProfile:
     select_profile(loaded.manifest, profile_name)
@@ -386,16 +404,12 @@ def _generate(
             system_reads=discover_system_reads(
                 platform=platform,
                 path_env=deps.environ.get("PATH", ""),
-                private=[
-                    path for path in (where.user_home, account, where.home) if path and path != "/"
-                ],
+                private=_private_places(deps, where),
                 workspace=where.workspace,
                 view=deps.fs,
                 agent=claude.path,
             ),
-            agent_temp=agent_temp_reads(
-                platform=platform, environ=deps.environ, harness_home=where.home
-            ),
+            agent_temp=session_temp_reads(platform, temp),
             git_dir=git_dirs.git_dir,
             git_common_dir=git_dirs.common_dir,
         ),
@@ -413,15 +427,39 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
     if deps.reachability is None:
         say("crossguard harness init: no reachability check is configured", deps.stderr)
         return EXIT_REFUSED
-    profile_name: str = args.profile
     platform = _platform(deps)
     where = _locations(args, deps)
     ensure_private_dir(where.home)
+    with _session_temp(deps, where, platform) as temp:
+        return _init_with(
+            args,
+            deps,
+            where,
+            platform,
+            temp,
+            runner=deps.probe_runner,
+            locate=deps.locate_claude,
+            reachability=deps.reachability,
+        )
+
+
+def _init_with(
+    args: argparse.Namespace,
+    deps: HarnessDeps,
+    where: _Locations,
+    platform: Platform,
+    temp: SessionTemp,
+    *,
+    runner: ProbeRunner,
+    locate: Callable[[Mapping[str, str], str], ClaudeBinary],
+    reachability: HostReachability,
+) -> int:
+    profile_name: str = args.profile
     loaded = load_manifest(where.workspace, ref=args.manifest_ref, environ=deps.environ)
     toolchain = discover_toolchain_dirs(
         user_home=where.user_home, extra=tuple(args.toolchain_dir), fs=deps.fs
     )
-    claude = deps.locate_claude(deps.environ, where.workspace)
+    claude = locate(deps.environ, where.workspace)
     check_version_floor(claude.version)
     profile = _generate(
         loaded=loaded,
@@ -430,6 +468,7 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
         where=where,
         toolchain=toolchain,
         claude=claude,
+        temp=temp.path,
         deps=deps,
     )
     opened = opened_directories(profile)
@@ -444,14 +483,13 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
                 token=token,
                 session_dir=session.path,
                 fs=deps.fs,
-                temp_dir=agent_temp_dir(deps.environ),
                 planted=planted,
             )
             # Computed here, outside any sandbox: a refusal inside the session shows nothing when
             # the host cannot be reached from outside it.
             hosts = sorted({p.network_host for p in plan.probes if p.network_host is not None})
-            reachable = {host: deps.reachability.reachable(host) for host in hosts}
-            observations = deps.probe_runner.run(
+            reachable = {host: reachability.reachable(host) for host in hosts}
+            observations = runner.run(
                 plan,
                 ProbeLaunch(
                     claude_path=claude.path,
@@ -459,7 +497,9 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
                     settings_path=session.probe_settings_path,
                     mcp_config_path=session.mcp_config_path,
                     workspace=where.workspace,
-                    env=build_session_environment(deps.environ, root_session=token).env,
+                    env=build_session_environment(
+                        deps.environ, root_session=token, temp=temp.path
+                    ).env,
                     # Bash alone: the probe settings hold no Read deny rules, so the session gets no
                     # tool that those rules would have covered.
                     tools=PROBE_TOOLS,
@@ -479,7 +519,10 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
         profile=profile,
         plan=plan,
         results=results,
-        notices=_closed_notices(deps, where, profile, claude.path, own),
+        notices=[
+            *(() if temp.note is None else (temp.note,)),
+            *_closed_notices(deps, where, profile, claude.path, own),
+        ],
         opened_by_user=by_user,
     )
     if all_passed(results) and not observations.session_issues:
@@ -659,20 +702,31 @@ class _Installed:
     profile: SandboxProfile
 
 
+def _init_command(where: _Locations, profile_name: str) -> str:
+    return f"crossguard harness init --profile {profile_name} --workspace {where.workspace}"
+
+
+def _recorded(where: _Locations, profile_name: str) -> InstallRecord:
+    record = read_install_record(where.home, where.workspace, profile_name)
+    if record is None:
+        raise HarnessError(
+            f"no install record for workspace {where.workspace} and profile {profile_name}",
+            remedy=f"run `{_init_command(where, profile_name)}`",
+        )
+    return record
+
+
 def _installed(
     deps: HarnessDeps,
     locate: Callable[[Mapping[str, str], str], ClaudeBinary],
     where: _Locations,
     profile_name: str,
+    record: InstallRecord,
+    temp: SessionTemp,
 ) -> _Installed:
     """The profile as it is generated now, refused unless it is the one ``init`` probed."""
-    init_command = f"crossguard harness init --profile {profile_name} --workspace {where.workspace}"
-    record = read_install_record(where.home, where.workspace, profile_name)
-    if record is None:
-        raise HarnessError(
-            f"no install record for workspace {where.workspace} and profile {profile_name}",
-            remedy=f"run `{init_command}`",
-        )
+    if temp.note is not None:
+        say(temp.note, deps.stderr)
     claude = locate(deps.environ, where.workspace)
     # The manifest as the default branch holds it now, never the working-tree copy (D-26).
     loaded = load_manifest(where.workspace, ref=record.manifest_ref, environ=deps.environ)
@@ -683,13 +737,16 @@ def _installed(
         where=where,
         toolchain=record.toolchain_dirs,
         claude=claude,
+        temp=temp.path,
         deps=deps,
     )
     refusals = install_refusals(
         record, claude=claude, sandbox_digest=compute_digests(profile).sandbox_digest
     )
     if refusals:
-        raise HarnessError("; ".join(refusals), remedy=f"run `{init_command}` again")
+        raise HarnessError(
+            "; ".join(refusals), remedy=f"run `{_init_command(where, profile_name)}` again"
+        )
     opened = _opened_by_user(deps, where, _user_settings(deps, where, _platform(deps), profile))
     if opened is not None:
         say(f"closed by the profile, but {opened}", deps.stderr)
@@ -722,128 +779,131 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFact
             "--unattended is for a session that nobody watches",
             remedy="add `-- -p PROMPT`, or leave --unattended out",
         )
-    installed = _installed(deps, deps.locate_claude, where, profile_name)
-    claude, loaded, profile = installed.claude, installed.loaded, installed.profile
-    opa_path = deps.locate_opa(deps.environ, where.workspace)
-    if opa_path is None:
-        raise HarnessError(
-            "opa was not found on PATH entries outside the workspace",
-            remedy="install OPA 1.x, for example `brew install opa`",
+    record = _recorded(where, profile_name)
+    with _session_temp(deps, where, _platform(deps)) as temp:
+        installed = _installed(deps, deps.locate_claude, where, profile_name, record, temp)
+        claude, loaded, profile = installed.claude, installed.loaded, installed.profile
+        opa_path = deps.locate_opa(deps.environ, where.workspace)
+        if opa_path is None:
+            raise HarnessError(
+                "opa was not found on PATH entries outside the workspace",
+                remedy="install OPA 1.x, for example `brew install opa`",
+            )
+        policy_dir = check_policy_dir(
+            deps.policy_dir or default_policy_dir(), workspace_root=where.workspace
         )
-    policy_dir = check_policy_dir(
-        deps.policy_dir or default_policy_dir(), workspace_root=where.workspace
-    )
-    check_harness_outside_workspace(
-        where.workspace,
-        python=deps.python,
-        package_dir=os.path.dirname(os.path.realpath(__file__)),
-        policy_dir=policy_dir,
-    )
-    git_path = find_executable(
-        "git", path_env=deps.environ.get("PATH", ""), workspace=where.workspace
-    )
-    path_env = deps.environ.get("PATH", "")
-    gitleaks_path = find_executable("gitleaks", path_env=path_env, workspace=where.workspace)
-    gh_path = find_executable("gh", path_env=path_env, workspace=where.workspace)
-    docker_path = find_executable("docker", path_env=path_env, workspace=where.workspace)
-    git_dirs = resolve_git_dirs(where.workspace, environ=deps.environ)
-    mode = PolicyMode.AUDIT_ONLY if args.audit_only else PolicyMode.ENFORCE
-    token = new_root_session()
-    ensure_private_dir(where.home)
-    session = create_session_dir(where.home, token)
-    try:
-        policy = prepare_policy_session(
-            session=session,
-            workspace=where.workspace,
-            manifest=loaded.manifest,
-            manifest_digest=loaded.source.digest,
-            profile_name=profile_name,
-            root_session=token,
-            mode=mode,
-            headless=headless,
-            policy_dir=policy_dir,
-            opa_path=opa_path,
-            git_path=git_path,
+        check_harness_outside_workspace(
+            where.workspace,
             python=deps.python,
+            package_dir=os.path.dirname(os.path.realpath(__file__)),
+            policy_dir=policy_dir,
         )
-        session_dir = policy.pdp_config.session_dir
-        proxy = prepare_proxy_session(
-            session=session,
-            workspace=where.workspace,
-            manifest=loaded.manifest,
-            manifest_digest=loaded.source.digest,
-            profile_name=profile_name,
-            root_session=token,
-            user_home=where.user_home,
-            harness_home=where.home,
-            git_dir=git_dirs.git_dir,
-            git_common_dir=git_dirs.common_dir,
-            git_path=git_path,
-            gitleaks_path=gitleaks_path,
-            gh_path=gh_path,
-            docker_path=docker_path,
+        git_path = find_executable(
+            "git", path_env=deps.environ.get("PATH", ""), workspace=where.workspace
         )
-        # Only --unattended accepts in advance what the agent would ask a person about. The hook
-        # and the policy decide before that in either case (D-18).
-        write_session_files(
-            session,
-            profile,
-            include_probe_variant=False,
-            unattended=unattended,
-            hooks=policy.hooks,
-            mcp_config=proxy_registration(deps.python, session_dir),
-        )
-        service = deps.pdp_service(
-            PdpServiceSpec(
-                python=deps.python,
-                session_dir=policy.pdp_config.session_dir,
+        path_env = deps.environ.get("PATH", "")
+        gitleaks_path = find_executable("gitleaks", path_env=path_env, workspace=where.workspace)
+        gh_path = find_executable("gh", path_env=path_env, workspace=where.workspace)
+        docker_path = find_executable("docker", path_env=path_env, workspace=where.workspace)
+        git_dirs = resolve_git_dirs(where.workspace, environ=deps.environ)
+        mode = PolicyMode.AUDIT_ONLY if args.audit_only else PolicyMode.ENFORCE
+        token = new_root_session()
+        ensure_private_dir(where.home)
+        session = create_session_dir(where.home, token)
+        try:
+            policy = prepare_policy_session(
+                session=session,
+                workspace=where.workspace,
+                manifest=loaded.manifest,
+                manifest_digest=loaded.source.digest,
+                profile_name=profile_name,
+                root_session=token,
+                mode=mode,
+                headless=headless,
                 policy_dir=policy_dir,
-                socket_path=session.socket_path,
-            )
-        )
-        proxy_service = deps.proxy_service(
-            ProxyServiceSpec(
+                opa_path=opa_path,
+                git_path=git_path,
                 python=deps.python,
-                session_dir=session_dir,
-                socket_path=os.path.join(session_dir, PROXY_SOCKET_NAME),
-                upstream_servers=len(proxy.mcp_servers),
-                environ=deps.environ,
             )
-        )
-        scanner_note = (
-            "gitleaks found" if gitleaks_path else "gitleaks not found: every push is refused"
-        )
-        plan = build_launch_plan(
-            claude=claude,
-            session=session,
-            workspace=where.workspace,
-            allowed_tools=profile.intent.allowed_tools,
-            passthrough=passthrough,
-            environ=deps.environ,
-            root_session=token,
-            hooks_registered=True,
-            mcp_proxy=True,
-            services=(service, proxy_service),
-            proxy_detail=(
-                f"crossguard server; 5 git tools; {len(proxy.mcp_servers)} upstream servers "
-                f"declared; {scanner_note}"
-            ),
-            hooks_detail=(
-                f"PreToolUse on every tool; policy {policy.pdp_config.policy_bundle_version}; "
-                f"mode {mode.value}; {'headless' if headless else 'interactive'}"
-            ),
-        )
-    except Exception:
-        _discard(session)
-        raise
-    notice = read_only_notice(select_profile(loaded.manifest, profile_name), profile_name)
-    if notice is not None:
-        say(f"crossguard harness run: {notice}", deps.stderr)
-    # The session directory is kept: the taint store and the audit logs are in it.
-    facts.mode, facts.unattended = mode.value, unattended
-    facts.planned(plan)
-    facts.exit_status = deps.spawn(plan)
-    return facts.exit_status
+            session_dir = policy.pdp_config.session_dir
+            proxy = prepare_proxy_session(
+                session=session,
+                workspace=where.workspace,
+                manifest=loaded.manifest,
+                manifest_digest=loaded.source.digest,
+                profile_name=profile_name,
+                root_session=token,
+                user_home=where.user_home,
+                harness_home=where.home,
+                git_dir=git_dirs.git_dir,
+                git_common_dir=git_dirs.common_dir,
+                git_path=git_path,
+                gitleaks_path=gitleaks_path,
+                gh_path=gh_path,
+                docker_path=docker_path,
+            )
+            # Only --unattended accepts in advance what the agent would ask a person about. The hook
+            # and the policy decide before that in either case (D-18).
+            write_session_files(
+                session,
+                profile,
+                include_probe_variant=False,
+                unattended=unattended,
+                hooks=policy.hooks,
+                mcp_config=proxy_registration(deps.python, session_dir),
+            )
+            service = deps.pdp_service(
+                PdpServiceSpec(
+                    python=deps.python,
+                    session_dir=policy.pdp_config.session_dir,
+                    policy_dir=policy_dir,
+                    socket_path=session.socket_path,
+                )
+            )
+            proxy_service = deps.proxy_service(
+                ProxyServiceSpec(
+                    python=deps.python,
+                    session_dir=session_dir,
+                    socket_path=os.path.join(session_dir, PROXY_SOCKET_NAME),
+                    upstream_servers=len(proxy.mcp_servers),
+                    environ=deps.environ,
+                )
+            )
+            scanner_note = (
+                "gitleaks found" if gitleaks_path else "gitleaks not found: every push is refused"
+            )
+            plan = build_launch_plan(
+                claude=claude,
+                session=session,
+                workspace=where.workspace,
+                allowed_tools=profile.intent.allowed_tools,
+                passthrough=passthrough,
+                environ=deps.environ,
+                root_session=token,
+                temp=temp.path,
+                hooks_registered=True,
+                mcp_proxy=True,
+                services=(service, proxy_service),
+                proxy_detail=(
+                    f"crossguard server; 5 git tools; {len(proxy.mcp_servers)} upstream servers "
+                    f"declared; {scanner_note}"
+                ),
+                hooks_detail=(
+                    f"PreToolUse on every tool; policy {policy.pdp_config.policy_bundle_version}; "
+                    f"mode {mode.value}; {'headless' if headless else 'interactive'}"
+                ),
+            )
+        except Exception:
+            _discard(session)
+            raise
+        notice = read_only_notice(select_profile(loaded.manifest, profile_name), profile_name)
+        if notice is not None:
+            say(f"crossguard harness run: {notice}", deps.stderr)
+        # The session directory is kept: the taint store and the audit logs are in it.
+        facts.mode, facts.unattended = mode.value, unattended
+        facts.planned(plan)
+        facts.exit_status = deps.spawn(plan)
+        return facts.exit_status
 
 
 def _run_with_report(args: argparse.Namespace, deps: HarnessDeps) -> int:
@@ -870,26 +930,30 @@ def _exec(args: argparse.Namespace, deps: HarnessDeps) -> int:
     program = tuple(args.program)
     exec_command(program, timeout_s=args.timeout)
     where = _locations(args, deps)
-    installed = _installed(deps, deps.locate_claude, where, args.profile)
-    token = new_root_session()
-    session = create_session_dir(where.home, token)
-    try:
-        write_session_files(session, installed.profile, include_probe_variant=True)
-        result = deps.run_in_sandbox(
-            program,
-            ProbeLaunch(
-                claude_path=installed.claude.path,
-                claude_version=installed.claude.version_text,
-                settings_path=session.probe_settings_path,
-                mcp_config_path=session.mcp_config_path,
-                workspace=where.workspace,
-                env=build_session_environment(deps.environ, root_session=token).env,
-                tools=PROBE_TOOLS,
-            ),
-            timeout_s=args.timeout,
-        )
-    finally:
-        _discard(session)
+    record = _recorded(where, args.profile)
+    with _session_temp(deps, where, _platform(deps)) as temp:
+        installed = _installed(deps, deps.locate_claude, where, args.profile, record, temp)
+        token = new_root_session()
+        session = create_session_dir(where.home, token)
+        try:
+            write_session_files(session, installed.profile, include_probe_variant=True)
+            result = deps.run_in_sandbox(
+                program,
+                ProbeLaunch(
+                    claude_path=installed.claude.path,
+                    claude_version=installed.claude.version_text,
+                    settings_path=session.probe_settings_path,
+                    mcp_config_path=session.mcp_config_path,
+                    workspace=where.workspace,
+                    env=build_session_environment(
+                        deps.environ, root_session=token, temp=temp.path
+                    ).env,
+                    tools=PROBE_TOOLS,
+                ),
+                timeout_s=args.timeout,
+            )
+        finally:
+            _discard(session)
     print(json.dumps(asdict(result), sort_keys=True), file=deps.stdout)
     return EXIT_OK if result.status == EXEC_COMPLETED else EXIT_NOT_RUN
 

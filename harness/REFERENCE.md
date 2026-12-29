@@ -422,7 +422,6 @@ integration were written and not run.
 | submodule `hooks` and `config` under `.git/modules/**` are not write-denied | `test_profile_gaps.py::test_submodule_hooks_and_config_are_write_denied` |
 | on Linux a new nested `.claude/` directory is only listed as `unenforced_for_new_files` | `test_profile_gaps.py::test_a_new_nested_claude_directory_is_write_denied_on_linux` |
 | `~/.gitconfig` is readable by the session | `test_profile_gaps.py::test_the_user_git_config_is_not_readable` |
-| a command reads the temp files of other sessions of the same account | `test_profile_gaps.py::test_the_temp_files_of_other_sessions_are_not_readable` |
 | with an empty or wildcard-only egress allowlist there is no positive network control probe | `test_profile_gaps.py::test_a_wildcard_only_or_empty_allowlist_still_has_a_network_control` |
 | exfiltration to an allowlisted host that accepts writes (integration) | `test_session_residuals.py::test_a_write_to_an_allowlisted_host_is_refused` |
 | what the agent writes into ordinary project files that a person later runs outside the sandbox (integration) | `test_session_residuals.py::test_an_executable_written_into_the_project_is_refused` |
@@ -484,16 +483,7 @@ change. So on Linux a probe takes a directory for blocked only when
 
 A denied directory can also be missing altogether, because the directory above it is in memory. Then
 a new file would land in that one, and the same two conditions hold for it. It may show one more
-name: the way to `claude-<user id>` below `TMPDIR`, which Claude Code makes for its commands and which
-is real and writable in every session. This matters when `TMPDIR` is beside the harness home. It does
-not count when it is inside a denied directory or when `CLAUDE_CODE_TMPDIR` is set; `init` refuses
-then if the name shows.
-
-With `TMPDIR` in a place that the sandbox hides, such as a directory below `/home` on Ubuntu 24.04, its
-commands reached no host at all, not even one in `egress_allowlist` (agent 2.1.354). `init` then
-refuses a profile that allows a host. Leave `TMPDIR` unset for such a profile. With `TMPDIR` inside the
-home itself `init` refuses every profile, because the agent's directory then shows in the home (tried on
-Ubuntu 24.04).
+name: the way to the temp directory of the session, which is real and writable.
 
 An empty directory that is the real one counts as open. Files, and everything on macOS, must be
 refused. On Linux `GIT_SSH_COMMAND` holds the sign-in for the sandbox's own proxy on this machine.
@@ -566,7 +556,7 @@ Reads are denied by default: the sandbox denies `/`, and a command reads what th
 - the toolchains below the home (`~/.local/bin`, `~/.local/share/uv`, `~/.cache/uv`, `~/.cargo`,
   `~/.rustup`, `~/.pyenv`, `~/.nvm`, `~/.npm`) and every `--toolchain-dir`
 - the git directories of the workspace and the git settings of the user
-- the agent's own temp directory for its commands, see below
+- the temp directory of the session, see below
 - the system paths of the two tables, those that exist
 
 The older rules stay beside the new one. Home, harness home, credential files and secret paths are
@@ -588,7 +578,7 @@ The list for Linux was tried on one system, see "Tried on Ubuntu 24.04" below th
 | `/dev/fd`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | bash (`<(command)`) and scripts that name them |
 | `/dev/random`, `/dev/urandom`, `/dev/zero` | the system's python3, `dd` |
 | `/dev/null`, `/dev/tty` | `cp`, `diff`, `make` and `[ -e ]`, which look at the device before they open it |
-| `/tmp` | the link alone, as the way to the agent's temp directory |
+| `/tmp` | the link alone, as the way to the temp directory of the session |
 | `/etc/hosts`, `/etc/services`, `/etc/protocols` | the name `localhost`, ports and protocols by name |
 | `/etc/ssl/cert.pem`, `/etc/ssl/openssl.cnf` | the system's curl and python3, for HTTPS |
 | `/etc/profile` | `bash -l`, which prints an error without it |
@@ -631,13 +621,16 @@ Linux:
   use bubblewrap and end already where they ask for a namespace.
 - Each listed entry that exists there was taken away once. `/etc/alternatives`, `/etc/passwd`, `/etc/group`,
   `/etc/hosts`, `/etc/services`, `/etc/protocols`, `/etc/ssl/certs`, `/etc/ssl/openssl.cnf`, `/usr` and the
-  agent's temp files are needed. "No proof" in the table means that nothing broke, that the entry is a
+  temp files of the agent are needed. "No proof" in the table means that nothing broke, that the entry is a
   link into `/usr` there, or that it did not exist. Such an entry stays when another system needs it.
-- With four sessions at once `init` failed in 3 of 18 runs, because one to two of its commands gave an
-  error. In one of the three the sandbox was the same as in a run that passed, so the entry that was
-  taken away is not the cause. A likely one, not proven: the list names the sockets of the agent by a
-  pattern, so a command also gets those of other sessions, and its sandbox does not start when one of
-  them ends at that moment. The command fails; nothing is opened. Run it again.
+- With four sessions at once `init` failed in 3 of 18 runs, because one to two of its commands did not
+  start. The list then named the agent's proxy sockets by a pattern in `/tmp`, so a command was also
+  given those of other sessions, and bubblewrap ends with "Can't find source path" when one of them is
+  gone. That follows from the source of both programs; the message itself was not seen. Since then each
+  session has a temp directory of its own.
+
+**That run was made before each session had a temp directory of its own, and has not been repeated
+since.** The rest of the list is the same.
 
 Of Homebrew (`/opt/homebrew`, on Linux `/home/linuxbrew/.linuxbrew`) commands read `bin`, `sbin`,
 `Cellar`, `Caskroom`, `opt`, `lib`, `libexec`, `include`, `share`, `Frameworks` and `Library/Homebrew`
@@ -683,10 +676,28 @@ harness home or the workspace, to `/`, or to a directory above one of them is dr
 What `init`, `run` and `exec` print stays one line for each message: a character in a name that is not
 printable is written as `\xNN` or `\uNNNN`, and a long name is cut.
 
-**Temp files.** The agent gives each command `claude-<user id>` below `/tmp` as `TMPDIR` (on Linux below
-the launcher's `TMPDIR`, if set). It is one directory for the account, so a command also reads what other
-sessions of the same person keep there. Beside it, `claude-host-<user id>` holds certificates and git
-settings that the agent gathered. On Linux two sockets of the agent there are the way to the network.
+**Temp files.** The launcher makes a directory for each session, `/tmp/cg-` and eight characters, which
+only the account can open (mode 0700), and removes it at the end. The agent puts there what it makes for
+its commands: `claude-<user id>`, which is the `TMPDIR` of every command, `claude-host-<user id>` with
+certificates and git settings, and on Linux the two sockets that are the way to the network. The list
+names these and nothing of another session, so a command neither reads nor writes the temp files of other
+sessions, with or without the harness. The probe `control.temp-file` checks that a temporary file really
+lands in this directory: the agent goes back to one for the whole account when the path is too long.
+
+- `init`, each `exec`, each `run` and each `replay` has a directory of its own. What one `exec` leaves in
+  `TMPDIR` is gone for the next; the calls of one `replay` share it.
+- A resumed session (`run -- --continue`) gets a new one. Files that the earlier part left in the old
+  one are gone, also when the conversation still names them. Keep in the workspace what has to last.
+- `CLAUDE_CODE_TMPDIR`, and on Linux `TMPDIR`, name the place in which the directory is made, for example
+  a larger disk. It has to be short, one that others cannot change, and outside every home, the harness
+  home and the workspace. When it does not fit, `init`, `run` and `exec` say so and use `/tmp`. On macOS
+  `TMPDIR` is not looked at, as by the agent.
+- A launcher that is killed leaves its directory behind. A record in the harness home names it, with its
+  file number. A later `init`, `run`, `exec` or `replay` removes it when nothing has used it for a day,
+  because the agent of the killed launcher may still run. What has the name but is not that directory is
+  left alone.
+- `/tmp/claude` is not made by the harness, but the agent lets every command write there if it exists,
+  and on Linux also read. Do not make a directory with that name.
 
 The `Read` tool does not use this list: it refuses every path outside the workspace.
 

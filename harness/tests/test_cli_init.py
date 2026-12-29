@@ -18,7 +18,7 @@ from crossguard_harness import cli
 from crossguard_harness.claude import locate_claude
 from crossguard_harness.cli import EXIT_OK, EXIT_PROBES_FAILED, EXIT_REFUSED, add_arguments, run
 from crossguard_harness.install import InstallRecord, read_install_record
-from crossguard_harness.launch import execute_launch
+from crossguard_harness.launch import LaunchPlan, execute_launch
 from crossguard_harness.probes import ProbeOutcome
 
 if TYPE_CHECKING:
@@ -465,3 +465,55 @@ def test_init_says_when_commands_cannot_know_the_time_zone(
     setup = wired()
     assert _init(setup, git_workspace) == EXIT_OK, setup.err.getvalue()
     assert any("time zone" in line and "TZ" in line for line in setup.out.getvalue().splitlines())
+
+
+def _temp_of(entries: tuple[str, ...]) -> str:
+    name = f"claude-{os.getuid()}"
+    (entry,) = [entry for entry in entries if os.path.basename(entry) == name]
+    return os.path.dirname(entry)
+
+
+def test_every_command_gets_a_temp_directory_of_its_own_and_removes_it(
+    wired: WiredFactory, git_workspace: str, harness_home: str
+) -> None:
+    seen: list[str] = []
+
+    def child(plan: LaunchPlan) -> None:
+        temp = plan.env["CLAUDE_CODE_TMPDIR"]
+        assert plan.env["TMPDIR"] == temp and os.path.isdir(temp)
+        settings = json.loads(Path(plan.session_dir, "settings.json").read_text(encoding="utf-8"))
+        assert _temp_of(tuple(settings["sandbox"]["filesystem"]["allowRead"])) == temp
+        seen.append(temp)
+
+    setup = wired(on_child=child)
+    assert _init(setup, git_workspace) == EXIT_OK, setup.err.getvalue()
+    assert setup.runner.settings is not None and setup.runner.launch is not None
+    first = _temp_of(setup.runner.settings.sandbox.filesystem.allow_read)
+    assert setup.runner.launch.env["CLAUDE_CODE_TMPDIR"] == first
+    args = _parse("run", "--profile", "default", "--workspace", git_workspace)
+    assert run(args, setup.deps) == EXIT_OK, setup.err.getvalue()
+    assert run(args, setup.deps) == EXIT_OK, setup.err.getvalue()
+    assert len({first, *seen}) == 3
+    assert not [path for path in (first, *seen) if os.path.lexists(path)]
+    assert os.listdir(os.path.join(harness_home, "temp")) == []
+
+
+def test_a_tmpdir_in_the_home_is_said_and_not_used(
+    wired: WiredFactory, git_workspace: str, isolated_home: Path
+) -> None:
+    place = isolated_home / "t"
+    place.mkdir()
+    environ = {"PATH": "/usr/bin:/bin", "HOME": str(isolated_home), "TMPDIR": str(place)}
+    setup = wired(platform="linux", environ=environ)
+    assert _init(setup, git_workspace) == EXIT_OK, setup.err.getvalue()
+    assert any(f"TMPDIR {place} is not used" in x for x in setup.out.getvalue().splitlines())
+    assert list(place.iterdir()) == []
+
+
+def test_run_without_an_install_record_makes_nothing(
+    wired: WiredFactory, git_workspace: str, harness_home: str
+) -> None:
+    setup = wired()
+    args = _parse("run", "--profile", "default", "--workspace", git_workspace)
+    assert run(args, setup.deps) == EXIT_REFUSED
+    assert os.listdir(harness_home) == []

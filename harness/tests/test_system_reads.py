@@ -19,7 +19,6 @@ from crossguard_harness.profile import OS_FS, OsFsView, Platform
 from crossguard_harness.system_reads import (
     SYSTEM_READS,
     SystemRead,
-    agent_temp_reads,
     closed_path_entries,
     closed_programs,
     discover_system_reads,
@@ -193,30 +192,6 @@ def test_a_link_entry_is_exact_or_missing(real_tmp: Path) -> None:
     for entry in (f"{real_tmp}/a[bc]", f"{real_tmp}/[a-z]", f"{real_tmp}/a[b]/c", "a[b]"):
         with pytest.raises(ValueError):
             check_sandbox_entry(entry)
-
-
-def test_the_temp_files_of_the_agent(real_tmp: Path) -> None:
-    """Per platform, for ``TMPDIR``, for the agent's own variable, and never in the harness home."""
-    account, home = os.getuid(), str(real_tmp / "cgh")
-
-    def found(platform: Platform, **environ: str) -> tuple[str, ...]:
-        return agent_temp_reads(platform=platform, environ=environ, harness_home=home)
-
-    def below(root: str, platform: str) -> set[str]:
-        names = [f"claude-{account}", f"claude-host-{account}"]
-        if platform == "linux":
-            names += ["claude-http-*.sock", "claude-socks-*.sock"]
-        return {os.path.join(os.path.realpath(root), name) for name in names}
-
-    # On macOS the agent does not look at TMPDIR.
-    assert set(found("darwin", TMPDIR=str(real_tmp))) == below("/tmp", "darwin")
-    assert set(found("linux", TMPDIR=str(real_tmp))) == below(str(real_tmp), "linux")
-    assert set(found("linux")) == below("/tmp", "linux")
-    own = str(real_tmp / "own")
-    assert set(found("darwin", CLAUDE_CODE_TMPDIR=own)) == below("/tmp", "darwin") | below(
-        own, "darwin"
-    )
-    assert found("linux", TMPDIR=f"{home}/t") == ()
 
 
 def test_path_entries_that_commands_cannot_read_are_named(real_tmp: Path) -> None:
@@ -456,20 +431,6 @@ def test_a_path_directory_that_cannot_be_listed_is_named(real_tmp: Path) -> None
         agent="/none",
     )
     assert found == ({}, (), (str(real_tmp / "tools"),))
-
-
-def test_a_temp_directory_of_the_agent_that_is_a_link_is_refused_by_name(real_tmp: Path) -> None:
-    link = real_tmp / f"claude-{os.getuid()}"
-    link.symlink_to(real_tmp)
-    for platform in ("darwin", "linux"):
-        with pytest.raises(HarnessError, match="is a link") as caught:
-            agent_temp_reads(
-                platform=platform,
-                environ={"CLAUDE_CODE_TMPDIR": str(real_tmp)},
-                harness_home="/none",
-            )
-        assert str(link) in caught.value.message
-        assert caught.value.remedy is not None and "remove the link" in caught.value.remedy
 
 
 @pytest.fixture

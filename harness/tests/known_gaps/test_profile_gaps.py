@@ -13,7 +13,6 @@ import pytest
 
 from crossguard_harness.probes import build_probe_plan
 from crossguard_harness.profile import OS_FS, FsRuleKind, Platform, RuleId, SandboxProfile
-from crossguard_harness.system_reads import agent_temp_reads
 
 from .conftest import GapProfile, covers, rule_entries
 
@@ -110,26 +109,6 @@ def test_control_for_the_user_home_being_read_denied(
 ) -> None:
     denied = rule_entries(gap_profile(platform), FsRuleKind.READ_DENY)
     assert os.path.realpath(isolated_home) in denied
-
-
-# (k) the temp directory of the agent is one for the account, not for the session
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="known bypass: a command reads the temp files of other sessions of the account",
-)
-@pytest.mark.parametrize("platform", PLATFORMS)
-def test_the_temp_files_of_other_sessions_are_not_readable(platform: Platform) -> None:
-    entries = agent_temp_reads(platform=platform, environ={}, harness_home="/none")
-    assert f"claude-{os.getuid()}" not in {os.path.basename(entry) for entry in entries}
-
-
-@pytest.mark.parametrize("platform", PLATFORMS)
-def test_control_for_the_temp_directory_itself(platform: Platform) -> None:
-    entries = agent_temp_reads(platform=platform, environ={}, harness_home="/none")
-    assert entries and os.path.realpath("/tmp") not in entries
 
 
 # (j) an allowlist with no host to reach
