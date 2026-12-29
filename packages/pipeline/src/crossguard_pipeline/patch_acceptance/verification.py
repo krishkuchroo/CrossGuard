@@ -27,6 +27,7 @@ from crossguard_contracts import (
 )
 
 from ..analysis.pysource import parse_module
+from ..conformance.pytree import PythonTree
 
 # The module, not the function: ``proof_rules`` reads its start-up names from
 # this package's tables, so one of the two packages is still being imported
@@ -37,7 +38,7 @@ from ..ports import PatchSandboxPort, PatchSandboxRequest
 from ..scanning.fs import read_regular
 from ..types import DroppedCount, PatchVerification, ReviewContext
 from .added import check_added_lines
-from .keeps import check_protection
+from .keeps import LISTED_MODULES, check_protection
 from .manifest import check_manifest
 from .outcome import Outcome, PatchCheck, PatchDetail
 from .place import check_place, map_lines
@@ -194,16 +195,15 @@ def _finding_checks(ctx: ReviewContext, finding: Finding, tree: PatchedTree, tra
     kept = check_protection(
         path,
         *both,
+        sources=(head, patched),
         lines=(lines.start, lines.end),
         sinks=calls,
         dependencies=_dependencies(ctx),
+        own_modules=_own_modules(ctx, tree),
     )
-    if confirmed:
-        return trail.passed(PatchCheck.PROTECTION, kept)
-    # A suggestion already. The person is told as well when it touches a guard.
-    if kept.detail == PatchDetail.CHANGES_A_GUARD.value:
-        trail.passed(PatchCheck.PROTECTION, kept)
-    return False
+    # Written also for a patch that is a suggestion already, so that the person is
+    # told what else it changes.
+    return trail.passed(PatchCheck.PROTECTION, kept) and confirmed
 
 
 def _risky(head: bytes, patched: bytes, finding: Finding) -> bool:
@@ -214,6 +214,13 @@ def _risky(head: bytes, patched: bytes, finding: Finding) -> bool:
     if finding.kind is FindingKind.LLM_NET_NEW:
         own = map_lines(head, patched, (finding.lines.start, finding.lines.end))
     return adds_a_risky_call(modules[0], None, modules[1], None, own)
+
+
+def _own_modules(ctx: ReviewContext, tree: PatchedTree) -> frozenset[str]:
+    """The modules of ``LISTED_MODULES`` that the project has itself."""
+    manifest = ctx.manifest if ctx.manifest is not None else Manifest()
+    files = PythonTree.load(tree.root, max_bytes=manifest.gate.limits.max_file_bytes)
+    return frozenset(name for name in LISTED_MODULES if files.modules_for((name,)))
 
 
 def _dependencies(ctx: ReviewContext) -> frozenset[str]:

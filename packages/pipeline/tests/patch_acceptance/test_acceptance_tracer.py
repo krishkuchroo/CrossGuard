@@ -408,7 +408,7 @@ reported-in-safe-form
 no-check-available excluded-form sink-not-found-at-head sink-gone callee-changed
 cannot-confirm route-gone route-still-violates new-route-violation route-check-error
 adds-risky-call
-changes-a-guard changes-the-query adds-unlisted-call changes-other-code
+changes-a-guard changes-the-query adds-unlisted-call changes-other-code changes-a-comment
 not-one-target unknown-finding not-new not-patchable secret-file
 left-out-by-cap not-applied tests-not-passed proof-did-not-fail-before
 proof-did-not-pass-after sandbox-error
@@ -422,12 +422,13 @@ def test_the_details_are_one_closed_list() -> None:
     assert all(re.fullmatch(r"[a-z]+(-[a-z]+)*", value) for value in values)
 
 
-def test_eight_details_mean_that_no_check_could_confirm() -> None:
+def test_nine_details_mean_that_no_check_could_confirm() -> None:
     unconfirmed = [d.value for d in PatchDetail if Outcome(False, d.value).suggestion_only]
     assert unconfirmed == [
         "reported-in-safe-form",
         *("no-check-available", "excluded-form", "route-gone"),
         *("changes-a-guard", "changes-the-query", "adds-unlisted-call", "changes-other-code"),
+        "changes-a-comment",
     ]
     assert not Outcome(True, ReasonCode.PARAMETERIZED_QUERY.value).suggestion_only
     assert not Outcome(True, "no-check-available").suggestion_only

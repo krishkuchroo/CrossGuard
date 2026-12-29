@@ -561,7 +561,7 @@ def _patch_item(first_line: str, proposal: PatchProposal) -> list[str]:
     return lines
 
 
-_WHY_SUGGESTED: Mapping[str, str] = MappingProxyType(
+WHY_SUGGESTED: Mapping[str, str] = MappingProxyType(
     {
         PatchDetail.CHANGES_A_GUARD.value: "  - why: it changes something that decides who gets "
         "where, such as a check, a decorator or a return. Read the removed lines first",
@@ -571,6 +571,8 @@ _WHY_SUGGESTED: Mapping[str, str] = MappingProxyType(
         "of harmless ones",
         PatchDetail.CHANGES_OTHER_CODE.value: "  - why: it changes more than the reported line "
         "needs",
+        PatchDetail.CHANGES_A_COMMENT.value: "  - why: it removes a comment, or changes one that a "
+        "tool reads",
         PatchDetail.REPORTED_IN_SAFE_FORM.value: "  - why: a scanner reports the repaired call "
         "as well, under a rule for calls without a shell, so the next review names it again",
         PatchDetail.NO_CHECK_AVAILABLE.value: "  - why: code has no check for this kind of finding",
@@ -593,7 +595,7 @@ def _why_suggested(proposal: PatchProposal, patches: Sequence[PatchVerification]
         for check in patch.checks
         if check.passed is not True
     ]
-    return [line for word, line in _WHY_SUGGESTED.items() if word in found]
+    return [line for word, line in WHY_SUGGESTED.items() if word in found]
 
 
 def _patch_section(record: RunRecord, patches: Sequence[PatchVerification]) -> _Section:

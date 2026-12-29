@@ -91,11 +91,9 @@ REMOVED = HEAD.replace(BUILT, "    del name\n")
 OTHER: Tree = {"app/__init__.py": "", "app/other.py": "VALUE = 1\n"}
 
 LEDGER = "app/ledger.py"
-UNPICKLED = "    record = pickle.loads(blob)\n"
-LEDGER_HEAD = (
-    f"import json\nimport pickle\n\n\ndef read_entry(blob):\n{UNPICKLED}    return record\n"
-)
-LEDGER_FIXED = LEDGER_HEAD.replace(UNPICKLED, "    record = json.loads(blob)\n")
+DRAWN = "    record = str(random.random())\n"
+LEDGER_HEAD = f"import random\nimport secrets\n\n\ndef new_entry(blob):\n{DRAWN}    return record\n"
+LEDGER_FIXED = LEDGER_HEAD.replace(DRAWN, "    record = secrets.token_hex(32)\n")
 NET_NEW_ID = "nn1:0"
 PROOF_PATH = "tests/test_proof_entry.py"
 PROOF_SOURCE = "def test_x(client):\n    assert client is not None\n"
@@ -333,8 +331,8 @@ def _net_new(finding_id: str = NET_NEW_ID) -> Finding:
             "source": FindingSource.LLM,
             "kind": FindingKind.LLM_NET_NEW,
             "tool": "crossguard-llm",
-            "rule_id": "CWE-502",
-            "cwe": "CWE-502",
+            "rule_id": "CWE-330",
+            "cwe": "CWE-330",
             "file": LEDGER,
             "lines": LineRange(start=6, end=6),
             "enclosing_function": "read_entry",
@@ -509,15 +507,15 @@ def _stopped(
 
 
 def _suggested(
-    patch: PatchVerification, detail: str, *, guard: bool = False, net_new: bool = False
+    patch: PatchVerification, detail: str, *, also: str = "", net_new: bool = False
 ) -> None:
     """``patch`` passed every check up to the re-check, which no check could
-    confirm: an unverified suggestion, never accepted. ``guard``: it also
-    changes something that protects the code. ``net_new``: a finding of the
+    confirm: an unverified suggestion, never accepted. ``also``: what else it
+    changes, by the word of ``patch.protection``. ``net_new``: a finding of the
     model's own, whose re-check comes last."""
     failed = [("patch.original-finding", False, detail)]
-    if guard:
-        failed.append(("patch.protection", False, "changes-a-guard"))
+    if not net_new:
+        failed.append(("patch.protection", not also, also))
     passed = [*ORDER[:BEFORE_RECHECK], *(["patch.protection"] if net_new else [])]
     assert _lines(patch) == [(name, True, "") for name in passed] + failed
     assert patch.accepted is False
@@ -737,7 +735,7 @@ def test_a_call_put_behind_if_false_is_an_unverified_suggestion_and_gets_no_sand
 ) -> None:
     disabled = HEAD.replace(BUILT, "    if False:\n    " + BUILT)
     patch, sandbox = _one(tmp_path, disabled)
-    _suggested(patch, "excluded-form", guard=True)
+    _suggested(patch, "excluded-form", also="changes-a-guard")
     assert sandbox.requests == []
 
 
@@ -746,7 +744,7 @@ def test_a_hard_coded_argument_is_an_unverified_suggestion_and_gets_no_sandbox_r
 ) -> None:
     constant = HEAD.replace(BUILT, '    cur.execute("select * from users")\n')
     patch, sandbox = _one(tmp_path, constant)
-    _suggested(patch, "excluded-form")
+    _suggested(patch, "excluded-form", also="changes-the-query")
     assert sandbox.requests == []
 
 
@@ -802,7 +800,7 @@ def test_a_patch_that_removes_the_route_is_an_unverified_suggestion(tmp_path: Pa
     sandbox = FakePatchSandbox(PASSING)
     gone = HEAD_ADMIN.replace('@router.get("/secrets")\n', "")
     (patch,) = _stage(ctx, (finding,), (_route_proposal(finding, gone),), sandbox)
-    _suggested(patch, "route-gone", guard=True)
+    _suggested(patch, "route-gone", also="changes-a-guard")
     assert sandbox.requests == []
 
 
@@ -1237,12 +1235,12 @@ def test_no_text_of_a_diff_a_proof_or_a_tool_is_in_a_check_or_a_log(
     ctx = _ctx(tmp_path, {PATH: HEAD, LEDGER: LEDGER_HEAD}, manifest=PROOFS)
     findings = (*_scan(ctx), _net_new())
     target = _target([f for f in findings if f.kind is FindingKind.SCANNER_FINDING])
-    marked = PARAMETERISED.rstrip("\n") + f"  # {DIFF_MARKER}\n"
-    ledger = LEDGER_FIXED.replace("json.loads(blob)\n", f"json.loads(blob)  # {DIFF_MARKER}\n")
+    marked = PARAMETERISED.rstrip("\n") + f"  # {DIFF_MARKER} is new\n"
+    ledger = LEDGER_FIXED.replace("token_hex(32)\n", f"token_hex(32)  # {DIFF_MARKER} is new\n")
     proof = _proof(source=f"def test_x(client):\n    assert client, '{PROOF_MARKER}'\n")
     proposals = (
         _proposal(target, HEAD.replace(BUILT, marked)),
-        _proposal(target, HEAD.replace(BUILT, f"    import os  # {DIFF_MARKER}\n")),
+        _proposal(target, HEAD.replace(BUILT, f"    import os  # {DIFF_MARKER} is new\n")),
         _proposal(target, FIXED.replace("find_user", f"find_{DIFF_MARKER}"), before=HEAD),
         _ledger_proposal(ledger),
     )
@@ -1676,3 +1674,98 @@ def test_the_later_checks_still_say_what_they_find(
     if refused:
         counts = patch_counts([patch])
         assert counts.refused_details == (DroppedCount(f"{last[0]}:{last[2]}", 1),)
+
+
+# ------------------------------------------------------------------ the safe twin of a call
+
+
+class Evals(Scripted):
+    """Semgrep as it answers for the package's rules on ``eval`` and ``yaml.load``."""
+
+    def _hits(self, cwd: Path, target: str) -> list[dict[str, object]]:
+        rules = {
+            "eval(": ("eval-exec", "CWE-95: Code"),
+            "yaml.load(": ("yaml-load", "CWE-502: Data"),
+        }
+        lines = (cwd / target).read_text(encoding="utf-8").splitlines()
+        return [
+            {
+                "check_id": f"crossguard.python.{rule}",
+                "path": target,
+                "start": {"line": number, "col": 1},
+                "end": {"line": number},
+                "extra": {"metadata": {"cwe": [cwe]}, "severity": "WARNING"},
+            }
+            for number, line in enumerate(lines, 1)
+            for word, (rule, cwe) in rules.items()
+            if word in line.replace("literal_eval(", "")
+        ]
+
+
+READS = "import ast\n\nimport yaml\n\n\ndef read(text):\n    value = {}\n    return value\n"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "more", "last"),
+    [
+        ("eval(text)", "ast.literal_eval(text)", "", ("patch.sandbox", True, "")),
+        ("yaml.load(text)", "yaml.safe_load(text)", "", ("patch.sandbox", True, "")),
+        (
+            *("eval(text)", "ast.literal_eval(text)", "    text = value\n"),
+            ("patch.protection", False, "changes-other-code"),
+        ),
+        (
+            *("eval(text)", "ast.literal_eval(text.strip())", ""),
+            ("patch.original-finding", False, "sink-gone"),
+        ),
+        (
+            *("yaml.load(text)", "yaml.safe_load(text)", "    yaml.load(text)\n"),
+            ("patch.rescan", False, "new-finding"),
+        ),
+    ],
+)
+def test_the_safe_twin_of_the_reported_call_is_accepted_and_nothing_beside_it(
+    tmp_path: Path, old: str, new: str, more: str, last: tuple[str, bool, str]
+) -> None:
+    head = READS.format(old)
+    after = READS.format(new).replace("    return", more + "    return")
+    ctx = _ctx(tmp_path, {PATH: head})
+    options = _options(Evals())
+    findings = stages.scan(ctx, config=options.scan).findings
+    proposal = _proposal(_target(findings), after, before=head)
+    (patch,) = _stage(ctx, findings, (proposal,), FakePatchSandbox(PASSING), options=options)
+    assert _lines(patch)[-1] == last
+    assert patch.accepted is last[1]
+
+
+# ------------------------------------------------------------------ what the person is told
+
+
+def test_a_suggestion_without_a_check_says_what_else_it_changes(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path, {PATH: ADMIN_ONLY})
+    findings = _scan(ctx, OWN_RULE)
+    options = _options(Scripted(OWN_RULE))
+    guard = "    if not current_user.is_admin:\n        abort(403)\n"
+    for after, word in (
+        (REPAIRED, ""),
+        (REPAIRED.replace(guard, ""), "changes-a-guard"),
+        (REPAIRED.replace("(name,)", "(request,)"), "changes-the-query"),
+        (
+            REPAIRED.replace(BOUND, BOUND + "    request.session.publish(name)\n"),
+            "adds-unlisted-call",
+        ),
+        (REPAIRED.replace(BOUND, "    name = str(name)\n" + BOUND), "changes-other-code"),
+        (REPAIRED.replace(BOUND, BOUND.replace("\n", "  # noqa\n")), "changes-a-comment"),
+    ):
+        proposal = _proposal(_target(findings), after, before=ADMIN_ONLY)
+        sandbox = FakePatchSandbox(PASSING)
+        (patch,) = _stage(ctx, findings, (proposal,), sandbox, options=options)
+        _suggested(patch, "no-check-available", also=word)
+        assert sandbox.requests == []
+
+
+def test_a_module_of_the_project_under_a_listed_name_takes_the_list_away(tmp_path: Path) -> None:
+    """Without it the same patch is accepted (``_net_new_run`` in the tests above)."""
+    own, sandbox = _net_new_run(tmp_path, HOLDS, extra_head={"app/secrets.py": "X = 1\n"})
+    assert _lines(own)[-1] == ("patch.protection", False, "adds-unlisted-call")
+    assert own.unverified_suggestion is True and sandbox.requests == []

@@ -35,21 +35,28 @@ A file with a carriage return inside a line is not asked about, since `git` coun
 
 A diff that code built is checked like any other: it has to pass every acceptance check and then the tests. `PatchRequests.refused_answers` counts the refused answers by reason. `PatchCounts.refused_details` names the check that refused a patch and why, and `unconfirmed_details` says why a suggestion could not be confirmed.
 
-**A patch may not take protection away.** For a finding of every kind it is refused when the patched files break a rule of the manifest that the head does not break: a route without its dependency, a changed trust anchor, a new mark that hides a line from a scanner. After the re-check, code compares the two files statement by statement. The patch is accepted only when each difference is on a short list:
+**A patch may not take protection away.** For a finding of every kind it is refused when the patched files break a rule of the manifest that the head does not break: a route without its dependency, a changed trust anchor, a new mark that hides a line from a scanner. After the re-check, code compares the two files statement by statement. The patch is accepted only when code can show that nothing but the reported fault changed. So each difference has to be on a short list:
 
 - the reported call, when it is the same query with its values bound, the same command without its shell, or the same document with a safe loader;
-- for a finding of the model's own, another value on the reported line, made of the same names and of listed calls, or a time limit;
-- a new name in a function, or a name after a listed conversion of itself;
-- a new check that ends in an exception or an error answer with fixed words;
-- a dependency the project has, added to a route.
+- a call that became its safe twin with the same argument: `yaml.load(x)` and `yaml.safe_load(x)`, `eval(x)` and `ast.literal_eval(x)`;
+- a new name in a function, bound to a value made of listed calls that are handed no function;
+- a new check that ends in an exception or an error answer with fixed words, and that takes in no statement that was there;
+- a dependency the project has, added to a route;
+- a new comment in plain words.
 
-Every other patch is a suggestion for a person, with the reason in the summary: it changes a guard, changes the query, adds a call that is not on the list, or changes other code. No agent gets it, and the tests are not run on it.
+On the reported line of a finding of the model's own there is no free new value either, since the call that goes may be the check. It may bind the values of its query. Beyond that there are two fixed pairs (`patch_acceptance/pairs.py`): a request of `requests` or `urllib` gets a `timeout` above 0 and of at most 300 seconds, and `str(random.random())` becomes a text of `secrets` with 16 to 64 bytes.
+
+A bound value has to be the one the text of the query held. When the text is built some lines above the call, the patch is a suggestion if anything between the two may have changed the value: the name is bound again, a call is given it, or, for an attribute, an item or a name of the module, any call is made at all.
+
+Every other patch is a suggestion for a person, with each reason in the summary: it changes a guard, changes the query, adds a call that is not on the list, changes other code, or changes a comment that a tool reads or that was there. These reasons are given as well when no check exists for the finding. No agent gets a suggestion, and the tests are not run on it.
 
 **A shell call turned into an argument list is a suggestion at most.** Bandit reports the new form as well, as B603 and, for a program without its whole path, B607. For a finding of B602 or of the package's own rule for a shell, the re-scan tells these two apart from other new findings when they are about the repaired call, once each and with Bandit's lowest rating. Any other new finding still refuses the patch.
 
 Known limits:
 
-- Good repairs become suggestions as well: a `return` that is part of the fix, a condition added to a query, a `try` around a conversion, a helper of the project that is called.
+- Many good repairs become suggestions as well, most of those of the model's own findings among them: `html.escape` around a value, another name or number on the reported line, a `return` that is part of the fix, a condition added to a query, a `try` around a conversion, a helper of the project that is called, a value that is converted under its own name.
+- A comment of one word, or of one word with a colon, counts as one that a tool reads, but for a few such as `Note:` and `TODO:`.
+- When the project has a module named like one of the list, `html.py` for example, no function of that library is on the list.
 - A repair in a module that defines a trust anchor is refused, since the anchor stands for its whole module.
 - The model is told slightly less than the check of the place accepts: a line added before the first of these lines passes. And a blank line added or deleted beside an equal one can count as the last of them, so it can be refused at the edge.
 - `abort(413)` in a patch is refused, since the table refuses a new call of any function named `abort`.
@@ -65,7 +72,11 @@ Known limits:
 
 **The re-check of a patch looks at the reported call.** Another call the patch adds is refused when its name starts with `execute`, or when it is given a string built with `%`, `+`, `.format` or an f-string. A value handed over in any other form, such as `callproc(name, ...)`, `.replace`, `.join` or a string built in steps, is not refused by it. The comparison of the two files then makes the patch a suggestion.
 
-**A method on the short list is known by its name alone.** A patch can call `x.replace(...)` or `x.strip()` on an object of the project whose method of that name does something else.
+**A method on the short list is known by its name alone.** A patch can call `x.replace(...)` or `x.strip()` on an object of the project or of the standard library whose method of that name does something else: `pathlib.Path.replace` moves a file. The same holds for an operator, an index or a loop over such an object.
+
+**What a patch costs, and whom a new check stops, is not looked at.** `list(range(10**10))` is made of listed calls, a new check may turn everybody away, and the function that calls this one may catch what the check raises. The default branch's tests are all that stands behind this.
+
+**An object with two names can change unseen.** When the caller of the function gave the same object to something else before, a call between the text of a query and the place it is run can change it without being given its name. A text or a number cannot change this way.
 
 Each of these gaps has a test that is expected to fail (`tests/reasons`, `tests/patch_acceptance`). The sentence shown with a dismissal names the first gap as well.
 

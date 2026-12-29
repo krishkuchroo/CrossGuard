@@ -94,15 +94,15 @@ OLD = (
 )
 
 LEDGER = "app/ser/ledger.py"
-UNPICKLED = "record = pickle.loads(blob)"
+DRAWN = "record = str(random.random())"
 LEDGER_HEAD = (
-    f"import json\nimport pickle\n\n\ndef read_entry(blob):\n    {UNPICKLED}\n    return record\n"
+    f"import random\nimport secrets\n\n\ndef new_entry(blob):\n    {DRAWN}\n    return record\n"
 )
 LEDGER_LINE = 6
-LEDGER_FIXED = LEDGER_HEAD.replace(UNPICKLED, "record = json.loads(blob)")
+LEDGER_FIXED = LEDGER_HEAD.replace(DRAWN, "record = secrets.token_hex(32)")
 PROOF_PATH = "tests/test_ledger_entry.py"
 PROOF_LINE = "    assert client is not None"
-PROOF_SOURCE = f"def test_entry_is_not_unpickled(client):\n{PROOF_LINE}\n"
+PROOF_SOURCE = f"def test_entry_is_not_foretold(client):\n{PROOF_LINE}\n"
 LEDGER_MANIFEST = Manifest.model_validate(
     {
         "sensitive_paths": ["app/ser/**"],
@@ -437,12 +437,12 @@ def _claim() -> Verdict:
     return Verdict(
         net_new_findings=[
             NetNewFinding(
-                cwe="CWE-502",
+                cwe="CWE-330",
                 cited_file=LEDGER,
                 cited_lines=LineRange(start=LEDGER_LINE, end=LEDGER_LINE),
-                cited_symbol="pickle.loads",
-                evidence_quote=UNPICKLED,
-                rationale="Bytes of the caller are unpickled.",
+                cited_symbol="random.random",
+                evidence_quote=DRAWN,
+                rationale="The number can be foretold.",
             )
         ]
     )
@@ -716,7 +716,7 @@ def test_a_sandbox_port_that_raises_ends_the_run_with_its_conclusion_and_no_patc
         (HEAD.rstrip("\n"), FIXED.rstrip("\n")),
         (
             HEAD.replace("def ", "# note 1\n\n\ndef "),
-            FIXED.replace("def ", "# note 2\n\n\ndef "),
+            FIXED.replace("def ", "# note 1\n# and more\n\n\ndef "),
         ),
     ],
     ids=["crlf", "no-final-newline", "two-ranges"],
@@ -768,7 +768,7 @@ def test_success_criterion_3_a_patch_with_no_check_available_is_an_unverified_su
     assert finding.resolution is Resolution.BLOCKING
     _suggested(run, finding, _diff(FIXED))
     (patch,) = run.outcome.patches
-    assert patch.checks[-1].detail == "no-check-available"
+    assert [c.detail for c in patch.checks if not c.passed] == ["no-check-available"]
     assert "  - why: code has no check for this kind of finding" in run.summary
 
 
@@ -782,7 +782,8 @@ def test_a_patch_that_disables_the_call_or_hard_codes_its_argument_is_only_a_sug
     _suggested(run, finding, _diff(after))
     (patch,) = run.outcome.patches
     failed = [check.detail for check in patch.checks if not check.passed]
-    assert failed == ["excluded-form", *(["changes-a-guard"] if after == DISABLED else [])]
+    other = "changes-a-guard" if after == DISABLED else "changes-the-query"
+    assert failed == ["excluded-form", other]
     assert ("  - why: it changes something that decides" in run.summary) is (after == DISABLED)
 
 
@@ -811,7 +812,7 @@ def test_success_criteria_1_and_2_a_proof_is_asked_for_before_any_patch_and_coun
 
     assert run.purposes == ["verdict", "proof", "patch"]
     proof_request, patch_request = run.llm.requests[1:]
-    assert "json.loads" not in proof_request.input_text, "the proof call saw nothing of a patch"
+    assert "token_hex" not in proof_request.input_text, "the proof call saw nothing of a patch"
     assert PROOF_LINE not in patch_request.input_text, "the patch call saw nothing of the proof"
     finding = run.new(FindingKind.LLM_NET_NEW)
     record = run.decided(finding)

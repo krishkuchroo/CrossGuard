@@ -57,8 +57,15 @@ from crossguard_pipeline import (
     stages,
 )
 from crossguard_pipeline.gating.commands import IgnoredReason
+from crossguard_pipeline.patch_acceptance import NO_CONFIRMING_CHECK
 from crossguard_pipeline.scanning import GITLEAKS_ALLOWLIST_NOTE, NOT_PYTHON_NOTE
-from crossguard_pipeline.summary import SUMMARY_MAX_BYTES, inert, render_summary, visible
+from crossguard_pipeline.summary import (
+    SUMMARY_MAX_BYTES,
+    WHY_SUGGESTED,
+    inert,
+    render_summary,
+    visible,
+)
 from crossguard_pipeline.types import CoverageEntry, NotSent, NotSentReason, PatchVerification
 from crossguard_testkit import FakeGitHub, examples, skeleton_ports
 from crossguard_testkit.fixtures import load_webhook
@@ -1232,3 +1239,8 @@ def test_every_interpolation_in_the_module_is_a_call_of_inert_or_literal() -> No
             assert not isinstance(left, ast.JoinedStr), ast.unparse(node)
             assert not (isinstance(left, ast.Constant) and isinstance(left.value, str))
         assert _called_name(node) != "visible", "visible is for a terminal, never the summary"
+
+
+def test_there_is_a_reason_in_words_for_every_way_a_patch_becomes_a_suggestion() -> None:
+    assert set(WHY_SUGGESTED) == NO_CONFIRMING_CHECK
+    assert len(set(WHY_SUGGESTED.values())) == len(WHY_SUGGESTED)

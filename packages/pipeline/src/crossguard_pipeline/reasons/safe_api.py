@@ -49,7 +49,7 @@ def _loader(sink: Sink) -> bool:
     return sink.names.library(given[0]) in YAML_LOADERS
 
 
-def _registers_a_constructor(head: PythonTree) -> bool:
+def registers_a_constructor(head: PythonTree) -> bool:
     """Whether any file of the head tree mentions a way to add a constructor
     to a loader, or cannot be read."""
     for file in head.files:
@@ -103,6 +103,6 @@ def safe_api_variant(sink: Sink, head: PythonTree | None) -> ReasonDetail | None
         return ReasonDetail.NO_TREE
     if head.modules_for((library,)):
         return ReasonDetail.CANNOT_CONFIRM
-    if library == "yaml" and _registers_a_constructor(head):
+    if library == "yaml" and registers_a_constructor(head):
         return ReasonDetail.CANNOT_CONFIRM
     return None if holds(sink) else ReasonDetail.CANNOT_CONFIRM

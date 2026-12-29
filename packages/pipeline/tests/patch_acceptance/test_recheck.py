@@ -382,6 +382,97 @@ def test_a_yaml_load_given_the_librarys_own_safe_loader_is_confirmed(
     )
 
 
+# A call that a fixed safe one stands in for.
+
+TWINS = (
+    "import ast\nimport yaml\n\nMODES = ast.parse('1')\n\n\ndef load(text, more):\n    return {}\n"
+)
+
+
+def _twin(
+    tmp_path: Path,
+    old: str,
+    new: str,
+    *,
+    head: str = TWINS,
+    others: Mapping[str, str] | None = None,
+) -> Outcome:
+    rule = EVAL if old.startswith("eval") else YAML
+    return _recheck(tmp_path, rule, head.format(old), old, new, others=others)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("yaml.load(text)", "yaml.safe_load(text)"),
+        ("yaml.load(text, Loader=yaml.Loader)", "yaml.safe_load(text)"),
+        ("yaml.load(text, yaml.UnsafeLoader)", "yaml.safe_load(text)"),
+        ("yaml.load(stream=text, Loader=yaml.FullLoader)", "yaml.safe_load(stream=text)"),
+        ("eval(text)", "ast.literal_eval(text)"),
+        ("eval('[' + text + ']')", "ast.literal_eval('[' + text + ']')"),
+    ],
+)
+def test_the_safe_twin_of_a_call_with_the_same_argument_is_confirmed(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    assert _twin(tmp_path, old, new) == _confirmed(ReasonCode.SAFE_API_VARIANT)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("yaml.load(text)", "yaml.safe_load(more)"),
+        ("yaml.load(text)", "yaml.safe_load(text.strip())"),
+        ("yaml.load(text)", "yaml.safe_load(text, more)"),
+        ("yaml.load(text)", "yaml.safe_load_all(text)"),
+        ("yaml.load(text)", "yaml.full_load(text)"),
+        ("yaml.load(text)", "ast.literal_eval(text)"),
+        ("yaml.load(text)", "(yaml.safe_load(text), yaml.safe_load(text))"),
+        ("yaml.load(text, Loader=yaml.BaseLoader)", "yaml.safe_load(text)"),
+        ("yaml.load(text, Loader=more)", "yaml.safe_load(text)"),
+        ("yaml.unsafe_load(text)", "yaml.safe_load(text)"),
+        ("eval(text)", "ast.literal_eval(more)"),
+        ("eval(text)", "ast.literal_eval(node_or_string=text)"),
+        ("eval(text)", "yaml.safe_load(text)"),
+        ("eval(text)", "int(text)"),
+        ("eval(text, more)", "ast.literal_eval(text)"),
+        ("eval(text, {})", "ast.literal_eval(text)"),
+    ],
+)
+def test_no_other_call_stands_in_for_the_reported_one(tmp_path: Path, old: str, new: str) -> None:
+    assert _twin(tmp_path, old, new) == _refused("sink-gone")
+
+
+def test_a_twin_is_the_librarys_own_and_as_the_library_ships_it(tmp_path: Path) -> None:
+    for number, others in enumerate(({"ast.py": ""}, {"app/ast/__init__.py": ""})):
+        where = tmp_path / f"a{number}"
+        found = _twin(where, "eval(text)", "ast.literal_eval(text)", others=others)
+        assert found == _refused("cannot-confirm"), others
+    loader = {"app/tags.py": "import yaml\n\nyaml.SafeLoader.add_constructor('!x', print)\n"}
+    for number, others in enumerate(({"yaml.py": ""}, loader)):
+        where = tmp_path / f"y{number}"
+        found = _twin(where, "yaml.load(text)", "yaml.safe_load(text)", others=others)
+        assert found == _refused("cannot-confirm"), others
+    bound = TWINS.replace("MODES", "ast = MODES")
+    found = _twin(tmp_path / "bound", "eval(text)", "ast.literal_eval(text)", head=bound)
+    assert found == _refused("sink-gone")
+
+
+def test_a_twin_under_a_branch_that_never_runs_is_not_confirmed(tmp_path: Path) -> None:
+    whole, new = "return eval(text)", "return ast.literal_eval(text)"
+    for number, (test, expected) in enumerate(
+        (("text", _confirmed(ReasonCode.SAFE_API_VARIANT)), ("False", EXCLUDED))
+    ):
+        put = f"if {test}:\n        {new}"
+        found = _recheck(tmp_path / str(number), EVAL, TWINS.format("eval(text)"), whole, put)
+        assert found == expected, test
+
+
+def test_beside_a_twin_no_other_call_runs_a_statement(tmp_path: Path) -> None:
+    new = "ast.literal_eval(text) or more.execute(text)"
+    assert _twin(tmp_path, "eval(text)", new) == _refused("cannot-confirm")
+
+
 def test_a_sanitizer_put_in_by_a_patch_confirms_nothing_until_its_kind_is_known(
     tmp_path: Path,
 ) -> None:

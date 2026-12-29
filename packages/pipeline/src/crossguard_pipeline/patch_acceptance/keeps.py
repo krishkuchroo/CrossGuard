@@ -11,12 +11,15 @@ What a patch may do:
 
 * repair the reported call, when it still is the same query, command or
   document (``samecall``), with the assignments its text was built in;
-* for a finding of the model's own, give the reported statement another value,
-  made of the same names and of listed calls, or a time limit;
-* bind a new name to a value made of listed calls, or a name to itself after a
-  listed conversion;
+* for a finding of the model's own, bind the values of a query on the reported
+  line, or replace its value by a fixed pair of ``pairs``;
+* bind a new name to a value made of listed calls;
 * add a check that ends in an exception or an error answer with fixed words;
-* add a dependency of a kind the project has to a route.
+* add a dependency of a kind the project has to a route;
+* add a comment in plain words (``comments``).
+
+A name the file has keeps its value: a call that is on no list may be a check,
+and what it was given and what is used afterwards must stay the same.
 
 A list of what is known to be harmless is short and wrong toward "a person has
 to look". A list of what is harmful would be long and wrong the other way.
@@ -25,13 +28,16 @@ to look". A list of what is harmful would be long and wrong the other way.
 from __future__ import annotations
 
 import ast
+import tokenize
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Final
 
 from ..reasons.bindings import NESTED_SCOPE, LocalNames, assigned, bound_names, root_name
 from ..reasons.sinks import ModuleNames, Sink
+from .comments import keeps_the_comments
 from .outcome import Outcome, PatchDetail
+from .pairs import PAIR_MODULES, same_but_a_pair
 from .samecall import CallReader, reader_of, same_call, same_query
 from .statements import Function, Item, code, compare, items_of
 
@@ -40,6 +46,7 @@ _WORST_FIRST: Final = (
     PatchDetail.CHANGES_THE_QUERY,
     PatchDetail.ADDS_UNLISTED_CALL,
     PatchDetail.CHANGES_OTHER_CODE,
+    PatchDetail.CHANGES_A_COMMENT,
 )
 
 _GUARDS: Final = frozenset(
@@ -53,8 +60,6 @@ it can catch what a check raises."""
 
 _CATCHES: Final = frozenset({"try", "trystar", "with", "asyncwith"})
 """What can stop an exception, so that a check below it is passed over."""
-
-_ENDS: Final = frozenset({"abort", "exit", "_exit", "quit"})
 
 _ERRORS: Final = frozenset(
     {
@@ -99,12 +104,12 @@ METHODS: Final = frozenset(
 """What a patch may call: functions that compute a value from what they are
 given and do nothing else. A method is known by its name alone."""
 
-_CONVERSIONS: Final = frozenset({"str", "int", "float"})
-_LIBRARY_CONVERSIONS: Final = frozenset(
-    {"os.path.realpath", "os.path.abspath", "os.path.normpath", "os.path.basename"}
-    | {"html.escape", "markupsafe.escape", "werkzeug.utils.secure_filename"}
-)
-_METHOD_CONVERSIONS: Final = frozenset({"strip", "lower"})
+LISTED_MODULES: Final = PAIR_MODULES | {name.partition(".")[0] for name in LIBRARY}
+"""The modules whose functions this package knows by name. One the project has
+itself under such a name does something else."""
+
+_ALL_NAMES: Final = frozenset({"locals", "vars", "eval", "exec", "dir"})
+"""What reads every name of a function, a new one too."""
 
 _ROUTES: Final = frozenset(
     {"route", "get", "post", "put", "patch", "delete", "head", "options", "api_route"}
@@ -169,9 +174,11 @@ class _Judge:
         head_module: ast.Module,
         names: ModuleNames,
         dependencies: frozenset[str],
+        own_modules: frozenset[str],
     ) -> None:
         self._reads = _reads(head)
         self._names = names
+        self._own_modules = own_modules
         nodes = list(ast.walk(head_module))
         self._known = {node.id for node in nodes if isinstance(node, ast.Name)}
         self._known |= {name for node in nodes for name in bound_names(node)}
@@ -197,21 +204,26 @@ class _Judge:
         for node in ast.walk(expr):
             if not isinstance(node, _EXPRESSIONS):
                 return PatchDetail.CHANGES_OTHER_CODE
-            if isinstance(node, ast.Call) and not self._listed(node.func):
+            if isinstance(node, ast.Call) and not self._only_computes(node):
                 worst = PatchDetail.ADDS_UNLISTED_CALL
         return worst
 
-    def _unlisted(self, expr: ast.expr) -> set[str]:
-        """The callees in ``expr`` that are on no list. A repair replaces the one
-        the finding is about; a second one may be a check."""
-        calls = (node for node in ast.walk(expr) if isinstance(node, ast.Call))
-        return {code(call.func) for call in calls if not self._listed(call.func)}
+    def _only_computes(self, call: ast.Call) -> bool:
+        """Whether ``call`` is a listed one that is handed no function to call, as
+        ``sorted(names, key=delete)`` and ``json.dumps(x, default=send)`` are."""
+        func = call.func
+        keeps = self._names.builtin(func, "dict") or (
+            isinstance(func, ast.Attribute) and func.attr == "format"
+        )
+        fixed = all(isinstance(keyword.value, ast.Constant) for keyword in call.keywords)
+        return self._listed(func) and (keeps or fixed)
 
     def _listed(self, func: ast.expr) -> bool:
         if isinstance(func, ast.Name) and self._names.builtin(func, func.id):
             return func.id in BUILTINS
-        if self._names.library(func) in LIBRARY:
-            return True
+        library = self._names.library(func)
+        if library in LIBRARY:
+            return library.partition(".")[0] not in self._own_modules
         if not isinstance(func, ast.Attribute) or func.attr not in METHODS:
             return False
         return root_name(func.value) not in self._imported
@@ -240,21 +252,6 @@ class _Judge:
         if isinstance(expr, ast.Name | ast.Attribute | ast.Subscript):
             return {code(expr)}
         return set[str]().union(*(self.leaves(node) for node in ast.iter_child_nodes(expr)))
-
-    def _converts(self, expr: ast.expr, name: str) -> bool:
-        """Whether ``expr`` is ``name`` after listed conversions of it."""
-        if isinstance(expr, ast.Name):
-            return expr.id == name
-        if not isinstance(expr, ast.Call) or expr.keywords:
-            return False
-        func = expr.func
-        if len(expr.args) == 1:
-            builtin = any(self._names.builtin(func, known) for known in _CONVERSIONS)
-            listed = builtin or self._names.library(func) in _LIBRARY_CONVERSIONS
-            return listed and self._converts(expr.args[0], name)
-        if expr.args or not isinstance(func, ast.Attribute):
-            return False
-        return func.attr in _METHOD_CONVERSIONS and self._converts(func.value, name)
 
     # --- names ---
 
@@ -293,17 +290,19 @@ class _Judge:
         if item.function is None or item.scope[-1] != item.function.name:
             # A name of a class or a module is read by others, a framework too.
             return PatchDetail.CHANGES_A_GUARD
-        if name in self._known and not self._converts(value, name):
-            return PatchDetail.CHANGES_OTHER_CODE
-        return self.plain(value)
+        word = self.plain(value)
+        if name in self._known or not self._known.isdisjoint(_ALL_NAMES):
+            return word or PatchDetail.CHANGES_OTHER_CODE
+        return word
 
     # --- statements ---
 
     def lost(self, item: Item) -> PatchDetail:
-        """The word for a statement of the head file that is gone."""
-        call = item.node.value if isinstance(item.node, ast.Expr) else None
-        ends = isinstance(call, ast.Call) and _last(call.func) in _ENDS
-        if item.kind in _GUARDS or ends:
+        """The word for a statement of the head file that is gone. A call whose
+        result nobody uses is made for what it does, and that may be to stop the
+        request (``require_admin(user)``)."""
+        does = isinstance(item.node, ast.Expr) and not isinstance(item.node.value, ast.Constant)
+        if item.kind in _GUARDS or does:
             return PatchDetail.CHANGES_A_GUARD
         stored = {name for node in ast.walk(item.node) for name in bound_names(node)}
         if any(self.guarded(name, item.scope) for name in stored):
@@ -315,6 +314,8 @@ class _Judge:
         ``checks`` are the new ``if`` statements, as what stands in their body
         says it."""
         node = item.node
+        if _has_unseen_text(node):
+            return PatchDetail.CHANGES_OTHER_CODE
         if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign | ast.Delete):
             return self._binding(item)
         if isinstance(node, ast.If | ast.Assert):
@@ -444,7 +445,9 @@ class _Judge:
         self, old: Item, new: Item, names: tuple[ModuleNames, ModuleNames]
     ) -> PatchDetail | None:
         """Why the reported statement of a finding of the model's own may not
-        become ``new``."""
+        become ``new``; ``None`` when it may: it binds the values of the same query,
+        or its value was replaced by a pair (``same_but_a_pair``). Any other new
+        value may leave out a call that is a check, a number or a comparison."""
         a, b = old.node, new.node
         if isinstance(a, ast.Assign) and isinstance(b, ast.Assign):
             if code(a.targets) != code(b.targets):
@@ -454,44 +457,37 @@ class _Judge:
                 return PatchDetail.CHANGES_A_GUARD
         elif not isinstance(a, ast.Expr) or not isinstance(b, ast.Expr):
             return PatchDetail.CHANGES_OTHER_CODE
-        if _with_a_limit(a.value, b.value):
+        if self._own_modules.isdisjoint(PAIR_MODULES) and same_but_a_pair(a.value, b.value, names):
             return None
         one, two = _the_query(a, names[0]), _the_query(b, names[1])
         if one is not None and two is not None:
             same = code(a, one.call) == code(b, two.call)
             same = same and code(one.call.func) == code(two.call.func) and same_query(one, two)
             return None if same else PatchDetail.CHANGES_THE_QUERY
-        if not _conditions(a.value) <= _conditions(b.value):
-            return PatchDetail.CHANGES_A_GUARD
-        if len(self._unlisted(a.value) - self._unlisted(b.value)) > 1:
-            return PatchDetail.CHANGES_OTHER_CODE
-        word = self.plain(b.value)
-        if word is None and not self.leaves(b.value) <= self.leaves(a.value):
-            return PatchDetail.CHANGES_OTHER_CODE
+        calls = {code(node.func) for node in ast.walk(a) if isinstance(node, ast.Call)}
+        added = [n for n in ast.walk(b) if isinstance(n, ast.Call) and code(n.func) not in calls]
+        word = self.lost(old)
+        if word is PatchDetail.CHANGES_OTHER_CODE and not all(map(self._only_computes, added)):
+            return PatchDetail.ADDS_UNLISTED_CALL
         return word
 
 
-def _conditions(expr: ast.expr) -> set[str]:
-    """What decides inside ``expr`` which value it has."""
-    kinds = (ast.IfExp, ast.BoolOp, ast.Compare)
-    return {
-        code(node.test if isinstance(node, ast.IfExp) else node)
-        for node in ast.walk(expr)
-        if isinstance(node, kinds)
-    }
+def _has_unseen_text(node: ast.AST) -> bool:
+    """Whether a string in ``node`` holds a character outside ASCII: it may look
+    like another one, so that a person reads another word than Python does."""
+    values = (n.value for n in ast.walk(node) if isinstance(n, ast.Constant))
+    return any(isinstance(value, str | bytes) and not value.isascii() for value in values)
 
 
-def _with_a_limit(old: ast.expr, new: ast.expr) -> bool:
-    """Whether ``new`` is the call ``old`` with ``timeout=<number>`` added."""
-    if not isinstance(old, ast.Call) or not isinstance(new, ast.Call):
-        return False
-    limits = [k for k in new.keywords if k.arg == "timeout"]
-    if len(limits) != 1 or any(k.arg == "timeout" for k in old.keywords):
-        return False
-    given = limits[0].value
-    number = isinstance(given, ast.Constant) and type(given.value) in (int, float)
-    others = [k for k in new.keywords if k is not limits[0]]
-    return number and code([old.func, old.args, old.keywords]) == code([new.func, new.args, others])
+def _takes_in(node: ast.If, new: Sequence[Item]) -> bool:
+    """Whether a statement inside the new ``node`` is not new: it was made to
+    depend on another test."""
+    fresh = {id(item.node) for item in new}
+    inside = (n for part in (*node.body, *node.orelse) for n in ast.walk(part))
+    return any(
+        isinstance(n, ast.stmt) and not isinstance(n, ast.Pass) and id(n) not in fresh
+        for n in inside
+    )
 
 
 def _the_query(node: ast.stmt, names: ModuleNames) -> CallReader | None:
@@ -530,23 +526,28 @@ def check_protection(
     head: ast.Module,
     patched: ast.Module,
     *,
+    sources: tuple[bytes, bytes],
     lines: tuple[int, int],
     sinks: tuple[Sink, Sink] | None,
     dependencies: frozenset[str] = frozenset(),
+    own_modules: frozenset[str] = frozenset(),
 ) -> Outcome:
     """Whether every difference between the two files is on the list this
-    module's docstring gives. It passes, or its detail is one of four words,
+    module's docstring gives. It passes, or its detail is one of five words,
     the first that holds of: ``changes-a-guard`` (a decorator, the head of a
-    definition, a ``return``, a ``raise``, a call that ends the request, a test,
-    a value a test reads, or a statement on the other side of another one),
-    ``changes-the-query``, ``adds-unlisted-call``, ``changes-other-code``.
+    definition, a ``return``, a ``raise``, a removed call whose result nobody
+    uses, a test, a value a test reads, or a statement on the other side of
+    another one or under another test), ``changes-the-query``,
+    ``adds-unlisted-call``, ``changes-other-code``, ``changes-a-comment``.
     None of them refuses the patch (``Outcome.suggestion_only``).
 
-    ``lines`` are the finding's own in the head file. ``sinks`` is the reported
-    call in both files, for a scanner finding whose re-check passed; then only
-    that call may differ, and as ``same_call`` says. Without it the statement on
-    ``lines`` may get another value. ``dependencies`` are the last names of the
-    dependencies the manifest knows.
+    ``sources`` are the bytes the two modules were parsed from; only the comments
+    are read from them. ``lines`` are the finding's own in the head file.
+    ``sinks`` is the reported call in both files, for a scanner finding whose
+    re-check passed; then only that call may differ, and as ``same_call`` says.
+    Without it the statement on ``lines`` may change as ``other_value`` says.
+    ``dependencies`` are the last names of the dependencies the manifest knows,
+    and ``own_modules`` those of ``LISTED_MODULES`` that the project has itself.
 
     Compared is what is there, not how many: a check that is replaced by another
     one is gone. Order counts too, so a check moved behind what it protects is
@@ -559,27 +560,33 @@ def check_protection(
     nothing about how it is compared.
     """
     try:
-        return _check(path, head, patched, lines, sinks, dependencies)
-    except (RecursionError, ValueError):
+        return _check(path, (head, patched), sources, lines, sinks, dependencies, own_modules)
+    except (RecursionError, ValueError, SyntaxError, tokenize.TokenError):
         return Outcome(False, PatchDetail.CHANGES_OTHER_CODE.value)
 
 
 def _check(
     path: str,
-    head: ast.Module,
-    patched: ast.Module,
+    modules: tuple[ast.Module, ast.Module],
+    sources: tuple[bytes, bytes],
     lines: tuple[int, int],
     sinks: tuple[Sink, Sink] | None,
     dependencies: frozenset[str],
+    own_modules: frozenset[str],
 ) -> Outcome:
+    head, patched = modules
     holes = (None, None) if sinks is None else (sinks[0].call, sinks[1].call)
-    before = items_of(head, holes[0])
-    changes = compare(before, items_of(patched, holes[1]))
+    before, after = items_of(head, holes[0]), items_of(patched, holes[1])
+    changes = compare(before, after)
     if changes is None:
         return Outcome(False, PatchDetail.CHANGES_OTHER_CODE.value)
     names = ModuleNames(patched, path)
-    judge = _Judge(before, head, names, dependencies)
+    judge = _Judge(before, head, names, dependencies, own_modules)
     words: list[PatchDetail] = [PatchDetail.CHANGES_A_GUARD] if changes.moved else []
+    if not keeps_the_comments(sources, (before, after)):
+        words.append(PatchDetail.CHANGES_A_COMMENT)
+    if any(isinstance(i.node, ast.If) and _takes_in(i.node, changes.new) for i in changes.new):
+        words.append(PatchDetail.CHANGES_A_GUARD)
     used: tuple[list[ast.stmt], list[ast.stmt]] = ([], [])
     if sinks is not None:
         readers = reader_of(sinks[0]), reader_of(sinks[1])

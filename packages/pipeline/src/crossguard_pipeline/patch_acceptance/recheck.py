@@ -38,6 +38,7 @@ from ..scanning.findings import digest_text, fingerprint
 from ..scanning.fs import read_regular
 from ..types import ReviewContext
 from .outcome import Outcome, PatchDetail
+from .pairs import ships_as_documented, twin_of
 from .place import map_lines
 from .tree import PatchedTree
 
@@ -176,8 +177,11 @@ def reported_calls(
         return None
     before = find_sink(modules[0], path, (lines.start, lines.end), row)
     after = find_sink(modules[1], path, mapped, row)
-    if isinstance(before, ReasonDetail) or isinstance(after, ReasonDetail):
+    if isinstance(before, ReasonDetail):
         return None
+    if isinstance(after, ReasonDetail):
+        twin = twin_of(before, modules[1], path, mapped)
+        return None if twin is None else (before, twin)
     return before, after
 
 
@@ -185,20 +189,24 @@ def recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: PatchedT
     """Whether the sink of a scanner finding is still there after the patch,
     in a form code confirms. A pass means: the same call is still in the
     patched file and one of the checkers of ``CONFIRMING_REASONS`` confirmed
-    its whole sink argument; it does not mean that the rule stopped matching.
+    its whole sink argument, or its safe twin stands in its place; it does
+    not mean that the rule stopped matching.
 
     No row of the sink table for the finding is ``no-check-available``. The
     sink is found by code (``find_sink``) at the finding's own lines in the
     head file; not exactly one is ``sink-not-found-at-head``. The lines are
     mapped to the patched file by what was applied (``map_lines``), and the
     sink is looked for there: none or more than one, and a patched file that
-    does not parse, is ``sink-gone``; another callee, or for a method another
+    does not parse, is ``sink-gone``, unless the call's safe twin stands there
+    with the same argument (``pairs.twin_of``); another callee, or for a method another
     receiver, is ``callee-changed``; a further call that starts with
     ``execute`` or is given a string put together from something that is no
     literal, new or changed on any line, is ``cannot-confirm``. Then, on the patched file:
 
     * the sink under a branch that never runs (``unreachable_branch``) is
       ``excluded-form``, whatever else holds;
+    * the safe twin passes as ``safe_api_variant`` when its library is the
+      one that ships (``pairs.ships_as_documented``), else ``cannot-confirm``;
     * the first of ``CONFIRMING_REASONS`` whose checker confirms passes, with
       that code's value as detail;
     * otherwise an argument built from literals alone (``constant_input``)
@@ -252,9 +260,12 @@ def _recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: Patched
     if mapped is None or patched_module is None:
         return _refused(PatchDetail.SINK_GONE)
     patched_sink = find_sink(patched_module, path, mapped, row)
+    twin = None
     if isinstance(patched_sink, ReasonDetail):
+        twin = patched_sink = twin_of(head_sink, patched_module, path, mapped)
+    if patched_sink is None:
         return _refused(PatchDetail.SINK_GONE)
-    if not _same_callee(head_sink, patched_sink):
+    if twin is None and not _same_callee(head_sink, patched_sink):
         return _refused(PatchDetail.CALLEE_CHANGED)
     if adds_a_risky_call(head_module, head_sink, patched_module, patched_sink):
         return _refused(PatchDetail.CANNOT_CONFIRM)
@@ -273,6 +284,10 @@ def _recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: Patched
 
     if unreachable_branch(patched_sink):
         return _refused(PatchDetail.EXCLUDED_FORM)
+    if twin is not None:
+        if trees.head is None or not ships_as_documented(twin, trees.head):
+            return _refused(PatchDetail.CANNOT_CONFIRM)
+        return Outcome(True, ReasonCode.SAFE_API_VARIANT.value)
     for reason in CONFIRMING_REASONS:
         if confirmed(reason):
             return Outcome(True, reason.value)
