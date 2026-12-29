@@ -301,8 +301,8 @@ person's settings instead. `git://` addresses do not work, nor does a remote tha
 such as one that was renamed: write its new address.
 
 `harness/tests/test_own_git.py` makes every call in repositories with such settings, and shows for each that
-plain git starts the program. The agent runs git by itself too. In unattended sessions with 2.1.353 it started
-none of these programs; that is not under the harness's control.
+plain git starts the program. The agent runs git by itself too, which is not under the harness's control. In
+unattended sessions and in a short interactive one with 2.1.353 it started none of these programs.
 
 ## MCP proxy and git tools
 
