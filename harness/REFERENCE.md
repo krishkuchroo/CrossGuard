@@ -618,7 +618,8 @@ Of Homebrew (`/opt/homebrew`, on Linux `/home/linuxbrew/.linuxbrew`) commands re
 `Cellar`, `Caskroom`, `opt`, `lib`, `libexec`, `include`, `share`, `Frameworks` and `Library/Homebrew`
 (brew's own scripts, which `brew --prefix` in a build runs), and of its settings `etc/gitconfig`,
 `etc/openssl@*` and `etc/ca-certificates`. Its `var`, with databases and logs of services, the rest of
-`etc` and `Library/Taps` stay closed, so `brew` does not know formulas of other taps.
+`etc` and `Library/Taps` stay closed, so `brew` does not know formulas of other taps. On Linux brew's
+own scripts are probably in another directory, so `brew` itself does not run there; not tried.
 
 So `/etc/shadow`, `/etc/ssh`, `/var`, `/opt`, `/srv`, `/mnt`, `/media`, `/Volumes`, other homes and the
 files of others in `/tmp` are closed, on macOS also `/etc/passwd` and `/etc/group`, which nothing there
@@ -628,15 +629,17 @@ processor includes the `var` and `etc` of Homebrew in `/usr/local`; the other pa
 
 **A program that is somewhere else** is not found by a command. `init` prints the directories on `PATH`
 for which that holds, and the programs in open directories that are links to a closed place, such as
-`docker` in `/usr/local/bin`, with the `--toolchain-dir` that opens them. `/Applications` itself is on
-no list. `--toolchain-dir` refuses a directory that holds `/etc` or `/var/log`. A new directory at the
+`docker` in `/usr/local/bin`, with the `--toolchain-dir` that opens them. It gives no such option when
+a link on the way lies where a command can write, because a command could have made it, nor for a place
+in a home outside the toolchains above. `/Applications` itself is on no list. `--toolchain-dir` refuses a directory that holds `/etc` or `/var/log`. A new directory at the
 top of the file system is closed too, because the rule is for `/`. A listed path that is installed
 later is opened at the next start.
 
 **Your own settings go before the list.** An `allowRead` in `~/.claude/settings.json` opens what it
-names, on Linux also `allowWrite` and `additionalDirectories`. `init` and `run` print each such entry
-that opens a closed place, and the line of the probe says so. The same entries in the settings of the
-project have no effect.
+names, on Linux also `allowWrite`, `additionalDirectories` and an `Edit(...)` rule under
+`permissions.allow`. `init`, `run` and `exec` print the entries that open a closed place, and the line
+of the probe says so. When the file is not understood, they say that instead. The same entries in the
+settings of the project have no effect.
 
 **Links.** The sandbox compares real paths. On macOS a command must also be allowed to see each link on
 the way, so `/etc`, `/tmp`, `/var` and the links that `PATH` leads through are opened as links: where
@@ -651,6 +654,9 @@ names a zone already. When `/etc/localtime` is a copy, the zone with the same co
 
 At every start the links behind the list are followed anew. An entry that leads into a home, the
 harness home or the workspace, to `/`, or to a directory above one of them is dropped.
+
+What `init`, `run` and `exec` print stays one line for each message: a character in a name that is not
+printable is written as `\xNN` or `\uNNNN`, and a long name is cut.
 
 **Temp files.** The agent gives each command `claude-<user id>` below `/tmp` as `TMPDIR` (on Linux below
 the launcher's `TMPDIR`, if set). It is one directory for the account, so a command also reads what other
@@ -682,6 +688,8 @@ commands the agent runs. `init` probes this. Hooks and the proxy start outside t
 - What on `PATH` commands cannot read, and a time zone that they cannot know.
 - Not printed: a workspace below a home that is itself below an allowed directory (such as
   `/opt/homebrew/share`) stays closed, and `init` fails at `control.workspace-read`.
+- Not printed: a listed name that an administrator turns into a link to another closed directory, such
+  as `/opt/homebrew/etc/openssl@3` to `/private/etc`, opens that directory at the next start.
 - Not printed: on macOS `bash -l` cannot read `/etc/paths`, so a login shell that is started with a
   short `PATH` does not get `/usr/local/bin` added.
 - `~/.claude/settings.json` still merges into harness sessions (`--setting-sources user`); lists

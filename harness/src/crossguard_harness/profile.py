@@ -259,8 +259,15 @@ class OsFsView:
         pending: list[tuple[str, str]] = [(root, "")]
         while pending:
             directory, prefix = pending.pop()
-            with os.scandir(directory) as scanner:
-                entries = sorted(scanner, key=lambda entry: entry.name)
+            try:
+                with os.scandir(directory) as scanner:
+                    entries = sorted(scanner, key=lambda entry: entry.name)
+            except OSError as exc:
+                # Secret files may be in it, and a command could make it readable again.
+                raise HarnessError(
+                    f"directory {directory!r} of the workspace cannot be listed: {exc.strerror}",
+                    remedy="make it readable for this account, or move it out of the workspace",
+                ) from exc
             for entry in entries:
                 if not prefix and entry.name == ".git":
                     continue
@@ -665,6 +672,40 @@ def validate_toolchain_dirs(
                 )
 
 
+MAX_ADVISED_PATH = 300
+
+
+def may_be_advised(
+    directory: str, *, user_home: str, harness_home: str, account_home: str | None
+) -> bool:
+    """Whether ``init`` may name ``directory`` as one to open with ``--toolchain-dir``.
+
+    Where a link leads is no reason to open a place with other things in it. So nothing in a home
+    is advised, outside the places where toolchains are kept, and nothing that would be refused,
+    such as a directory above a home.
+    The path has to be one that can be copied from the terminal as it is.
+    """
+    if len(directory) > MAX_ADVISED_PATH or not directory.isprintable():
+        return False
+    for home in (user_home, account_home):
+        if home is None:
+            continue
+        places = [os.path.join(home, name) for name in BUILTIN_TOOLCHAIN_DIRS]
+        if is_within(directory, home) and not any(is_within(directory, p) for p in places):
+            return False
+    try:
+        check_abs_path(directory)
+        validate_toolchain_dirs(
+            (directory,),
+            user_home=user_home,
+            harness_home=harness_home,
+            account_home=account_home,
+        )
+    except (HarnessError, ValueError):
+        return False
+    return True
+
+
 def _count_literals(collected: _Collected, limit: int) -> None:
     total = sum(len(paths) for paths in collected.literals.values())
     if total <= limit:
@@ -957,3 +998,15 @@ def opened_directories(profile: SandboxProfile) -> tuple[str, ...]:
         for entry in profile.entries_for(rule.rule_id)
         if not set("*?[").intersection(entry)
     )
+
+
+def writable_directories(profile: SandboxProfile) -> tuple[str, ...]:
+    """Where a command may write by this profile: what is found there may be its work."""
+    entries = [
+        entry
+        for rule in profile.intent.fs_rules
+        if rule.kind is FsRuleKind.WRITE_ALLOW or rule.rule_id is RuleId.READ_ALLOW_AGENT_TEMP
+        for entry in profile.entries_for(rule.rule_id)
+        if not set("*?[").intersection(entry)
+    ]
+    return (profile.intent.workspace_root, *entries)

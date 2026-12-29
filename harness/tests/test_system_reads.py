@@ -354,6 +354,12 @@ def test_on_linux_a_link_that_the_sandbox_cannot_give_back_gets_no_entry(
     assert found == ("/cg-etc/[b]", "/cg-etc/real/b", "/cg-usr/a", "/cg-usr/lib")
 
 
+def _program_links(root: Path, directory: str, links: dict[str, str]) -> None:
+    (root / directory).mkdir(parents=True, exist_ok=True)
+    for name, target in links.items():
+        (root / directory / name).symlink_to(root / target)
+
+
 def test_programs_that_a_path_directory_leads_to_a_closed_place(real_tmp: Path) -> None:
     for name in ("open/bin/plain", "open/lib/x", "apps/Dock One.app/res/bin/dock", "opt/z/bin/zed"):
         _file(real_tmp / name)
@@ -365,30 +371,91 @@ def test_programs_that_a_path_directory_leads_to_a_closed_place(real_tmp: Path) 
         "opt/z/bin/both",
     ):
         _file(real_tmp / name)
-    links = {
-        "dock": "apps/Dock One.app/res/bin/dock",
-        "zed": "opt/z/bin/zed",
-        "zee": "opt/z/bin/zee",
-        "tool": "opt/flat/tool",
-        "claude": "agent/claude",
-        "inside": "open/lib/x",
-        "gone": "missing",
-        "both": "opt/z/bin/both",
-    }
-    for name, target in links.items():
-        (real_tmp / "open/bin" / name).symlink_to(real_tmp / target)
+    _program_links(
+        real_tmp,
+        "open/bin",
+        {
+            "dock": "apps/Dock One.app/res/bin/dock",
+            "zed": "opt/z/bin/zed",
+            "zee": "opt/z/bin/zee",
+            "tool": "opt/flat/tool",
+            "claude": "agent/claude",
+            "inside": "open/lib/x",
+            "gone": "missing",
+            "both": "opt/z/bin/both",
+        },
+    )
     path_env = f"{real_tmp}/open/bin:{real_tmp}/open/two:{real_tmp}/closed:relative"
     found = closed_programs(
         path_env,
         opened=[str(real_tmp / "open")],
+        writable=[],
+        may_open=lambda _directory: True,
         view=OS_FS,
         agent=str(real_tmp / "agent/claude"),
     )
-    assert found == {
+    assert found.by_directory == {
         str(real_tmp / "apps/Dock One.app"): ("dock",),
         str(real_tmp / "opt/flat"): ("tool",),
         str(real_tmp / "opt/z"): ("zed", "zee"),
     }
+    assert (found.no_advice, found.unlisted) == ((), ())
+
+
+def test_a_link_that_a_command_can_change_leads_to_no_advice(real_tmp: Path) -> None:
+    """In a directory of the workspace, through the workspace, or by a ``PATH`` entry through it."""
+    for name in ("opt/a/bin/one", "opt/b/bin/two", "opt/c/bin/three", "opt/d/bin/four"):
+        _file(real_tmp / name)
+    _program_links(real_tmp, "ws/bin", {"one": "opt/a/bin/one"})
+    _program_links(real_tmp, "ws/hop", {"two": "opt/b/bin/two"})
+    _program_links(real_tmp, "tools/bin", {"two": "ws/hop/two", "four": "opt/d/bin/four"})
+    _program_links(real_tmp, "tools/other", {"three": "opt/c/bin/three"})
+    (real_tmp / "ws/path").symlink_to(real_tmp / "tools/other")
+    path_env = ":".join(f"{real_tmp}/{name}" for name in ("ws/bin", "tools/bin", "ws/path"))
+    found = closed_programs(
+        path_env,
+        opened=[str(real_tmp / "ws"), str(real_tmp / "tools")],
+        writable=[str(real_tmp / "ws")],
+        may_open=lambda _directory: True,
+        view=OS_FS,
+        agent="/none",
+    )
+    assert found.by_directory == {str(real_tmp / "opt/d"): ("four",)}
+    assert found.no_advice == ("one", "three", "two")
+
+
+def test_a_place_that_must_not_be_opened_is_not_advised(real_tmp: Path) -> None:
+    for name in ("opt/a/bin/one", "private/two"):
+        _file(real_tmp / name)
+    _program_links(real_tmp, "tools", {"one": "opt/a/bin/one", "two": "private/two"})
+    found = closed_programs(
+        f"{real_tmp}/tools",
+        opened=[str(real_tmp / "tools")],
+        writable=[],
+        may_open=lambda directory: not directory.endswith("private"),
+        view=OS_FS,
+        agent="/none",
+    )
+    assert found.by_directory == {str(real_tmp / "opt/a"): ("one",)}
+    assert found.no_advice == ("two",)
+
+
+def test_a_path_directory_that_cannot_be_listed_is_named(real_tmp: Path) -> None:
+    (real_tmp / "tools").mkdir()
+
+    class Unlisted(OsFsView):
+        def list_dir(self, path: str) -> list[str]:
+            raise PermissionError(13, "Permission denied", path)
+
+    found = closed_programs(
+        f"{real_tmp}/tools",
+        opened=[str(real_tmp)],
+        writable=[],
+        may_open=lambda _directory: True,
+        view=Unlisted(),
+        agent="/none",
+    )
+    assert found == ({}, (), (str(real_tmp / "tools"),))
 
 
 def test_a_temp_directory_of_the_agent_that_is_a_link_is_refused_by_name(real_tmp: Path) -> None:

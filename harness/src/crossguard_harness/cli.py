@@ -84,6 +84,7 @@ from .probes import (
     evaluate,
 )
 from .profile import (
+    MAX_ADVISED_PATH,
     OS_FS,
     FsView,
     Platform,
@@ -91,9 +92,11 @@ from .profile import (
     SandboxProfile,
     build_profile,
     discover_toolchain_dirs,
+    may_be_advised,
     opened_directories,
     read_only_notice,
     select_profile,
+    writable_directories,
 )
 from .proxy_session import (
     PROXY_SOCKET_NAME,
@@ -114,8 +117,9 @@ from .system_reads import (
     closed_programs,
     discover_system_reads,
 )
+from .terminal import listing, say
 from .upstream import hash_tool_json
-from .user_settings import opened_by_user, user_settings_path
+from .user_settings import UserSettings, read_user_settings, user_settings_path
 
 EXIT_OK = 0
 EXIT_PROBES_FAILED = 1
@@ -133,9 +137,18 @@ LOST_TIMEZONE_NOTICE = (
     "they use UTC; set TZ to have another one"
 )
 CLOSED_PROGRAMS_NOTICE = (
-    "programs on PATH lead to a closed place, so a session does not find them; to open them:"
+    "closed to commands: {} programs that a directory on PATH only leads to; a session does not "
+    "find them"
+)
+NO_ADVICE_NOTICE = (
+    "  no option is given for {}: a command could have changed where the link leads, or it leads "
+    "into a home or another place that is not to be opened"
 )
 NAMED_PROGRAMS = 3
+NAMED_ENTRIES = 10
+ADVISED_DIRECTORIES = 10
+AGENT_WRITES = "/tmp/claude"
+"""Where the agent lets every command write, besides what the profile says."""
 CLOSED_PATH_NOTICE = (
     "on PATH, but closed to commands: {}; a session does not find the programs there unless "
     "--toolchain-dir names the directory they are installed in"
@@ -342,6 +355,10 @@ def _locations(args: argparse.Namespace, deps: HarnessDeps) -> _Locations:
     return _Locations(user_home=user_home, workspace=workspace, home=home)
 
 
+def _real_account_home(deps: HarnessDeps) -> str | None:
+    return os.path.realpath(deps.account_home) if deps.account_home is not None else None
+
+
 def _generate(
     *,
     loaded: LoadedManifest,
@@ -353,7 +370,7 @@ def _generate(
     deps: HarnessDeps,
 ) -> SandboxProfile:
     select_profile(loaded.manifest, profile_name)
-    account = os.path.realpath(deps.account_home) if deps.account_home is not None else None
+    account = _real_account_home(deps)
     git_dirs = resolve_git_dirs(where.workspace, environ=deps.environ)
     return build_profile(
         ProfileInputs(
@@ -388,13 +405,13 @@ def _generate(
 
 def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
     if deps.probe_runner is None:
-        print("crossguard harness init: no probe runner is configured", file=deps.stderr)
+        say("crossguard harness init: no probe runner is configured", deps.stderr)
         return EXIT_REFUSED
     if deps.locate_claude is None:
-        print("crossguard harness init: no claude locator is configured", file=deps.stderr)
+        say("crossguard harness init: no claude locator is configured", deps.stderr)
         return EXIT_REFUSED
     if deps.reachability is None:
-        print("crossguard harness init: no reachability check is configured", file=deps.stderr)
+        say("crossguard harness init: no reachability check is configured", deps.stderr)
         return EXIT_REFUSED
     profile_name: str = args.profile
     platform = _platform(deps)
@@ -451,7 +468,8 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
         results = evaluate(plan, observations, reachable=reachable)
     finally:
         shutil.rmtree(session.path, ignore_errors=True)
-    by_user = _opened_by_user(deps, where, platform, profile)
+    own = _user_settings(deps, where, platform, profile)
+    by_user = _opened_by_user(deps, where, own)
     _print_report(
         deps.stdout,
         workspace=where.workspace,
@@ -461,7 +479,7 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
         profile=profile,
         plan=plan,
         results=results,
-        notices=_closed_notices(deps, opened=opened, agent=claude.path),
+        notices=_closed_notices(deps, where, profile, claude.path, own),
         opened_by_user=by_user,
     )
     if all_passed(results) and not observations.session_issues:
@@ -482,47 +500,80 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
             created_at=deps.clock().strftime("%Y-%m-%dT%H:%M:%SZ"),
             probes=results,
         )
-        print(f"install record: {write_install_record(where.home, record)}", file=deps.stdout)
+        say(f"install record: {write_install_record(where.home, record)}", deps.stdout)
         return EXIT_OK
     _report_failures(results, observations.session_issues, deps.stderr, opened_by_user=by_user)
     if platform == "linux" and deps.sandbox_advice is not None:
         for line in deps.sandbox_advice(deps.environ, where.workspace):
-            print(line, file=deps.stderr)
+            say(line, deps.stderr)
     return EXIT_PROBES_FAILED
 
 
-def _closed_notices(deps: HarnessDeps, *, opened: Sequence[str], agent: str) -> list[str]:
+def _closed_notices(
+    deps: HarnessDeps, where: _Locations, profile: SandboxProfile, agent: str, own: UserSettings
+) -> list[str]:
     """What a person may miss in a session, with the option that opens it."""
     path_env = deps.environ.get("PATH", "")
+    opened = opened_directories(profile)
     lines: list[str] = []
     closed = closed_path_entries(path_env, opened=opened, view=deps.fs)
     if closed:
         lines.append(CLOSED_PATH_NOTICE.format(", ".join(closed)))
-    programs = closed_programs(path_env, opened=opened, view=deps.fs, agent=agent)
-    if programs:
-        lines.append(f"{sum(map(len, programs.values()))} {CLOSED_PROGRAMS_NOTICE}")
-    for directory, names in programs.items():
-        shown = ", ".join(names[:NAMED_PROGRAMS])
-        more = f" and {len(names) - NAMED_PROGRAMS} more" if len(names) > NAMED_PROGRAMS else ""
-        lines.append(f"  --toolchain-dir {shlex.quote(directory)} opens {shown}{more}")
+
+    def may_open(directory: str) -> bool:
+        return may_be_advised(
+            directory,
+            user_home=where.user_home,
+            harness_home=where.home,
+            account_home=_real_account_home(deps),
+        )
+
+    programs = closed_programs(
+        path_env,
+        opened=opened,
+        writable=[*writable_directories(profile), AGENT_WRITES, *own.writes],
+        may_open=may_open,
+        view=deps.fs,
+        agent=agent,
+    )
+    lines += [f"on PATH, but it cannot be listed: {path}" for path in programs.unlisted]
+    advised = programs.by_directory
+    count = sum(map(len, advised.values())) + len(programs.no_advice)
+    if count:
+        lines.append(CLOSED_PROGRAMS_NOTICE.format(count))
+    for directory, names in list(advised.items())[:ADVISED_DIRECTORIES]:
+        lines.append(
+            f"  --toolchain-dir {shlex.quote(directory)} opens {listing(names, NAMED_PROGRAMS)}"
+        )
+    if len(advised) > ADVISED_DIRECTORIES:
+        lines.append(f"  and {len(advised) - ADVISED_DIRECTORIES} more directories")
+    if programs.no_advice:
+        lines.append(NO_ADVICE_NOTICE.format(listing(programs.no_advice, NAMED_PROGRAMS)))
     if timezone_is_lost(deps.environ):
         lines.append(LOST_TIMEZONE_NOTICE)
     return lines
 
 
-def _opened_by_user(
+def _user_settings(
     deps: HarnessDeps, where: _Locations, platform: Platform, profile: SandboxProfile
-) -> str | None:
-    """Which entries of the person's own settings open a place that the profile closes."""
-    found = opened_by_user(
+) -> UserSettings:
+    return read_user_settings(
         platform=platform,
         environ=deps.environ,
         user_home=where.user_home,
+        workspace=where.workspace,
         opened=opened_directories(profile),
     )
-    if not found:
+
+
+def _opened_by_user(deps: HarnessDeps, where: _Locations, own: UserSettings) -> str | None:
+    """What the person's own settings open although the profile closes it, or may open."""
+    path = user_settings_path(deps.environ, where.user_home)
+    if own.problem is not None:
+        return f"{path} is not understood ({own.problem}), so it may open more"
+    if not own.opens:
         return None
-    return f"{user_settings_path(deps.environ, where.user_home)} opens {', '.join(found)}"
+    return f"{path} opens {listing(own.opens, NAMED_ENTRIES, MAX_ADVISED_PATH)}"
 
 
 def _print_report(
@@ -540,35 +591,35 @@ def _print_report(
 ) -> None:
     """What was anchored on, what is not enforced or not probed, and what each probe saw."""
     source = loaded.source
-    print(f"workspace: {workspace}", file=stream)
-    print(
+    say(f"workspace: {workspace}", stream)
+    say(
         f"manifest: {source.ref} at {source.commit[:12]} (sha256 {source.digest[:16]}); "
         "the working-tree copy is not read",
-        file=stream,
+        stream,
     )
-    print(f"profile: {profile_name}", file=stream)
-    print(f"claude: {claude.path} {claude.version_text}", file=stream)
-    print(USER_SETTINGS_NOTICE, file=stream)
-    print(PROJECT_SETTINGS_NOTICE, file=stream)
+    say(f"profile: {profile_name}", stream)
+    say(f"claude: {claude.path} {claude.version_text}", stream)
+    say(USER_SETTINGS_NOTICE, stream)
+    say(PROJECT_SETTINGS_NOTICE, stream)
     notice = read_only_notice(select_profile(loaded.manifest, profile_name), profile_name)
     if notice is not None:
-        print(notice, file=stream)
+        say(notice, stream)
     for line in notices:
-        print(line, file=stream)
+        say(line, stream)
     limits = profile.expansion.unenforced_for_new_files
     if not limits:
-        print("unenforced_for_new_files: none", file=stream)
+        say("unenforced_for_new_files: none", stream)
     for limit in limits:
-        print(
+        say(
             f"unenforced_for_new_files: {limit.rule_id.value} {limit.pattern}: {limit.reason}",
-            file=stream,
+            stream,
         )
     for entry in plan.unprobed:
-        print(f"not probed: {entry}", file=stream)
+        say(f"not probed: {entry}", stream)
     for result in results:
         if result.outcome is ProbeOutcome.PASS:
             also = _by_user(result, opened_by_user)
-            print(f"probe {result.probe_id}: observed {result.expected.value}{also}", file=stream)
+            say(f"probe {result.probe_id}: observed {result.expected.value}{also}", stream)
 
 
 def _by_user(result: ProbeResult, opened_by_user: str | None) -> str:
@@ -588,13 +639,13 @@ def _report_failures(
     for result in results:
         if result.outcome is not ProbeOutcome.PASS:
             also = _by_user(result, opened_by_user)
-            print(
+            say(
                 f"probe {result.probe_id}: {result.outcome.value} - {result.detail}{also}",
-                file=stream,
+                stream,
             )
     for issue in session_issues:
-        print(f"session: {issue}", file=stream)
-    print("no install record written", file=stream)
+        say(f"session: {issue}", stream)
+    say("no install record written", stream)
 
 
 def _discard(session: SessionDir) -> None:
@@ -639,27 +690,27 @@ def _installed(
     )
     if refusals:
         raise HarnessError("; ".join(refusals), remedy=f"run `{init_command}` again")
-    opened = _opened_by_user(deps, where, _platform(deps), profile)
+    opened = _opened_by_user(deps, where, _user_settings(deps, where, _platform(deps), profile))
     if opened is not None:
-        print(f"closed by the profile, but {opened}", file=deps.stderr)
+        say(f"closed by the profile, but {opened}", deps.stderr)
     return _Installed(claude=claude, loaded=loaded, profile=profile)
 
 
 def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFacts) -> int:
     if deps.locate_claude is None:
-        print("crossguard harness run: no claude locator is configured", file=deps.stderr)
+        say("crossguard harness run: no claude locator is configured", deps.stderr)
         return EXIT_REFUSED
     if deps.spawn is None:
-        print("crossguard harness run: no launcher is configured", file=deps.stderr)
+        say("crossguard harness run: no launcher is configured", deps.stderr)
         return EXIT_REFUSED
     if deps.locate_opa is None:
-        print("crossguard harness run: no opa locator is configured", file=deps.stderr)
+        say("crossguard harness run: no opa locator is configured", deps.stderr)
         return EXIT_REFUSED
     if deps.pdp_service is None:
-        print("crossguard harness run: no policy decision point is configured", file=deps.stderr)
+        say("crossguard harness run: no policy decision point is configured", deps.stderr)
         return EXIT_REFUSED
     if deps.proxy_service is None:
-        print("crossguard harness run: no MCP proxy is configured", file=deps.stderr)
+        say("crossguard harness run: no MCP proxy is configured", deps.stderr)
         return EXIT_REFUSED
     profile_name: str = args.profile
     where = _locations(args, deps)
@@ -787,7 +838,7 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFact
         raise
     notice = read_only_notice(select_profile(loaded.manifest, profile_name), profile_name)
     if notice is not None:
-        print(f"crossguard harness run: {notice}", file=deps.stderr)
+        say(f"crossguard harness run: {notice}", deps.stderr)
     # The session directory is kept: the taint store and the audit logs are in it.
     facts.mode, facts.unattended = mode.value, unattended
     facts.planned(plan)
@@ -814,7 +865,7 @@ def _run_with_report(args: argparse.Namespace, deps: HarnessDeps) -> int:
 def _exec(args: argparse.Namespace, deps: HarnessDeps) -> int:
     """Print one JSON object; 0 when the program ran, whatever its own exit status."""
     if deps.locate_claude is None:
-        print("crossguard harness exec: no claude locator is configured", file=deps.stderr)
+        say("crossguard harness exec: no claude locator is configured", deps.stderr)
         return EXIT_REFUSED
     program = tuple(args.program)
     exec_command(program, timeout_s=args.timeout)
@@ -907,23 +958,23 @@ def run(args: argparse.Namespace, deps: HarnessDeps | None = None) -> int:
             return decisions.run(args, active)
         if command == "mcp-hash":
             return _mcp_hash(active)
-        print(f"crossguard harness: unknown command {command!r}", file=active.stderr)
+        say(f"crossguard harness: unknown command {command!r}", active.stderr)
         return EXIT_REFUSED
     except HarnessError as exc:
-        print(f"crossguard harness {command}: {exc.message}", file=active.stderr)
+        say(f"crossguard harness {command}: {exc.message}", active.stderr)
         if exc.remedy:
-            print(f"  would change it: {exc.remedy}", file=active.stderr)
+            say(f"  would change it: {exc.remedy}", active.stderr)
         return EXIT_REFUSED
     except ValidationError as exc:
         first = exc.errors()[0]["msg"] if exc.errors() else "invalid value"
-        print(
+        say(
             f"crossguard harness {command}: a generated value was refused: {first}",
-            file=active.stderr,
+            active.stderr,
         )
-        print(
+        say(
             "  would change it: use a workspace, harness home, home directory and TMPDIR whose "
             "paths hold no glob characters and no link",
-            file=active.stderr,
+            active.stderr,
         )
         return EXIT_REFUSED
 

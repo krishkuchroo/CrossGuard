@@ -33,6 +33,7 @@ from .environment import (
     scrub_environment,
 )
 from .install import SessionDir
+from .terminal import say
 
 _PREFIX = "crossguard harness run"
 
@@ -265,7 +266,7 @@ def execute_launch(
 ) -> int:
     """Run the plan: services up, one supervised child, services down; return its exit code."""
     for line in format_layers(plan):
-        print(line, file=stderr)
+        say(line, stderr)
     stdout.flush()
     stderr.flush()
 

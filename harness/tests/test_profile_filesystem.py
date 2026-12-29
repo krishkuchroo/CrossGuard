@@ -25,8 +25,10 @@ from crossguard_harness.profile import (
     SandboxProfile,
     build_profile,
     discover_toolchain_dirs,
+    may_be_advised,
     opened_directories,
     validate_toolchain_dirs,
+    writable_directories,
 )
 from crossguard_testkit.fixtures import EXAMPLE_MANIFEST
 
@@ -150,6 +152,57 @@ def test_a_temp_directory_that_reads_as_a_pattern_is_refused(workspace: str, bui
     """``init`` and ``run`` turn this into a refusal."""
     with pytest.raises(ValidationError, match="agent_temp"):
         build(workspace, "linux", agent_temp=("/x/a[bc]d/claude-1",))
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root lists every directory")
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_a_directory_of_the_workspace_that_cannot_be_listed_is_refused_by_name(
+    workspace: str, build: Build, platform: Platform
+) -> None:
+    """Secret files may be in it, and a command could make it readable again."""
+    closed = Path(workspace, "vault")
+    closed.mkdir(mode=0o111)
+    try:
+        with pytest.raises(HarnessError, match="cannot be listed") as caught:
+            build(workspace, platform)
+        assert str(closed) in caught.value.message
+        assert caught.value.remedy is not None
+    finally:
+        closed.chmod(0o755)
+
+
+def test_where_a_command_may_write_is_known(workspace: str, build: Build, real_tmp: Path) -> None:
+    temp = str(real_tmp / "claude-1")
+    profile = build(workspace, "linux", agent_temp=(temp, str(real_tmp / "claude-http-*.sock")))
+    assert set(writable_directories(profile)) == {workspace, temp}
+
+
+def test_advice_for_a_toolchain_directory_stays_out_of_homes(real_tmp: Path) -> None:
+    """The home of the user and of the account, what holds them, and what lies in them."""
+    home, account, harness = (str(real_tmp / name) for name in ("u/me", "u/acct", "hh"))
+
+    def allowed(directory: str) -> bool:
+        return may_be_advised(directory, user_home=home, harness_home=harness, account_home=account)
+
+    assert allowed(str(real_tmp / "opt/tool"))
+    assert allowed(f"{home}/.cargo/tool")
+    for directory in (
+        home,
+        account,
+        str(real_tmp / "u"),
+        f"{home}/Documents",
+        f"{home}/.ssh",
+        f"{account}/apps/x",
+        harness,
+        f"{harness}/x",
+        os.path.realpath("/etc"),
+        "/",
+        "/opt/a\nb",
+        "/opt/\u202eb",
+        "/opt/" + "x" * 400,
+        "/opt/a*b",
+    ):
+        assert not allowed(directory), directory
 
 
 def test_darwin_secret_and_protected_rules(workspace: str, build: Build) -> None:

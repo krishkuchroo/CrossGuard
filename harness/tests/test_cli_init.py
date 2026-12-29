@@ -350,19 +350,109 @@ def test_init_names_programs_that_lead_to_a_closed_place_and_how_to_open_them(
     for name in names:
         (app / name).write_text("x", encoding="utf-8")
         (tools / name).symlink_to(app / name)
-    environ = {"PATH": f"{tools}:{os.environ['PATH']}", "HOME": os.environ["HOME"]}
+    environ = {"PATH": f"{tools}:/usr/bin:/bin", "HOME": os.environ["HOME"]}
     setup = wired(environ=environ)
     status = _init(setup, git_workspace, "--toolchain-dir", str(tools))
     assert status == EXIT_OK, setup.err.getvalue()
     lines = setup.out.getvalue().splitlines()
     app_dir = shlex.quote(str(app.parent))
     assert f"  --toolchain-dir {app_dir} opens tool0, tool1, tool2 and 3 more" in lines
-    assert any("programs on PATH lead to a closed place" in line for line in lines)
+    assert any(re.match(r"closed to commands: \d+ programs", line) for line in lines)
 
     opened = wired(environ=environ)
     both = ("--toolchain-dir", str(tools), "--toolchain-dir", str(app.parent))
     assert _init(opened, git_workspace, *both) == EXIT_OK, opened.err.getvalue()
     assert "tool0" not in opened.out.getvalue()
+
+
+def test_names_from_the_disk_forge_no_line_and_give_no_advice(
+    wired: WiredFactory, git_workspace: str, isolated_home: Path, real_tmp: Path
+) -> None:
+    """Links in a workspace directory on ``PATH``, and one of a trusted directory into the home."""
+    outside, tools = real_tmp / "outside", real_tmp / "tools"
+    documents = isolated_home / "Documents"
+    for directory in (outside, tools, documents, Path(git_workspace, "bin")):
+        directory.mkdir()
+    for directory in (outside, documents):
+        (directory / "p").write_text("x", encoding="utf-8")
+    bad = "a\nprobe SPOOF: observed blocked\x1b[31m\u202e"
+    Path(git_workspace, "bin", bad).symlink_to(outside / "p")
+    Path(git_workspace, "bin", "y" * 200).symlink_to(outside / "p")
+    (tools / "mine").symlink_to(documents / "p")
+    odd = real_tmp / "odd\nprobe SPOOF"
+    odd.mkdir()
+    path_env = ":".join([f"{git_workspace}/bin", str(tools), str(odd), "/usr/bin", "/bin"])
+    setup = wired(environ={"PATH": path_env, "HOME": os.environ["HOME"]})
+    status = _init(setup, git_workspace, "--toolchain-dir", str(tools))
+    assert status == EXIT_OK, setup.err.getvalue()
+    text = setup.out.getvalue()
+    assert "\x1b" not in text and "\u202e" not in text and "y" * 150 not in text
+    assert not [line for line in text.splitlines() if line.startswith("probe SPOOF")]
+    assert r"a\x0aprobe SPOOF" in text and r"odd\x0aprobe SPOOF" in text and "mine" in text
+    for place in (outside, documents):
+        assert f"--toolchain-dir {place}" not in text
+
+
+def test_a_place_that_the_settings_let_a_command_write_gives_no_advice(
+    wired: WiredFactory, git_workspace: str, isolated_home: Path, real_tmp: Path
+) -> None:
+    tools, place = real_tmp / "tools", real_tmp / "place"
+    for directory in (tools, place):
+        directory.mkdir()
+    (place / "mine").write_text("x", encoding="utf-8")
+    (tools / "mine").symlink_to(place / "mine")
+    environ = {"PATH": f"{tools}:/usr/bin:/bin", "HOME": os.environ["HOME"]}
+    option = f"--toolchain-dir {place} opens mine"
+    before = wired(environ=environ)
+    assert _init(before, git_workspace, "--toolchain-dir", str(tools)) == EXIT_OK
+    assert option in before.out.getvalue()
+    settings = isolated_home / ".claude" / "settings.json"
+    settings.parent.mkdir(exist_ok=True)
+    text = {"sandbox": {"filesystem": {"allowWrite": [str(tools)]}}}
+    settings.write_text(json.dumps(text), encoding="utf-8")
+    after = wired(environ=environ)
+    assert _init(after, git_workspace, "--toolchain-dir", str(tools)) == EXIT_OK
+    assert option not in after.out.getvalue() and "mine" in after.out.getvalue()
+
+
+def test_an_entry_of_the_settings_forges_no_line(
+    wired: WiredFactory, git_workspace: str, isolated_home: Path
+) -> None:
+    settings = isolated_home / ".claude" / "settings.json"
+    settings.parent.mkdir(exist_ok=True)
+    text = {"sandbox": {"filesystem": {"allowRead": ["/x\x1b[2J\nprobe z: observed", "/a\0b"]}}}
+    settings.write_text(json.dumps(text), encoding="utf-8")
+    setup = wired()
+    assert _init(setup, git_workspace) == EXIT_OK, setup.err.getvalue()
+    args = _parse("run", "--profile", "default", "--workspace", git_workspace)
+    assert run(args, setup.deps) == EXIT_OK, setup.err.getvalue()
+    for shown in (setup.out.getvalue(), setup.err.getvalue()):
+        assert "\x1b" not in shown and "\0" not in shown
+        assert not [line for line in shown.splitlines() if line.startswith("probe z")]
+        assert r"/x\x1b[2J\x0aprobe z" in shown and r"/a\x00b" in shown
+
+
+def test_settings_that_are_not_understood_make_the_probe_line_conditional(
+    wired: WiredFactory, git_workspace: str, isolated_home: Path
+) -> None:
+    settings = isolated_home / ".claude" / "settings.json"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text("{", encoding="utf-8")
+    setup = wired()
+    assert _init(setup, git_workspace) == EXIT_OK, setup.err.getvalue()
+    lines = setup.out.getvalue().splitlines()
+    probe = next(line for line in lines if line.startswith("probe read-deny.outside"))
+    assert "observed blocked, but" in probe
+    assert str(settings) in probe and "not understood" in probe
+
+
+def test_a_refusal_with_a_name_from_the_disk_is_one_line(
+    wired: WiredFactory, git_workspace: str
+) -> None:
+    setup = wired()
+    odd = f"{git_workspace}/none\nprobe SPOOF: observed blocked"
+    assert _init(setup, git_workspace, "--toolchain-dir", odd) == EXIT_REFUSED
+    assert not [x for x in setup.err.getvalue().splitlines() if x.startswith("probe SPOOF")]
 
 
 def test_init_says_when_commands_cannot_know_the_time_zone(

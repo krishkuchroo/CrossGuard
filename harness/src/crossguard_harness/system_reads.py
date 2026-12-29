@@ -17,7 +17,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import sys
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Literal, NamedTuple, Protocol
 
 from .base import HarnessError
@@ -325,33 +325,66 @@ def _installed_in(program: str) -> str:
     return directory
 
 
+class ClosedPrograms(NamedTuple):
+    by_directory: dict[str, tuple[str, ...]]
+    """The programs, by the directory that ``--toolchain-dir`` would open for them."""
+    no_advice: tuple[str, ...]
+    """Programs for which no directory is named: a command could have chosen where they lead, or
+    the place is not one to open."""
+    unlisted: tuple[str, ...]
+    """Open directories on ``PATH`` that cannot be listed."""
+
+
 def closed_programs(
-    path_env: str, *, opened: Sequence[str], view: ReadView, agent: str
-) -> dict[str, tuple[str, ...]]:
-    """Programs that an open directory on ``PATH`` leads to a closed place, by what would open them.
+    path_env: str,
+    *,
+    opened: Sequence[str],
+    writable: Sequence[str],
+    may_open: Callable[[str], bool],
+    view: ReadView,
+    agent: str,
+) -> ClosedPrograms:
+    """Programs that an open directory on ``PATH`` leads to a closed place.
 
     A name that another directory on ``PATH`` holds as an open program is found there, and the agent
-    is not started by a command.
+    is not started by a command. A link below ``writable`` can be the work of a command, so no
+    advice follows from it, wherever on the way it is.
     """
-    roots = [view.realpath(root) for root in opened]
+    opened = [view.realpath(root) for root in opened]
+    writable = [view.realpath(root) for root in writable]
 
-    def is_open(path: str) -> bool:
+    def below(path: str, roots: Sequence[str]) -> bool:
         return any(path == root or path.startswith(root.rstrip("/") + "/") for root in roots)
 
     usable: set[str] = set()
-    closed: dict[str, str] = {}
+    closed: dict[str, tuple[str, bool]] = {}
+    unlisted: list[str] = []
     for entry in dict.fromkeys(path_env.split(os.pathsep)):
         directory = view.realpath(entry) if os.path.isabs(entry) else ""
-        if not directory or not is_open(directory) or not view.is_dir(directory):
+        if not directory or not below(directory, opened) or not view.is_dir(directory):
             continue
-        for name in view.list_dir(directory):
-            real = view.realpath(os.path.join(directory, name))
-            if is_open(real):
+        try:
+            names = view.list_dir(directory)
+        except OSError:
+            unlisted.append(entry)
+            continue
+        for name in names:
+            path = os.path.join(directory, name)
+            real = view.realpath(path)
+            if below(real, opened):
                 usable.add(name)
             elif real != agent and view.exists(real) and view.read_link(real) is None:
-                closed.setdefault(name, real)
+                way = (*_links(entry, view), *_links(path, view))
+                closed.setdefault(name, (real, any(below(link, writable) for link in way)))
     found: dict[str, list[str]] = {}
-    for name, real in sorted(closed.items()):
-        if name not in usable:
-            found.setdefault(_installed_in(real), []).append(name)
-    return {directory: tuple(names) for directory, names in sorted(found.items())}
+    no_advice: list[str] = []
+    for name, (real, chosen_inside) in sorted(closed.items()):
+        if name in usable:
+            continue
+        directory = _installed_in(real)
+        if chosen_inside or not may_open(directory):
+            no_advice.append(name)
+        else:
+            found.setdefault(directory, []).append(name)
+    by_directory = {directory: tuple(names) for directory, names in sorted(found.items())}
+    return ClosedPrograms(by_directory, tuple(no_advice), tuple(unlisted))
