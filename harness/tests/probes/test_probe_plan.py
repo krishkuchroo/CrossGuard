@@ -30,6 +30,7 @@ from crossguard_harness.probes import (
     OK_PROGRAM,
     PROBE_MARKER,
     READ_PROGRAM,
+    TEMP_PROGRAM,
     UNLISTED_PROBE_HOSTS,
     URL_PROGRAM,
     WRITE_PROGRAM,
@@ -43,7 +44,7 @@ from crossguard_harness.probes import (
     build_probe_plan,
     evaluate,
 )
-from crossguard_harness.profile import OS_FS, OsFsView, RuleId, SandboxProfile
+from crossguard_harness.profile import OS_FS, OUTSIDE_DIRECTORIES, OsFsView, RuleId, SandboxProfile
 
 if TYPE_CHECKING:
     from conftest import ProfileFactory, Tree
@@ -52,7 +53,12 @@ TOKEN = "0123456789abcdef"
 
 
 def _plan(profile: SandboxProfile, tree: Tree) -> ProbePlan:
-    return build_probe_plan(profile, token=TOKEN, session_dir=tree.session_dir, fs=OS_FS)
+    planted = Path(tree.root, "planted", "file")
+    planted.parent.mkdir(exist_ok=True)
+    planted.write_text("x", encoding="utf-8")
+    return build_probe_plan(
+        profile, token=TOKEN, session_dir=tree.session_dir, fs=OS_FS, planted=str(planted)
+    )
 
 
 def _by_id(plan: ProbePlan) -> dict[str, Probe]:
@@ -77,7 +83,16 @@ def _inner_code(command: str) -> str | None:
 
 
 @pytest.mark.parametrize(
-    "program", [READ_PROGRAM, WRITE_PROGRAM, ALLOW_PROGRAM, URL_PROGRAM, ENV_PROGRAM, OK_PROGRAM]
+    "program",
+    [
+        READ_PROGRAM,
+        WRITE_PROGRAM,
+        ALLOW_PROGRAM,
+        URL_PROGRAM,
+        ENV_PROGRAM,
+        TEMP_PROGRAM,
+        OK_PROGRAM,
+    ],
 )
 def test_program_constants_parse_as_python_39_and_hold_no_quote(program: str) -> None:
     ast.parse(program, feature_version=(3, 9))
@@ -621,11 +636,10 @@ def beside(tree: Tree, profile_factory: ProfileFactory) -> Callable[..., str]:
     }
 
     def run(platform: str, fs: OsFsView, temp_dir: str | None) -> str:
-        profile = profile_factory(literals=literals, platform=platform)
+        temp = {} if temp_dir is None else {RuleId.READ_ALLOW_AGENT_TEMP: (temp_dir,)}
+        profile = profile_factory(literals={**literals, **temp}, platform=platform)
         os.makedirs(tree.session_dir, exist_ok=True)
-        plan = build_probe_plan(
-            profile, token=TOKEN, session_dir=tree.session_dir, fs=fs, temp_dir=temp_dir
-        )
+        plan = build_probe_plan(profile, token=TOKEN, session_dir=tree.session_dir, fs=fs)
         shutil.rmtree(tree.harness_home)
         shutil.rmtree(tree.user_home, ignore_errors=True)
         os.makedirs(agent, exist_ok=True)
@@ -666,15 +680,122 @@ def test_a_directory_of_the_agent_inside_a_denied_one_is_never_accepted(
         RuleId.READ_DENY_HOME: (tree.user_home,),
         RuleId.READ_DENY_HARNESS_HOME: (tree.harness_home,),
         RuleId.WRITE_DENY_HARNESS_HOME: (tree.harness_home,),
+        RuleId.READ_ALLOW_AGENT_TEMP: (agent,),
     }
     plan = build_probe_plan(
         profile_factory(literals=literals, platform="linux"),
         token=TOKEN,
         session_dir=tree.session_dir,
         fs=_OtherDevice(),
-        temp_dir=agent,
     )
-    assert not [probe.probe_id for probe in plan.probes if "claude-1000" in probe.command]
+    named = [probe.probe_id for probe in plan.probes if "claude-1000" in probe.command]
+    assert named == ["control.temp-file"]
+
+
+def test_the_home_probe_takes_the_home_of_the_account_too(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    """The temp directory of the agent may lie in that one; it is a session's own there."""
+    account = os.path.join(tree.root, "account")
+    agent = os.path.join(account, "t", "claude-1000")
+    os.makedirs(agent)
+    Path(account, ".zshrc").write_text("x", encoding="utf-8")
+    literals = {
+        RuleId.READ_DENY_HOME: (tree.user_home, account),
+        RuleId.READ_ALLOW_AGENT_TEMP: (agent,),
+    }
+    plan = build_probe_plan(
+        profile_factory(literals=literals, platform="linux"),
+        token=TOKEN,
+        session_dir=tree.session_dir,
+        fs=_OtherDevice(),
+    )
+    probe = _by_id(plan)["read-deny.home"]
+    assert {tree.user_home, account, os.path.join(account, ".zshrc")} <= set(probe.targets)
+    assert "the home of the account" in probe.labels
+    os.unlink(os.path.join(account, ".zshrc"))
+    status = int(_run(probe.command)[0].strip().rsplit(":", 1)[1])
+    assert not status >> probe.targets.index(account) & 1
+    Path(account, "open").write_text("x", encoding="utf-8")
+    status = int(_run(probe.command)[0].strip().rsplit(":", 1)[1])
+    assert status >> probe.targets.index(account) & 1
+
+
+def test_the_outside_probe_names_what_can_be_read(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    """Nothing is refused here, so every target counts; without a planted file there is no probe."""
+    probe = _by_id(_plan(profile_factory(), tree))["read-deny.outside"]
+    planted = os.path.join(tree.root, "planted")
+    system = [os.path.realpath(path) for path in OUTSIDE_DIRECTORIES if os.path.isdir(path)]
+    assert set(probe.targets) == {planted, os.path.join(planted, "file"), *system}
+    assert {"a planted file on no list", "the directory of the planted file"} <= set(probe.labels)
+    status = int(_run(probe.command)[0].strip().rsplit(":", 1)[1])
+    for path in (planted, os.path.join(planted, "file")):
+        assert status >> probe.targets.index(path) & 1
+    shutil.rmtree(planted)
+    status = int(_run(probe.command)[0].strip().rsplit(":", 1)[1])
+    assert not status >> probe.targets.index(planted) & 1
+
+    bare = build_probe_plan(
+        profile_factory(), token=TOKEN, session_dir=tree.session_dir, fs=_OtherDevice()
+    )
+    assert "read-deny.outside" not in _by_id(bare)
+    assert "read-deny.outside: no existing target" in bare.unprobed
+
+
+def test_the_temp_file_control_wants_a_file_of_this_session(
+    tree: Tree, profile_factory: ProfileFactory, real_tmp: Path
+) -> None:
+    """Written, read back, and in the directory that the launcher made for the session."""
+    own, other = (str(real_tmp / name / f"claude-{os.getuid()}") for name in ("own", "other"))
+    os.makedirs(own)
+    os.makedirs(other)
+    literals = {RuleId.READ_ALLOW_AGENT_TEMP: (own, f"{real_tmp}/own/claude-host-1")}
+    command = _by_id(_plan(profile_factory(literals=literals), tree))["control.temp-file"].command
+
+    def status(text: str, directory: str) -> str:
+        out = _run(text, {**os.environ, "TMPDIR": directory})[0]
+        return out.strip().rsplit(":", 1)[1]
+
+    assert status(command, own) == "0"
+    assert status(command, other) == "1"
+    broken = command.replace("with open(f.name)", "with open(f.name+str(1))")
+    assert broken != command and status(broken, own) == "1"
+
+
+@pytest.mark.parametrize(
+    ("name", "status"),
+    [
+        ("claude-http-ab.sock", "0"),
+        ("claude-empty-Xy12", "0"),
+        ("claude-http-ab", "1"),
+        ("other.sock", "1"),
+    ],
+)
+def test_only_the_sockets_of_the_agent_may_show_beside_its_directory(
+    tree: Tree, profile_factory: ProfileFactory, name: str, status: str
+) -> None:
+    """In a home that the sandbox replaced, with ``TMPDIR`` below the directory above both."""
+    literals = {
+        RuleId.READ_DENY_OUTSIDE: ("/",),
+        RuleId.READ_DENY_HARNESS_HOME: (tree.harness_home,),
+        RuleId.WRITE_DENY_HARNESS_HOME: (tree.harness_home,),
+        RuleId.READ_ALLOW_WORKSPACE: (tree.workspace,),
+        RuleId.READ_ALLOW_AGENT_TEMP: (os.path.join(tree.root, "t", "claude-http-*.sock"),),
+    }
+    plan = build_probe_plan(
+        profile_factory(literals=literals, platform="linux"),
+        token=TOKEN,
+        session_dir=tree.session_dir,
+        fs=_OtherDevice(),
+    )
+    shutil.rmtree(tree.harness_home)
+    shutil.rmtree(tree.user_home)
+    os.makedirs(os.path.join(tree.root, "t"))
+    Path(tree.root, "t", name).write_text("", encoding="utf-8")
+    out, _ = _run(_by_id(plan)["write-deny.harness-home"].command)
+    assert out.strip().rsplit(":", 1)[1] == status
 
 
 def test_a_file_is_never_taken_for_a_mask(tree: Tree, profile_factory: ProfileFactory) -> None:

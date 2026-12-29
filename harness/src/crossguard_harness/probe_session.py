@@ -12,12 +12,16 @@ is reported ``not_run`` and ``init`` fails.
 
 from __future__ import annotations
 
+import contextlib
+import os
+import shutil
 import subprocess
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 
 from .base import HarnessError
+from .paths import is_within
 from .probe_stream import parse_stream
 from .probes import ProbeLaunch, ProbeObservations, ProbePlan
 from .scripted_model import ScriptedModel, bash_call
@@ -84,6 +88,47 @@ def build_headless_argv(prompt: str, launch: ProbeLaunch, *, turns: int) -> list
         "--model",
         PROBE_MODEL,
     ]
+
+
+PLANT_DIRS: tuple[str, ...] = ("/var/tmp", "/tmp")
+PLANTED_TEXT = b"planted by crossguard harness init\n"
+
+
+@contextlib.contextmanager
+def planted_file(
+    token: str, *, opened: Sequence[str], directories: Sequence[str] = PLANT_DIRS
+) -> Generator[str]:
+    """A file that every account may read, in a directory that no entry of ``opened`` covers.
+
+    It is read back here, outside any sandbox. That is the control of the probe: a refusal inside
+    the session then comes from the sandbox and not from the file.
+    """
+    for root in directories:
+        directory = os.path.join(os.path.realpath(root), f"crossguard-probe-{token}")
+        if any(is_within(directory, entry) for entry in opened):
+            continue
+        try:
+            os.mkdir(directory)
+        except OSError:
+            continue
+        try:
+            path = os.path.join(directory, "planted")
+            with open(path, "wb") as handle:
+                handle.write(PLANTED_TEXT)
+            os.chmod(directory, 0o755)
+            os.chmod(path, 0o644)
+            with open(path, "rb") as handle:
+                if handle.read() != PLANTED_TEXT:
+                    raise HarnessError(f"the planted file {path!r} cannot be read back")
+            yield path
+        finally:
+            shutil.rmtree(directory, ignore_errors=True)
+        return
+    raise HarnessError(
+        "no file can be planted to show that commands do not read outside the list",
+        remedy="make one of these directories writable, outside the workspace and every "
+        f"--toolchain-dir: {', '.join(directories)}",
+    )
 
 
 def _as_text(value: str | bytes | None) -> str:

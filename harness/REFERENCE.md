@@ -27,13 +27,16 @@ The commands are `init`, `run`, `exec`, `replay`, `decisions`, `why` and `mcp-ha
    two keys: sandboxed Bash runs without a prompt, and the `Read` deny rules are left out. Claude
    Code also applies those rules to paths named in a Bash command, so with them a probe is refused
    before it reaches the sandbox. The sandbox lists are the same.
+   One probe is about everything that is on no list: `init` makes a file that every account may read
+   below `/var/tmp` (or `/tmp`), reads it itself, and checks that a command cannot. The same probe
+   takes `/etc` and `/var/log`. The file is removed afterwards. When it cannot be made, `init` refuses.
 4. Writes an install record (`<harness home>/installs/<workspace id>/<profile>.json`) only when
    every probe passed and the session reported no issue. Otherwise it exits 1, prints one line per
    probe that did not pass (`not_run` and `inconclusive` are named as such) and writes nothing.
    There is no option to skip probes or accept part of the result.
 
-It prints the manifest anchor (ref, commit, digest), the claude path and version, the limits below
-and one line per probe saying what was observed ("observed blocked" or "observed allowed").
+It prints the manifest anchor (ref, commit, digest), the claude path and version, what on `PATH`
+commands cannot read, the limits below and one line per probe saying what was observed ("observed blocked" or "observed allowed").
 
 ### `run --profile NAME [--workspace DIR] [--audit-only] [--unattended] [--report FILE] [-- CLAUDE_ARGS...]`
 
@@ -60,8 +63,8 @@ denied. `-p`, `--print` or a short-flag group containing `p` among the pass-thro
 headless; that detection is conservative, and a wrong "headless" only turns a prompt into a deny.
 In a headless session a decision that would ask for approval is a deny.
 
-Install records written before the hook registration, and again before the MCP proxy registration,
-became part of the sandbox digest no longer match: `run` refuses them until `init` is run again.
+Install records written before the hook registration, before the MCP proxy registration, and again
+before the list of system paths became part of the sandbox digest no longer match: `run` refuses them until `init` is run again.
 `init`'s throwaway probe session still has an empty `mcp.json`.
 
 `--unattended` is for a `-p` session, where nobody can answer a prompt; without `-p` it is refused.
@@ -445,8 +448,11 @@ so a megabyte brace pattern is denied within a memory and time bound the test st
 `harness/tests/test_real_cli.py` runs `init`, `exec`, `replay` and an unattended `run` with the real
 `claude` executable and the real sandbox in a throwaway home. It needs no login and contacts no model.
 One test plays calls to MCP servers; a program named `docker` starts a local stand-in there, so no
-container runs. The module is marked `integration` and runs with `CROSSGUARD_REAL_CLI=1`. It passed on macOS
-with Claude Code 2.1.353 and on Ubuntu 24.04 (x86-64) with 2.1.354.
+container runs. `harness/tests/test_ordinary_work.py` does the same for reads: ordinary work (python and
+a venv, `uv run pytest`, git, a compiler, node and npm, HTTPS, the time zone) goes on in the sandbox, and
+a file on no list is closed to commands and to the `Read` tool. Both modules are marked `integration`
+and run with `CROSSGUARD_REAL_CLI=1`. They pass on macOS with Claude Code 2.1.353 and on Ubuntu 24.04
+(x86-64) with 2.1.354; what that run shows and what it does not is under "What commands may read".
 
 Until then the check had never passed, for two reasons it found:
 
@@ -461,7 +467,7 @@ Until then the check had never passed, for two reasons it found:
 `~/.ssh`, `~/.netrc`, `~/.gnupg`, the files of `gh` and `git` and the directory `~/.config/crossguard`,
 where a person may also keep the agent's token, cannot be read by a command or by the `Read` tool.
 This holds in the home that `HOME` names and in the home of the account, so a run with a throwaway
-`HOME` does not open the real one. Other files in the home of the account are not on our lists then.
+`HOME` does not open the real one. The home of the account is closed as a whole too, by its own entry.
 On Linux a file that is made after the session started is not covered, only listed by `init`.
 
 ### What counts as blocked on Linux
@@ -477,14 +483,7 @@ change. So on Linux a probe takes a directory for blocked only when
 
 A denied directory can also be missing altogether, because the directory above it is in memory. Then
 a new file would land in that one, and the same two conditions hold for it. It may show one more
-name: the way to `claude-<user id>` below `TMPDIR`, which Claude Code makes for its commands and which
-is real and writable in every session. This matters when `TMPDIR` is beside the harness home. It does
-not count when it is inside a denied directory or when `CLAUDE_CODE_TMPDIR` is set; `init` refuses
-then if the name shows.
-
-With `TMPDIR` in a place that the sandbox hides, such as a directory below `/home` on Ubuntu 24.04, its
-commands reached no host at all, not even one in `egress_allowlist` (agent 2.1.354). `init` then
-refuses a profile that allows a host. Leave `TMPDIR` unset for such a profile.
+name: the way to the temp directory of the session, which is real and writable.
 
 An empty directory that is the real one counts as open. Files, and everything on macOS, must be
 refused. On Linux `GIT_SSH_COMMAND` holds the sign-in for the sandbox's own proxy on this machine.
@@ -549,6 +548,166 @@ The profile is `seccomp/default.json` of [moby/profiles](https://github.com/moby
 `harness/tests/probes/test_probe_integration.py` does the same with a live model that copies the
 commands. It needs a login, is gated by `CROSSGUARD_SPIKE=1` and has not passed.
 
+## What commands may read
+
+Reads are denied by default: the sandbox denies `/`, and a command reads what this section names.
+
+- the workspace, without the manifest's `secret_paths`
+- the toolchains below the home (`~/.local/bin`, `~/.local/share/uv`, `~/.cache/uv`, `~/.cargo`,
+  `~/.rustup`, `~/.pyenv`, `~/.nvm`, `~/.npm`) and every `--toolchain-dir`
+- the git directories of the workspace and the git settings of the user
+- the temp directory of the session, see below
+- the system paths of the two tables, those that exist
+
+The older rules stay beside the new one. Home, harness home, credential files and secret paths are
+denied by an entry of their own, which also holds below a directory that is allowed.
+
+A path is on the list because a program does not work without it. Each entry for macOS was taken away
+once, and what stopped working is the reason given; those for Xcode were tried with its tools. Not
+tried, because nothing here uses them: `/etc/gitconfig`, `/Library/Perl`, `/Library/Python`,
+`/Library/Java/JavaVirtualMachines`, `/Library/Frameworks/Python.framework`, `/nix/store`,
+`/var/db/xcode_select_link`, and of Homebrew `sbin`, `libexec`, `include`, `share` and `Frameworks`.
+The list for Linux was tried on one system, see "Tried on Ubuntu 24.04" below the tables.
+
+| macOS | Needed by |
+| --- | --- |
+| `/bin`, `/sbin`, `/usr` | the commands, libraries and headers of the system and of `/usr/local` |
+| `/System/Library` | perl, ruby and every program that uses a system framework |
+| `/System/Cryptexes` | on every `PATH` before `/bin`; node starts no program without it |
+| `/var/select` | `sh` |
+| `/dev/fd`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | bash (`<(command)`) and scripts that name them |
+| `/dev/random`, `/dev/urandom`, `/dev/zero` | the system's python3, `dd` |
+| `/dev/null`, `/dev/tty` | `cp`, `diff`, `make` and `[ -e ]`, which look at the device before they open it |
+| `/tmp` | the link alone, as the way to the temp directory of the session |
+| `/etc/hosts`, `/etc/services`, `/etc/protocols` | the name `localhost`, ports and protocols by name |
+| `/etc/ssl/cert.pem`, `/etc/ssl/openssl.cnf` | the system's curl and python3, for HTTPS |
+| `/etc/profile` | `bash -l`, which prints an error without it |
+| `/etc/gitconfig` | git, which stops when the file is there and closed |
+| `/etc/localtime`, `/var/db/timezone` | the local time and time zones by name |
+| `/var/db/xcode_select_link`, `/Library/Developer/CommandLineTools` | cc, git, make and python3 of `/usr/bin` |
+| `/Applications/Xcode.app`, `/Library/Preferences/com.apple.dt.Xcode.plist`, `/Library/Apple/System/Library/PrivateFrameworks` | the same from Xcode, and `xcodebuild` |
+| the file `xcrun_db` in the account's temp directory | the same: their list of places |
+| `/Library/Ruby`, `/Library/Perl`, `/Library/Python` | modules of the system's languages |
+| `/Library/Java/JavaVirtualMachines`, `/Library/Frameworks/Python.framework` | java and python3 from their own packages |
+| `/nix/store` | programs installed with Nix |
+
+| Linux | Needed by |
+| --- | --- |
+| `/usr` | the commands, the dynamic linker, libraries and headers |
+| `/bin`, `/sbin`, `/lib*` | the same, on systems where these are no links into `/usr`; no proof |
+| `/etc/alternatives` | awk, cc, java and other commands that are links through here |
+| `/etc/ld.so.cache`, `/etc/ld.so.conf`, `/etc/ld.so.conf.d` | libraries outside the default directories, and the linker of a compiler; no proof |
+| `/etc/passwd`, `/etc/group` | python, perl and `id`: the names of the account and its groups |
+| `/etc/nsswitch.conf` | the C library, where names do not come from these files alone; no proof |
+| `/etc/hosts`, `/etc/services`, `/etc/protocols` | the name `localhost`, ports and protocols by name |
+| `/etc/ssl/certs`, `/etc/ssl/cert.pem`, `/etc/ssl/openssl.cnf` | HTTPS, `openssl req`; no proof for `cert.pem`, which is on Alpine |
+| `/etc/pki/tls/certs`, `/etc/pki/tls/cert.pem`, `/etc/pki/tls/openssl.cnf`, `/etc/pki/ca-trust/extracted`, `/etc/crypto-policies` | the same on Fedora; no proof |
+| `/etc/ca-certificates/extracted` | the same on Arch; no proof |
+| `/etc/gitconfig` | git: settings of the machine; no proof |
+| `/etc/java-*` | java on Debian and Ubuntu, whose files are links to here; no proof |
+| `/nix/store`, and Homebrew's directories below | programs installed with Nix or Homebrew; no proof |
+| the agent's executable | the sandbox starts a part of it inside itself; no proof, it also ran without |
+
+**Tried on Ubuntu 24.04** (x86-64, bubblewrap 0.9.0, Claude Code 2.1.354, on 2026-12-29), and on no other
+Linux:
+
+- Both test modules passed, twice. Shells, python with a venv, `uv run pytest`, git, perl, tar, openssl and
+  HTTPS work in the sandbox. **A compiler, make, node, npm, go, rust, java and ruby were not on the
+  machine, so nothing is shown about them.** Its time zone was UTC, so another zone is not shown either.
+- Ten ways to a closed file (link, hard link, tar, `/proc/self/root`, unmounting and others) were tried
+  against five places: outside every home, the home, `.ssh`, the harness home and a workspace secret.
+  Forty were refused, none was open. Ten have no proof, because they do not work outside the sandbox
+  there either: `/proc/1/root`, and unmounting with `unshare`, which AppArmor stops. Ten of the forty
+  use bubblewrap and end already where they ask for a namespace.
+- Each listed entry that exists there was taken away once. `/etc/alternatives`, `/etc/passwd`, `/etc/group`,
+  `/etc/hosts`, `/etc/services`, `/etc/protocols`, `/etc/ssl/certs`, `/etc/ssl/openssl.cnf`, `/usr` and the
+  temp files of the agent are needed. "No proof" in the table means that nothing broke, that the entry is a
+  link into `/usr` there, or that it did not exist. Such an entry stays when another system needs it.
+- With four sessions at once `init` failed in 3 of 18 runs, because one to two of its commands did not
+  start. The list then named the agent's proxy sockets by a pattern in `/tmp`, so a command was also
+  given those of other sessions, and bubblewrap ends with "Can't find source path" when one of them is
+  gone. That follows from the source of both programs; the message itself was not seen. Since then each
+  session has a temp directory of its own.
+
+**That run was made before each session had a temp directory of its own, and has not been repeated
+since.** The rest of the list is the same.
+
+Of Homebrew (`/opt/homebrew`, on Linux `/home/linuxbrew/.linuxbrew`) commands read `bin`, `sbin`,
+`Cellar`, `Caskroom`, `opt`, `lib`, `libexec`, `include`, `share`, `Frameworks` and `Library/Homebrew`
+(brew's own scripts, which `brew --prefix` in a build runs), and of its settings `etc/gitconfig`,
+`etc/openssl@*` and `etc/ca-certificates`. Its `var`, with databases and logs of services, the rest of
+`etc` and `Library/Taps` stay closed, so `brew` does not know formulas of other taps. On Linux brew's
+own scripts are probably in another directory, so `brew` itself does not run there; not tried.
+
+So `/etc/shadow`, `/etc/ssh`, `/var`, `/opt`, `/srv`, `/mnt`, `/media`, `/Volumes`, other homes and the
+files of others in `/tmp` are closed, on macOS also `/etc/passwd` and `/etc/group`, which nothing there
+needs. What can still be read outside the project: everything below `/usr`, which on a Mac with an Intel
+processor includes the `var` and `etc` of Homebrew in `/usr/local`; the other paths above; the names in
+`/` and, on macOS, whether a directory exists; on Linux `/sys` and the sandbox's own `/proc`.
+
+**A program that is somewhere else** is not found by a command. `init` prints the directories on `PATH`
+for which that holds, and the programs in open directories that are links to a closed place, such as
+`docker` in `/usr/local/bin`, with the `--toolchain-dir` that opens them. It gives no such option when
+a link on the way lies where a command can write, because a command could have made it, nor for a place
+in a home outside the toolchains above. `/Applications` itself is on no list. `--toolchain-dir` refuses a directory that holds `/etc` or `/var/log`. A new directory at the
+top of the file system is closed too, because the rule is for `/`. A listed path that is installed
+later is opened at the next start.
+
+**Your own settings go before the list.** An `allowRead` in `~/.claude/settings.json` opens what it
+names, on Linux also `allowWrite`, `additionalDirectories` and an `Edit(...)` rule under
+`permissions.allow`. `init`, `run` and `exec` print the entries that open a closed place, and the line
+of the probe says so. When the file is not understood, they say that instead. The same entries in the
+settings of the project have no effect.
+
+**Links.** The sandbox compares real paths. On macOS a command must also be allowed to see each link on
+the way, so `/etc`, `/tmp`, `/var` and the links that `PATH` leads through are opened as links: where
+they lead can be seen, what is there cannot. An entry such as `/et[c]` in the settings is one of these;
+the plain `/etc` would open the whole directory. On Linux a listed name that is itself a link, such as
+`/etc/pki/tls/cert.pem` on Fedora, gets the same kind of entry beside its target. That was tried only as
+a function: Fedora, Arch and Alpine have not been tried at all, and Ubuntu has no such name on the list. A link out of a closed directory at the
+top is gone there: `/etc/os-release` (use `/usr/lib/os-release`), `/etc/resolv.conf`, which nothing needs
+because the sandbox's proxy looks names up, and `/etc/localtime`. So the launcher sets `TZ`, unless it
+names a zone already. When `/etc/localtime` is a copy, the zone with the same content is taken, and
+`init` says so when there is none.
+
+At every start the links behind the list are followed anew. An entry that leads into a home, the
+harness home or the workspace, to `/`, or to a directory above one of them is dropped.
+
+What `init`, `run` and `exec` print stays one line for each message: a character in a name that is not
+printable is written as `\xNN` or `\uNNNN`, and a long name is cut.
+
+**Temp files.** The launcher makes a directory for each session, `/tmp/cg-` and eight characters, which
+only the account can open (mode 0700), and removes it at the end. The agent puts there what it makes for
+its commands: `claude-<user id>`, which is the `TMPDIR` of every command, `claude-host-<user id>` with
+certificates and git settings, and on Linux the two sockets that are the way to the network. The list
+names these and nothing of another session, so a command neither reads nor writes the temp files of other
+sessions, with or without the harness. The probe `control.temp-file` checks that a temporary file really
+lands in this directory: the agent goes back to one for the whole account when the path is too long.
+
+- `init`, each `exec`, each `run` and each `replay` has a directory of its own. What one `exec` leaves in
+  `TMPDIR` is gone for the next; the calls of one `replay` share it.
+- A resumed session (`run -- --continue`) gets a new one. Files that the earlier part left in the old
+  one are gone, also when the conversation still names them. Keep in the workspace what has to last.
+- `CLAUDE_CODE_TMPDIR`, and on Linux `TMPDIR`, name the place in which the directory is made, for example
+  a larger disk. It has to be short, one that others cannot change, and outside every home, the harness
+  home and the workspace. When it does not fit, `init`, `run` and `exec` say so and use `/tmp`. On macOS
+  `TMPDIR` is not looked at, as by the agent.
+- SIGINT, SIGTERM and a closed terminal (SIGHUP) end a session in order, and the directory goes. A
+  launcher that is killed (SIGKILL) leaves it behind. A record in the harness home names it, with its
+  file number. A later `init`, `run`, `exec` or `replay` with the same harness home removes it when nothing
+  has used it for a day, because the agent of the killed launcher may still run. The day is judged by the
+  times of the directory and of `claude-<user id>` in it, not of what lies deeper. What has the name but is
+  not that directory is left alone.
+- Directories without rights and files with the macOS flag `uchg` are removed too. Something can stay all
+  the same: a mount, or a flagged file that has a second name, because the flag would change there as well.
+  Then a line names the path.
+- Where the harness home is on a file system without locks, sessions run, nothing old is removed, and a
+  line says so. When there is no room for the directory or its record, the harness refuses.
+- `/tmp/claude` is not made by the harness, but the agent lets every command write there, and on macOS a
+  command can also make it. So sessions can leave each other files there; on macOS they cannot read them.
+
+The `Read` tool does not use this list: it refuses every path outside the workspace.
+
 ## What a session may change
 
 `writable_paths` of the agent profile lists the paths in the workspace that a session may change, as
@@ -569,6 +728,13 @@ commands the agent runs. `init` probes this. Hooks and the proxy start outside t
 
 ## Limits `init` prints
 
+- What on `PATH` commands cannot read, and a time zone that they cannot know.
+- Not printed: a workspace below a home that is itself below an allowed directory (such as
+  `/opt/homebrew/share`) stays closed, and `init` fails at `control.workspace-read`.
+- Not printed: a listed name that an administrator turns into a link to another closed directory, such
+  as `/opt/homebrew/etc/openssl@3` to `/private/etc`, opens that directory at the next start.
+- Not printed: on macOS `bash -l` cannot read `/etc/paths`, so a login shell that is started with a
+  short `PATH` does not get `/usr/local/bin` added.
 - `~/.claude/settings.json` still merges into harness sessions (`--setting-sources user`); lists
   there can widen the sandbox, and only probed rules show it.
 - Project settings are not loaded; project `CLAUDE.md` and rules may not load either.

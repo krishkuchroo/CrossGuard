@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from crossguard_contracts import Manifest, match_path
 from crossguard_harness.base import HarnessError
@@ -16,6 +17,7 @@ from crossguard_harness.profile import (
     BUILTIN_TOOLCHAIN_DIRS,
     CREDENTIAL_STORE_PATHS,
     OS_FS,
+    FsRuleKind,
     PermissionForm,
     Platform,
     ProfileInputs,
@@ -23,7 +25,10 @@ from crossguard_harness.profile import (
     SandboxProfile,
     build_profile,
     discover_toolchain_dirs,
+    may_be_advised,
+    opened_directories,
     validate_toolchain_dirs,
+    writable_directories,
 )
 from crossguard_testkit.fixtures import EXAMPLE_MANIFEST
 
@@ -67,6 +72,8 @@ def build(
         toolchain: tuple[str, ...] = (),
         max_literals: int | None = None,
         account_home: str | None = None,
+        system_reads: tuple[str, ...] = (),
+        agent_temp: tuple[str, ...] = (),
     ) -> SandboxProfile:
         dirs = resolve_git_dirs(workspace, environ=base_environ)
         inputs = ProfileInputs(
@@ -79,6 +86,8 @@ def build(
             user_home=str(isolated_home),
             account_home=account_home,
             toolchain_dirs=toolchain,
+            system_reads=system_reads,
+            agent_temp=agent_temp,
             git_dir=dirs.git_dir,
             git_common_dir=dirs.common_dir,
         )
@@ -109,6 +118,91 @@ def _entries(profile: SandboxProfile, rule_id: RuleId) -> tuple[str, ...]:
     found = profile.rule(rule_id)
     assert found is not None
     return found.sandbox_entries
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_reads_are_denied_from_the_root_and_the_older_denies_stay_beside_it(
+    workspace: str, build: Build, isolated_home: Path, harness_home: str, platform: Platform
+) -> None:
+    """The sandbox lets a deny below an allowed directory win only when it is an entry itself."""
+    _write(isolated_home, ".ssh/id_dummy")
+    profile = build(
+        workspace, platform, system_reads=("/et[c]", "/usr"), agent_temp=("/usr/claude-*.sock",)
+    )
+    assert _entries(profile, RuleId.READ_DENY_OUTSIDE) == ("/",)
+    denied = {
+        entry
+        for rule in profile.intent.fs_rules
+        if rule.kind is FsRuleKind.READ_DENY
+        for entry in profile.entries_for(rule.rule_id)
+    }
+    home = os.path.realpath(isolated_home)
+    assert {"/", home, harness_home, f"{home}/.ssh", f"{workspace}/.env"} <= denied
+    assert f"{workspace}/secrets" in denied
+    assert profile.entries_for(RuleId.READ_ALLOW_SYSTEM) == ("/et[c]", "/usr")
+    assert profile.entries_for(RuleId.READ_ALLOW_AGENT_TEMP) == ("/usr/claude-*.sock",)
+    # Not in the intent: what exists on the machine is not what `run` compares with `init`.
+    assert _entries(profile, RuleId.READ_ALLOW_SYSTEM) == ()
+    opened = opened_directories(profile)
+    assert "/usr" in opened and workspace in opened
+    assert not [entry for entry in opened if set("*?[").intersection(entry)]
+
+
+def test_a_temp_directory_that_reads_as_a_pattern_is_refused(workspace: str, build: Build) -> None:
+    """``init`` and ``run`` turn this into a refusal."""
+    with pytest.raises(ValidationError, match="agent_temp"):
+        build(workspace, "linux", agent_temp=("/x/a[bc]d/claude-1",))
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root lists every directory")
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_a_directory_of_the_workspace_that_cannot_be_listed_is_refused_by_name(
+    workspace: str, build: Build, platform: Platform
+) -> None:
+    """Secret files may be in it, and a command could make it readable again."""
+    closed = Path(workspace, "vault")
+    closed.mkdir(mode=0o111)
+    try:
+        with pytest.raises(HarnessError, match="cannot be listed") as caught:
+            build(workspace, platform)
+        assert str(closed) in caught.value.message
+        assert caught.value.remedy is not None
+    finally:
+        closed.chmod(0o755)
+
+
+def test_where_a_command_may_write_is_known(workspace: str, build: Build, real_tmp: Path) -> None:
+    temp = str(real_tmp / "claude-1")
+    profile = build(workspace, "linux", agent_temp=(temp, str(real_tmp / "claude-http-*.sock")))
+    assert set(writable_directories(profile)) == {workspace, temp}
+
+
+def test_advice_for_a_toolchain_directory_stays_out_of_homes(real_tmp: Path) -> None:
+    """The home of the user and of the account, what holds them, and what lies in them."""
+    home, account, harness = (str(real_tmp / name) for name in ("u/me", "u/acct", "hh"))
+
+    def allowed(directory: str) -> bool:
+        return may_be_advised(directory, user_home=home, harness_home=harness, account_home=account)
+
+    assert allowed(str(real_tmp / "opt/tool"))
+    assert allowed(f"{home}/.cargo/tool")
+    for directory in (
+        home,
+        account,
+        str(real_tmp / "u"),
+        f"{home}/Documents",
+        f"{home}/.ssh",
+        f"{account}/apps/x",
+        harness,
+        f"{harness}/x",
+        os.path.realpath("/etc"),
+        "/",
+        "/opt/a\nb",
+        "/opt/\u202eb",
+        "/opt/" + "x" * 400,
+        "/opt/a*b",
+    ):
+        assert not allowed(directory), directory
 
 
 def test_darwin_secret_and_protected_rules(workspace: str, build: Build) -> None:
@@ -215,6 +309,36 @@ def test_the_home_of_the_account_is_covered_when_home_points_elsewhere(
     stores = profile.rule(RuleId.READ_DENY_CREDENTIAL_STORES)
     assert stores is not None
     assert stores.permission is PermissionForm.READ_EDIT
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_the_home_of_the_account_is_denied_itself(
+    workspace: str, build: Build, real_tmp: Path, isolated_home: Path, platform: Platform
+) -> None:
+    """It may lie below an allowed directory, where the deny of ``/`` does not hold."""
+    account = str(real_tmp / "account")
+    os.mkdir(account)
+    home = os.path.realpath(isolated_home)
+    assert _entries(build(workspace, platform), RuleId.READ_DENY_HOME) == (home,)
+    for same in (home, "/"):
+        profile = build(workspace, platform, account_home=same)
+        assert _entries(profile, RuleId.READ_DENY_HOME) == (home,)
+    profile = build(workspace, platform, account_home=account)
+    assert set(_entries(profile, RuleId.READ_DENY_HOME)) == {home, account}
+
+
+def test_a_toolchain_directory_that_opens_the_settings_or_logs_of_the_system_is_refused(
+    isolated_home: Path, harness_home: str
+) -> None:
+    for directory in ("/etc", "/var/log", "/var"):
+        real = os.path.realpath(directory)
+        with pytest.raises(HarnessError, match="holds more than programs") as caught:
+            validate_toolchain_dirs(
+                (real,), user_home=str(isolated_home), harness_home=harness_home
+            )
+        assert real in caught.value.message
+    below = os.path.realpath("/etc") + "/some-tool"
+    validate_toolchain_dirs((below,), user_home=str(isolated_home), harness_home=harness_home)
 
 
 def test_a_toolchain_directory_must_not_uncover_the_home_of_the_account(

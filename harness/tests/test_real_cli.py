@@ -70,7 +70,8 @@ exit 0
 def test_no_command_changes_the_harness_home(real_cli: RealCli, beside: bool) -> None:
     """Also when the home, the harness home and ``TMPDIR`` are directories side by side.
 
-    No host is allowed then: on Linux the agent's sandbox reaches none with such a ``TMPDIR``.
+    No host is allowed then: on Linux the agent's sandbox reached none with such a ``TMPDIR``,
+    before each session had a temp directory of its own.
     """
     root = real_cli.home
     harness_home = os.path.join(root, ".config", "crossguard")
