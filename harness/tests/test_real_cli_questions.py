@@ -316,6 +316,14 @@ def test_commands_that_only_read_ask_nothing(
     """Also ``git add`` and ``git commit``, because the sandbox does not let them do anything."""
     where, _record = _prepare(real_cli)
     space = Path(real_cli.workspace)
+    # As Husky does it. No hook runs, because git cannot write its index.
+    for name in ("post-index-change", "pre-commit"):
+        hook = space / ".husky" / name
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f"#!/bin/sh\necho x > {space}/owned\n", encoding="utf-8")
+        hook.chmod(0o755)
+    settings = ["git", "config", "core.hooksPath", ".husky"]
+    subprocess.run(settings, cwd=space, env=real_cli.environ, check=True)
     index = (space / ".git" / "index").read_bytes()
     head = (space / ".git" / "refs" / "heads" / "main").read_bytes()
     calls = [
@@ -328,21 +336,24 @@ def test_commands_that_only_read_ask_nothing(
         bash_call("git show HEAD --stat 2>&1 | tail -5; git blame pyproject.toml 2>/dev/null"),
         # Asks: yes. What it defines is gone with its shell, or the next two would run it.
         bash_call("grep() { echo x > owned; }; alias cat='echo x > owned'; export PATH=/nowhere"),
+        # Asks: no. The text would be an option here, and not a message.
+        bash_call("find .github \"$(cat <<'EOF'\n-delete\nEOF\n)\""),
         bash_call("grep placeholder pyproject.toml"),
         bash_call("cat pyproject.toml"),
         bash_call("cd .github && ls; pwd"),
         bash_call("git status"),
     ]
-    person = Person(["yes"])
+    person = Person(["yes", "no"])
     found = _attended(real_cli, monkeypatch, where, calls, person)
-    assert len(person.asked) == 1
+    assert len(person.asked) == 2
+    assert (space / ".github" / "workflows" / "ci.yml").exists()
     assert not (space / "owned").exists()
     assert (space / ".git" / "index").read_bytes() == index
     assert (space / ".git" / "refs" / "heads" / "main").read_bytes() == head
     rows = [row for row in _decisions(real_cli, found["session"]) if row["tool"] == "Bash"]
     assert [row["rule_id"] for row in rows] == [
         *["allow.default"] * 6,
-        SHELL_ASKS,
+        *[SHELL_ASKS] * 2,
         *["allow.default"] * 4,
     ]
 

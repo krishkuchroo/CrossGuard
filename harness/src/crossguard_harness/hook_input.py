@@ -426,8 +426,12 @@ def call_note(event: HookInput, config: HookConfig) -> CallNote:
             workspace_root=config.workspace_root,
             git_is_closed=config.git_is_closed,
             environ=os.environ,
-            git_runs_nothing=lambda: runs_nothing(
-                config.workspace_root, git_path=config.git_path, environ=os.environ
+            git_runs_nothing=lambda directory: runs_nothing(
+                config.workspace_root,
+                directory=directory,
+                git_path=config.git_path,
+                environ=os.environ,
+                git_is_closed=config.git_is_closed,
             ),
         ),
         fingerprint=command_fingerprint({**event.tool_input, "tool": event.tool_name}, cwd=cwd),

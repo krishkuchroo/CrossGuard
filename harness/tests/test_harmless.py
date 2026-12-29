@@ -25,7 +25,7 @@ def _harmless(command: str, cwd: str, *, closed: bool = True) -> bool:
         cwd=cwd,
         workspace_root=cwd,
         git_is_closed=closed,
-        git_runs_nothing=lambda: True,
+        git_runs_nothing=lambda _directory: True,
     )
 
 
@@ -478,14 +478,104 @@ def test_a_commit_message_in_the_one_known_form_is_read(repository: str, command
         HEREDOC.format("Fix").replace("EOF\n)", "EOF\nid\n)"),
     ],
 )
-def test_any_other_form_of_it_asks(repository: str, command: str) -> None:
+def test_a_message_in_any_other_form_asks(repository: str, command: str) -> None:
     assert not _harmless(command, repository)
+
+
+def _heredoc(text: str) -> str:
+    return f"\"$(cat <<'EOF'\n{text}\nEOF\n)\""
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find src " + _heredoc("-delete"),
+        "echo x | sort " + _heredoc("-orun.sh"),
+        "sort src/app.py " + _heredoc("-o"),
+        "git diff HEAD " + _heredoc("--output=src/app.py"),
+        "git log " + _heredoc("--output=src/app.py"),
+        "git add " + _heredoc("-p"),
+        "ls " + _heredoc("x"),
+        "echo " + _heredoc("x"),
+        "cat " + _heredoc("x"),
+        "git commit " + _heredoc("-e"),
+        "git commit -m x " + _heredoc("--edit"),
+        "git commit -m x -m -m " + _heredoc("--edit"),
+        "git commit -m -m " + _heredoc("--edit"),
+        "git commit -m x | cat " + _heredoc("x"),
+        "git commit -m x && find src " + _heredoc("-delete"),
+        "git commit -F " + _heredoc("x"),
+        "git commit -a --message " + _heredoc("x"),
+        "git status -m " + _heredoc("x"),
+        "git -m " + _heredoc("x"),
+        "git " + _heredoc("status"),
+        _heredoc("ls"),
+        "x git commit -m " + _heredoc("x"),
+        "find git commit -m " + _heredoc("-delete"),
+    ],
+)
+def test_the_form_is_read_only_as_the_message_of_a_commit(repository: str, command: str) -> None:
+    assert not _harmless(command, repository)
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "git commit -m ",
+        "git commit -am ",
+        "git commit -q --signoff -m ",
+        "git add -A && git commit -m ",
+        "cd . && git add -A && git commit -m ",
+        "git status; git commit -m ",
+    ],
+)
+def test_as_the_message_it_may_say_anything(repository: str, lead: str) -> None:
+    assert _harmless(lead + _heredoc("--edit"), repository)
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "%h %an %s",
+        "format:%h%n%b",
+        "tformat:%H%x09%x00%x7c%d%D",
+        "oneline",
+        "fuller",
+        "",
+        "%C(auto)%h%Creset %C(bold blue)%an%C(reset) %cr %ad %as",
+        "%<(20)%an %<(20,trunc)%s %>(8)%h %><(5)%h %<|(40)%s",
+        "%+b%-b% b %w(72,2,4)%B",
+        "100%% %e %f %N %gd %gs %S %m %T %t %P %p",
+        "é %h",
+        "%x25G?",
+        "%%GG",
+    ],
+)
+def test_a_format_of_known_placeholders_passes(repository: str, form: str) -> None:
+    for command in ("log", "show"):
+        for name in ("format", "pretty"):
+            assert _harmless(f"git {command} '--{name}={form}'", repository)
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        *("%G?", "%GG", "%GS", "%+GG", "%-GG", "% GG", "%+G?", "%h%+GK", "format:%+GG"),
+        *("%(describe)", "%+(describe)", "% (trailers)", "%(trailers:key=x)", "%(decorate)"),
+        *("%x2", "%xzz", "%", "%h %", "%q", "%aZ", "%+%GG", "%++GG", "%+ GG"),
+        *("%C(auto", "%<(20,x)", "%w(a)", "%g", "mine", "format", "%%%GG", "raw %G?"),
+    ],
+)
+def test_any_other_format_asks(repository: str, form: str) -> None:
+    for command in ("log", "show"):
+        for name in ("format", "pretty"):
+            assert not _harmless(f"git {command} '--{name}={form}'", repository)
 
 
 def test_git_is_looked_at_last_and_only_when_it_is_used(repository: str) -> None:
     asked: list[str] = []
 
-    def look() -> bool:
+    def look(_directory: str) -> bool:
         asked.append("git")
         return False
 
@@ -503,12 +593,9 @@ def test_git_is_looked_at_last_and_only_when_it_is_used(repository: str) -> None
 
 
 @pytest.mark.parametrize(("environ", "expected"), [({}, True), ({"CDPATH": "/x"}, False)])
-def test_after_cd_the_new_directory_counts(
+def test_cd_is_read_only_where_it_goes_to_the_directory_it_names(
     filled: str, environ: dict[str, str], expected: bool
 ) -> None:
-    Path(filled, "src", ".git").mkdir()
-    assert _harmless("git status", filled)
-    assert not _harmless("cd src && git status", filled)
     found = command_is_harmless("cd src && ls", cwd=filled, workspace_root=filled, environ=environ)
     assert found is expected
 
@@ -525,40 +612,21 @@ def test_of_the_known_clean_commands_those_that_run_code_of_the_project_ask(
     assert asks == tools | {("uv", "run", *tool) for tool in tools} | {("git", "commit")}
 
 
-@pytest.mark.parametrize("command", ["git status", "git add ."])
-@pytest.mark.parametrize("planted", ["src/.git", "src/HEAD", ".gitmodules", ".git/modules"])
-def test_git_asks_where_settings_the_session_can_write_would_count(
-    repository: str, planted: str, command: str
-) -> None:
-    """A repository made in a directory below can name a program that `git status` starts."""
-    inside = os.path.join(repository, "src")
+def test_git_is_asked_for_the_directory_the_command_runs_in(repository: str) -> None:
+    asked: list[str] = []
 
-    def harmless(text: str) -> bool:
+    def look(directory: str) -> bool:
+        asked.append(directory)
+        return True
+
+    def harmless(command: str) -> bool:
         return command_is_harmless(
-            text,
-            cwd=inside,
-            workspace_root=repository,
-            git_is_closed=True,
-            git_runs_nothing=lambda: True,
+            command, cwd=repository, workspace_root=repository, git_runs_nothing=look
         )
 
-    assert harmless(command)
-    Path(repository, planted).mkdir()
-    assert not harmless(command)
-    assert harmless("ls")
-
-
-def test_git_asks_outside_the_workspace_and_without_a_repository(
-    repository: str, real_tmp: Path
-) -> None:
-    outside = str(real_tmp)
-    assert not command_is_harmless(
-        "git status", cwd=outside, workspace_root=repository, git_runs_nothing=lambda: True
-    )
-    Path(repository, ".git").rmdir()
-    assert not command_is_harmless(
-        "git status", cwd=repository, workspace_root=repository, git_runs_nothing=lambda: True
-    )
+    assert harmless("git status")
+    assert harmless("cd src && git status")
+    assert asked == [repository, os.path.join(repository, "src")]
 
 
 @pytest.mark.parametrize("entry", ["{root}/bin", "bin", "{outside}/link"])

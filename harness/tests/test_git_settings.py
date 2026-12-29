@@ -7,7 +7,7 @@ import re
 import shutil
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,9 +43,15 @@ class Repo:
         path.write_text(text, encoding="utf-8")
         return path
 
-    def passes(self, **environ: str) -> bool:
+    def passes(
+        self, environ: Mapping[str, str] | None = None, *, closed: bool = True, below: str = ""
+    ) -> bool:
         return runs_nothing(
-            str(self.root), git_path=self.git_path, environ={**self.environ, **environ}
+            str(self.root),
+            directory=str(self.root / below),
+            git_path=self.git_path,
+            environ={**self.environ, **(environ or {})},
+            git_is_closed=closed,
         )
 
     def planted_program_runs(self, *command: str) -> bool:
@@ -147,6 +153,20 @@ def test_settings_that_start_a_program_of_the_project_are_seen(
         "format.pretty=%h %s",
         "commit.gpgsign=false",
         "log.showSignature=false",
+        "status.submoduleSummary=false",
+        "diff.submodule=short",
+        "pretty.mine=%h%+b",
+        "advice.detachedHead=false",
+        "advice.new=false",
+        "color.ui=auto",
+        "color.diff.new=bold green",
+        "branch.main.github-pr-owner-number=x#1#2",
+        # These commands only look at such a file, or never use the setting.
+        "blame.ignoreRevsFile=.git-blame-ignore-revs",
+        "core.pager=sh tools/pager.sh",
+        "pager.log=sh tools/pager.sh",
+        "alias.st=!sh x.sh",
+        "alias.status=!sh x.sh",
     ],
 )
 def test_ordinary_settings_of_a_repository_pass(repo: Repo, setting: str) -> None:
@@ -174,19 +194,27 @@ def test_ordinary_settings_of_a_repository_pass(repo: Repo, setting: str) -> Non
         "extensions.partialClone=origin",
         "lfs.extension.x.clean=sh x.sh",
         # Not started by them, but not known to be harmless in a repository either.
-        "core.hooksPath=.husky",
-        "core.pager=sh tools/pager.sh",
         "core.sshCommand=ssh -i key",
         "core.worktree=/elsewhere",
-        "pager.log=less",
         "gpg.program=tools/gpg",
         "commit.gpgsign=true",
-        "alias.st=!sh x.sh",
         "credential.helper=store",
-        "blame.ignoreRevsFile=.git-blame-ignore-revs",
         "core.virtualFilesystem=x",
         "core.newInSomeVersion=x",
         "something.git.does.not=know",
+        "status.submoduleSummary=true",
+        "status.submoduleSummary=1",
+        "diff.submodule=log",
+        "diff.submodule=diff",
+        "pretty.mine=%+GG",
+        "pretty.mine=other",
+        "format.pretty=% (describe)",
+        "advice.new=sh x.sh",
+        "color.ui=$(x)",
+        "gc.recentObjectsHook=x",
+        "http.sslCAInfo=x",
+        "submodule.x.update=!sh x.sh",
+        "hook.x.command=sh x.sh",
     ],
 )
 def test_any_other_setting_of_the_repository_asks(repo: Repo, setting: str) -> None:
@@ -209,7 +237,7 @@ def test_an_included_file_elsewhere_is_judged_by_what_it_says(repo: Repo) -> Non
     other.write_text("[core]\n\tabbrev = 8\n", encoding="utf-8")
     repo.git("config", "include.path", str(other))
     assert repo.passes()
-    other.write_text("[core]\n\tpager = less\n", encoding="utf-8")
+    other.write_text("[diff]\n\texternal = less\n", encoding="utf-8")
     assert not repo.passes()
     # A link that leads into the project is a file of the project.
     other.unlink()
@@ -225,16 +253,10 @@ def test_the_settings_of_a_worktree_count(repo: Repo) -> None:
     assert not repo.passes()
 
 
-def test_a_workspace_below_the_top_of_the_repository(repo: Repo) -> None:
-    """What lies in the repository and not in the workspace cannot be written by the session."""
+def test_a_workspace_below_the_top_of_the_repository_asks(repo: Repo) -> None:
+    """The session could make a repository without a ``.git`` of the workspace itself."""
     below = repo.write("part/a.txt", "a\n").parent
     part = Repo(below, repo.home, repo.environ)
-    assert part.passes()
-    repo.write("shared", "[core]\n\tabbrev = 8\n")
-    repo.git("config", "include.path", "../shared")
-    assert part.passes()
-    assert not repo.passes()
-    repo.git("config", "include.path", "../part/settings")
     assert not part.passes()
 
 
@@ -288,16 +310,16 @@ def test_the_programs_of_the_person_pass_when_these_commands_never_start_them(
         "log.showSignature=true",
         "core.newInSomeVersion=x",
         # They lead into the project.
-        "core.hooksPath=.githooks",
-        "core.hooksPath=hooks",
-        "core.pager=./tools/pager",
-        "core.pager={root}/tools/pager",
         "core.editor=sh a.txt",
         "core.excludesFile={root}/ignored",
         "gpg.program=tools/gpg",
         "credential.helper=!sh tools/credential.sh",
         "trace2.eventTarget={root}/trace",
         "include.path={root}/tools/x",
+        # Not known here.
+        "hook.x.command=true",
+        "newsection.key=x",
+        "status.newInSomeVersion=x",
     ],
 )
 def test_other_settings_of_the_person_ask(repo: Repo, setting: str) -> None:
@@ -328,7 +350,7 @@ def test_settings_of_the_person_that_lie_in_the_project_ask(repo: Repo) -> None:
     ],
 )
 def test_the_variables_of_the_session_count(repo: Repo, name: str, expected: bool) -> None:
-    assert repo.passes(**{name: "x"}) is expected
+    assert repo.passes({name: "x"}) is expected
 
 
 def test_settings_given_by_variables_count(repo: Repo) -> None:
@@ -337,8 +359,8 @@ def test_settings_given_by_variables_count(repo: Repo) -> None:
         "GIT_CONFIG_KEY_0": "diff.external",
         "GIT_CONFIG_VALUE_0": "x",
     }
-    assert not repo.passes(**given)
-    assert repo.passes(**{**given, "GIT_CONFIG_KEY_0": "user.name"})
+    assert not repo.passes(given)
+    assert repo.passes({**given, "GIT_CONFIG_KEY_0": "user.name"})
 
 
 def test_what_cannot_be_read_asks(repo: Repo, real_tmp: Path) -> None:
@@ -364,42 +386,141 @@ def test_a_git_that_takes_too_long_asks(repo: Repo, monkeypatch: pytest.MonkeyPa
     assert time.monotonic() - began < 3
 
 
-def test_no_setting_that_names_a_program_or_a_file_is_on_the_closed_list(repo: Repo) -> None:
-    """Over every setting that this git knows, by the words in their names."""
-    listed = repo.git("help", "--config").splitlines()
-    keys = [re.sub(r"<[^>]*>", "x", line).replace("*", "x").lower() for line in listed]
-    assert len(keys) > 500
+@pytest.mark.parametrize("path", [".husky/_", "hooks", "{root}/.husky"])
+@pytest.mark.parametrize("where", ["--local", "--global"])
+def test_hooks_of_the_project_pass_only_while_the_git_directory_is_closed(
+    repo: Repo, where: str, path: str
+) -> None:
+    """Git starts one after it wrote the index, which it cannot do then."""
+    repo.git("config", where, "core.hooksPath", path.format(root=repo.root))
+    assert repo.passes()
+    assert not repo.passes(closed=False)
+
+
+def test_a_hook_runs_when_the_git_directory_is_open(repo: Repo) -> None:
+    """The control for the test above, both ways."""
+    hook = repo.write("hooks/post-index-change", f"#!/bin/sh\necho x > {repo.root}/owned\n")
+    hook.chmod(0o755)
+    repo.git("config", "core.hooksPath", "hooks")
+    index = repo.root / ".git"
+    # Nothing has changed but the time, so git writes the index anew when it can.
+    repo.write("a.txt", "one\n")
+    os.utime(repo.root / "a.txt", (1, 1))
+    index.chmod(0o555)
+    try:
+        assert not repo.planted_program_runs("status")
+    finally:
+        index.chmod(0o755)
+    assert repo.planted_program_runs("status")
+
+
+@pytest.mark.parametrize("kind", ["repository", "file", "bare"])
+def test_a_repository_that_the_session_made_asks(repo: Repo, kind: str) -> None:
+    """Git is asked which repository it takes in the directory of the command."""
+    inner = repo.root / "src"
+    inner.mkdir()
+    assert repo.passes(below="src")
+    if kind == "bare":
+        repo.git("init", "-q", "--bare", str(inner))
+    else:
+        repo.git("init", "-q", cwd=inner)
+    if kind == "file":
+        # It says that its work tree is the workspace.
+        (inner / ".git").rename(repo.root / "elsewhere")
+        (inner / ".git").write_text(f"gitdir: {repo.root}/elsewhere\n", encoding="utf-8")
+        repo.git("config", "-f", "elsewhere/config", "core.worktree", str(repo.root))
+    assert not repo.passes(below="src")
+    assert repo.passes()
+
+
+def test_a_directory_outside_the_workspace_asks(repo: Repo, real_tmp: Path) -> None:
+    assert not repo.passes(below="..")
+    other = Repo(real_tmp / "other", repo.home, repo.environ)
+    other.root.mkdir()
+    other.git("init", "-q")
+    assert not repo.passes(below="../other")
+
+
+def test_the_index_may_hold_files_and_links_only(repo: Repo) -> None:
+    (repo.root / "link").symlink_to("a.txt")
+    program = repo.write("run.sh", "x\n")
+    program.chmod(0o755)
+    repo.git("add", "link", "run.sh")
+    assert repo.passes()
+    repo.write(".gitmodules", "")
+    assert repo.passes()
+
+
+def test_a_submodule_that_only_the_history_knows_starts_nothing(repo: Repo) -> None:
+    """With ``diff.submodule=diff`` git starts another git in the directory that once held it."""
+    inner = repo.root / "gone"
+    inner.mkdir()
+    repo.git("init", "-q", cwd=inner)
+    heads: list[str] = []
+    for text in ("1", "2"):
+        repo.write("gone/f", text)
+        repo.git("add", "f", cwd=inner)
+        repo.git("commit", "-q", "-m", text, cwd=inner)
+        heads.append(repo.git("rev-parse", "HEAD", cwd=inner))
+    for head in heads:
+        repo.git("update-index", "--add", "--cacheinfo", f"160000,{head},gone")
+        repo.git("commit", "-q", "-m", head)
+    repo.git("update-index", "--force-remove", "gone")
+    repo.git("commit", "-q", "-m", "without")
+    assert repo.passes()
+    repo.git("config", "diff.external", f"echo x > {repo.root}/owned; true", cwd=inner)
+    repo.git("config", "diff.f.textconv", f"echo x > {repo.root}/owned; cat", cwd=inner)
+    repo.write("gone/.gitattributes", "f diff=f\n")
+    assert not repo.planted_program_runs("log", "-p")
+    repo.git("config", "diff.submodule", "diff")
+    assert not repo.passes()
+    assert repo.planted_program_runs("log", "-p")
+
+
+def test_the_list_holds_names_and_no_whole_section() -> None:
+    """So it does not depend on the version of git: what a later one adds is not on it."""
+    for section in {name.partition(".")[0] for name in git_settings.HARMLESS_SETTINGS}:
+        for key in (f"{section}.newinsomeversion", f"{section}.x.newinsomeversion"):
+            assert key not in git_settings.HARMLESS_SETTINGS
+    assert all(re.fullmatch(r"[a-z0-9.*-]+", name) for name in git_settings.HARMLESS_SETTINGS)
+
+
+def test_no_name_on_the_list_tells_of_a_program_or_a_file() -> None:
     telling = re.compile(
         r"program|command|cmd|textconv|path|editor|pager|hook|tool|helper|driver|external|file"
-        r"|proxy|promisor|clean|smudge|process|vcs|uploadpack|receivepack|askpass|template"
-        r"|target|include|worktree$|partialclone|update$|showsignature|gpgsign|monitor"
+        r"|promisor|clean|smudge|process|vcs|uploadpack|receivepack|askpass|template|cainfo"
+        r"|target|include|worktree$|partialclone|update$|showsignature|gpgsign|monitor|summary"
+        r"|cert$|key$|resolve|cookie"
     )
-    harmless = {
-        key
-        for key in keys
-        if telling.search(key) and git_settings._HARMLESS.fullmatch(key)  # pyright: ignore[reportPrivateUsage]
-    }
-    # Looked at one by one: each is a colour, a switch, a number, or for a transfer or a gc only,
-    # which none of the commands does.
-    groups = ("color.", "advice.", "column.", "http.", "gc.")
+    # Looked at one by one: each is a switch, a number or a name.
     known = {
+        "column.clean",
         "commit.cleanup",
+        "gc.rerereresolved",
+        "gc.rerereunresolved",
+        "lfs.fetchinclude",
+        "push.useforceifincludes",
+        "rebase.abbreviatecommands",
+        "remote.*.gh-resolved",
+        "commitgraph.changedpaths",
         "commitgraph.changedpathsversion",
         "commitgraph.readchangedpaths",
         "core.bigfilethreshold",
         "core.filemode",
         "core.fsyncobjectfiles",
         "core.hidedotfiles",
+        "core.longpaths",
         "core.quotepath",
-        "diff.x.cachetextconv",
+        "diff.*.cachetextconv",
         "feature.manyfiles",
-        "remote.x.skipdefaultupdate",
+        "index.maxpathlen",
+        "pack.usepathwalk",
+        "remote.*.skipdefaultupdate",
         "rerere.autoupdate",
         "stash.showincludeuntracked",
         "status.relativepaths",
         "status.showuntrackedfiles",
+        "user.signingkey",
         "worktree.userelativepaths",
     }
-    assert "gc.recentobjectshook" not in harmless
-    harmless = {key for key in harmless if not key.startswith(groups)}
-    assert harmless <= known, harmless - known
+    assert {name for name in git_settings.HARMLESS_SETTINGS if telling.search(name)} <= known

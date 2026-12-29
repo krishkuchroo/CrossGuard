@@ -306,7 +306,7 @@ Then every part has to be on this list, with these options:
 | `find` | `-exec`, `-delete`, `-fprint` and all that is not `-name`, `-path`, `-type`, `-maxdepth`, `-mindepth`, `-print`, `-prune`, `-not`, `-a`, `-o` |
 | `sort` | `-o`, `--compress-program`, `-T` |
 | `uniq` | a file name; it works behind a pipe only, because a second name is the file it writes |
-| `git status`, `diff`, `log`, `show`, `blame`, `branch`, `merge-base`, `rev-parse` | an option that writes, deletes or runs something; a `--format` with `%G` or `%(` |
+| `git status`, `diff`, `log`, `show`, `blame`, `branch`, `merge-base`, `rev-parse` | an option that writes, deletes or runs something; a `--format` with a placeholder that is not on the list, such as `%G?` or `%(describe)` |
 | `git add`, `git commit -m` | an option that loads or runs something, or starts an editor; always, when commands may write `.git` |
 
 - Commands read only what the [sandbox](#what-commands-may-read) lets them, with or without a question.
@@ -315,10 +315,11 @@ Then every part has to be on this list, with these options:
 - `git add` and `git commit` need no question because the sandbox refuses both in the workspace's own
   repository: the profile closes `.git` to commands. `run` reads that from the settings of the session, so the
   question comes back when the profile opens `.git`. The refusal was seen on macOS; on Linux it follows from
-  the same rule and was not tried. A message may come as `-m "$(cat <<'EOF'`, text, `EOF`, `)"`, when the text
-  has no quotes, brackets, backslashes, `$` or `<<` and the command ends there.
-- The git commands ask where git could take its settings from a place the session can write: in a directory
-  with a repository of its own, or in a project with submodules, also when only the index names one.
+  the same rule and was not tried. The message, the word after `-m`, may come as `"$(cat <<'EOF'`, text, `EOF`,
+  `)"` at the end of the command, when the text has no quotes, brackets, backslashes, `$` or `<<`. Anywhere
+  else this form asks, because the text could be an option.
+- The git commands ask where git, in the directory of the command, takes another repository than that of the
+  workspace, where the workspace is not the top of its repository, and in a project with submodules.
 
 **Git and its settings** (`git_settings.py`). A setting can name a program: a filter, a text converter, a
 file monitor. The session cannot write `.git`, but it can write a script or a file of the project that a
@@ -326,13 +327,18 @@ setting names. So before a git command passes without a question, the hook reads
 that moment, those of included files too. That happens for each command, not once at the start, so a change by
 the person in between counts.
 
+Every setting has to be known here by its name. What is not known asks, so a setting that a later git adds asks
+until somebody has looked at it.
+
 | Setting | The git commands ask |
 | --- | --- |
-| of the repository, on the closed list of harmless keys, or one of `git-lfs` as it writes them itself | no |
-| any other one of the repository, such as `core.hooksPath` (Husky), `blame.ignoreRevsFile`, a pager or an alias | yes, also when none of these commands uses it |
+| on the list of harmless ones, or one of `git-lfs` as it writes them itself | no |
+| a pager, an alias, `blame.ignoreRevsFile` | no: without a terminal no pager starts, git takes no alias for a command of its own, and of the file it reads commit ids |
+| `core.hooksPath`, also of the project, as Husky sets it | no, while the settings of the session close `.git`: then git writes no index, and no hook runs. Otherwise yes |
+| any other one of the repository, such as a filter, a text converter, `core.sshCommand` or `status.submoduleSummary` | yes, also when none of these commands uses it |
 | an include that leads into the project, also of a file that is not there yet or a condition that does not hold | yes; a session does not begin with one |
 | of the person: a filter, text converter, file monitor or external diff other than `git-lfs` | yes |
-| of the person: a pager, editor, hook or key program that these commands never start | only when it leads into the project |
+| of the person: an editor, ssh command or helper that these commands never start | only when it leads into the project |
 | a `GIT_*` variable that is not known to be harmless, such as `GIT_EXTERNAL_DIFF` | yes |
 
 The harness's own git runs outside the sandbox and is dealt with in [another way](#the-harnesss-own-git).

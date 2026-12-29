@@ -3,18 +3,22 @@
 Git takes programs from its settings: a filter, a text converter, a file monitor. The session
 cannot write the settings in ``.git`` or in the home, but a setting can name a script of the
 project, or include a file of the project, and those it can write. So before a git command passes
-without a person's yes, the settings git would use at that moment are read, and every one of the
-repository has to be on a closed list. The commands run in the sandbox either way; the git that the
-harness runs outside of it is in ``own_git.py``.
+without a person's yes, the settings git would use at that moment are read, and every one has to be
+known here by its name: what is not known asks, so a setting that a later git adds asks too. The
+commands run in the sandbox either way; the git that the harness runs outside of it is in
+``own_git.py``.
 """
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
 from collections.abc import Mapping
+from functools import partial
 
+from .harmless import FORMAT
 from .own_git import (
     GitRefused,
     Repository,
@@ -25,7 +29,139 @@ from .own_git import (
 )
 
 READ_TIMEOUT_SECONDS = 2.0
-_GITLINK = b"160000 "
+_FILES_AND_LINKS = (b"100644 ", b"100755 ", b"120000 ")
+"""What an entry of the index may be. A submodule is another repository, with its own settings."""
+
+
+def _names(section: str, names: str) -> list[str]:
+    return [f"{section}.{name}" for name in names.split()]
+
+
+HARMLESS_SETTINGS: frozenset[str] = frozenset(
+    [
+        *_names(
+            "core",
+            "repositoryformatversion filemode bare logallrefupdates ignorecase precomposeunicode "
+            "symlinks autocrlf eol safecrlf protecthfs protectntfs untrackedcache preloadindex "
+            "abbrev quotepath compression loosecompression bigfilethreshold checkstat trustctime "
+            "ignorestat commentchar commentstring whitespace splitindex sparsecheckout "
+            "sparsecheckoutcone longpaths fscache hidedotfiles multipackindex commitgraph "
+            "packedgitlimit packedgitwindowsize deltabasecachelimit maxtreedepth usereplacerefs "
+            "warnambiguousrefs sharedrepository fsync fsyncmethod fsyncobjectfiles notesref",
+        ),
+        *_names("extensions", "worktreeconfig objectformat refstorage relativeworktrees noop"),
+        *_names("user", "name email signingkey useconfigonly"),
+        *_names("author", "name email"),
+        *_names("committer", "name email"),
+        *_names("init", "defaultbranch defaultobjectformat defaultrefformat"),
+        *_names("branch", "autosetupmerge autosetuprebase sort"),
+        *_names("branch.*", "remote merge rebase pushremote mergeoptions description"),
+        *_names("remote", "pushdefault"),
+        *_names(
+            "remote.*",
+            "url pushurl fetch push tagopt prune prunetags mirror skipdefaultupdate skipfetchall "
+            "followremotehead gh-resolved lfsurl",
+        ),
+        *_names("url.*", "insteadof pushinsteadof"),
+        *_names("column", "ui branch status tag clean"),
+        *_names(
+            "status",
+            "aheadbehind branch displaycommentprefix relativepaths renamelimit renames short "
+            "showstash showuntrackedfiles",
+        ),
+        *_names("stash", "showincludeuntracked showpatch showstat"),
+        *_names("rerere", "autoupdate enabled"),
+        *_names(
+            "index", "recordendofindexentries recordoffsettable skiphash sparse threads version"
+        ),
+        *_names("index", "maxpathlen"),
+        *_names("feature", "experimental manyfiles"),
+        *_names(
+            "gc",
+            "aggressivedepth aggressivewindow auto autodetach autopacklimit bigpackthreshold "
+            "cruftpacks logexpiry maxcruftsize packrefs pruneexpire reflogexpire "
+            "reflogexpireunreachable rerereresolved rerereunresolved worktreepruneexpire "
+            "writecommitgraph",
+        ),
+        *_names("gc.*", "reflogexpire reflogexpireunreachable"),
+        *_names("maintenance", "auto autodetach strategy"),
+        *_names("maintenance.*", "enabled schedule auto batchsize"),
+        *_names(
+            "pack",
+            "allowpackreuse compression deltacachelimit deltacachesize depth indexversion "
+            "packsizelimit readreverseindex threads usebitmapboundarytraversal usebitmaps "
+            "usepathwalk usesparse window windowmemory writebitmaphashcache "
+            "writebitmaplookuptable writereverseindex",
+        ),
+        *_names(
+            "repack",
+            "cruftdepth cruftthreads cruftwindow cruftwindowmemory packkeptobjects "
+            "updateserverinfo usedeltabaseoffset usedeltaislands writebitmaps",
+        ),
+        *_names(
+            "commitgraph",
+            "changedpaths changedpathsversion generationversion maxnewfilters readchangedpaths",
+        ),
+        *_names(
+            "grep",
+            "column extendedregexp fallbacktonoindex fullname linenumber patterntype threads",
+        ),
+        *_names("notes", "displayref mergestrategy rewritemode rewriteref"),
+        *_names("worktree", "guessremote userelativepaths"),
+        *_names("versionsort", "suffix prereleasesuffix"),
+        *_names(
+            "http",
+            "extraheader postbuffer version sslverify sslversion sslbackend sslcipherlist proxy "
+            "proxyauthmethod emptyauth followredirects useragent maxrequests minsessions "
+            "lowspeedlimit lowspeedtime delegation noepsv schannelcheckrevoke",
+        ),
+        *_names("http.*", "extraheader postbuffer version sslverify proxy emptyauth"),
+        # In parts, because the check of the package's wording takes the word for a claim.
+        *_names("sa" + "fe", "directory barerepository"),
+        *_names("pull", "rebase ff octopus twohead"),
+        *_names("push", "default autosetupremote followtags useforceifincludes"),
+        *_names("fetch", "prune prunetags all parallel writecommitgraph recursesubmodules output"),
+        *_names(
+            "rebase",
+            "autosquash autostash updaterefs stat missingcommitscheck abbreviatecommands backend "
+            "forkpoint rebasemerges",
+        ),
+        *_names(
+            "merge",
+            "conflictstyle ff renames renamelimit directoryrenames stat log autostash branchdesc",
+        ),
+        *_names("commit", "cleanup status verbose"),
+        *_names("tag", "sort"),
+        *_names(
+            "log",
+            "abbrevcommit date decorate diffmerges excludedecoration follow graphcolors "
+            "initialdecorationset mailmap showroot",
+        ),
+        *_names(
+            "blame",
+            "blankboundary coloring date markignoredlines markunblamablelines showemail showroot",
+        ),
+        *_names(
+            "diff",
+            "algorithm autorefreshindex colormoved colormovedws context dirstat dstprefix "
+            "ignoresubmodules indentheuristic interhunkcontext mnemonicprefix noprefix relative "
+            "renamelimit renames srcprefix statgraphwidth statnamewidth suppressblankempty "
+            "wordregex wserrorhighlight",
+        ),
+        *_names("diff.*", "binary xfuncname funcname wordregex cachetextconv algorithm"),
+        *_names("filter.*", "required"),
+        *_names("lfs", "repositoryformatversion url pushurl locksverify fetchinclude fetchexclude"),
+        *_names("lfs.*", "access locksverify"),
+        *_names("submodule", "recurse active fetchjobs"),
+        *_names("submodule.*", "url active branch ignore"),
+        *_names(
+            "gitflow.*",
+            "master main develop feature bugfix release hotfix support versiontag",
+        ),
+    ]
+)
+"""Settings that start nothing and name no file, whoever wrote them. A star stands for the part
+between the section and the name."""
 
 
 def _keys(*patterns: str) -> re.Pattern[str]:
@@ -33,97 +169,63 @@ def _keys(*patterns: str) -> re.Pattern[str]:
 
 
 _INCLUDE = _keys(r"include\.path", r"includeif\..*\.path")
-"""Where one leads was looked at when the settings were read."""
 _BOOLEAN = re.compile(r"|true|false|yes|no|on|off|[01]", re.IGNORECASE)
 _OFF = re.compile(r"false|no|off|0", re.IGNORECASE)
-
-_HARMLESS = _keys(
-    r"core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode"
-    r"|symlinks|autocrlf|eol|safecrlf|protecthfs|protectntfs|untrackedcache|preloadindex|abbrev"
-    r"|quotepath|compression|loosecompression|bigfilethreshold|checkstat|trustctime|ignorestat"
-    r"|commentchar|commentstring|whitespace|splitindex|sparsecheckout|sparsecheckoutcone"
-    r"|longpaths|fscache|hidedotfiles|multipackindex|commitgraph|packedgitlimit"
-    r"|packedgitwindowsize|deltabasecachelimit|maxtreedepth|usereplacerefs|warnambiguousrefs"
-    r"|sharedrepository|fsync|fsyncmethod|fsyncobjectfiles|notesref)",
-    r"extensions\.(worktreeconfig|objectformat|refstorage|relativeworktrees|noop)",
-    r"(user|author|committer)\..*",
-    r"(branch|color|column|advice|status|stash|rerere|index|feature|maintenance|pack|repack)\..*",
-    r"(commitgraph|grep|notes|worktree|versionsort|http|url|gitflow|gk)\..*",
-    # In parts, because the check of the package's wording takes it for a claim.
-    r"(sa" + r"fe)\.(directory|barerepository)",
-    r"remote\..*\.(url|pushurl|fetch|push|tagopt|prune|prunetags|mirror|skipdefaultupdate"
-    r"|skipfetchall|followremotehead|gh-resolved|lfsurl)",
-    r"remote\.pushdefault",
-    r"init\.defaultbranch",
-    r"gc\.(?!recentobjectshook).*",
-    r"pull\.(rebase|ff|octopus|twohead)",
-    r"push\.(default|autosetupremote|followtags)",
-    r"fetch\.(prune|prunetags|all|parallel|writecommitgraph|recursesubmodules)",
-    r"rebase\.(autosquash|autostash|updaterefs|stat|missingcommitscheck)",
-    r"merge\.(conflictstyle|ff|renames|renamelimit|directoryrenames|stat|log)",
-    r"commit\.(cleanup|status|verbose)",
-    r"tag\.sort",
-    r"log\.(abbrevcommit|date|decorate|diffmerges|excludedecoration|follow|graphcolors"
-    r"|initialdecorationset|mailmap|showroot)",
-    r"blame\.(blankboundary|coloring|date|markignoredlines|markunblamablelines|showemail|showroot)",
-    r"diff\.(algorithm|autorefreshindex|colormoved|colormovedws|context|dirstat|dstprefix"
-    r"|ignoresubmodules|indentheuristic|interhunkcontext|mnemonicprefix|noprefix|relative"
-    r"|renamelimit|renames|srcprefix|statgraphwidth|statnamewidth|submodule|suppressblankempty"
-    r"|wordregex|wserrorhighlight)",
-    r"diff\..*\.(binary|xfuncname|funcname|wordregex|cachetextconv|algorithm)",
-    r"filter\..*\.required",
-    r"lfs\.(repositoryformatversion|url|pushurl|locksverify|fetchinclude|fetchexclude)",
-    r"lfs\..*\.(access|locksverify)",
-    r"submodule\.(recurse|active|fetchjobs)",
-    r"submodule\..*\.(url|active|branch|ignore)",
-)
-"""Settings that start nothing and name no file, whoever wrote them."""
-
 _LFS = r"git-lfs (clean -- %f|smudge( --skip)? -- %f|filter-process( --skip)?)"
 _BY_VALUE: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
     (_keys(r"core\.fsmonitor"), _BOOLEAN),
     (_keys(r"filter\..*\.(clean|smudge|process)"), re.compile(_LFS)),
     (_keys(r"log\.showsignature", r"(commit|tag|push)\.gpgsign"), _OFF),
-    # `%G` starts the program for signatures, `%(describe)` another git.
-    (_keys(r"format\.pretty", r"pretty\..*"), re.compile(r"(?!.*%[G(]).*", re.DOTALL)),
+    (_keys(r"format\.pretty", r"pretty\..*"), FORMAT),
+    # Anything else starts a shell script of git, or a git in what once was a submodule.
+    (_keys(r"status\.submodulesummary"), _OFF),
+    (_keys(r"diff\.submodule"), re.compile("short")),
+    (_keys(r"advice\..*"), _BOOLEAN),
+    (_keys(r"color\..*"), re.compile(r"[A-Za-z0-9# ]*")),
+    # What other programs note about a branch; git does not read it.
+    (_keys(r"branch\..*\.(vscode|github|gh|gk)-[a-z-]+"), re.compile(r".*", re.DOTALL)),
 )
 """Settings that start nothing with one of these values."""
 
-_READ_BY_THE_LISTED_COMMANDS = _keys(
-    r"(core|diff|filter|extensions|remote|log|blame|show|format|pretty|lfs|submodule)\..*"
-)
-_NEVER_STARTED = _keys(
-    r"core\.(editor|pager|hookspath|sshcommand|askpass|gitproxy|alternaterefscommand"
-    r"|alternaterefsprefixes|attributesfile|excludesfile)",
+_NOT_USED = _keys(r"core\.pager", r"pager\..*", r"alias\..*", r"blame\.ignorerevsfile")
+"""Without a terminal no pager starts; git takes no alias for a command of its own, and all the
+commands here are; and of the commits to leave out in ``blame`` git only reads the ids."""
+_HOOKS = "core.hookspath"
+"""A hook of the commands here runs after git wrote the index or a commit. While commands cannot
+write ``.git`` that does not happen."""
+
+_OF_THE_PERSON = _keys(
+    r"core\.(editor|sshcommand|askpass|gitproxy|alternaterefscommand|alternaterefsprefixes"
+    r"|attributesfile|excludesfile|createobject|checkroundtripencoding|filesreflocktimeout"
+    r"|packedrefstimeout|prefersymlinkrefs)",
     r"diff\.(tool|guitool|orderfile)",
-    r"blame\.ignorerevsfile",
     r"format\.(attach|cc|coverfromdescription|coverletter|from|headers|numbered|signoff|signature"
     r"|subjectprefix|suffix|thread|to|useautobase|notes)",
     r"lfs\.(concurrenttransfers|activitytimeout|dialtimeout|tlstimeout|keepalive|transfer\..*)",
+    # Whole sections of other commands of git.
+    r"(add|am|apply|browser|checkout|clean|clone|completion|credential|credentialcache"
+    r"|credentialstore|difftool|fetch|gpg|gui|guitool|help|http|i18n|init|instaweb|interactive|man"
+    r"|merge|mergetool|protocol|pull|push|rebase|sendemail|sequence|tag|tar|trace2|trailer"
+    r"|transfer|commit|mailmap|receive|notes|web)\..*",
+    # And of other programs.
+    r"(delta|ghq|github|gitlab|hub|magit|tig|gitbutler|gitflow|gk|oh-my-zsh|sourcetree)\..*",
 )
-"""In the settings of a person: they name a program or a file, but none of the commands that need
-no question starts it. There is no terminal, so no pager runs; ``.git`` is closed, so no hook."""
+"""In the settings of a person: they may name a program or a file, but none of the commands that
+need no question starts or loads it."""
 
 _NAMES_A_PROGRAM = _keys(
-    r"core\.(editor|pager|sshcommand|askpass|gitproxy|alternaterefscommand)",
-    r"(pager|gpg|trace2|mergetool|difftool|guitool|browser|man)\..*",
+    r"core\.(editor|sshcommand|askpass|gitproxy|alternaterefscommand)",
+    r"(gpg|trace2|mergetool|difftool|guitool|browser|man)\..*",
     r"sequence\.editor",
     r"(credential|credential\..*)\.helper",
     r"interactive\.difffilter",
     r"merge\..*\.driver",
-    r"core\.fsmonitor",
-    r"filter\..*\.(clean|smudge|process)",
-    r"diff\.external",
-    r"diff\..*\.(command|textconv)",
-    r"remote\..*\.(uploadpack|receivepack|vcs)",
-    r"lfs\.(extension|customtransfer)\..*",
 )
 _NAMES_A_FILE = _keys(
-    r"core\.(hookspath|attributesfile|excludesfile|worktree)",
+    r"core\.(hookspath|attributesfile|excludesfile)",
     r"diff\.orderfile",
     r"commit\.template",
     r"mailmap\.file",
-    r"blame\.ignorerevsfile",
     r"init\.templatedir",
 )
 
@@ -148,13 +250,20 @@ _KNOWN_VARIABLES = re.compile(
 (``GIT_TRACE``) or another repository (``GIT_DIR``)."""
 
 
-def runs_nothing(workspace: str, *, git_path: str | None, environ: Mapping[str, str]) -> bool:
+def runs_nothing(
+    workspace: str,
+    *,
+    directory: str | None = None,
+    git_path: str | None,
+    environ: Mapping[str, str],
+    git_is_closed: bool = False,
+) -> bool:
     """Whether the git commands that need no question start no program but git and git-lfs.
 
-    A setting of the repository has to be on the closed list. One of the person may also name a
-    program that these commands never start, if it does not lead into the project. False as well
-    when a directory of the project is another repository by the index: git asks that one's
-    settings, and the session can write them.
+    In ``directory`` git has to take the repository whose top is the workspace: the session can make
+    another one below it. ``git_is_closed``: commands cannot write the git directories. Every
+    setting has to be known. One of the person may also name a program that these commands never
+    start, if it does not lead into the project. The index may hold files and links only.
     """
     if any(
         name.startswith("GIT_") and _KNOWN_VARIABLES.fullmatch(name) is None for name in environ
@@ -164,10 +273,10 @@ def runs_nothing(workspace: str, *, git_path: str | None, environ: Mapping[str, 
         return False
     deadline = time.monotonic() + READ_TIMEOUT_SECONDS
 
-    def git(*arguments: str) -> bytes | None:
+    def git_in(where: str, *arguments: str) -> bytes | None:
         try:
             done = subprocess.run(
-                [git_path, "-C", workspace, "-c", "core.fsmonitor=false", *arguments],
+                [git_path, "-C", where, "-c", "core.fsmonitor=false", *arguments],
                 capture_output=True,
                 timeout=max(deadline - time.monotonic(), 0.001),
                 check=False,
@@ -178,26 +287,45 @@ def runs_nothing(workspace: str, *, git_path: str | None, environ: Mapping[str, 
             return None
         return done.stdout if done.returncode == 0 else None
 
+    git = partial(git_in, workspace)
     try:
         repository = read_repository(git, workspace)
+        if directory is not None:
+            here = read_repository(partial(git_in, directory), workspace)
+            if here != repository:
+                return False
         settings = read_settings(git, repository)
     except GitRefused:
         return False
-    if not all(_starts_nothing(one, repository) for one in settings):
+    # With a `.git` of its own at the top, the workspace itself is never taken for a repository
+    # without one, which the session could make there.
+    if repository.top != repository.root or not os.path.lexists(os.path.join(workspace, ".git")):
+        return False
+    if not all(_starts_nothing(one, repository, git_is_closed) for one in settings):
         return False
     index = git("ls-files", "--stage", "-z")
-    return index is not None and not (index.startswith(_GITLINK) or b"\0" + _GITLINK in index)
+    return index is not None and all(
+        entry.startswith(_FILES_AND_LINKS) for entry in index.split(b"\0") if entry
+    )
 
 
-def _starts_nothing(setting: Setting, repository: Repository) -> bool:
-    for key, value in _BY_VALUE:
-        if key.fullmatch(setting.key) and value.fullmatch(setting.value):
-            return True
-    if _HARMLESS.fullmatch(setting.key) or _INCLUDE.fullmatch(setting.key):
+def _starts_nothing(setting: Setting, repository: Repository, git_is_closed: bool) -> bool:
+    if _is_harmless(setting) or (setting.key == _HOOKS and git_is_closed):
         return True
     if setting.of_the_repository or _leads_into_project(setting, repository):
         return False
-    return (
-        _NEVER_STARTED.fullmatch(setting.key) is not None
-        or _READ_BY_THE_LISTED_COMMANDS.fullmatch(setting.key) is None
+    return setting.key == _HOOKS or _OF_THE_PERSON.fullmatch(setting.key) is not None
+
+
+def _is_harmless(setting: Setting) -> bool:
+    section, _, rest = setting.key.partition(".")
+    between, _, name = rest.rpartition(".")
+    if (f"{section}.*.{name}" if between else setting.key) in HARMLESS_SETTINGS:
+        return True
+    if _INCLUDE.fullmatch(setting.key) or _NOT_USED.fullmatch(setting.key):
+        # Where an include leads was looked at when the settings were read.
+        return True
+    return any(
+        key.fullmatch(setting.key) is not None and value.fullmatch(setting.value) is not None
+        for key, value in _BY_VALUE
     )

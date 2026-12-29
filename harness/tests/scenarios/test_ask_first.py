@@ -378,6 +378,47 @@ def test_git_add_and_commit_ask_as_soon_as_commands_can_write_the_git_directory(
     assert [seat.bash(command).asked for command in commands] == [True, True]
 
 
+def test_husky_asks_only_when_commands_can_write_the_git_directory(make_seat: MakeSeat) -> None:
+    seat = make_seat()
+    seat.read_issue()
+    seat.rig.repos.git(seat.rig.workspace, "config", "core.hooksPath", ".husky/_")
+    commands = ("git status", "git log --oneline", "git add -A", 'git commit -m "x"')
+    assert [seat.bash(command, say="no").asked for command in commands] == [False] * 4
+    _change_hook_config(seat, git_is_closed=False)
+    assert [seat.bash(command, say="no").asked for command in commands] == [True] * 4
+
+
+def test_git_asks_in_a_repository_that_the_session_made(make_seat: MakeSeat) -> None:
+    seat = make_seat()
+    seat.read_issue()
+    inner = Path(seat.rig.workspace, "inner")
+    inner.mkdir()
+    for how in (
+        {"command": "cd inner && git status"},
+        {"command": "git status", "cwd": str(inner)},
+    ):
+        assert not seat.bash(**how, say="no").asked
+    seat.rig.repos.git(inner, "init", "-q")
+    for how in (
+        {"command": "cd inner && git status"},
+        {"command": "git status", "cwd": str(inner)},
+    ):
+        assert seat.bash(**how, say="no").asked
+    assert not seat.bash("git status", say="no").asked
+
+
+def test_the_text_of_a_heredoc_is_no_way_to_an_option(make_seat: MakeSeat) -> None:
+    seat = make_seat()
+    seat.read_issue()
+    for lead, text in (
+        ("find src", "-delete"),
+        ("echo x | sort", "-orun.sh"),
+        ("git log", "--output=x"),
+    ):
+        command = f"{lead} \"$(cat <<'EOF'\n{text}\nEOF\n)\""
+        assert seat.bash(command, say="no").asked
+
+
 def test_a_reader_that_the_project_puts_on_the_path_asks(
     make_seat: MakeSeat, monkeypatch: pytest.MonkeyPatch
 ) -> None:

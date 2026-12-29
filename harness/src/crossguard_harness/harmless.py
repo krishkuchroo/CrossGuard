@@ -77,15 +77,24 @@ _HEREDOC_MESSAGE = re.compile(
 
 
 def _without_heredoc(command: str) -> str:
-    """``-m "$(cat <<'EOF' ...)"`` at the end of a command, as agents write a commit message, with a
-    plain word in the place of the message.
+    """``git commit -m "$(cat <<'EOF' ...)"`` at the end of a command, as agents write a commit
+    message, with a plain word in the place of the message.
 
-    Nothing in the message is expanded, because ``EOF`` is quoted. Quotes, backslashes and brackets
-    are not allowed in it all the same: the bash of macOS (3.2) looks for the end of ``$(`` without
-    knowing the heredoc. Any other form stays as it is, and asks.
+    Only there: anywhere else the text could be an option. The command before it has to be
+    ``git commit``, then options that take no value, then ``-m``. Nothing in the message is
+    expanded, because ``EOF`` is quoted. Quotes, backslashes and brackets are not allowed in it all
+    the same: the bash of macOS (3.2) looks for the end of ``$(`` without knowing the heredoc. Any
+    other form stays as it is, and asks.
     """
     found = _HEREDOC_MESSAGE.fullmatch(command)
     if found is None or "<<" in found["text"] or "EOF" in found["text"].split("\n"):
+        return command
+    lead = simple_commands(found["before"])
+    if lead is None or lead[-1].words[:2] != ["git", "commit"] or len(lead[-1].words) < 3:
+        return command
+    *options, last = lead[-1].words[2:]
+    commit = _GIT_REFUSED["commit"]
+    if not all(map(commit.flags.fullmatch, options)) or _MESSAGE.fullmatch(last) is None:
         return command
     return f"{found['before']}'message'"
 
@@ -172,7 +181,7 @@ _READERS: Mapping[str, _Rule] = {
     "cat": _Rule(flags=_c(r"-[AbEenstTuv]+")),
     "head": _Rule(flags=_c(_LINES), values={_c("-[nc]"): _NUMBER}),
     # Without `-f`, also in its old form `+5f`: it waits for ever.
-    "tail": _Rule(flags=_c(_LINES), values={_c("-[nc]"): _NUMBER}, operand=_c(r"(?!\+).*")),
+    "tail": _Rule(flags=_c(_LINES), values={_c("-[nc]"): _NUMBER}, operand=_c(r"[\w./~-].*")),
     "wc": _Rule(flags=_c("-[clmwL]+")),
     "grep": _Rule(
         flags=_c(
@@ -225,8 +234,23 @@ _READERS: Mapping[str, _Rule] = {
 """Not here: programs that run others or that write by one of their operands or a part of their
 script (``awk``, ``less``, ``xargs``, ``tee``, ``file``, ``env``)."""
 
-# `%G` starts the program for signatures, `%(describe)` another git.
-_FORMAT = r"--(?:format|pretty)=(?!.*%[G(]).*"
+_COLOUR = r"C(?:red|green|blue|reset|\([a-z0-9#, ]*\))"
+_COLUMN = r"(?:<|>|>>|><)\|?\(-?[0-9]+(?:,(?:trunc|ltrunc|mtrunc))?\)"
+_PLACE = (
+    r"(?:%|[-+ ]?(?:[HhTtPpDdSesfbBNmn]|a[nNeElLdDrtiIsh]|c[nNeElLdDrtiIsh]|g[DdnNeEs]"
+    rf"|x[0-9a-fA-F]{{2}}|w\([0-9, ]*\)|{_COLOUR}|{_COLUMN}))"
+)
+_TEXT = rf"(?:[^%\x00-\x1f]|%{_PLACE})*"
+FORMAT = re.compile(
+    r"(?:oneline|short|medium|full|fuller|reference|email|mboxrd|raw)?"
+    rf"|t?format:{_TEXT}|(?=[^%]*%){_TEXT}",
+    re.DOTALL,
+)
+"""A form for ``git log``: its own names, or text with placeholders that print something of the
+commit. Not here: ``%G`` starts the program for signatures and ``%(...)`` can start another git.
+After ``+``, ``-`` or a blank no second ``%`` may come: git then reads on from there. A single word
+that is no name of git is one of the settings, which has to be asked for by its text."""
+_FORMAT = rf"--(?:format|pretty)=(?:{FORMAT.pattern})"
 _COMMON = r"--no-color|--stat|--shortstat|--numstat|--name-only|--name-status|--summary|-p"
 _GIT_LOOKS: Mapping[str, _Rule] = {
     "status": _Rule(
@@ -280,12 +304,13 @@ _GIT_LOOKS: Mapping[str, _Rule] = {
 """The options that only look. Another may write a file (``--output``), run a program
 (``--ext-diff``) or delete a branch (``-D``)."""
 
+_MESSAGE = _c("-[aqs]*m")
 _GIT_REFUSED: Mapping[str, _Rule] = {
     "add": _Rule(flags=_c("-[Auvn]+|--all|--update|--verbose|--dry-run"), reads_operands=False),
     # Without a message git starts an editor.
     "commit": _Rule(
         flags=_c("-[aqs]+|--all|--quiet|--signoff|--allow-empty|--message=.*"),
-        values={_c("-[aqs]*m"): _ANY},
+        values={_MESSAGE: _ANY},
         needs=_c("-[aqs]*m|--message=.*"),
         reads_operands=False,
     ),
@@ -302,14 +327,15 @@ def command_is_harmless(
     workspace_root: str,
     git_is_closed: bool = False,
     environ: Mapping[str, str] | None = None,
-    git_runs_nothing: Callable[[], bool] = lambda: False,
+    git_runs_nothing: Callable[[str], bool] = lambda _directory: False,
 ) -> bool:
     """Whether the whole command only reads, and runs nothing that a file of the project names.
 
     ``git_is_closed``: the settings of the session close the git directories to commands.
-    ``environ``: where the shell finds ``PATH``. ``git_runs_nothing``: whether git would start no
-    program, by its settings; asked only for a git command that passes otherwise. Tests and
-    linters are on no list: they run code and settings of the project, which the session can write.
+    ``environ``: where the shell finds ``PATH``. ``git_runs_nothing``: whether git, in the directory
+    given, takes the workspace's own repository and would start no program, by its settings; asked
+    only for a git command that passes otherwise. Tests and linters are on no list: they run code
+    and settings of the project, which the session can write.
     """
     plain = _without_heredoc(command)
     commands = simple_commands(plain)
@@ -331,11 +357,7 @@ def command_is_harmless(
             return rule is not None and rule.allows(argv[1:], cwd)
         name = argv[1] if len(argv) > 1 else ""
         rule = _GIT_LOOKS.get(name) or (_GIT_REFUSED.get(name) if git_is_closed else None)
-        return (
-            rule is not None
-            and rule.allows(argv[2:], cwd)
-            and _git_settings_are_closed(cwd, workspace_root)
-        )
+        return rule is not None and rule.allows(argv[2:], cwd)
 
     if not all(harmless(one.words) for one in commands):
         return False
@@ -346,7 +368,7 @@ def command_is_harmless(
         programs.add("git-lfs")
     if any(_is_of_the_project(name, cwd, workspace_root, env.get("PATH", "")) for name in programs):
         return False
-    return "git" not in programs or git_runs_nothing()
+    return "git" not in programs or git_runs_nothing(cwd)
 
 
 def _plain_directory(arguments: Sequence[str], cwd: str, workspace_root: str) -> str | None:
@@ -368,23 +390,3 @@ def _is_of_the_project(name: str, cwd: str, workspace_root: str, path_env: str) 
             place = os.path.realpath(os.path.dirname(path))
             return is_inside(place, root) or is_inside(os.path.realpath(path), root)
     return False
-
-
-def _git_settings_are_closed(cwd: str, workspace_root: str) -> bool:
-    """Whether git takes its settings, which can name programs, from the workspace's own ``.git``.
-
-    The session cannot write there, but it can make a repository in a directory below, or inside
-    a submodule, and git then runs what that one's settings name.
-    """
-    root = os.path.realpath(workspace_root)
-    current = os.path.realpath(cwd)
-    if not os.path.lexists(os.path.join(root, ".git")) or not is_inside(current, root):
-        return False
-    if any(os.path.lexists(os.path.join(root, name)) for name in (".gitmodules", ".git/modules")):
-        return False
-    while current != root:
-        # A directory with a HEAD can be a repository without a `.git`.
-        if any(os.path.lexists(os.path.join(current, name)) for name in (".git", "HEAD")):
-            return False
-        current = os.path.dirname(current)
-    return True
