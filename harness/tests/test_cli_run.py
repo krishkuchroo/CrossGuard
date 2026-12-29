@@ -16,11 +16,13 @@ from typing import TYPE_CHECKING
 import pytest
 
 from crossguard_contracts import Manifest, PolicyMode
+from crossguard_harness import hook_after
 from crossguard_harness.claude import ClaudeBinary
 from crossguard_harness.cli import EXIT_OK, EXIT_REFUSED, add_arguments, run
 from crossguard_harness.hook_config import read_hook_config
 from crossguard_harness.install import (
     PROBE_SETTINGS_NAME,
+    SOCKET_NAME,
     InstallRecord,
     install_refusals,
     read_install_record,
@@ -750,3 +752,75 @@ def test_init_and_run_say_when_no_file_can_be_changed(
     assert run(_parse("run", *where), setup.deps) == EXIT_OK, setup.err.getvalue()
     for stream in (setup.out, setup.err):
         assert ("profile 'default' names no writable_paths" in stream.getvalue()) == said
+
+
+@pytest.mark.parametrize(
+    ("asks_first", "named"), [([], "click, look"), (["click"], "look"), (["click", "look"], None)]
+)
+def test_init_names_the_tools_that_ask_nobody(
+    wired: WiredFactory,
+    git_workspace: str,
+    git: GitRunner,
+    asks_first: list[str],
+    named: str | None,
+) -> None:
+    path = Path(git_workspace, "security-arch.yaml")
+    manifest = Manifest.from_yaml(path.read_text(encoding="utf-8")).model_dump(mode="json")
+    server = {
+        "name": "browser",
+        "image": "example/browser",
+        "image_digest": "sha256:" + "0" * 64,
+        "tools": {"look": "1" * 64, "click": "2" * 64},
+        "asks_first": asks_first,
+    }
+    manifest["agent"]["profiles"]["default"]["mcp_servers"] = [server]
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    git(git_workspace, "commit", "-q", "-am", "manifest")
+    git(git_workspace, "update-ref", "refs/remotes/origin/main", "HEAD")
+    setup = wired()
+    where = ("--profile", "default", "--workspace", git_workspace)
+    assert run(_parse("init", *where), setup.deps) == EXIT_OK, setup.err.getvalue()
+    lines = [line for line in setup.out.getvalue().splitlines() if "nobody is asked" in line]
+    assert len(lines) == (0 if named is None else 1)
+    if named is not None:
+        assert lines[0].startswith(f"MCP server 'browser': nobody is asked before {named}, also")
+    assert run(_run_args(git_workspace), setup.deps) == EXIT_OK
+    facts = read_pdp_config(_kept_session(setup)).profile_facts
+    assert facts.mcp_asks_first == {"browser": tuple(sorted(asks_first))}
+
+
+@pytest.mark.parametrize(
+    ("arguments", "resumed"),
+    [
+        ([], False),
+        (["-p", "go on"], False),
+        (["--model", "x", "say -c"], False),
+        (["--continue"], True),
+        (["-c"], True),
+        (["-pc"], True),
+        (["--resume", "x"], True),
+        (["--resume=x"], True),
+        (["-r"], True),
+        (["-rx"], True),
+        (["--from-pr=7"], True),
+        (["--teleport"], True),
+        (["--fork-session"], True),
+    ],
+)
+def test_a_session_that_may_go_on_with_an_earlier_conversation_is_marked(
+    wired: WiredFactory, git_workspace: str, arguments: list[str], resumed: bool
+) -> None:
+    setup = wired(child_status=CHILD_STATUS)
+    _init(setup, git_workspace)
+    assert run(_run_args(git_workspace, "--", *arguments), setup.deps) == CHILD_STATUS
+    assert read_pdp_config(_kept_session(setup)).resumed is resumed
+
+
+def test_the_hook_after_a_call_is_there_for_every_tool() -> None:
+    hooks = hook_registration("python", "/s")
+    assert hooks["PostToolUse"] == hooks["PostToolUseFailure"]
+    entry = json.loads(json.dumps(hooks["PostToolUse"]))[0]
+    assert entry["matcher"] == "*"
+    # A failure of this hook stops nothing: the person is asked again.
+    assert "onFailure" not in entry["hooks"][0]
+    assert hook_after.SOCKET_NAME == SOCKET_NAME

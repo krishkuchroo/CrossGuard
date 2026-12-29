@@ -51,6 +51,7 @@ def test_a_row_holds_the_decision_and_none_of_the_call(
     assert code == 0
     assert rows == [
         {
+            "answer": None,
             "asked": False,
             "cause": "policy",
             "decision": "deny",
@@ -58,6 +59,7 @@ def test_a_row_holds_the_decision_and_none_of_the_call(
             "log": "decision_point",
             "mode": "enforce",
             "number": 0,
+            "outside_before": [],
             "rule_id": "fake.rule",
             "session": session.session_id,
             "source": "hook",

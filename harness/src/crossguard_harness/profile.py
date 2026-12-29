@@ -310,6 +310,16 @@ def read_only_notice(chosen: AgentProfile, profile_name: str) -> str | None:
     )
 
 
+def unmarked_tools_notices(chosen: AgentProfile) -> list[str]:
+    """One line per MCP server with tools that ask nobody; only a person knows which of them act."""
+    return [
+        f"MCP server {server.name!r}: nobody is asked before {', '.join(unmarked)}, also after "
+        "the session read outside content; name the tools that act in asks_first"
+        for server in chosen.mcp_servers
+        if (unmarked := sorted(set(server.tools) - set(server.asks_first)))
+    ]
+
+
 def _make_rule(
     rule_id: RuleId,
     kind: FsRuleKind,

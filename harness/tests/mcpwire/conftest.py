@@ -29,7 +29,9 @@ class StaticRegistry:
     def tools(self) -> Sequence[dict[str, JsonValue]]:
         return [ECHO_TOOL]
 
-    def call(self, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
+    def call(
+        self, name: str, arguments: dict[str, JsonValue], *, call_id: str | None = None
+    ) -> ToolResult:
         return ToolResult.text(canonical_json(arguments))
 
 

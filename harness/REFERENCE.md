@@ -178,8 +178,9 @@ Exit codes: 0 the session ran, 2 refused or usage error.
 
 Prints one JSON object per recorded decision: `session`, `log` (`decision_point` or `proxy`),
 `number` (from 0 within the log), `source`, `tool`, `decision`, `effective_decision`, `rule_id`,
-`cause` (`policy` or `harness_error`), `asked` (whether a person was asked; the answer is not
-recorded) and `mode`. Arguments, paths, hosts, reasons and digests are not printed. A call for which
+`cause` (`policy` or `harness_error`), `asked` (whether a person was asked), `answer`, `outside_before`
+(the kinds of outside content the session had read before the call) and `mode`. `answer` is `yes` when
+the call ran after the question. Otherwise it is `none`: a no and an interrupted call look the same. Arguments, paths, hosts, reasons and digests are not printed. A call for which
 the hook got no decision has no such record; it is a row with `log` `hook`, `cause`, `rule_id` and
 `session` only. The rule id `hook.no_answer` in such a row stands for a hook that was stopped before
 its answer was out, for example by the time limit; the agent blocked that call, and there may be a
@@ -263,8 +264,72 @@ What the code does today:
   each decision to a hash-chained `audit.jsonl`. Other files it keeps in the session directory:
   `seq/` (hook sequence counters), `policy-bundle/` (a private copy of `policy/` taken at start)
   and `pdp.log` (its output, mode 0600).
+- **Hook after a call** (`python -I -m crossguard_harness.hook_after`): registered for `PostToolUse`
+  and `PostToolUseFailure` on every tool. It tells the decision point the id of a call that ran, which is
+  how a yes is known; a failure counts only when a command gave its exit code. Starting it takes about
+  20 ms. When it fails, the person is asked again.
 - **Policy pack** (`policy/`, Rego, evaluated by `opa eval`): see `policy/README.md`. `opa` 1.x
   must be on `PATH`; `run` finds it only on entries outside the workspace.
+
+## Questions after outside content
+
+Text from outside can hold instructions meant for the agent. So once the session has read some, a person
+is asked before the agent runs a shell command that does more than look, and before it uses an MCP tool
+that the manifest names in `mcp_servers[].asks_first`. The question names what was read. Before that,
+nothing is asked. `init` prints which tools of a server ask nobody.
+
+**What counts as outside content**
+
+| Call | Counts |
+| --- | --- |
+| `WebFetch`, `WebSearch`, `view_issue`, a tool of an MCP server | when it is let through. Whether an answer came, or was read, is not known at that moment, so a call that fails counts too |
+| `git_fetch` | the same: other people wrote the commits |
+| a call that was denied | no, nothing came in |
+| `git_push`, `open_pull_request`, `get_decision` | no, the harness writes their answers |
+| a command, a file of the project | no, see the gaps below |
+| a resumed conversation (`--continue`, `--resume`, `--from-pr`, `--teleport`, or `/resume` in the middle of a session) | what it read before, by the records of the earlier sessions in the same harness home. Without a record, one that the arguments asked for counts from the start |
+| a record of the session that is missing or damaged | from then on |
+
+**Commands that need no question:** `ls`, `pwd`, `echo`, `true`, and `git status`, `git diff`, `git log`,
+`git branch` with options that only look. The whole command is judged: every word has to be plain, so
+there is no variable, wildcard, quote with a blank, pipe or second command. The git commands ask when
+git could take its settings from a place where the session can write: in a directory with a repository of
+its own, or in a project with submodules. Tests and linters ask, because they run code and settings that
+the session can write. So do `git add` and `git commit`.
+
+**The same command** is not asked again when the person said yes, until new outside content comes in. It
+has to be the same text and options, in the same directory, and the files it names must have the same
+content: `sh run.sh` asks again when `run.sh` changed. **What a yes does not cover:** files that the
+command loads without naming them. After a yes to `pytest`, changed tests run without a question.
+
+**A marked MCP tool** asks each time. The hook asks, and the proxy lets through only the call with the same
+id, tool and arguments, once, within 10 minutes of the question. A no leaves nothing that another call could
+use.
+
+**Who can fake a yes:** questions and approvals are in the memory of the decision point, and after a restart
+none holds. It learns of a yes from the hook, over a socket that commands cannot reach. A test tries that.
+
+**With nobody there** (`-p`) the call is refused, and the reason tells the agent to go on without it and to
+say what is left. No option allows it.
+
+In Claude Code 2.1.353 the question also comes when the session was switched to auto mode, in which the
+agent otherwise answers for the person.
+
+**How many questions:** ten ordinary sessions that we wrote down (`test_questions_per_session.py`) give 32,
+one of them for a protected file, as before. Two give none. The others give 2 to 7.
+
+What stays open:
+
+- What a command fetches (`curl`, `git pull`) does not count, nor does a file it brought. Test:
+  `harness/tests/scenarios/test_ask_first.py::test_content_that_a_command_fetched_counts`.
+- After a yes, files that the command does not name can change. Test:
+  `…/test_ask_first.py::test_a_changed_test_file_asks_again`.
+- Edits of ordinary files are not asked about, and what is written can run later, in a test for example.
+- A path behind a variable, or after a `cd` in the same command, is not seen as a file that is named.
+- Text that the person pastes, and a conversation held outside the harness and opened with `/resume`.
+- An MCP tool that acts and is not in `asks_first`. Only the manifest knows which act.
+- `git status` runs a filter that the person's own git settings name; when that one is a script of the
+  project, the session can change it. The same goes for an `ls` in a directory of the project on `PATH`.
 
 ## MCP proxy and git tools
 
@@ -328,7 +393,8 @@ Known gaps:
 
 - Upstream servers with an `egress` list are not started, because the container egress proxy is not
   built.
-- The proxy cannot ask the user: a `require_approval` answer for a proxy tool is a refusal. An
+- The proxy cannot ask the user: a `require_approval` answer for a proxy tool is a refusal, except for
+  a tool in `asks_first`, about which the hook asks. An
   expected-fail test records this.
 - Proxy tools are not usable in a headless (`-p`) session without `--unattended`: no allow rule is
   generated for them, so the permission layer refuses them there.
@@ -338,7 +404,8 @@ Known gaps:
   fact; the proxy refuses under `proxy.pr_head_not_pushed` before the decision point.
 - `git` reads the repository's own `.git/config`; the harness relies on the sandbox keeping that
   file from the session.
-- Install records from before this change are refused until `init` is run again.
+- Install records from before this change, and from before the hook after a call, are refused until
+  `init` is run again.
 
 ## What was run
 
@@ -431,6 +498,8 @@ integration were written and not run.
 | a secret with a zero-width character inside it passes the push scan | `…/test_scan_known_bypasses.py::test_a_secret_with_a_zero_width_character_is_refused` |
 | a secret as the commit author name is not in the scanned text (nor is the branch name) | `…/test_scan_known_bypasses.py::test_a_secret_as_the_commit_author_name_is_refused` |
 | a mount source that contains a system directory (`/var`) is accepted | `…/test_scan_known_bypasses.py::test_a_mount_source_containing_a_system_directory_is_refused` |
+| what a command brings in from outside is not seen | `harness/tests/scenarios/test_ask_first.py::test_content_that_a_command_fetched_counts` |
+| a yes covers files that the command loads without naming them | `…/test_ask_first.py::test_a_changed_test_file_asks_again` |
 | a `require_approval` answer for a proxy tool is a refusal | `harness/tests/gittools/test_push_fetch.py::test_an_interactive_tainted_session_can_approve_a_protected_diff_push` |
 
 Known residuals with no test: whether a sandboxed session can read the environment of the proxy or
@@ -453,6 +522,8 @@ a venv, `uv run pytest`, git, a compiler, node and npm, HTTPS, the time zone) go
 a file on no list is closed to commands and to the `Read` tool. Both modules are marked `integration`
 and run with `CROSSGUARD_REAL_CLI=1`. They pass on macOS with Claude Code 2.1.353 and on Ubuntu 24.04
 (x86-64) with 2.1.354; what that run shows and what it does not is under "What commands may read".
+`harness/tests/test_real_cli_questions.py` runs the same way and plays the person too: in a pseudo
+terminal it answers the questions with yes and no. It passes on macOS and has not run on Linux.
 
 Until then the check had never passed, for two reasons it found:
 

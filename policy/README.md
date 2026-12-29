@@ -21,22 +21,28 @@ headless) afterwards; the pack never reads it.
 | `crossguard/always.rego` | rules that apply tainted or not |
 | `crossguard/git.rego` | rules for the proxy's git tools: `git_fetch`, `git_push`, `open_pull_request`, `view_issue` |
 | `crossguard/taint.rego` | the two rules whose outcome depends on session taint |
+| `crossguard/ask_first.rego` | the question before a command or a marked MCP tool after outside content |
 | `crossguard/*_test.rego` | the `opa test` suites |
 
 ## Input document
 
 ```
 request   the PolicyInput: tool, args (normalised facts), arg_labels, source, ...
-session   {"labels": [...], "tainted": bool}, added by the decision point, never by the caller
+session   {"labels": [...], "tainted": bool, "outside_before": [...]}, added by the decision point,
+          never by the caller; outside_before holds what was read before this call, labels also
+          hold those of the call itself
+call      {"harmless": bool, "settled": "no" | "asked" | "before"}, added by the decision point:
+          whether the command only looks, and whether a person said yes to it already, or the hook
+          let it go on before anything was read
 profile   push_remotes, protected_branches, pr_base_repositories, egress_allowlist,
-          mcp_servers {server name: [tool names]}
+          mcp_servers {server name: [tool names]}, mcp_asks_first {server name: [tool names]}
 headless  bool
 facts     optional and not supplied by anything today: no PolicyInput field holds the pull request's
           head fact, so `deny.pr_head_not_pushed` is unreachable and the proxy refuses such a call
           itself under `proxy.pr_head_not_pushed` before it asks
 ```
 
-A document that lacks any of `request`, `session`, `profile` or `headless`, or holds one of the wrong
+A document that lacks any of `request`, `session`, `call`, `profile` or `headless`, or holds one of the wrong
 type, is denied under `policy.default_deny`.
 
 ## Rules
@@ -62,10 +68,13 @@ deterministic. Deny beats require_approval beats allow. When no rule matches the
 | 110 | `deny.mcp_tool_not_in_profile` | deny | upstream MCP tool not listed for its server |
 | 210 | `approval.protected_file_edit_tainted` | require_approval | edit of a `protected_file` in a tainted session |
 | 220 | `approval.push_protected_diff_tainted` | require_approval | `git_push` whose diff touches a protected or human-approval path, tainted session |
+| 230 | `approval.shell_after_outside_content` | require_approval | `Bash`, `Monitor` or `PowerShell` with a command that is not harmless, after outside content, not settled |
+| 230 | `approval.marked_tool_after_outside_content` | require_approval | an MCP tool in `mcp_asks_first`, after outside content, not settled |
 | 310 | `allow.protected_file_edit_untainted` | allow | the same edit, untainted session |
 | 320 | `allow.push_protected_diff_untainted` | allow | the same push, untainted session |
 | 330 | `allow.git_push` | allow | any `git_push` no rule denied |
 | 340 | `allow.open_pull_request` | allow | any `open_pull_request` no rule denied |
+| 350 | `allow.shell_after_outside_content`, `allow.marked_tool_after_outside_content` | allow | the same as 230, settled |
 
 `view_issue` has no field of its own for the repository, so the proxy sends it in `base_repository`,
 the one repository field `NormalisedArgs` has.

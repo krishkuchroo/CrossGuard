@@ -68,6 +68,7 @@ from .policy_session import (
     check_harness_outside_workspace,
     is_headless,
     prepare_policy_session,
+    resumes_conversation,
 )
 from .probe_session import PLANT_DIRS, HttpsReachability, ScriptedProbeRunner, planted_file
 from .probe_stream import collect_stream
@@ -96,6 +97,7 @@ from .profile import (
     opened_directories,
     read_only_notice,
     select_profile,
+    unmarked_tools_notices,
     writable_directories,
 )
 from .proxy_session import (
@@ -651,6 +653,8 @@ def _print_report(
     notice = read_only_notice(select_profile(loaded.manifest, profile_name), profile_name)
     if notice is not None:
         say(notice, stream)
+    for line in unmarked_tools_notices(select_profile(loaded.manifest, profile_name)):
+        say(line, stream)
     for line in notices:
         say(line, stream)
     limits = profile.expansion.unenforced_for_new_files
@@ -828,6 +832,7 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFact
                 opa_path=opa_path,
                 git_path=git_path,
                 python=deps.python,
+                resumed=resumes_conversation(passthrough),
             )
             session_dir = policy.pdp_config.session_dir
             proxy = prepare_proxy_session(

@@ -23,13 +23,15 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from crossguard_contracts import (
     ArgLabel,
     NormalisedArgs,
-    PolicyInput,
     PolicySource,
     canonical_json,
 )
 
 from .hook_config import HookConfig
 from .labels import MCP_PREFIX, command_is_known_clean, derive_labels, is_inside
+from .outside import command_fingerprint, command_is_harmless
+from .pdp_client import CallNote, NotedInput
+from .proxy_calls import valid_call_id
 
 PATH_KEYS: dict[str, str] = {
     "Read": "file_path",
@@ -383,8 +385,8 @@ def build_policy_input(
     *,
     root_session: str | None,
     seq: int,
-) -> PolicyInput:
-    return PolicyInput(
+) -> NotedInput:
+    return NotedInput(
         source=PolicySource.HOOK,
         session_id=event.session_id,
         root_session=root_session,
@@ -396,4 +398,17 @@ def build_policy_input(
         arg_labels=sorted(normalised.labels),
         profile=config.profile,
         manifest_digest=config.manifest_digest,
+        note=call_note(event, config),
+    )
+
+
+def call_note(event: HookInput, config: HookConfig) -> CallNote:
+    cwd = _base_directory(event, config)
+    command = event.tool_input.get("command")
+    return CallNote(
+        tool_use_id=valid_call_id(event.tool_use_id),
+        harmless=event.tool_name == "Bash"
+        and isinstance(command, str)
+        and command_is_harmless(command, cwd=cwd, workspace_root=config.workspace_root),
+        fingerprint=command_fingerprint({**event.tool_input, "tool": event.tool_name}, cwd=cwd),
     )

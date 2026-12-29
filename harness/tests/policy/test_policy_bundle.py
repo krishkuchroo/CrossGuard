@@ -19,7 +19,7 @@ from crossguard_harness.policy_bundle import (
     snapshot_bundle,
 )
 
-VERSION_FORM = re.compile(r"^0\.1\.0\+sha256\.[0-9a-f]{12}$")
+VERSION_FORM = re.compile(r"^0\.2\.0\+sha256\.[0-9a-f]{12}$")
 
 
 @pytest.fixture
@@ -76,7 +76,7 @@ def test_a_policy_dir_without_version_is_refused(pack: Path, tmp_path: Path) -> 
 def test_a_policy_dir_without_rego_files_is_refused(tmp_path: Path) -> None:
     empty = Path(os.path.realpath(tmp_path)) / "empty"
     empty.mkdir()
-    (empty / "VERSION").write_text("0.1.0\n", encoding="utf-8")
+    (empty / "VERSION").write_text("0.2.0\n", encoding="utf-8")
     with pytest.raises(HarnessError, match=re.escape(str(empty))):
         check_policy_dir(str(empty), workspace_root="/nonexistent-workspace")
 

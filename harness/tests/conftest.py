@@ -391,13 +391,16 @@ class RealCli:
     environ: dict[str, str]
     policy_dir: str | None = None
     account_home: str | None = None
+    spawn: Callable[[LaunchPlan], int] | None = None
     out: io.StringIO = field(default_factory=io.StringIO)
     err: io.StringIO = field(default_factory=io.StringIO)
 
     def deps(self) -> HarnessDeps:
         self.out, self.err = io.StringIO(), io.StringIO()
+        usual = default_deps()
         return replace(
-            default_deps(),
+            usual,
+            spawn=self.spawn if self.spawn is not None else usual.spawn,
             environ=self.environ,
             user_home=self.home,
             policy_dir=self.policy_dir,

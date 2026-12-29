@@ -74,8 +74,13 @@ class ToolRegistry(Protocol):
         """The tool objects to list; read once when the dispatcher is built."""
         ...
 
-    def call(self, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
-        """Run one tool call. May raise; the dispatcher turns any exception into a fixed error."""
+    def call(
+        self, name: str, arguments: dict[str, JsonValue], *, call_id: str | None = None
+    ) -> ToolResult:
+        """Run one tool call. May raise; the dispatcher turns any exception into a fixed error.
+
+        ``call_id`` is the agent's id of the call, the same that its hook saw.
+        """
         ...
 
 
@@ -206,7 +211,7 @@ class McpConnection:
         log, call_id = self._dispatcher.calls, tool_use_id(params)
         number = 0 if log is None else log.received(call_id)
         try:
-            outcome = self._dispatcher.registry.call(name, arguments)
+            outcome = self._dispatcher.registry.call(name, arguments, call_id=call_id)
         except Exception:
             outcome = ToolResult.text(INTERNAL_TOOL_ERROR, is_error=True)
         if log is not None:
