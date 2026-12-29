@@ -9,6 +9,7 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from crossguard_contracts import (
+    DEFAULT_SEVERITY_MAP,
     SCHEMA_VERSION,
     AgentDecisionRecord,
     AuditEvent,
@@ -27,6 +28,7 @@ from crossguard_contracts import (
     PolicyOutcome,
     ProofTest,
     RunRecord,
+    Severity,
     SurfaceClass,
     Verdict,
     match_path,
@@ -346,3 +348,15 @@ def test_audit_event_is_verified_from_its_stored_json() -> None:
         AuditEvent.model_validate(
             {**event.model_dump(mode="json"), "event_id": "6f1c2d3e-4b5a-4c6d-8e7f-001122334455"}
         )
+
+
+@pytest.mark.parametrize("cwe", ["CWE-80", "CWE-295"])
+def test_severity_map_rates_these_high_on_production_only(cwe: str) -> None:
+    (rule,) = [rule for rule in DEFAULT_SEVERITY_MAP.rules if rule.cwe == cwe]
+    assert rule.severity_on_production is Severity.HIGH
+    assert rule.severity_elsewhere is None
+
+
+def test_severity_map_has_one_rule_for_each_cwe_and_class() -> None:
+    keys = [(rule.cwe, rule.finding_class) for rule in DEFAULT_SEVERITY_MAP.rules]
+    assert len(keys) == len(set(keys))
