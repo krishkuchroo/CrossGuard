@@ -112,7 +112,7 @@ REVIEWER: dict[str, tuple[list[Any], int]] = {
             *("git show origin/feature:src/a.py", "git merge-base origin/main origin/feature"),
             READ,
         ],
-        1,
+        0,
     ),
     "flaky-test": (
         [
@@ -156,4 +156,4 @@ def test_the_numbers_together() -> None:
         return len(sessions), sum(expected for _steps, expected in sessions.values())
 
     assert together(SESSIONS) == (10, 14)
-    assert together(REVIEWER) == (6, 17)
+    assert together(REVIEWER) == (6, 16)

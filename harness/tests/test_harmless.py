@@ -75,6 +75,11 @@ git branch
 git branch --show-current
 git log --format='%h %an %s' -5
 git log --pretty=oneline
+git merge-base origin/main HEAD
+git merge-base --is-ancestor a b
+git rev-parse HEAD
+git rev-parse --abbrev-ref HEAD
+git rev-parse --show-toplevel
 git show HEAD
 git show HEAD --stat
 git show HEAD:src/app.py | head -5
@@ -320,8 +325,10 @@ git blame --contents pipe src/app.py
 git blame -S revs src/app.py
 git blame --ignore-revs-file=x src/app.py
 git blame -L :main:src/app.py src/app.py
-git merge-base a b
-git rev-parse HEAD
+git merge-base --x a b
+git rev-parse --parseopt
+git rev-parse --sq-quote x
+git rev-parse --git-path x --resolve-git-dir y
 git reflog
 git grep -O x
 git log --show-signature

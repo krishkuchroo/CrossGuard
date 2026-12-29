@@ -13,15 +13,10 @@ from pathlib import Path
 
 import pytest
 
-from crossguard_contracts import ArgLabel
 from crossguard_harness import git_settings
-from crossguard_harness.git_ops import GitRunner, GitToolError, fetch, outgoing
-from crossguard_harness.git_settings import git_reader, read_settings, runs_nothing
-from crossguard_harness.hook_config import HookConfig
-from crossguard_harness.hook_input import git_status_labels
+from crossguard_harness.git_settings import runs_nothing
 
 OWNED = "echo x > owned"
-BOTH = {ArgLabel.UNTRACKED_FILE, ArgLabel.MODIFIED_FILE}
 
 
 @dataclass
@@ -64,18 +59,6 @@ class Repo:
             timeout=20,
         )
         return (self.root / "owned").exists()
-
-    def hook_config(self) -> HookConfig:
-        return HookConfig(
-            config_version=1,
-            session_dir=str(self.home),
-            workspace_root=str(self.root),
-            profile="p",
-            manifest_digest="0" * 64,
-            socket_path="/unused",
-            headless=False,
-            git_path=self.git_path,
-        )
 
 
 @pytest.fixture
@@ -420,114 +403,3 @@ def test_no_setting_that_names_a_program_or_a_file_is_on_the_closed_list(repo: R
     assert "gc.recentobjectshook" not in harmless
     harmless = {key for key in harmless if not key.startswith(groups)}
     assert harmless <= known, harmless - known
-
-
-# -- the harness's own git, outside the sandbox ------------------------------------------------
-
-
-@pytest.mark.parametrize("prepare", [_include, _filter, _gitlink])
-def test_the_hook_starts_no_program_of_the_project(repo: Repo, prepare: Prepare) -> None:
-    """It asks git for the state of a file that is read, and that git is in no sandbox."""
-    prepare(repo)
-    repo.write(".gitattributes", "*.txt filter=f\n")
-    if prepare is _include:
-        repo.write("tools/gitconfig", f'[filter "f"]\n\tclean = "{OWNED}; cat"\n')
-    labels = git_status_labels([str(repo.root / "a.txt")], repo.hook_config())
-    assert not (repo.root / "owned").exists()
-    assert ArgLabel.MODIFIED_FILE in labels
-    assert repo.planted_program_runs("status")
-
-
-def test_the_hook_still_tells_clean_files_from_others(repo: Repo) -> None:
-    _filter(repo)
-    repo.git("config", "filter.f.required", "true")
-    clean = repo.write("clean.txt", "clean\n")
-    repo.git("-c", "filter.f.clean=", "-c", "filter.f.required=false", "add", "clean.txt")
-    repo.git("-c", "filter.f.clean=", "-c", "filter.f.required=false", "commit", "-qm", "second")
-    new = repo.write("new.txt", "new\n")
-
-    def labels(path: Path) -> frozenset[ArgLabel]:
-        return git_status_labels([str(path)], repo.hook_config())
-
-    assert labels(clean) == frozenset()
-    assert labels(new) == {ArgLabel.UNTRACKED_FILE}
-    assert labels(repo.root / "a.txt") == {ArgLabel.MODIFIED_FILE}
-
-
-def test_what_lies_in_a_repository_below_is_labelled_both(repo: Repo) -> None:
-    _gitlink(repo)
-    config = repo.hook_config()
-    assert git_status_labels([str(repo.root / "vendored" / "f")], config) == BOTH
-    repo.write("a.txt", "one\n")
-    repo.write(".gitmodules", "")
-    repo.git("add", ".gitmodules")
-    repo.git("commit", "-q", "-m", "second")
-    # Of a submodule only that it may have changed is known, not whether it has.
-    assert git_status_labels([str(repo.root)], config) == BOTH
-    assert git_status_labels([str(repo.root / "a.txt")], config) == frozenset()
-
-
-def test_a_filter_that_no_option_can_turn_off_stops_the_look(repo: Repo) -> None:
-    repo.git("config", "filter.a=b.clean", OWNED)
-    assert git_status_labels([str(repo.root / "a.txt")], repo.hook_config()) == BOTH
-
-
-def _runner(repo: Repo) -> GitRunner:
-    return GitRunner(repo.git_path, str(repo.root), environ=repo.environ)
-
-
-@pytest.mark.parametrize("kind", ["names", "bare-name", "includes", "credential", "upload-pack"])
-def test_the_proxy_starts_no_program_of_the_project(repo: Repo, kind: str) -> None:
-    """A fetch and a push run outside the sandbox and get the person's credentials."""
-    repo.git("remote", "add", "origin", "git@example.invalid:a/b.git")
-    repo.write("tools/ssh.sh", f"{OWNED}\n")
-    repo.write("ssh.sh", f"{OWNED}\n")
-    if kind == "includes":
-        repo.git("config", "include.path", "../tools/gitconfig")
-        repo.write("tools/gitconfig", f'[core]\n\tsshCommand = "{OWNED}; false"\n')
-    else:
-        key, value = {
-            "names": ("core.sshCommand", "sh tools/ssh.sh"),
-            "bare-name": ("core.sshCommand", "sh ssh.sh"),
-            "credential": ("credential.helper", "!sh tools/ssh.sh"),
-            "upload-pack": ("remote.origin.uploadpack", "sh tools/ssh.sh"),
-        }[kind]
-        repo.git("config", key, value)
-    for act in (
-        lambda: fetch(_runner(repo), "origin"),
-        lambda: outgoing(_runner(repo), "origin", "main"),
-    ):
-        with pytest.raises(GitToolError, match="names a program or a file of the project"):
-            act()
-    assert not (repo.root / "owned").exists()
-    if kind in ("names", "bare-name", "includes"):
-        assert repo.planted_program_runs("fetch", "origin")
-
-
-@pytest.mark.parametrize(
-    "setting",
-    [
-        "core.hooksPath=.husky/_",
-        "core.fsmonitor=.git/hooks/monitor",
-        "core.pager=./tools/pager",
-        "core.sshCommand=ssh -i ~/.ssh/key",
-        "credential.helper=!/usr/local/bin/gh auth git-credential",
-    ],
-)
-def test_the_proxy_goes_on_with_what_it_turns_off_or_the_person_has(
-    repo: Repo, real_tmp: Path, setting: str
-) -> None:
-    other = real_tmp / "other.git"
-    repo.git("init", "-q", "--bare", str(other))
-    repo.git("remote", "add", "origin", str(other))
-    repo.git("config", *setting.split("=", 1))
-    fetch(_runner(repo), "origin")
-
-
-def test_the_settings_are_those_git_uses(repo: Repo) -> None:
-    repo.git("config", "diff.Some.Name.textconv", "a\nb")
-    git = git_reader(repo.git_path, str(repo.root), repo.environ, deadline=time.monotonic() + 5)
-    settings = read_settings(git, str(repo.root))
-    assert settings is not None
-    found = {one.key: (one.scope, one.value) for one in settings}
-    assert found["diff.Some.Name.textconv"] == ("local", "a\nb")

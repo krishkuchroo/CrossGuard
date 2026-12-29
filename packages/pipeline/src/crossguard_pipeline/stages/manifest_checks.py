@@ -59,6 +59,10 @@ def _manifest_changes(ctx: ReviewContext, manifest: Manifest) -> tuple[ManifestC
         head = _read_manifest(ctx.head_dir, limit)
     except _Unreadable:
         return (ManifestChange(DOCUMENT, ManifestDirection.LOOSENED),)
+    if base is None and ctx.manifest is not None:
+        # The default branch has one now, so there is something to lose: when both sides gave an
+        # older file this name, git merges the two without a conflict.
+        return (ManifestChange(DOCUMENT, ManifestDirection.LOOSENED),)
     return compare_manifest_sources(base, head)
 
 
@@ -69,6 +73,7 @@ def manifest_change_pending(ctx: ReviewContext, manifest: Manifest) -> list[Pend
     The merge-base and head files are compared as data; neither judges. A
     missing checkout, or a file that cannot be read as a regular file within
     ``manifest.gate.limits.max_file_bytes``, is one loosening at ``document``.
+    So is a merge base without the file when the default branch has a valid one.
     Raw keys from either file reach only the fingerprint.
     """
     if MANIFEST_PATH not in changed_paths(ctx.changed_files):

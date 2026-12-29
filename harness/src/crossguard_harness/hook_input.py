@@ -11,8 +11,9 @@ import hashlib
 import os
 import re
 import shlex
+import subprocess
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import urlsplit
@@ -26,11 +27,12 @@ from crossguard_contracts import (
     canonical_json,
 )
 
-from .git_settings import git_reader, read_settings, runs_nothing, without_filters
+from .git_settings import runs_nothing
 from .harmless import command_is_harmless
 from .hook_config import HookConfig
 from .labels import MCP_PREFIX, command_is_known_clean, derive_labels, is_inside
 from .outside import command_fingerprint
+from .own_git import GitRefused, prepare
 from .pdp_client import CallNote, NotedInput
 from .proxy_calls import valid_call_id
 
@@ -44,12 +46,6 @@ PATH_KEYS: dict[str, str] = {
 }
 READ_TOOLS = frozenset({"Read", "Grep", "Glob"})
 GIT_STATUS_TIMEOUT_SECONDS = 2.0
-GIT_ENV: dict[str, str] = {
-    "PATH": os.defpath,
-    "GIT_OPTIONAL_LOCKS": "0",
-    "GIT_TERMINAL_PROMPT": "0",
-    "LC_ALL": "C",
-}
 
 GitStatus = Callable[[Sequence[str], HookConfig], frozenset[ArgLabel]]
 
@@ -320,39 +316,47 @@ def _status_entries(data: bytes) -> list[tuple[str, str]]:
 def git_status_labels(paths: Sequence[str], config: HookConfig) -> frozenset[ArgLabel]:
     """Whether any path read is untracked or modified, from one ``git status`` (D-07).
 
-    Status paths are relative to the repository root, so the root is looked up as well; all runs
-    share one two-second budget. A missing git, a failing git or a timeout labels both: the
-    session is then treated as if it read untracked and modified content.
+    Status paths are relative to the top of the repository. All runs share one two-second budget.
+    A missing git, a failing git or a timeout labels both: the session is then treated as if it
+    read untracked and modified content.
 
-    This git runs outside the sandbox, so it must start no program that the session can write. It
-    runs without filters and does not look into submodules, and not at all when a setting comes
-    from a file of the project. What lies in a repository of its own is labelled both.
+    This git runs outside the sandbox and starts nothing of the project (``own_git``): no filter,
+    and no look into submodules, whose settings the session may be able to write. So what lies in
+    a repository of its own, and a directory of a project with submodules, is labelled both. The
+    same when git is refused, for example because its settings come from a file of the project.
     """
     both = frozenset({ArgLabel.UNTRACKED_FILE, ArgLabel.MODIFIED_FILE})
+    git_path = config.git_path
+    if git_path is None or any(_may_hold_a_repository(path, config) for path in paths):
+        return both
     deadline = time.monotonic() + GIT_STATUS_TIMEOUT_SECONDS
-    git = git_reader(config.git_path, config.workspace_root, GIT_ENV, deadline=deadline)
-    settings = read_settings(git, config.workspace_root)
-    plain = None if settings is None else without_filters(settings)
-    if plain is None or any(_may_hold_a_repository(path, config) for path in paths):
+
+    def run(arguments: Sequence[str], env: Mapping[str, str]) -> bytes | None:
+        try:
+            done = subprocess.run(
+                [git_path, "-C", config.workspace_root, *arguments],
+                capture_output=True,
+                timeout=max(deadline - time.monotonic(), 0.001),
+                check=False,
+                env=dict(env),
+                stdin=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return done.stdout if done.returncode == 0 else None
+
+    try:
+        prepared = prepare(run, config.workspace_root, {"PATH": os.defpath})
+    except GitRefused:
         return both
-    status = git(
-        *plain,
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--untracked-files=normal",
-        "--ignored=traditional",
-        "--ignore-submodules=dirty",
-    )
-    top = git("rev-parse", "--show-toplevel")
-    if status is None or top is None:
+    status = run([*prepared.options, *STATUS_ARGUMENTS], prepared.environ)
+    if status is None:
         return both
-    toplevel = os.path.realpath(top.decode("utf-8", errors="surrogateescape").strip())
     labels: set[ArgLabel] = set()
     for code, entry in _status_entries(status):
         label = ArgLabel.UNTRACKED_FILE if code in ("??", "!!") else ArgLabel.MODIFIED_FILE
         is_directory = entry.endswith("/")
-        absolute = os.path.join(toplevel, entry.rstrip("/"))
+        absolute = os.path.join(prepared.repository.top, entry.rstrip("/"))
         for path in paths:
             if (
                 path == absolute
@@ -361,6 +365,16 @@ def git_status_labels(paths: Sequence[str], config: HookConfig) -> frozenset[Arg
             ):
                 labels.add(label)
     return frozenset(labels)
+
+
+STATUS_ARGUMENTS: tuple[str, ...] = (
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=normal",
+    "--ignored=traditional",
+    "--ignore-submodules=dirty",
+)
 
 
 def _may_hold_a_repository(path: str, config: HookConfig) -> bool:

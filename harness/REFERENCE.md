@@ -306,7 +306,7 @@ Then every part has to be on this list, with these options:
 | `find` | `-exec`, `-delete`, `-fprint` and all that is not `-name`, `-path`, `-type`, `-maxdepth`, `-mindepth`, `-print`, `-prune`, `-not`, `-a`, `-o` |
 | `sort` | `-o`, `--compress-program`, `-T` |
 | `uniq` | a file name; it works behind a pipe only, because a second name is the file it writes |
-| `git status`, `diff`, `log`, `show`, `blame`, `branch` | an option that writes, deletes or runs something; a `--format` with `%G` or `%(` |
+| `git status`, `diff`, `log`, `show`, `blame`, `branch`, `merge-base`, `rev-parse` | an option that writes, deletes or runs something; a `--format` with `%G` or `%(` |
 | `git add`, `git commit -m` | an option that loads or runs something, or starts an editor; always, when commands may write `.git` |
 
 - Commands read only what the [sandbox](#what-commands-may-read) lets them, with or without a question.
@@ -335,14 +335,7 @@ the person in between counts.
 | of the person: a pager, editor, hook or key program that these commands never start | only when it leads into the project |
 | a `GIT_*` variable that is not known to be harmless, such as `GIT_EXTERNAL_DIFF` | yes |
 
-The same knowledge guards two places where the harness itself runs git, **outside the sandbox**:
-
-- The hook asks `git status` whether a file that is read is tracked. It does so without filters and without
-  looking into submodules, and not at all when a setting comes from a file of the project.
-- `git_fetch`, `git_push` and `open_pull_request` are refused when a program that a transfer starts
-  (`core.sshCommand`, a credential helper) leads into the project. The person has to run the command then.
-
-Until this was added both could start a program that the session had written, with the rights of the person.
+The harness's own git runs outside the sandbox and is dealt with in [another way](#the-harnesss-own-git).
 
 - A program from the list asks when `PATH` leads to one inside the workspace, which the session can overwrite.
 - What a command defines (a function, an alias, `PATH`) is gone for the next one, because each has its own
@@ -367,9 +360,9 @@ In Claude Code 2.1.353 the question also comes when the session was switched to 
 agent otherwise answers for the person.
 
 **How many questions:** ten ordinary sessions that we wrote down give 14 (1.4 for each), and six that a
-reviewer wrote down, as agents usually write commands, give 17 (2.8 for each). Both are pinned in
+reviewer wrote down, as agents usually write commands, give 16 (2.7 for each). Both are pinned in
 `test_questions_per_session.py`. Most are for tests, linters and builds; the others for a wildcard outside
-quotes and for programs that are not on the list (`tree`, `which`, `xargs`, `git merge-base`). When the command
+quotes and for programs that are not on the list (`tree`, `which`, `xargs`). When the command
 is longer than 15 lines or 1,000 characters, the question says how long it is, because the agent's screen may
 leave a part out.
 
@@ -393,6 +386,43 @@ What stays open:
 - `grep -r` over a directory in which a command made a pipe waits until the time limit.
 - The hook looks at files that a command names, outside the sandbox: whether they are ordinary files, and
   their content for the digest that recognises the same command. Only the digest leaves the hook.
+## The harness's own git
+
+The harness runs git in the workspace itself, outside the sandbox and with the rights of the person:
+
+| Who | Call | When |
+| --- | --- | --- |
+| launcher | `rev-parse` (four times), `symbolic-ref`, `cat-file blob` | `init`, `run`, `exec`, `replay`: where the repository is, and the manifest of the default branch |
+| hook | `rev-parse`, `config --list`, `status` | each `Read`, `Grep` and `Glob`: whether the file is tracked and unchanged |
+| proxy | `remote`, `remote get-url`, `rev-parse`, `cat-file -e`, `merge-base`, `log` (twice) | `git_push`, `git_fetch`, `open_pull_request` |
+| proxy, with the person's credentials | `ls-remote`, `fetch`, `push` | the same |
+
+Git starts programs that its settings name. No session can write `.git`, but a setting that is there already
+can name a script of the project (`filter.x.clean = sh tools/x.sh`) or include a file of the project, and
+those a session can write. So every one of these calls goes through `own_git.py`. It reads the settings right
+before the call and then:
+
+- **switches off**, by option or environment: file monitor, hooks, filters, pager, editor, signatures,
+  converters and external diffs, a look into submodules, clean-up in the background, redirects, and of the
+  repository's own settings its proxy, a disabled certificate check, `credential.helper`,
+  `core.sshCommand`, `core.askPass` and `remote.*.uploadpack` and `receivepack`. **The person's own helper, ssh
+  command, proxy and rules for addresses stay in use.**
+- **refuses**, with the reason: settings or objects that come from a directory of the project; a program or a
+  file for the connection that lies in the project, also when the person's own settings or variables name it; a
+  remote whose address is in the project, is not `https`, `http`, `ssh` or a path, or is sent to another host
+  by a setting of the repository; `fetch.bundleURI`; `remote.*.uploadpack` in a partial clone.
+- leaves out every directory of the project from `PATH`, and passes no `GIT_*` variable but the person's
+  `GIT_SSH_COMMAND`, `GIT_SSH` and `GIT_ASKPASS`.
+
+When the hook's git is refused, the file counts as untracked and changed, so the session counts as tainted.
+The launcher does not start then. A `git_fetch` or `git_push` that fails says which settings of the repository
+were not used. A repository that needs such a setting, for example a helper of its own, needs it in the
+person's settings instead. `git://` addresses do not work, nor does a remote that answers with a redirect,
+such as one that was renamed: write its new address.
+
+`harness/tests/test_own_git.py` makes every call in repositories with such settings, and shows for each that
+plain git starts the program. The agent runs git by itself too. In unattended sessions with 2.1.353 it started
+none of these programs; that is not under the harness's control.
 
 ## MCP proxy and git tools
 

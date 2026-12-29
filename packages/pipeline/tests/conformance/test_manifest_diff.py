@@ -412,6 +412,28 @@ def test_manifest_checks_on_a_removed_or_unreadable_manifest(tmp_path: Path) -> 
     ]
 
 
+def test_a_merge_base_without_the_manifest_that_the_default_branch_has(tmp_path: Path) -> None:
+    """Both sides renamed ``security-arch.yml``, and the pull request drops a protected path on the
+    way. Git merges that without a conflict, and against the defaults it looks tightened."""
+    base, head = _checkouts(tmp_path / "x", _variant(lambda d: d.update(protected_files=[])))
+    (base / MANIFEST_PATH).rename(base / "security-arch.yml")
+    renamed = (
+        ChangedFile(path=MANIFEST_PATH, status="renamed", previous_path="security-arch.yml"),
+    )
+    ctx = _ctx(base, head, renamed)
+    person = [(FindingKind.MANIFEST_LOOSENED, "manifest.document")]
+    assert _manifest_findings(manifest_checks(ctx)) == person
+    added = (ChangedFile(path=MANIFEST_PATH, status="added"),)
+    assert _manifest_findings(manifest_checks(dataclasses.replace(ctx, changed_files=added))) == (
+        person
+    )
+
+    # The first manifest of a project: there is none to lose anything of.
+    first = dataclasses.replace(ctx, manifest=None, changed_files=added)
+    found = _manifest_findings(manifest_checks(first))
+    assert found and (FindingKind.MANIFEST_LOOSENED, "manifest.document") not in found
+
+
 # --- routes.public (D-27) -----------------------------------------------------
 
 

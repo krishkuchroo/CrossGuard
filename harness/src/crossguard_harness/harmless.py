@@ -260,6 +260,18 @@ _GIT_LOOKS: Mapping[str, _Rule] = {
         values={_c("-L"): _c(r"[0-9]+(,\+?[0-9]+)?")},
         reads_operands=False,
     ),
+    "merge-base": _Rule(
+        flags=_c("-a|--all|--octopus|--independent|--is-ancestor|--fork-point"),
+        reads_operands=False,
+    ),
+    "rev-parse": _Rule(
+        flags=_c(
+            r"--(verify|quiet|short(=[0-9]+)?|abbrev-ref(=(strict|loose))?|symbolic(-full-name)?"
+            r"|show-toplevel|show-prefix|show-cdup|git-dir|absolute-git-dir|git-common-dir"
+            r"|is-inside-work-tree|is-inside-git-dir|is-bare-repository|is-shallow-repository)|-q"
+        ),
+        reads_operands=False,
+    ),
     # A name after `git branch` makes a branch.
     "branch": _Rule(
         flags=_c("-a|-r|-v|-vv|--all|--remotes|--verbose|--list|--show-current"), most=0

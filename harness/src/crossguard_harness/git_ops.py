@@ -1,7 +1,7 @@
 """The git half of the proxy's tools: a runner, the outgoing range, the secret scan, the push.
 
-Everything here runs git as a subprocess with an explicit minimal environment, hooks off
-and the file-system monitor off. Remotes are configured names, never
+Everything here runs git as a subprocess with an explicit minimal environment, and git starts
+nothing that the project's files or settings name (``own_git``). Remotes are configured names, never
 URLs the session supplied. Nothing git prints (stderr, error text) is copied into a result:
 failures become fixed texts.
 
@@ -20,13 +20,20 @@ import subprocess
 import tempfile
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from crossguard_contracts import ArgLabel, match_any
 
-from .git_settings import proxy_starts_project_program, read_settings
 from .github_api import REPOSITORY
+from .own_git import (
+    RECEIVE_PACK,
+    UPLOAD_PACK,
+    GitRefused,
+    Prepared,
+    prepare,
+    remote_environment,
+)
 
 REF_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 OBJECT_ID = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
@@ -34,8 +41,6 @@ RULE_ID_TEXT = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 LOCAL_TIMEOUT_SECONDS = 10.0
 NETWORK_TIMEOUT_SECONDS = 120.0
 MAX_PATCH_BYTES = 16 * 1024 * 1024
-HOOKS_OFF = "core.hooksPath=/dev/null"
-FSMONITOR_OFF = "core.fsmonitor=false"
 NETWORK_ENV_NAMES: tuple[str, ...] = (
     "SSH_AUTH_SOCK",
     "GH_TOKEN",
@@ -102,6 +107,7 @@ class GitResult:
     returncode: int
     stdout: bytes
     truncated: bool = False
+    dropped: tuple[str, ...] = ()
 
 
 class GitRunner:
@@ -120,64 +126,49 @@ class GitRunner:
         self._environ = environ
         self._run = run
 
-    def _argv(self, args: Sequence[str]) -> list[str]:
-        return [
-            self._git_path,
-            "-C",
-            self._workspace,
-            "-c",
-            HOOKS_OFF,
-            "-c",
-            FSMONITOR_OFF,
-            *args,
-        ]
-
     def _local_env(self) -> dict[str, str]:
-        env = {
-            "PATH": os.defpath,
-            "LC_ALL": "C",
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_OPTIONAL_LOCKS": "0",
-        }
+        env = {"PATH": os.defpath}
         if "HOME" in self._environ:
             env["HOME"] = self._environ["HOME"]
         return env
 
     def _network_env(self) -> dict[str, str]:
         env = self._local_env()
-        if "PATH" in self._environ:
-            env["PATH"] = self._environ["PATH"]
-        for name in NETWORK_ENV_NAMES:
+        for name in ("PATH", *NETWORK_ENV_NAMES):
             if name in self._environ:
                 env[name] = self._environ[name]
         return env
 
     def local(self, *args: str, limit: int | None = None) -> GitResult:
-        return self._exec(args, self._local_env(), LOCAL_TIMEOUT_SECONDS, limit)
+        prepared = self._prepare(self._local_env())
+        argv = [*prepared.options, *args]
+        return self._exec(argv, prepared.environ, LOCAL_TIMEOUT_SECONDS, limit)
 
-    def network(self, *args: str) -> GitResult:
-        self._check_settings()
-        return self._exec(args, self._network_env(), NETWORK_TIMEOUT_SECONDS, None)
+    def network(self, remote: str, *args: str) -> GitResult:
+        """A call that talks to ``remote``. Only here git gets the person's credentials."""
+        prepared = self._prepare(self._network_env())
+        try:
+            env = remote_environment(prepared, remote)
+        except GitRefused as refused:
+            raise GitToolError(f"git is not run: {refused.text}") from refused
+        argv = [*prepared.options, *args]
+        done = self._exec(argv, env, NETWORK_TIMEOUT_SECONDS, None)
+        return replace(done, dropped=prepared.dropped)
 
-    def _check_settings(self) -> None:
-        """This git runs outside the sandbox and may use the person's credentials, so it must not
-        start a program of the project, which the session can write."""
-
-        def git(*args: str) -> bytes | None:
-            done = self._exec(args, self._network_env(), LOCAL_TIMEOUT_SECONDS, None)
+    def _prepare(self, env: Mapping[str, str]) -> Prepared:
+        def run(arguments: Sequence[str], given: Mapping[str, str]) -> bytes | None:
+            done = self._exec(arguments, given, LOCAL_TIMEOUT_SECONDS, None)
             return done.stdout if done.returncode == 0 else None
 
-        settings = read_settings(git, self._workspace)
-        if settings is None or proxy_starts_project_program(settings, self._workspace):
-            raise GitToolError(
-                "a git setting names a program or a file of the project, which the session can "
-                "change; the person has to run this command"
-            )
+        try:
+            return prepare(run, self._workspace, env)
+        except GitRefused as refused:
+            raise GitToolError(f"git is not run: {refused.text}") from refused
 
     def _exec(
-        self, args: Sequence[str], env: dict[str, str], timeout: float, limit: int | None
+        self, args: Sequence[str], env: Mapping[str, str], timeout: float, limit: int | None
     ) -> GitResult:
-        argv = self._argv(args)
+        argv = [self._git_path, "-C", self._workspace, *args]
         try:
             if limit is None:
                 done = self._run(
@@ -185,7 +176,7 @@ class GitRunner:
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
-                    env=env,
+                    env=dict(env),
                     timeout=timeout,
                     check=False,
                 )
@@ -196,7 +187,7 @@ class GitRunner:
                     stdin=subprocess.DEVNULL,
                     stdout=spool,
                     stderr=subprocess.DEVNULL,
-                    env=env,
+                    env=dict(env),
                     timeout=timeout,
                     check=False,
                 )
@@ -209,6 +200,16 @@ class GitRunner:
             raise GitToolError("git did not finish in time") from error
         except OSError as error:
             raise GitToolError("git could not be run") from error
+
+
+def _failed(text: str, done: GitResult) -> GitToolError:
+    """With the settings that were left out, which may be why it failed."""
+    if not done.dropped:
+        return GitToolError(text)
+    return GitToolError(
+        f"{text}; these settings of the repository are not used here, those of the person are: "
+        + ", ".join(done.dropped)
+    )
 
 
 def check_remote(runner: GitRunner, remote: str) -> str:
@@ -235,9 +236,10 @@ _FETCH_FIRST = "the remote has commits this repository does not have; call git_f
 
 def _remote_heads(runner: GitRunner, remote: str, branch: str) -> tuple[str | None, str | None]:
     """(sha of the remote's branch, sha of the remote's HEAD), read from the remote itself."""
-    listed = runner.network("ls-remote", "--symref", remote, "HEAD", f"refs/heads/{branch}")
+    wanted = ("HEAD", f"refs/heads/{branch}")
+    listed = runner.network(remote, "ls-remote", "--symref", UPLOAD_PACK, remote, *wanted)
     if listed.returncode != 0:
-        raise GitToolError("the remote's branches could not be read")
+        raise _failed("the remote's branches could not be read", listed)
     branch_sha: str | None = None
     head_sha: str | None = None
     for line in listed.stdout.decode("utf-8", errors="replace").splitlines():
@@ -291,6 +293,8 @@ def outgoing(runner: GitRunner, remote: str, branch: str) -> Outgoing:
         "log",
         "--format=",
         "--name-only",
+        "--no-ext-diff",
+        "--no-textconv",
         "--no-renames",
         "-z",
         "--diff-merges=first-parent",
@@ -320,7 +324,10 @@ def outgoing(runner: GitRunner, remote: str, branch: str) -> Outgoing:
 def push(runner: GitRunner, remote: str, branch: str, sha: str) -> None:
     """Push exactly ``sha`` to ``refs/heads/<branch>``, without force."""
     done = runner.network(
+        remote,
         "push",
+        "--no-signed",
+        RECEIVE_PACK,
         "--porcelain",
         "--recurse-submodules=no",
         remote,
@@ -335,13 +342,14 @@ def push(runner: GitRunner, remote: str, branch: str, sha: str) -> None:
         )
     if "remote rejected" in text:
         raise GitToolError("the remote refused the push")
-    raise GitToolError("git push failed")
+    raise _failed("git push failed", done)
 
 
 def fetch(runner: GitRunner, remote: str) -> None:
-    done = runner.network("fetch", "--no-tags", "--no-recurse-submodules", remote)
+    plain = ("--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", UPLOAD_PACK)
+    done = runner.network(remote, "fetch", *plain, remote)
     if done.returncode != 0:
-        raise GitToolError("git fetch failed")
+        raise _failed("git fetch failed", done)
 
 
 def remote_repository(runner: GitRunner, remote: str) -> str | None:
