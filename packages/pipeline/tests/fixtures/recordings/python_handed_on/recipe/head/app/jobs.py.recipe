@@ -1,0 +1,42 @@
+# Jobs that hand a loader or a runner on instead of calling it.
+import asyncio
+import pickle
+import subprocess
+from functools import partial
+from subprocess import Popen
+
+
+def queue(broker):
+    broker.setup(deserializer=pickle.loads)
+
+
+def later(pool, command):
+    pool.submit(subprocess.run, command)
+
+
+def both(names):
+    return subprocess.run(map(subprocess.getoutput, names))
+
+
+def bound(command):
+    return partial(Popen, command)
+
+
+def named(data):
+    return getattr(pickle, "loads")(data)
+
+
+async def shell(command):
+    return await asyncio.create_subprocess_shell(command)
+
+
+class Loader(pickle.Unpickler):
+    pass
+
+
+def is_running(job: Popen) -> bool:
+    return isinstance(job, Popen) and job.poll() is None
+
+
+def dump(job):
+    return pickle.dumps(job)

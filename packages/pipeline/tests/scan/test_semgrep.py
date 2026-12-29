@@ -33,6 +33,7 @@ from crossguard_pipeline.types import ChangedFile, ReviewContext
 
 RECORDINGS = Path(__file__).resolve().parent.parent / "fixtures" / "recordings"
 FINDINGS = RECORDINGS / "python_findings"
+HANDED_ON = RECORDINGS / "python_handed_on"
 COVERAGE = RECORDINGS / "python_coverage"
 NO_EXTRA_RULES = ScanConfig(semgrep_rule_dirs=())
 
@@ -187,6 +188,25 @@ def test_recorded_findings_ignore_nosemgrep_and_keep_cwe_order(tmp_path: Path) -
     }
     assert run.base is not None and run.base.status is RunStatus.OK
     assert [r.lines for r in run.base.results] == [(5, 5)]
+
+
+def test_a_loader_or_a_runner_that_is_handed_on_is_reported_once(tmp_path: Path) -> None:
+    """Not reported: the annotation, the ``isinstance`` and ``pickle.dumps`` at the end."""
+    run, replay = _semgrep(_ctx(HANDED_ON, tmp_path), HANDED_ON)
+    assert replay.mismatches == []
+    assert run.head is not None and run.head.status is RunStatus.OK
+    found = sorted(
+        (r.lines, r.rule_id.removeprefix("crossguard.python."), r.cwes) for r in run.head.results
+    )
+    assert found == [
+        ((10, 10), "loader-as-value", ("CWE-502",)),
+        ((14, 14), "runner-as-value", ("CWE-78",)),
+        ((18, 18), "runner-as-value", ("CWE-78",)),
+        ((22, 22), "runner-as-value", ("CWE-78",)),
+        ((26, 26), "loader-as-value", ("CWE-502",)),
+        ((30, 30), "async-shell", ("CWE-78",)),
+        ((33, 33), "loader-as-value", ("CWE-502",)),
+    ]
 
 
 def test_sarif_refs_point_at_the_matching_result(tmp_path: Path) -> None:

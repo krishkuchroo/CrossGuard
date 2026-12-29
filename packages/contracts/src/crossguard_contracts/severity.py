@@ -94,7 +94,8 @@ DEFAULT_SEVERITY_MAP = SeverityMap(
         _sast_high("CWE-295", CweCategory.OTHER),
     ],
     # Bandit's findings for a line that only imports pickle or subprocess. An import runs nothing,
-    # and what is done with the module is reported by rules of its own.
+    # and what is done with the module has rules of its own, also when a function of it is only
+    # handed on (the package's own Semgrep rules). A few uses are reported by none: README.
     tool_rated=[
         ToolRatedRule(tool="bandit", rule_id="B403"),
         ToolRatedRule(tool="bandit", rule_id="B404"),
