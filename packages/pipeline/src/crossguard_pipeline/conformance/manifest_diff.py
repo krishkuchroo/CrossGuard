@@ -234,6 +234,16 @@ def _tools(path: str, key: str, base: McpServer, head: McpServer, out: _Out) -> 
     out.append(ManifestChange(path, _T if h < b else _L, key))
 
 
+def _asks_first(path: str, key: str, base: McpServer, head: McpServer, out: _Out) -> None:
+    """Loosened when a tool the head still has is no longer marked. A marked tool that is gone
+    from the server altogether is seen by ``_tools``."""
+    b, h = set(base.asks_first), set(head.asks_first)
+    if (b - h) & head.tools.keys():
+        out.append(ManifestChange(path, _L, key))
+    elif h - b:
+        out.append(ManifestChange(path, _T, key))
+
+
 _MCP_SERVER_TABLE: Mapping[str, _Handler[McpServer]] = {
     "name": _same,
     "image": _any_change(lambda s: s.image),
@@ -241,6 +251,7 @@ _MCP_SERVER_TABLE: Mapping[str, _Handler[McpServer]] = {
     "mounts": _shrink(_mount_set),
     "egress": _shrink(lambda s: s.egress),
     "tools": _tools,
+    "asks_first": _asks_first,
 }
 
 

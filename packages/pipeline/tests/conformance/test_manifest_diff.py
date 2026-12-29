@@ -214,6 +214,11 @@ CASES: list[tuple[str, Callable[[Doc], None], list[tuple[str, ManifestDirection,
         [("agent.profiles.*.mcp_servers.*.egress", T, "default/issues")],
     ),
     (
+        "mark an MCP tool as one that asks first",
+        lambda d: _server(d).update(asks_first=["view_issue"]),
+        [("agent.profiles.*.mcp_servers.*.asks_first", T, "default/issues")],
+    ),
+    (
         "add a production surface rule",
         lambda d: d["surfaces"].append({"pattern": "tests/fixtures/**", "surface": "production"}),
         [("surfaces", T, "")],
@@ -461,3 +466,33 @@ def test_the_bounded_reader_gives_what_the_contract_reader_gives() -> None:
     with pytest.raises(ValueError):
         load_manifest(b"")
     assert parse_manifest(b"") is None
+
+
+def _asking(tools: str, asks_first: str) -> Callable[[Doc], None]:
+    def mutate(doc: Doc) -> None:
+        pinned = {name: "1" * 64 for name in tools.split()}
+        _server(doc).update(tools=pinned, asks_first=asks_first.split())
+
+    return mutate
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "expected"),
+    [
+        (("click look", "click"), ("click look", ""), [("asks_first", L)]),
+        (("click look", "click"), ("click look", "look"), [("asks_first", L)]),
+        (("click look", "click"), ("click look", "look click"), [("asks_first", T)]),
+        (("click type", "click type"), ("click type", "type click"), []),
+        (("click look", "click"), ("look", ""), [("tools", T)]),
+        (("click type", "click type"), ("type", ""), [("asks_first", L), ("tools", T)]),
+        (("look", ""), ("click look", ""), [("tools", L)]),
+    ],
+)
+def test_a_tool_that_no_longer_asks_is_loosening(
+    base: tuple[str, str],
+    head: tuple[str, str],
+    expected: list[tuple[str, ManifestDirection]],
+) -> None:
+    found = compare_manifest_sources(_variant(_asking(*base)), _variant(_asking(*head)))
+    prefix = "agent.profiles.*.mcp_servers.*."
+    assert [(c.field_path.removeprefix(prefix), c.direction) for c in found] == expected
