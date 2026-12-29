@@ -84,8 +84,8 @@ class AnswerRefusal(StrEnum):
     OVERLAPPING_RANGES = "overlapping-ranges"
     UNUSABLE_CHARACTER = "unusable-character"
     """A new line holds a line end, a character nobody sees (``unseen``), the
-    mark the input shows for one, or, outside strings and comments, a letter
-    that is not ASCII and is in no name of the head file."""
+    mark the input shows for one, or, outside strings and comments, anything
+    that is not ASCII but a name the file has now and had at the merge base."""
     COPIED_LINE_NUMBER = "copied-line-number"
     """A new line starts with a number and a tab, as the input shows lines."""
     COPIED_AS_SHOWN = "copied-as-shown"
@@ -105,15 +105,23 @@ class HeadFile:
     """Every line with the line end it has in the file."""
     first: int
     last: int
+    known: frozenset[str] = frozenset()
+    """The names that are not ASCII and that the file has now and had at the
+    merge base. Only these can stand in the code of a new line."""
 
     @classmethod
-    def of(cls, path: str, data: bytes, shown: tuple[int, int]) -> Self | None:
+    def of(
+        cls, path: str, data: bytes, shown: tuple[int, int], base: bytes | None = None
+    ) -> Self | None:
         """The file, or ``None`` when no diff could name its lines safely.
 
         That is a file that is not UTF-8, one without the lines ``shown``, and
         one with a carriage return that does not stand before a line feed.
         The input counts a line there in a Python file and ``git`` does not,
         so a number would mean two different lines.
+
+        ``base`` is the same file at the merge base, which the pull request
+        cannot write. Without it, or when it cannot be read, no name is known.
         """
         pieces = data.splitlines(keepends=True)
         if any(piece.endswith(b"\r") for piece in pieces):
@@ -125,7 +133,9 @@ class HeadFile:
             lines = tuple(piece.decode("utf-8") for piece in pieces)
         except UnicodeDecodeError:
             return None
-        return cls(path=path, lines=lines, first=first, last=last)
+        old = () if base is None else base.decode("utf-8", "replace").splitlines(keepends=True)
+        known = _names(lines) & _names(old) if old else frozenset[str]()
+        return cls(path=path, lines=lines, first=first, last=last, known=known)
 
     def can_change(self, first: int, last: int, limit: int) -> bool:
         """Whether a diff of at most ``limit`` bytes can change one of the lines
@@ -187,32 +197,47 @@ def _tokens(lines: Sequence[str]) -> list[tokenize.TokenInfo] | None:
         return None
 
 
-def _foreign_code(head: HeadFile, changes: Sequence[_Change]) -> bool:
-    """Whether the patched file has, outside strings and comments, a character
-    that is neither ASCII nor in a name of the head file. Two letters that look
-    alike are two names.
+def _names(lines: Sequence[str]) -> frozenset[str]:
+    """The names in the code of a Python file that are not ASCII; none when it
+    cannot be read as Python's tokens."""
+    tokens = _tokens(lines) or ()
+    names = (token.string for token in tokens if token.type == tokenize.NAME)
+    return frozenset(name for name in names if not name.isascii())
 
-    Both files are read as Python's tokens, since only the whole file says
-    where a string ends. When one cannot be read so, every such character
-    of a new line counts as code. For a file that is not Python nothing is told.
+
+def _foreign_code(head: HeadFile, changes: Sequence[_Change]) -> bool:
+    """Whether a new line has, outside strings and comments, anything that is
+    neither ASCII nor one of ``head.known``, or a change makes code of an old
+    line that was text and holds such a thing. Two letters that look alike are
+    two names.
+
+    The patched file is read as Python's tokens, since only the whole file
+    says where a string ends. When it cannot be read so, or the head file
+    cannot, every character of a new line counts as code. For a file that is
+    not Python nothing is told.
     """
     lines: list[str] = []
+    new: set[int] = set()
     at = 0
     for change in changes:
-        lines += [*head.lines[at : change.start], *change.new]
+        lines += head.lines[at : change.start]
+        new.update(range(len(lines) + 1, len(lines) + 1 + len(change.new)))
+        lines += change.new
         at = change.end
     lines += head.lines[at:]
     if all(line.isascii() for line in lines):
         return False
     if not is_python_file(head.path, "".join(head.lines[:1]).encode("utf-8")):
         return False
-    before, tokens = _tokens(head.lines), _tokens(lines)
-    if before is None or tokens is None:
+    tokens = _tokens(lines)
+    if tokens is None or _tokens(head.lines) is None:
         return not all(line.isascii() for change in changes for line in change.new)
-    names = (token.string for token in before if token.type == tokenize.NAME)
-    known = set("".join(names))
-    code = (token.string for token in tokens if token.type not in _TEXT_TOKENS)
-    return any(not (char.isascii() or char in known) for text in code for char in text)
+    there = _names(head.lines)
+    return any(
+        token.string not in (head.known if token.start[0] in new else there)
+        for token in tokens
+        if token.type not in _TEXT_TOKENS and not token.string.isascii()
+    )
 
 
 def _change(head: HeadFile, edit: LineEdit) -> _Change | AnswerRefusal:
