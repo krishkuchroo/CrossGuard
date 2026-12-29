@@ -27,6 +27,7 @@ from crossguard_contracts import (
     PolicyOutcome,
     ProofTest,
     RunRecord,
+    SinkKind,
     SurfaceClass,
     Verdict,
     match_path,
@@ -243,6 +244,22 @@ def test_route_requirements_are_trust_anchors() -> None:
     )
     assert manifest.trust_anchors.auth_dependencies == []
     assert manifest.effective_trust_anchors().auth_dependencies == ["app.auth.need"]
+
+
+def test_sanitizer_kinds_belong_to_trusted_sanitizers() -> None:
+    anchors = {"trusted_sanitizers": ["app.clean"], "sanitizer_kinds": {"app.clean": ["path"]}}
+    manifest = Manifest.model_validate({"trust_anchors": anchors})
+    assert manifest.effective_trust_anchors().sanitizer_kinds == {"app.clean": [SinkKind.PATH]}
+    assert Manifest.model_validate({}).trust_anchors.sanitizer_kinds == {}
+    refusals: list[dict[str, list[str]]] = [
+        {"app.other": ["path"]},
+        {"app.clean": []},
+        {"app.clean": ["path", "path"]},
+        {"app.clean": ["html"]},
+    ]
+    for refused in refusals:
+        with pytest.raises(ValidationError):
+            Manifest.model_validate({"trust_anchors": anchors | {"sanitizer_kinds": refused}})
 
 
 def test_public_routes_default_to_none_and_reject_duplicates() -> None:

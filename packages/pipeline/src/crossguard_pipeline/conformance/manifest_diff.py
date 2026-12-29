@@ -321,6 +321,9 @@ _GATE_TABLE: Mapping[str, _Handler[Gate]] = {
 
 _TRUST_ANCHORS_TABLE: Mapping[str, _Handler[TrustAnchors]] = {
     "trusted_sanitizers": _shrink(lambda t: t.trusted_sanitizers),
+    "sanitizer_kinds": _shrink(
+        lambda t: [(name, kind) for name, kinds in t.sanitizer_kinds.items() for kind in kinds]
+    ),
     "auth_dependencies": _grow(lambda t: t.auth_dependencies),
 }
 

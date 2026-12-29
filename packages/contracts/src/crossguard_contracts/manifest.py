@@ -111,11 +111,42 @@ class ArchRule(Contract):
     enforce: Enforce
 
 
+class SinkKind(StrEnum):
+    """What a value is put into. A sanitizer makes a value safe for some of these, not for all."""
+
+    SQL = "sql"
+    PROCESS = "process"
+    DESERIALISATION = "deserialisation"
+    YAML = "yaml"
+    CODE_EVAL = "code_eval"
+    PATH = "path"
+    URL = "url"
+
+
 class TrustAnchors(Contract):
     """Qualified names whose default-branch definitions the pipeline hashes."""
 
     trusted_sanitizers: list[str] = Field(default_factory=list[str])
     auth_dependencies: list[str] = Field(default_factory=list[str])
+    sanitizer_kinds: dict[str, list[SinkKind]] = Field(
+        default_factory=dict[str, list[SinkKind]],
+        description=(
+            "For a name in trusted_sanitizers, what its result is safe for. "
+            "A sanitizer without an entry confirms nothing."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _kinds_belong_to_trusted_sanitizers(self) -> Self:
+        unknown = sorted(self.sanitizer_kinds.keys() - set(self.trusted_sanitizers))
+        if unknown:
+            raise ValueError(f"sanitizer_kinds names no trusted sanitizer: {unknown}")
+        for name, kinds in self.sanitizer_kinds.items():
+            if not kinds or len(set(kinds)) != len(kinds):
+                raise ValueError(
+                    f"sanitizer_kinds of {name!r} must list each kind once, at least one"
+                )
+        return self
 
 
 class Trust(Contract):
@@ -321,6 +352,7 @@ class Manifest(VersionedContract):
         return TrustAnchors(
             trusted_sanitizers=list(dict.fromkeys(self.trust_anchors.trusted_sanitizers)),
             auth_dependencies=list(auth),
+            sanitizer_kinds=self.trust_anchors.sanitizer_kinds,
         )
 
     def surface_for(self, path: str) -> SurfaceClass:
