@@ -32,7 +32,9 @@ from crossguard_contracts import (
 from crossguard_pipeline import ChangedFile, LLMError, LLMErrorKind, LLMRequest, LLMResponse
 from crossguard_pipeline.patch_requests import (
     DEFAULT_PATCH_BUDGET_S,
+    MAX_ANSWER_BYTES,
     MAX_DIFF_BYTES,
+    MAX_LINE,
     MAX_PATCH_CALLS,
     AnswerRefusal,
     NotAsked,
@@ -462,7 +464,8 @@ def test_the_options_can_only_lower_the_cap(tmp_path: Path, calls: int, requests
     ("answer", "word"),
     [
         (_patch("other:0"), AnswerRefusal.OTHER_FINDING),
-        (_patch(ID, new="+" * MAX_DIFF_BYTES), AnswerRefusal.TOO_LARGE),
+        (_patch(ID, new="+" * MAX_ANSWER_BYTES), AnswerRefusal.TOO_LARGE),
+        (_patch(ID, new="x" * (MAX_LINE + 1)), AnswerRefusal.LINE_TOO_LONG),
         (_patch(ID, line=3, last=2), AnswerRefusal.REVERSED_RANGE),
         (_patch(ID, line=LINE + 11), AnswerRefusal.OUTSIDE_SHOWN_LINES),
         (_patch(ID, new=SINK), AnswerRefusal.CHANGES_NOTHING),

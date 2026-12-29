@@ -12,6 +12,7 @@ properties of ``_hold``.
 from __future__ import annotations
 
 import ast
+import dataclasses
 import difflib
 import json
 import logging
@@ -147,7 +148,14 @@ HOLDS = PatchSandboxResult(
     proof_passed_after=True,
 )
 ORDER = list(CHECK_ORDER)
-NET_NEW_ORDER = [*ORDER[:6], "patch.sandbox", "patch.original-finding"]
+BEFORE_RECHECK = ORDER.index("patch.original-finding")
+NET_NEW_ORDER = [
+    *ORDER[:BEFORE_RECHECK],
+    "patch.protection",
+    "patch.sandbox",
+    "patch.original-finding",
+]
+MAY_SUGGEST = {"patch.original-finding", "patch.protection"}
 DIFF_MARKER = "MARKER_DIFF_5521"
 PROOF_MARKER = "MARKER_PROOF_6632"
 TOOL_MARKER = "MARKER_TOOL_7743"
@@ -432,7 +440,10 @@ def _hold(patches: Sequence[PatchVerification], sandbox: FakePatchSandbox) -> No
         assert set(names) <= set(ORDER) and len(names) == len(set(names))
         assert {check.detail for check in patch.checks} <= KNOWN_DETAILS
         failed = [check for check in patch.checks if not check.passed]
-        assert len(failed) <= 1 and failed == [c for c in patch.checks[-1:] if not c.passed]
+        if patch.unverified_suggestion:
+            assert failed == list(patch.checks[-len(failed) :])
+        else:
+            assert len(failed) <= 1 and failed == [c for c in patch.checks[-1:] if not c.passed]
         if patch.proof_holds is True:
             assert patch.accepted is True and patch.proof is not None
         if patch.proof is None:
@@ -441,8 +452,8 @@ def _hold(patches: Sequence[PatchVerification], sandbox: FakePatchSandbox) -> No
             assert patch.proof_holds is not None
         if patch.unverified_suggestion:
             assert patch.accepted is False
-            assert names[-1] == "patch.original-finding" and "patch.sandbox" not in names
-            assert len(names) == 7 and patch.proof is None
+            assert {check.name for check in failed} <= MAY_SUGGEST
+            assert "patch.sandbox" not in names and patch.proof is None
         if patch.accepted:
             assert sorted(names) == sorted(ORDER)
             assert all(check.passed for check in patch.checks)
@@ -498,12 +509,18 @@ def _stopped(
     assert patch.unverified_suggestion is False
 
 
-def _suggested(patch: PatchVerification, detail: str) -> None:
+def _suggested(
+    patch: PatchVerification, detail: str, *, guard: bool = False, net_new: bool = False
+) -> None:
     """``patch`` passed every check up to the re-check, which no check could
-    confirm: an unverified suggestion, never accepted."""
-    assert [check.name for check in patch.checks] == ORDER[:7]
-    assert [check.passed for check in patch.checks] == [True] * 6 + [False]
-    assert _lines(patch)[-1] == ("patch.original-finding", False, detail)
+    confirm: an unverified suggestion, never accepted. ``guard``: it also
+    changes something that protects the code. ``net_new``: a finding of the
+    model's own, whose re-check comes last."""
+    failed = [("patch.original-finding", False, detail)]
+    if guard:
+        failed.append(("patch.protection", False, "changes-a-guard"))
+    passed = [*ORDER[:BEFORE_RECHECK], *(["patch.protection"] if net_new else [])]
+    assert _lines(patch) == [(name, True, "") for name in passed] + failed
     assert patch.accepted is False
     assert patch.unverified_suggestion is True
     assert patch.proof is None and patch.proof_holds is None
@@ -721,7 +738,7 @@ def test_a_call_put_behind_if_false_is_an_unverified_suggestion_and_gets_no_sand
 ) -> None:
     disabled = HEAD.replace(BUILT, "    if False:\n    " + BUILT)
     patch, sandbox = _one(tmp_path, disabled)
-    _suggested(patch, "excluded-form")
+    _suggested(patch, "excluded-form", guard=True)
     assert sandbox.requests == []
 
 
@@ -786,7 +803,7 @@ def test_a_patch_that_removes_the_route_is_an_unverified_suggestion(tmp_path: Pa
     sandbox = FakePatchSandbox(PASSING)
     gone = HEAD_ADMIN.replace('@router.get("/secrets")\n', "")
     (patch,) = _stage(ctx, (finding,), (_route_proposal(finding, gone),), sandbox)
-    _suggested(patch, "route-gone")
+    _suggested(patch, "route-gone", guard=True)
     assert sandbox.requests == []
 
 
@@ -879,20 +896,20 @@ def test_a_proof_that_holds_counts_for_nothing_when_the_patch_was_not_applied(
 
 def test_without_a_proof_a_finding_of_the_model_is_at_most_a_suggestion(tmp_path: Path) -> None:
     patch, sandbox = _net_new_run(tmp_path, HOLDS, proofs=())
-    _suggested(patch, "no-check-available")
+    _suggested(patch, "no-check-available", net_new=True)
     assert sandbox.requests == []
 
 
 def test_a_proof_for_another_finding_is_not_used(tmp_path: Path) -> None:
     patch, sandbox = _net_new_run(tmp_path, HOLDS, proofs=(_proof("nn2:0"),))
-    _suggested(patch, "no-check-available")
+    _suggested(patch, "no-check-available", net_new=True)
     assert sandbox.requests == []
 
 
 def test_a_proof_whose_path_now_exists_at_the_head_is_refused_again(tmp_path: Path) -> None:
     extra = {PROOF_PATH: "def test_old():\n    pass\n"}
     patch, sandbox = _net_new_run(tmp_path, HOLDS, extra_head=extra)
-    _suggested(patch, "no-check-available")
+    _suggested(patch, "no-check-available", net_new=True)
     assert sandbox.requests == []
 
 
@@ -1173,7 +1190,11 @@ def test_an_exception_while_the_proof_is_picked_refuses_and_sends_nothing(
 
     monkeypatch.setattr(verification, "_usable_proof", broken)
     patch, sandbox = _net_new_run(tmp_path, HOLDS)
-    assert [check.name for check in patch.checks] == [*ORDER[:6], "patch.original-finding"]
+    assert [check.name for check in patch.checks] == [
+        *ORDER[:BEFORE_RECHECK],
+        "patch.protection",
+        "patch.original-finding",
+    ]
     assert _lines(patch)[-1] == ("patch.original-finding", False, "check-error")
     assert patch.accepted is False and patch.unverified_suggestion is False
     assert patch.proof is None and sandbox.requests == []
@@ -1370,13 +1391,184 @@ def test_a_result_is_a_suggestion_only_when_every_earlier_check_passed() -> None
     trail_type = getattr(verification, "_Trail")  # noqa: B009
     built = getattr(verification, "_built")  # noqa: B009
     unconfirmed = Check(name="patch.original-finding", passed=False, detail="excluded-form")
-    passed = [Check(name=name, passed=True) for name in ORDER[:6]]
+    passed = [Check(name=name, passed=True) for name in ORDER[:BEFORE_RECHECK]]
     good = built(proposal, trail_type(checks=[*passed, unconfirmed], no_confirming_check=True))
     assert good.unverified_suggestion is True and good.accepted is False
     broken = [*passed[:3], Check(name="patch.place", passed=False), *passed[4:], unconfirmed]
     bad = built(proposal, trail_type(checks=broken, no_confirming_check=True))
     assert bad.unverified_suggestion is False and bad.accepted is False
-    short = built(proposal, trail_type(checks=[Check(name=n, passed=True) for n in ORDER[:7]]))
+    short = built(proposal, trail_type(checks=[Check(name=n, passed=True) for n in ORDER[:-1]]))
     assert short.accepted is False
-    doubled = [Check(name=n, passed=True) for n in [*ORDER[:7], ORDER[0]]]
+    doubled = [Check(name=n, passed=True) for n in [*ORDER[:-1], ORDER[0]]]
     assert built(proposal, trail_type(checks=doubled)).accepted is False
+
+
+# ------------------------------------------------------------------ what a patch may not take along
+
+
+ADMIN_ONLY = """import json
+import logging
+
+from flask import Flask, abort, request
+from flask_login import current_user, login_required
+
+app = Flask(__name__)
+
+
+@app.route("/users")
+@login_required
+def find(cur, name):
+    if not current_user.is_admin:
+        abort(403)
+    cur.execute("select id from users where name = '" + name + "'")
+    return json.dumps(cur.fetchall())
+"""
+CALL = """    cur.execute("select id from users where name = '" + name + "'")\n"""
+BOUND = """    cur.execute("select id from users where name = %s", (name,))\n"""
+REPAIRED = ADMIN_ONLY.replace(CALL, BOUND)
+
+
+def _besides(tmp_path: Path, after: str, *, base: str | None = None) -> PatchVerification:
+    ctx = _ctx(tmp_path, {PATH: ADMIN_ONLY})
+    if base is not None:
+        _write(tmp_path / "base", {PATH: base})
+        _write(tmp_path / "default", {PATH: base})
+        ctx = dataclasses.replace(ctx, changed_files=(ChangedFile(path=PATH, status="modified"),))
+    findings = _scan(ctx)
+    proposal = _proposal(_target(findings), after, before=ADMIN_ONLY)
+    sandbox = FakePatchSandbox(PASSING)
+    (patch,) = _stage(ctx, findings, (proposal,), sandbox)
+    assert len(sandbox.requests) == patch.accepted
+    return patch
+
+
+@pytest.mark.parametrize("known", [None, REPAIRED], ids=["a new file", "a file that was there"])
+def test_the_repair_alone_is_accepted(tmp_path: Path, known: str | None) -> None:
+    assert _besides(tmp_path, REPAIRED, base=known).accepted is True
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "detail"),
+    [
+        ("    if not current_user.is_admin:\n        abort(403)\n", "", "changes-a-guard"),
+        ("if not current_user", "if current_user", "changes-a-guard"),
+        ("@login_required\n", "", "changes-a-guard"),
+        ("@login_required\n", '@app.route("/public")\n', "changes-a-guard"),
+        (BOUND, "    current_user.is_admin = True\n" + BOUND, "changes-a-guard"),
+        ("name = %s", "name = %s or 1 = 1", "changes-the-query"),
+        (BOUND, BOUND + "    logging.getLogger(name)\n", "adds-unlisted-call"),
+        ("import json\n", "import json\n\nDEBUG = request\n", "outside-window"),
+    ],
+)
+def test_a_repair_that_does_one_thing_more_is_not_accepted(
+    tmp_path: Path, old: str, new: str, detail: str
+) -> None:
+    assert old in REPAIRED
+    patch = _besides(tmp_path, REPAIRED.replace(old, new), base=REPAIRED)
+    assert patch.accepted is False
+    assert _lines(patch)[-1][1:] == (False, detail)
+    assert patch.unverified_suggestion is (detail != "outside-window")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '__loader__.set_data("data/x", b"x")',
+        'logging.os.remove("data/x")',
+        "logging.sys.exit(0)",
+        "raise SystemExit(0) if name else None",
+        "app.config.from_pyfile(name)",
+        "return app.jinja_env.from_string(name).render()",
+    ],
+)
+def test_a_refused_call_in_another_spelling_is_refused(tmp_path: Path, line: str) -> None:
+    patch = _besides(tmp_path, REPAIRED.replace(BOUND, f"{BOUND}    {line}\n"))
+    assert _lines(patch)[-1][0] == "patch.added-lines"
+    assert patch.accepted is False and patch.unverified_suggestion is False
+
+
+SAFE_ADMIN = """from fastapi import APIRouter, Depends
+from zzapp.auth.deps import require_admin
+
+router = APIRouter(prefix="/admin")
+
+
+@router.get("/users")
+def users(cur, name, user=Depends(require_admin)):
+    cur.execute("select id from users where name = %s", (name,))
+    return cur.fetchall()
+"""
+BUILT_ADMIN = SAFE_ADMIN.replace('= %s", (name,))', '= \'" + name + "\'")')
+OPEN_ADMIN = SAFE_ADMIN.replace(", user=Depends(require_admin)", "")
+
+
+def _admin(tmp_path: Path, head: str) -> ReviewContext:
+    ctx = _ctx(tmp_path, {ADMIN_PATH: head}, base={**APP, ADMIN_PATH: SAFE_ADMIN}, manifest=RULES)
+    changed = (ChangedFile(path=ADMIN_PATH, status="modified"),)
+    return dataclasses.replace(ctx, changed_files=changed)
+
+
+def test_a_repair_of_another_finding_may_not_open_a_route(tmp_path: Path) -> None:
+    ctx = _admin(tmp_path, BUILT_ADMIN)
+    findings = (*_scan(ctx), *stages.manifest_checks(ctx))
+    target = _target(findings)
+    proposals = [_proposal(target, after, before=BUILT_ADMIN) for after in (SAFE_ADMIN, OPEN_ADMIN)]
+    kept, opened = _stage(ctx, findings, proposals, FakePatchSandbox(PASSING))
+    assert kept.accepted is True
+    _stopped(opened, "patch.manifest", "new-route-violation")
+
+
+def test_a_repair_may_not_change_the_module_of_a_trust_anchor(tmp_path: Path) -> None:
+    deps = DEPS.replace(GUARD, "") + "\n\n" + SMALL
+    ctx = _ctx(tmp_path, {"zzapp/auth/deps.py": deps}, base=APP, manifest=RULES)
+    findings = _scan(ctx)
+    fixed = deps.replace(BUILT, PARAMETERISED)
+    proposal = _proposal(_target(findings), fixed, before=deps)
+    (patch,) = _stage(ctx, findings, (proposal,), FakePatchSandbox(PASSING))
+    _stopped(patch, "patch.manifest", "changes-trust-anchor")
+
+
+@pytest.mark.parametrize("mark", ["nosec", "nosemgrep", "gitleaks:allow"])
+def test_a_repair_may_not_hide_a_line_from_a_scanner(tmp_path: Path, mark: str) -> None:
+    patch, _ = _one(tmp_path, HEAD.replace(BUILT, PARAMETERISED.rstrip("\n") + f"  # {mark}\n"))
+    _stopped(patch, "patch.manifest", "adds-suppression")
+
+
+def test_a_repair_of_a_route_may_not_add_a_statement(tmp_path: Path) -> None:
+    ctx = _admin(tmp_path, OPEN_ADMIN)
+    findings = (*_scan(ctx), *stages.manifest_checks(ctx))
+    (finding,) = [f for f in findings if f.kind is FindingKind.ROUTE_AUTH_VIOLATION]
+    line = '    cur.execute("select id from users where name = %s", (name,))\n'
+    more = SAFE_ADMIN.replace(line, line + "    cur.callproc(f'{name}')\n")
+    proposals = [_proposal(finding, after, before=OPEN_ADMIN) for after in (SAFE_ADMIN, more)]
+    guarded, added = _stage(ctx, findings, proposals, FakePatchSandbox(PASSING))
+    assert guarded.accepted is True
+    _stopped(added, "patch.original-finding", "adds-risky-call")
+
+
+def test_a_repair_of_a_finding_of_the_model_may_not_add_a_statement_elsewhere(
+    tmp_path: Path,
+) -> None:
+    line = "    return record\n"
+    more = LEDGER_FIXED.replace(line, line + "    blob.callproc(f'{record}')\n")
+    patch, sandbox = _net_new_run(tmp_path, HOLDS, after=more)
+    _stopped(patch, "patch.original-finding", "adds-risky-call")
+    assert sandbox.requests == []
+
+
+def test_and_beside_its_own_line_such_a_statement_makes_it_a_suggestion(tmp_path: Path) -> None:
+    line = "    return record\n"
+    more = LEDGER_FIXED.replace(line, "    blob.callproc(f'{record}')\n" + line)
+    patch, sandbox = _net_new_run(tmp_path, HOLDS, after=more)
+    assert _lines(patch)[-1] == ("patch.protection", False, "adds-unlisted-call")
+    assert patch.unverified_suggestion is True and sandbox.requests == []
+
+
+def test_a_repair_of_a_finding_of_the_model_that_touches_a_guard_gets_no_sandbox_run(
+    tmp_path: Path,
+) -> None:
+    other = LEDGER_FIXED.replace("return record", "return None")
+    patch, sandbox = _net_new_run(tmp_path, HOLDS, after=other)
+    assert _lines(patch)[-1] == ("patch.protection", False, "changes-a-guard")
+    assert patch.unverified_suggestion is True and patch.proof is None
+    assert sandbox.requests == []

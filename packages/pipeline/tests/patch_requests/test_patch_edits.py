@@ -21,11 +21,13 @@ from crossguard_pipeline.patch_requests import (
     MAX_ANSWER_BYTES,
     MAX_DIFF_BYTES,
     MAX_EDITS,
+    MAX_LINE,
     AnswerRefusal,
     HeadFile,
     PatchAnswer,
     parse_patch,
 )
+from crossguard_pipeline.summary import CUT_MARK, inert
 
 ID = "aaa111:0"
 PATH = "app/db.py"
@@ -438,18 +440,29 @@ def test_an_answer_that_changes_nothing_is_refused(edits: tuple[Edit, ...]) -> N
 
 
 def test_the_size_caps() -> None:
-    assert _refusal(_answer((3, 3, ["x" * MAX_DIFF_BYTES]))) is AnswerRefusal.TOO_LARGE
+    assert _refusal(_answer((3, 3, ["x"] * MAX_DIFF_BYTES))) is AnswerRefusal.TOO_LARGE
     # A small answer can still give a large diff: a deletion repeats every line.
     long = b"".join(b"%06d%s\n" % (n, b"x" * 60) for n in range(400))
     assert _refusal(_answer((1, 400, [])), _head(long)) is AnswerRefusal.TOO_LARGE
-    assert _refusal(_answer((3, 3, ["x" * MAX_ANSWER_BYTES]))) is AnswerRefusal.TOO_LARGE
-    fits = "    # " + "é" * ((MAX_DIFF_BYTES - 400) // 2)
-    assert len(_diff((3, 3, [fits])).encode("utf-8")) <= MAX_DIFF_BYTES
     # Fewer characters than the cap has bytes, and more bytes than it.
-    assert (
-        _refusal(_answer((3, 3, ["    # " + "é" * (MAX_DIFF_BYTES - 400)])))
-        is AnswerRefusal.TOO_LARGE
-    )
+    line = "    # " + "é" * 150
+    fits = _diff((3, 3, [line] * 60))
+    assert len(fits.encode("utf-8")) <= MAX_DIFF_BYTES
+    wide = [line] * 70
+    assert sum(len(text) + 2 for text in wide) < MAX_DIFF_BYTES
+    assert _refusal(_answer((3, 3, wide))) is AnswerRefusal.TOO_LARGE
+
+
+def test_a_new_line_is_no_longer_than_what_the_summary_shows_of_it() -> None:
+    line = "x" * MAX_LINE
+    assert f"+{line}\n" in _diff((3, 3, [line]))
+    assert CUT_MARK not in inert("+" + line)
+    assert CUT_MARK in inert("+" + line + "x")
+    assert _refusal(_answer((3, 3, [line + "x"]))) is AnswerRefusal.LINE_TOO_LONG
+    # A long line that was there may stay.
+    old = _head(b"a = 1\n" + line.encode() + b"xx\n")
+    kept = parse_patch(_answer((1, 2, ["a = 2", line + "xx"])), ID, old)
+    assert isinstance(kept, PatchProposal)
 
 
 def test_an_answer_over_the_cap_is_not_read_even_when_the_rest_is_blanks() -> None:

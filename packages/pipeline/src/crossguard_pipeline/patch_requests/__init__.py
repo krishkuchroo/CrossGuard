@@ -12,7 +12,7 @@ The two system prompts are not exported from here: other packages may record
 a prompt's version name and nothing of its text.
 """
 
-from .edits import MAX_EDITS, AnswerRefusal, HeadFile, LineEdit, PatchAnswer
+from .edits import MAX_EDITS, MAX_LINE, AnswerRefusal, HeadFile, LineEdit, PatchAnswer
 from .material import (
     CHANGE_KEY,
     REQUIRES_KEY,
@@ -57,6 +57,7 @@ __all__ = [
     "MAX_ANSWER_BYTES",
     "MAX_DIFF_BYTES",
     "MAX_EDITS",
+    "MAX_LINE",
     "MAX_PATCH_CALLS",
     "MAX_PROOF_CALLS",
     "MAX_PROOF_SOURCE_BYTES",

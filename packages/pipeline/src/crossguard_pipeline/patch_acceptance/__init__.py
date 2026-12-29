@@ -14,15 +14,20 @@ The order in which the checks can run, and why:
    compare the patched file, so the patch has to be applied before them.
 3. ``check_place``: what was really changed, and where.
 4. ``check_added_lines``: what the changed file now holds that it did not.
-5. ``rescan``: the scanners on the patched tree.
-6. ``recheck_scanner_finding`` or ``recheck_route_finding``: the original
+5. ``check_manifest``: the rules of the manifest checks on the patched tree.
+6. ``rescan``: the scanners on the patched tree.
+7. ``recheck_scanner_finding`` or ``recheck_route_finding``: the original
    finding on the patched tree.
+8. ``check_protection``: whether what the patch changed besides is on a short
+   list. It refuses nothing; a patch that does not pass it is a suggestion.
 
 A check that did not run, a tool error and a timeout mean not passed.
 """
 
 from .added import check_added_lines
 from .diffread import DiffFile, read_plain_diff
+from .keeps import check_protection
+from .manifest import check_manifest
 from .outcome import NO_CONFIRMING_CHECK, Outcome, PatchCheck, PatchDetail
 from .place import check_place, map_lines
 from .recheck import (
@@ -84,7 +89,9 @@ __all__ = [
     "apply_patch",
     "check_added_lines",
     "check_available",
+    "check_manifest",
     "check_place",
+    "check_protection",
     "check_shape",
     "git_env",
     "is_dependency_file",

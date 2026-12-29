@@ -28,14 +28,27 @@ The model gives line numbers and the new lines, and code builds the unified diff
 - holds a line break or a character nobody sees in a new line: a control or format character, a blank other than the space and the tab, or one that Unicode calls ignorable or that is an empty glyph by its name;
 - holds, outside strings and comments, a letter that is not ASCII and stands in no name of the head file;
 - gives back a line as the input shows it when the line is another one, or starts a line with its number;
+- has a new line of more than 199 characters, since the summary cuts a longer one;
 - replaces lines that end in two different ways, changes nothing, or is too large.
 
 A file with a carriage return inside a line is not asked about, since `git` counts its lines otherwise. Neither is a finding between lines so long that no diff fits.
 
 A diff that code built is checked like any other: it has to pass every acceptance check and then the tests. `PatchRequests.refused_answers` counts the refused answers by reason. `PatchCounts.refused_details` names the check that refused a patch and why, and `unconfirmed_details` says why a suggestion could not be confirmed.
 
+**A patch may not take protection away.** For a finding of every kind it is refused when the patched files break a rule of the manifest that the head does not break: a route without its dependency, a changed trust anchor, a new mark that hides a line from a scanner. After the re-check, code compares the two files statement by statement. The patch is accepted only when each difference is on a short list:
+
+- the reported call, when it is the same query with its values bound, the same command without its shell, or the same document with a safe loader;
+- for a finding of the model's own, another value on the reported line, made of the same names and of listed calls, or a time limit;
+- a new name in a function, or a name after a listed conversion of itself;
+- a new check that ends in an exception or an error answer with fixed words;
+- a dependency the project has, added to a route.
+
+Every other patch is a suggestion for a person, with the reason in the summary: it changes a guard, changes the query, adds a call that is not on the list, or changes other code. No agent gets it, and the tests are not run on it.
+
 Known limits:
 
+- Good repairs become suggestions as well: a `return` that is part of the fix, a condition added to a query, a `try` around a conversion, a helper of the project that is called.
+- A repair in a module that defines a trust anchor is refused, since the anchor stands for its whole module.
 - The model is told slightly less than the check of the place accepts: a line added before the first of these lines passes. And a blank line added or deleted beside an equal one can count as the last of them, so it can be refused at the edge.
 - `abort(413)` in a patch is refused, since the table refuses a new call of any function named `abort`.
 - A letter that the head file uses in a name can be used in a new name, also when it looks like a Latin one.
@@ -48,7 +61,9 @@ Known limits:
 - code in another module that changes a local variable or a library this file uses;
 - a value that another module marked as SQL.
 
-**The check of a patch looks at the reported call.** Another call the patch adds is refused when its name starts with `execute`, or when it is given a string built with `%`, `+`, `.format` or an f-string. A value handed over in any other form, such as `callproc(name, ...)`, `.replace`, `.join` or a string built in steps, is not refused.
+**The re-check of a patch looks at the reported call.** Another call the patch adds is refused when its name starts with `execute`, or when it is given a string built with `%`, `+`, `.format` or an f-string. A value handed over in any other form, such as `callproc(name, ...)`, `.replace`, `.join` or a string built in steps, is not refused by it. The comparison of the two files then makes the patch a suggestion.
+
+**A method on the short list is known by its name alone.** A patch can call `x.replace(...)` or `x.strip()` on an object of the project whose method of that name does something else.
 
 Each of these gaps has a test that is expected to fail (`tests/reasons`, `tests/patch_acceptance`). The sentence shown with a dismissal names the first gap as well.
 

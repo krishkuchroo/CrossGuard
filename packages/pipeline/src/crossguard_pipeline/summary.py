@@ -27,6 +27,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from types import MappingProxyType
 
 from crossguard_contracts import (
     CorroborationCheck,
@@ -49,6 +50,7 @@ from .gating import subject_id
 from .gating.commands import IgnoredReason
 from .gating.records import IGNORED_COMMAND
 from .gating.table import OPINION_FALSE_POSITIVE, Row
+from .patch_acceptance.outcome import PatchDetail
 from .scanning.ledger import NOT_PYTHON_NOTE
 from .scanning.model import Scanner
 from .types import CoverageEntry, NotSent, NotSentReason, PatchVerification
@@ -559,8 +561,43 @@ def _patch_item(first_line: str, proposal: PatchProposal) -> list[str]:
     return lines
 
 
-def _patch_section(record: RunRecord) -> _Section:
-    """Patches the model wrote, each line of a diff as one code span.
+_WHY_SUGGESTED: Mapping[str, str] = MappingProxyType(
+    {
+        PatchDetail.CHANGES_A_GUARD.value: "  - why: it changes something that decides who gets "
+        "where, such as a check, a decorator or a return. Read the removed lines first",
+        PatchDetail.CHANGES_THE_QUERY.value: "  - why: code cannot tell that the query stays the "
+        "same but for its bound values",
+        PatchDetail.ADDS_UNLISTED_CALL.value: "  - why: it adds a call that is not on the list "
+        "of harmless ones",
+        PatchDetail.CHANGES_OTHER_CODE.value: "  - why: it changes more than the reported line "
+        "needs",
+        PatchDetail.NO_CHECK_AVAILABLE.value: "  - why: code has no check for this kind of finding",
+        PatchDetail.EXCLUDED_FORM.value: "  - why: the reported call never runs any more, or is "
+        "given fixed text",
+        PatchDetail.ROUTE_GONE.value: "  - why: the route is not registered as before",
+    }
+)
+"""Why a patch is only a suggestion, by the detail of the check that said so."""
+
+
+def _why_suggested(proposal: PatchProposal, patches: Sequence[PatchVerification]) -> list[str]:
+    """One line for each check that kept ``proposal`` from being accepted, a
+    changed guard first. The words are the table's; nothing of a check is
+    repeated."""
+    found = [
+        check.detail
+        for patch in patches
+        if patch.unverified_suggestion and patch.proposal == proposal
+        for check in patch.checks
+        if check.passed is not True
+    ]
+    return [line for word, line in _WHY_SUGGESTED.items() if word in found]
+
+
+def _patch_section(record: RunRecord, patches: Sequence[PatchVerification]) -> _Section:
+    """Patches the model wrote, each line of a diff as one code span. With a
+    suggestion stands why it is one, read from ``patches``, the results of the
+    patch stage.
 
     A record about a secret finding is passed over: nothing but the four
     values of ``_secret_item`` is shown for a secret.
@@ -583,10 +620,11 @@ def _patch_section(record: RunRecord) -> _Section:
                     first += f", release `{_literal(decided.patch_release)}`"
                 yield _patch_item(first, decided.accepted_patch)
             elif decided.suggested_patch is not None:
-                yield _patch_item(
+                first, *rest = _patch_item(
                     "- unverified suggestion, written by the model, checked by no test",
                     decided.suggested_patch,
                 )
+                yield [first, *_why_suggested(decided.suggested_patch, patches), *rest]
 
     heading = f"## Patches written by the model ({_literal(len(patched))})"
     return _Section(heading, len(patched), items)
@@ -677,8 +715,9 @@ def render_summary(
 
     ``proofs`` are the results of the patch stage. The record has no field
     for a proof test, so a driver hands them over beside it, as it does the
-    coverage ledger; ``_proof_section`` says which of them are shown. Without
-    them the summary is the one of the record alone.
+    coverage ledger; ``_proof_section`` says which of them are shown. They also
+    say why a suggested patch is only that. Without them the summary is the
+    one of the record alone.
 
     ``not_sent`` is what the verify stage did not show a model. The record has
     no field for it either. Of it the summary names the files of which not
@@ -718,7 +757,7 @@ def render_summary(
         *files,
         after_files,
         *(_not_sent_section(not_sent, *names) for names in _NOT_SENT_HEADINGS),
-        _patch_section(record),
+        _patch_section(record, proofs),
         _proof_section(record, records, proofs),
         tail,
     ]

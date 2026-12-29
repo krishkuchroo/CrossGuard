@@ -556,8 +556,9 @@ def test_scenario_v3_a_sql_injection_fails_the_run_and_carries_an_accepted_param
     assert request.proposal == record.accepted_patch and request.proof is None
     (patch,) = run.outcome.patches
     assert patch.accepted is True
-    assert [check.name for check in patch.checks][-2:] == [
+    assert [check.name for check in patch.checks][-3:] == [
         "patch.original-finding",
+        "patch.protection",
         "patch.sandbox",
     ]
     assert ("c4", True) not in run.checks(finding), "no proof was asked for a scanner finding"
@@ -714,8 +715,8 @@ def test_a_sandbox_port_that_raises_ends_the_run_with_its_conclusion_and_no_patc
         (HEAD.replace("\n", "\r\n"), FIXED.replace("\n", "\r\n")),
         (HEAD.rstrip("\n"), FIXED.rstrip("\n")),
         (
-            HEAD.replace("def ", "NOTE = 1\n\n\ndef "),
-            FIXED.replace("def ", "NOTE = 2\n\n\ndef "),
+            HEAD.replace("def ", "# note 1\n\n\ndef "),
+            FIXED.replace("def ", "# note 2\n\n\ndef "),
         ),
     ],
     ids=["crlf", "no-final-newline", "two-ranges"],
@@ -731,7 +732,7 @@ def test_a_patch_built_from_an_answer_goes_through_every_check(
         update={"cited_lines": LineRange(start=line, end=line)}
     )
     answer = _answer(finding_id, after, before)
-    assert len(answer.edits) == (2 if "NOTE" in before else 1)
+    assert len(answer.edits) == (2 if "note" in before else 1)
 
     run = _run(ctx, config, [verdict, answer])
 
@@ -768,6 +769,7 @@ def test_success_criterion_3_a_patch_with_no_check_available_is_an_unverified_su
     _suggested(run, finding, _diff(FIXED))
     (patch,) = run.outcome.patches
     assert patch.checks[-1].detail == "no-check-available"
+    assert "  - why: code has no check for this kind of finding" in run.summary
 
 
 @pytest.mark.parametrize("after", [DISABLED, CONSTANT], ids=["behind-if-false", "hard-coded"])
@@ -779,7 +781,9 @@ def test_a_patch_that_disables_the_call_or_hard_codes_its_argument_is_only_a_sug
     finding = _blocking_sql(run)
     _suggested(run, finding, _diff(after))
     (patch,) = run.outcome.patches
-    assert patch.checks[-1].detail == "excluded-form"
+    failed = [check.detail for check in patch.checks if not check.passed]
+    assert failed == ["excluded-form", *(["changes-a-guard"] if after == DISABLED else [])]
+    assert ("  - why: it changes something that decides" in run.summary) is (after == DISABLED)
 
 
 # ------------------------------------------------------------------ a finding of the model's own
@@ -916,7 +920,9 @@ def test_a_patch_that_deletes_the_route_is_only_a_suggestion(tmp_path: Path) -> 
     assert finding.resolution is Resolution.BLOCKING
     _suggested(run, finding, _diff(gone, HEAD_ADMIN, ADMIN_PATH))
     (patch,) = run.outcome.patches
-    assert patch.checks[-1].detail == "route-gone"
+    assert [c.detail for c in patch.checks if not c.passed] == ["route-gone", "changes-a-guard"]
+    lines = [line for line in run.summary.splitlines() if line.startswith("  - why: ")]
+    assert len(lines) == 2 and "Read the removed lines first" in lines[0]
     assert run.outcome.conclusion is Conclusion.FAILURE
 
 

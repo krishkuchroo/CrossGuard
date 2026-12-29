@@ -20,6 +20,7 @@ from ..conformance.pytree import STAR, import_targets
 from .outcome import Outcome, PatchDetail
 from .tables import (
     CALL_REFUSED_ROOTS,
+    EXECUTION_CALL_NAMES,
     EXIT_CALL_NAMES,
     IMPORT_CALL_NAMES,
     IO_CALL_NAMES,
@@ -64,16 +65,15 @@ def _refused(detail: PatchDetail) -> Outcome:
     return Outcome(False, detail.value)
 
 
-def _dotted(expr: ast.expr) -> str | None:
-    """``a.b.c`` for an attribute chain that starts from a plain name."""
+def _dotted(expr: ast.expr) -> str:
+    """``a.b.c`` for an attribute chain that starts from a plain name, and
+    ``?.b.c`` for one that starts from anything else."""
     parts: list[str] = []
     node = expr
     while isinstance(node, ast.Attribute):
         parts.append(node.attr)
         node = node.value
-    if not isinstance(node, ast.Name):
-        return None
-    parts.append(node.id)
+    parts.append(node.id if isinstance(node, ast.Name) else _UNNAMED)
     return ".".join(reversed(parts))
 
 
@@ -95,6 +95,8 @@ class _Features:
             elif isinstance(node, ast.Name):
                 if node.id in REFUSED_NAMES:
                     self.counts[_NAME, scope, node.id] += 1
+                if node.id.startswith("__") and node.id.endswith("__"):
+                    self.counts[_DUNDER, scope, node.id] += 1
                 if role != _INNER:
                     self._chain(node, scope, role)
             elif isinstance(node, ast.Attribute):
@@ -137,11 +139,7 @@ class _Features:
     def _chain(self, node: ast.Name | ast.Attribute, scope: str, role: str) -> None:
         """One use of a whole attribute chain: as the callee of a call, or as
         any other reference."""
-        dotted = _dotted(node)
-        if dotted is not None:
-            self.counts[_CALL if role == _CALLEE else _REFERENCE, scope, dotted] += 1
-        elif role == _CALLEE and isinstance(node, ast.Attribute):
-            self.counts[_CALL, scope, f"{_UNNAMED}.{node.attr}"] += 1
+        self.counts[_CALL if role == _CALLEE else _REFERENCE, scope, _dotted(node)] += 1
 
 
 def _under(name: str, root: str) -> bool:
@@ -160,13 +158,15 @@ def _spellings(dotted: str, imports: dict[str, list[str]]) -> list[str]:
 
 def _root_detail(spellings: list[str]) -> PatchDetail | None:
     """Why a reference with these spellings is refused, by the two root
-    tables; None when it is not."""
-    for name in spellings:
-        root = name.partition(".")[0]
-        if root in CALL_REFUSED_ROOTS and not any(_under(name, ok) for ok in OS_ALLOWED):
+    tables; None when it is not. A module can be reached through another one
+    (``logging.os``), so the tables are asked for every part of the chain."""
+    tails = [name.split(".", at)[-1] for name in spellings for at in range(name.count(".") + 1)]
+    for tail in tails:
+        root = tail.partition(".")[0]
+        if root in CALL_REFUSED_ROOTS and not any(_under(tail, ok) for ok in OS_ALLOWED):
             return PatchDetail.ADDS_IO_CALL
-    for name in spellings:
-        detail = REFERENCE_REFUSED_ROOTS.get(name.partition(".")[0])
+    for tail in tails:
+        detail = REFERENCE_REFUSED_ROOTS.get(tail.partition(".")[0])
         if detail is not None:
             return detail
     return None
@@ -176,6 +176,8 @@ def _call_detail(spellings: list[str]) -> PatchDetail | None:
     last = {name.rpartition(".")[2] for name in spellings}
     if last & IMPORT_CALL_NAMES:
         return PatchDetail.ADDS_IMPORT
+    if last & EXECUTION_CALL_NAMES:
+        return PatchDetail.ADDS_CODE_EXECUTION
     if last & EXIT_CALL_NAMES:
         return PatchDetail.ADDS_EXIT_OR_TEST_HOOK
     if last & IO_CALL_NAMES:
@@ -229,13 +231,14 @@ def check_added_lines(path: str, head: bytes, patched: bytes) -> Outcome:
     1. an import statement, by module, name and alias, anywhere in the file:
        ``adds-import``;
     2. a bare name of ``REFUSED_NAMES`` in any context, called or not, with
-       the detail the table gives; an attribute whose name starts and ends
+       the detail the table gives; a name or an attribute that starts and ends
        with two underscores: ``adds-dynamic-access``;
     3. a call, by its callee as written: ``adds-import`` when the callee's
-       last name is ``import_module``; ``adds-exit-or-test-hook`` when it is
+       last name is ``import_module``; ``adds-code-execution`` when it is one
+       of ``EXECUTION_CALL_NAMES``; ``adds-exit-or-test-hook`` when it is
        one of ``EXIT_CALL_NAMES``; ``adds-io-call`` when it is one of
        ``IO_CALL_NAMES``, on any receiver; else as a reference (4);
-    4. a use of an attribute chain, called or not, that lies under a root of
+    4. a use of an attribute chain, called or not, with a part that is a root of
        ``CALL_REFUSED_ROOTS`` (``adds-io-call``; under ``os`` everything but
        ``os.path`` and ``os.fspath``) or of ``REFERENCE_REFUSED_ROOTS`` (the
        table's detail);

@@ -32,6 +32,10 @@ MAX_EDITS: Final = 5
 such as the statement and the call that runs it. With one range the lines in
 between would have to be copied, and a slip in a copy is a change."""
 
+MAX_LINE: Final = 199
+"""The most characters of a new line. The summary shows 200 of a line of the
+diff, the mark in front of it included, and what it cuts nobody reads."""
+
 CONTEXT: Final = 3
 """Unchanged lines around a change in the diff, as ``git diff`` has them."""
 
@@ -86,6 +90,8 @@ class AnswerRefusal(StrEnum):
     """A new line holds a line end, a character nobody sees (``unseen``), the
     mark the input shows for one, or, outside strings and comments, a letter
     that is not ASCII and is in no name of the head file."""
+    LINE_TOO_LONG = "line-too-long"
+    """A new line has more than ``MAX_LINE`` characters."""
     COPIED_LINE_NUMBER = "copied-line-number"
     """A new line starts with a number and a tab, as the input shows lines."""
     COPIED_AS_SHOWN = "copied-as-shown"
@@ -156,6 +162,8 @@ def _line_end(line: str) -> str:
 def _refused_line(text: str) -> AnswerRefusal | None:
     if LINE_END_MARK in text or any(char != "\t" and is_unseen(char) for char in text):
         return AnswerRefusal.UNUSABLE_CHARACTER
+    if len(text) > MAX_LINE:
+        return AnswerRefusal.LINE_TOO_LONG
     if _COPIED_NUMBER.match(text):
         return AnswerRefusal.COPIED_LINE_NUMBER
     return None

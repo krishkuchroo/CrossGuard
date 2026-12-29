@@ -80,10 +80,12 @@ def _same_callee(head: Sink, patched: Sink) -> bool:
     return ast.dump(head.call.func) == ast.dump(patched.call.func)
 
 
-def _calls(module: ast.Module, checked: Sink) -> dict[str, list[ast.Call]]:
+def _calls(module: ast.Module, checked: Sink | None) -> dict[str, list[ast.Call]]:
     """Every call in the file, by how it is written, but for the checked one."""
-    own = checked.call
-    place = (own.lineno, own.col_offset, own.end_lineno, own.end_col_offset)
+    place: tuple[int | None, ...] = ()
+    if checked is not None:
+        own = checked.call
+        place = (own.lineno, own.col_offset, own.end_lineno, own.end_col_offset)
     found: dict[str, list[ast.Call]] = {}
     for node in ast.walk(module):
         if isinstance(node, ast.Call) and place != (
@@ -116,13 +118,22 @@ def _is_number(value: object) -> bool:
     return isinstance(value, int | float)
 
 
-def _adds_a_risky_call(
-    head_module: ast.Module, head: Sink, patched_module: ast.Module, patched: Sink
+def adds_a_risky_call(
+    head_module: ast.Module,
+    head: Sink | None,
+    patched_module: ast.Module,
+    patched: Sink | None,
+    own: tuple[int, int] | None = None,
 ) -> bool:
     """Whether the patch adds or changes a call besides the checked one, on any
     line of the file, that starts with ``execute`` or is given a string built
     from something that is no literal, directly or under a name. The re-check
     looks at one call, so such a one would go in unseen.
+
+    ``None`` for the two sinks is a finding with no reported call: a route
+    finding, or one of the model's own. ``own`` are the lines of the patched
+    file such a finding is about, which a repair has to change; a call that
+    touches them is left to ``check_protection``.
 
     Gap, with a strict expected-fail test: a value reaches a statement in more
     forms than can be listed (a plain name, ``replace``, ``join``, a string
@@ -137,6 +148,10 @@ def _adds_a_risky_call(
         if len(calls) <= len(before.get(written, ())):
             continue
         call = calls[0]
+        if own is not None and all(
+            c.lineno <= own[1] and (c.end_lineno or c.lineno) >= own[0] for c in calls
+        ):
+            continue
         func = call.func
         name = func.attr if isinstance(func, ast.Attribute) else ""
         if isinstance(func, ast.Name):
@@ -148,6 +163,22 @@ def _adds_a_risky_call(
         ):
             return True
     return False
+
+
+def reported_calls(
+    path: str, modules: tuple[ast.Module, ast.Module], finding: Finding, mapped: tuple[int, int]
+) -> tuple[Sink, Sink] | None:
+    """The reported call of a scanner finding in the head file and in the
+    patched one, as nodes of ``modules``, found as the re-check finds them;
+    ``None`` when one is not. ``mapped`` is where its lines went."""
+    row, lines = row_for(finding), finding.lines
+    if row is None or lines is None:
+        return None
+    before = find_sink(modules[0], path, (lines.start, lines.end), row)
+    after = find_sink(modules[1], path, mapped, row)
+    if isinstance(before, ReasonDetail) or isinstance(after, ReasonDetail):
+        return None
+    return before, after
 
 
 def recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTree) -> Outcome:
@@ -225,7 +256,7 @@ def _recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: Patched
         return _refused(PatchDetail.SINK_GONE)
     if not _same_callee(head_sink, patched_sink):
         return _refused(PatchDetail.CALLEE_CHANGED)
-    if _adds_a_risky_call(head_module, head_sink, patched_module, patched_sink):
+    if adds_a_risky_call(head_module, head_sink, patched_module, patched_sink):
         return _refused(PatchDetail.CANNOT_CONFIRM)
     moved = finding.model_copy(update={"lines": LineRange(start=mapped[0], end=mapped[1])})
     reference = reference_root(ctx)
@@ -267,7 +298,7 @@ def _route_key(route: Route) -> _RouteKey:
 
 
 @dataclass(frozen=True)
-class _RouteReading:
+class RouteReading:
     """What the route check reads from one tree: its route table
     (``extract_route_table``) and the definitions that satisfy the manifest's
     rules there (``route_requirements``). The same three calls as
@@ -472,8 +503,8 @@ def _recheck_route_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTr
     reference = None if root is None else PythonTree.load(root, max_bytes=limit)
     head_tree = PythonTree.load(ctx.head_dir, max_bytes=limit)
     patched_tree = PythonTree.load(tree.root, max_bytes=limit)
-    head = _RouteReading.of(head_tree, manifest, reference)
-    patched = _RouteReading.of(patched_tree, manifest, reference)
+    head = RouteReading.of(head_tree, manifest, reference)
+    patched = RouteReading.of(patched_tree, manifest, reference)
     before, after = head.fingerprints(), patched.fingerprints()
     target = finding.fingerprint
     if before[target] == 0:
