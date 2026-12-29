@@ -291,8 +291,10 @@ nothing is asked. `init` prints which tools of a server ask nobody.
 | a record of the session that is missing or damaged | from then on |
 
 **Commands that need no question** (`harmless.py`). The whole command is judged. It has to consist of
-plain words, words in quotes, `|` and `&&`. With a variable, a wildcard outside quotes, a redirection, `;`,
-a substitution or a second line it asks. Then every part has to be on this list, with these options:
+plain words, words in quotes, `|`, `&&`, `;`, `2>&1` and `2>/dev/null`. With a variable, a wildcard outside
+quotes, another redirection, a substitution or a second line it asks. It may begin with `cd DIR &&` or
+`cd DIR;` when `DIR` is a directory of the workspace that no link leads to; the rest is judged from there.
+Then every part has to be on this list, with these options:
 
 | Program | Asks with |
 | --- | --- |
@@ -304,7 +306,7 @@ a substitution or a second line it asks. Then every part has to be on this list,
 | `find` | `-exec`, `-delete`, `-fprint` and all that is not `-name`, `-path`, `-type`, `-maxdepth`, `-mindepth`, `-print`, `-prune`, `-not`, `-a`, `-o` |
 | `sort` | `-o`, `--compress-program`, `-T` |
 | `uniq` | a file name; it works behind a pipe only, because a second name is the file it writes |
-| `git status`, `diff`, `log`, `branch` | an option that writes, deletes or runs something |
+| `git status`, `diff`, `log`, `show`, `blame`, `branch` | an option that writes, deletes or runs something; a `--format` with `%G` or `%(` |
 | `git add`, `git commit -m` | an option that loads or runs something, or starts an editor; always, when commands may write `.git` |
 
 - Commands read only what the [sandbox](#what-commands-may-read) lets them, with or without a question.
@@ -313,9 +315,35 @@ a substitution or a second line it asks. Then every part has to be on this list,
 - `git add` and `git commit` need no question because the sandbox refuses both in the workspace's own
   repository: the profile closes `.git` to commands. `run` reads that from the settings of the session, so the
   question comes back when the profile opens `.git`. The refusal was seen on macOS; on Linux it follows from
-  the same rule and was not tried. A message made with `$(cat <<EOF ...)` asks.
+  the same rule and was not tried. A message may come as `-m "$(cat <<'EOF'`, text, `EOF`, `)"`, when the text
+  has no quotes, brackets, backslashes, `$` or `<<` and the command ends there.
 - The git commands ask where git could take its settings from a place the session can write: in a directory
-  with a repository of its own, or in a project with submodules.
+  with a repository of its own, or in a project with submodules, also when only the index names one.
+
+**Git and its settings** (`git_settings.py`). A setting can name a program: a filter, a text converter, a
+file monitor. The session cannot write `.git`, but it can write a script or a file of the project that a
+setting names. So before a git command passes without a question, the hook reads the settings git would use at
+that moment, those of included files too. That happens for each command, not once at the start, so a change by
+the person in between counts.
+
+| Setting | The git commands ask |
+| --- | --- |
+| of the repository, on the closed list of harmless keys, or one of `git-lfs` as it writes them itself | no |
+| any other one of the repository, such as `core.hooksPath` (Husky), `blame.ignoreRevsFile`, a pager or an alias | yes, also when none of these commands uses it |
+| an include that leads into the project, also of a file that is not there yet or a condition that does not hold | yes |
+| of the person: a filter, text converter, file monitor or external diff other than `git-lfs` | yes |
+| of the person: a pager, editor, hook or key program that these commands never start | only when it leads into the project |
+| a `GIT_*` variable that is not known to be harmless, such as `GIT_EXTERNAL_DIFF` | yes |
+
+The same knowledge guards two places where the harness itself runs git, **outside the sandbox**:
+
+- The hook asks `git status` whether a file that is read is tracked. It does so without filters and without
+  looking into submodules, and not at all when a setting comes from a file of the project.
+- `git_fetch`, `git_push` and `open_pull_request` are refused when a program that a transfer starts
+  (`core.sshCommand`, a credential helper) leads into the project. The person has to run the command then.
+
+Until this was added both could start a program that the session had written, with the rights of the person.
+
 - A program from the list asks when `PATH` leads to one inside the workspace, which the session can overwrite.
 - What a command defines (a function, an alias, `PATH`) is gone for the next one, because each has its own
   shell. A test tries that.
@@ -338,8 +366,12 @@ say what is left. No option allows it.
 In Claude Code 2.1.353 the question also comes when the session was switched to auto mode, in which the
 agent otherwise answers for the person.
 
-**How many questions:** ten ordinary sessions that we wrote down (`test_questions_per_session.py`) give 14,
-one of them for a protected file, as before. Three give none, the others 1 to 3. Most are for tests and linters.
+**How many questions:** ten ordinary sessions that we wrote down give 14 (1.4 for each), and six that a
+reviewer wrote down, as agents usually write commands, give 17 (2.8 for each). Both are pinned in
+`test_questions_per_session.py`. Most are for tests, linters and builds; the others for a wildcard outside
+quotes and for programs that are not on the list (`tree`, `which`, `xargs`, `git merge-base`). When the command
+is longer than 15 lines or 1,000 characters, the question says how long it is, because the agent's screen may
+leave a part out.
 
 What stays open:
 
@@ -347,13 +379,20 @@ What stays open:
   `harness/tests/scenarios/test_ask_first.py::test_content_that_a_command_fetched_counts`.
 - After a yes, files that the command does not name can change. Test:
   `…/test_ask_first.py::test_a_changed_test_file_asks_again`.
+- **`git_push`, `open_pull_request` and `WebFetch` to an allowed host ask nothing.** They send text out, the
+  manifest cannot mark them, and `init` does not name them. They have rules of their own instead: a push goes
+  only to a remote and a branch of the profile, after a scan for secrets, and asks when it touches protected
+  files; a pull request only to a repository of the profile; a fetch only to an allowed host. What the text
+  says is not looked at.
 - Edits of ordinary files are not asked about, and what is written can run later, in a test for example.
-- A path behind a variable, or after a `cd` in the same command, is not seen as a file that is named.
+- A script behind a wildcard (`sh r?n.sh`), a variable or a `cd`, or in the text of another shell
+  (`bash -c 'sh run.sh'`), is not seen as a file that is named. Test:
+  `…/test_ask_first.py::test_a_changed_script_that_is_named_indirectly_asks_again`.
 - Text that the person pastes, and a conversation held outside the harness and opened with `/resume`.
 - An MCP tool that acts and is not in `asks_first`. Only the manifest knows which act.
 - `grep -r` over a directory in which a command made a pipe waits until the time limit.
-- `git status` runs a filter that the person's own git settings name; when that one is a script of the
-  project, the session can change it.
+- The hook looks at files that a command names, outside the sandbox: whether they are ordinary files, and
+  their content for the digest that recognises the same command. Only the digest leaves the hook.
 
 ## MCP proxy and git tools
 
@@ -523,6 +562,7 @@ integration were written and not run.
 | a secret as the commit author name is not in the scanned text (nor is the branch name) | `…/test_scan_known_bypasses.py::test_a_secret_as_the_commit_author_name_is_refused` |
 | a mount source that contains a system directory (`/var`) is accepted | `…/test_scan_known_bypasses.py::test_a_mount_source_containing_a_system_directory_is_refused` |
 | what a command brings in from outside is not seen | `harness/tests/scenarios/test_ask_first.py::test_content_that_a_command_fetched_counts` |
+| a changed script that a command names by a wildcard or in the text of another shell | `harness/tests/scenarios/test_ask_first.py::test_a_changed_script_that_is_named_indirectly_asks_again` |
 | a yes covers files that the command loads without naming them | `…/test_ask_first.py::test_a_changed_test_file_asks_again` |
 | a `require_approval` answer for a proxy tool is a refusal | `harness/tests/gittools/test_push_fetch.py::test_an_interactive_tainted_session_can_approve_a_protected_diff_push` |
 

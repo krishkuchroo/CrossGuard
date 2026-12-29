@@ -859,3 +859,33 @@ def test_in_a_linked_worktree_both_git_directories_have_to_be_closed() -> None:
     settings = cast("ClaudeSettings", closed)
     assert closed_to_commands(settings, "/r/.git")
     assert not closed_to_commands(settings, "/r/.git/worktrees/w")
+
+
+def test_two_servers_of_one_name_are_refused_at_the_start(
+    wired: WiredFactory, git_workspace: str, git: GitRunner
+) -> None:
+    """The proxy would start the first one, and the marks of the last would count."""
+    path = Path(git_workspace, "security-arch.yaml")
+    manifest = Manifest.from_yaml(path.read_text(encoding="utf-8")).model_dump(mode="json")
+    server: dict[str, object] = {
+        "image": "example/browser",
+        "image_digest": "sha256:" + "0" * 64,
+        "tools": {"act": "1" * 64},
+    }
+    servers = [
+        {**server, "name": "browser", "asks_first": ["act"]},
+        {**server, "name": "other"},
+        {**server, "name": "browser"},
+    ]
+    setup = wired()
+    _init(setup, git_workspace)
+    manifest["agent"]["profiles"]["default"]["mcp_servers"] = servers
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    git(git_workspace, "commit", "-q", "-am", "manifest")
+    git(git_workspace, "update-ref", "refs/remotes/origin/main", "HEAD")
+    for command in ("init", "run"):
+        args = _parse(command, "--profile", "default", "--workspace", git_workspace)
+        assert run(args, setup.deps) == EXIT_REFUSED
+    said = setup.err.getvalue()
+    assert said.count("more than one MCP server of the same name: 'browser'") == 2
+    assert setup.spawned == []

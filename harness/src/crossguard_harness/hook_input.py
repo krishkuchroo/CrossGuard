@@ -11,7 +11,6 @@ import hashlib
 import os
 import re
 import shlex
-import subprocess
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -27,6 +26,7 @@ from crossguard_contracts import (
     canonical_json,
 )
 
+from .git_settings import git_reader, read_settings, runs_nothing, without_filters
 from .harmless import command_is_harmless
 from .hook_config import HookConfig
 from .labels import MCP_PREFIX, command_is_known_clean, derive_labels, is_inside
@@ -300,31 +300,6 @@ def normalise(
     return Normalised(args=args, labels=frozenset(labels))
 
 
-def _run_git(config: HookConfig, *arguments: str, deadline: float) -> bytes | None:
-    timeout = deadline - time.monotonic()
-    if config.git_path is None or timeout <= 0:
-        return None
-    try:
-        done = subprocess.run(
-            [
-                config.git_path,
-                "-C",
-                config.workspace_root,
-                "-c",
-                "core.fsmonitor=false",
-                *arguments,
-            ],
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-            env=dict(GIT_ENV),
-            stdin=subprocess.DEVNULL,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return done.stdout if done.returncode == 0 else None
-
-
 def _status_entries(data: bytes) -> list[tuple[str, str]]:
     """``(code, path)`` for each record of ``status --porcelain=v1 -z``."""
     records = data.decode("utf-8", errors="surrogateescape").split("\0")
@@ -345,22 +320,31 @@ def _status_entries(data: bytes) -> list[tuple[str, str]]:
 def git_status_labels(paths: Sequence[str], config: HookConfig) -> frozenset[ArgLabel]:
     """Whether any path read is untracked or modified, from one ``git status`` (D-07).
 
-    Status paths are relative to the repository root, so the root is looked up as well; both
-    runs share one two-second budget. A missing git, a failing git or a timeout labels both:
-    the session is then treated as if it read untracked and modified content.
+    Status paths are relative to the repository root, so the root is looked up as well; all runs
+    share one two-second budget. A missing git, a failing git or a timeout labels both: the
+    session is then treated as if it read untracked and modified content.
+
+    This git runs outside the sandbox, so it must start no program that the session can write. It
+    runs without filters and does not look into submodules, and not at all when a setting comes
+    from a file of the project. What lies in a repository of its own is labelled both.
     """
     both = frozenset({ArgLabel.UNTRACKED_FILE, ArgLabel.MODIFIED_FILE})
     deadline = time.monotonic() + GIT_STATUS_TIMEOUT_SECONDS
-    status = _run_git(
-        config,
+    git = git_reader(config.git_path, config.workspace_root, GIT_ENV, deadline=deadline)
+    settings = read_settings(git, config.workspace_root)
+    plain = None if settings is None else without_filters(settings)
+    if plain is None or any(_may_hold_a_repository(path, config) for path in paths):
+        return both
+    status = git(
+        *plain,
         "status",
         "--porcelain=v1",
         "-z",
         "--untracked-files=normal",
         "--ignored=traditional",
-        deadline=deadline,
+        "--ignore-submodules=dirty",
     )
-    top = _run_git(config, "rev-parse", "--show-toplevel", deadline=deadline)
+    top = git("rev-parse", "--show-toplevel")
     if status is None or top is None:
         return both
     toplevel = os.path.realpath(top.decode("utf-8", errors="surrogateescape").strip())
@@ -377,6 +361,18 @@ def git_status_labels(paths: Sequence[str], config: HookConfig) -> frozenset[Arg
             ):
                 labels.add(label)
     return frozenset(labels)
+
+
+def _may_hold_a_repository(path: str, config: HookConfig) -> bool:
+    """Whether ``path`` is in a repository below the workspace, or a directory with submodules."""
+    root = config.workspace_root
+    if os.path.isdir(path) and os.path.lexists(os.path.join(root, ".gitmodules")):
+        return True
+    while path != root and is_inside(path, root):
+        if os.path.lexists(os.path.join(path, ".git")):
+            return True
+        path = os.path.dirname(path)
+    return False
 
 
 def build_policy_input(
@@ -415,7 +411,10 @@ def call_note(event: HookInput, config: HookConfig) -> CallNote:
             cwd=cwd,
             workspace_root=config.workspace_root,
             git_is_closed=config.git_is_closed,
-            path_env=os.environ.get("PATH", ""),
+            environ=os.environ,
+            git_runs_nothing=lambda: runs_nothing(
+                config.workspace_root, git_path=config.git_path, environ=os.environ
+            ),
         ),
         fingerprint=command_fingerprint({**event.tool_input, "tool": event.tool_name}, cwd=cwd),
     )

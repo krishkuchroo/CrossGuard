@@ -20,7 +20,13 @@ def repository(real_tmp: Path) -> str:
 
 
 def _harmless(command: str, cwd: str, *, closed: bool = True) -> bool:
-    return command_is_harmless(command, cwd=cwd, workspace_root=cwd, git_is_closed=closed)
+    return command_is_harmless(
+        command,
+        cwd=cwd,
+        workspace_root=cwd,
+        git_is_closed=closed,
+        git_runs_nothing=lambda: True,
+    )
 
 
 READS = r"""
@@ -67,6 +73,26 @@ git log --oneline -5
 git log -n 3 main..HEAD
 git branch
 git branch --show-current
+git log --format='%h %an %s' -5
+git log --pretty=oneline
+git show HEAD
+git show HEAD --stat
+git show HEAD:src/app.py | head -5
+git show -s --format=%B HEAD
+git blame src/app.py
+git blame -L 10,40 -w src/app.py
+git blame -L1,+5 HEAD -- src/app.py
+cat setup.cfg 2>/dev/null
+cat src/app.py 2>&1 | tail -5
+cat src/app.py 2>&1|tail -5
+grep -rn x src 2>/dev/null && ls 2>&1; pwd
+ls -la; cat src/app.py
+cat src/app.py; echo ---; cat src/app.py
+cd src && ls
+cd src; cat app.py
+cd ./src && grep -n x app.py | head
+cd src/../src && ls
+cd . && git status
 """.strip().split("\n")
 
 # Each one runs, writes, waits for ever, or is not understood.
@@ -220,6 +246,46 @@ git status |& id
 git status && id
 git status | id
 git status |
+ls;
+;ls
+ls ;; pwd
+ls ; ; pwd
+ls 2>x
+ls 2>/dev/nullx
+ls 2>/dev/null/x
+ls 2>&1x
+ls 2>&2
+ls 2>&1>x
+ls 2>& 1
+ls 2> /dev/null
+ls 12>/dev/null
+ls >/dev/null
+ls &>/dev/null
+ls 1>&2
+ls x2>/dev/null
+2>/dev/null
+2>&1 ls
+ls && 2>&1
+ls 2>/dev/null & id
+cd
+cd src
+cd src | ls
+cd src || ls
+cd src && id
+cd src && cat ../pipe
+cd src && cd .. && ls
+ls && cd src
+cd - && ls
+cd ~ && ls
+cd .. && ls
+cd / && ls
+cd nowhere && ls
+cd link && ls
+cd src/app.py && ls
+cd -P src && ls
+cd src src && ls
+cd "$X" && ls
+cat ~/../../../../../../../../../../dev/zero
 | ls
 && ls
 ls | | ls
@@ -241,6 +307,23 @@ git diff --textconv
 git diff --no-index a b
 git diff --statx
 git log --output=x
+git log --format='%h %G?'
+git log --pretty='format:%GS'
+git log --format='%(describe)'
+git log --format
+git show --output=x
+git show --show-signature
+git show --ext-diff
+git show --textconv HEAD:x
+git show --format=%G? HEAD
+git blame --contents pipe src/app.py
+git blame -S revs src/app.py
+git blame --ignore-revs-file=x src/app.py
+git blame -L :main:src/app.py src/app.py
+git merge-base a b
+git rev-parse HEAD
+git reflog
+git grep -O x
 git log --show-signature
 git log -n --output=x
 git branch new
@@ -305,6 +388,7 @@ def filled(repository: str) -> str:
     root = Path(repository)
     (root / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
     os.mkfifo(root / "pipe")
+    (root / "link").symlink_to("src")
     return repository
 
 
@@ -335,11 +419,91 @@ def test_an_option_of_git_that_runs_or_loads_something_asks(filled: str, command
 
 
 def test_the_words_are_those_of_the_shell() -> None:
-    assert simple_commands("""a 'b c'|d --e="f g"h && i""") == [
-        ["a", "b c"],
-        ["d", "--e=f gh"],
-        ["i"],
+    found = simple_commands("""a 'b c' 2>&1|d --e="f g"h && i 2>/dev/null; j""")
+    assert found is not None
+    assert [(one.after, one.words) for one in found] == [
+        ("", ["a", "b c"]),
+        ("|", ["d", "--e=f gh"]),
+        ("&&", ["i"]),
+        (";", ["j"]),
     ]
+
+
+HEREDOC = """git commit -m "$(cat <<'EOF'
+{}
+EOF
+)\""""
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        HEREDOC.format("Fix the retry"),
+        HEREDOC.format("Fix #12: wait; then & | go * [x] ~ !\n\nWhy: a < b, c > d"),
+        "git add -A && " + HEREDOC.format("Fix"),
+        HEREDOC.format("EOF at the start\n EOF"),
+    ],
+)
+def test_a_commit_message_in_the_one_known_form_is_read(repository: str, command: str) -> None:
+    assert _harmless(command, repository)
+    assert not _harmless(command, repository, closed=False)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        HEREDOC.format("Fix\nEOF\nid\ncat <<'EOF'"),
+        HEREDOC.format("Fix $(id)"),
+        HEREDOC.format("Fix `id`"),
+        HEREDOC.format("it's"),
+        HEREDOC.format('say "x"'),
+        HEREDOC.format("Fix (it)"),
+        HEREDOC.format("a \\ b"),
+        HEREDOC.format("a <<X"),
+        HEREDOC.format("Fix").replace("'EOF'", "EOF"),
+        HEREDOC.format("Fix").replace("cat", "sh"),
+        HEREDOC.format("Fix").replace("cat", "cat x"),
+        HEREDOC.format("Fix") + "; id",
+        HEREDOC.format("Fix") + "\nid",
+        "id\n" + HEREDOC.format("Fix"),
+        HEREDOC.format("Fix").replace("commit", "push"),
+        HEREDOC.format("Fix").replace("commit -m", "commit -F"),
+        HEREDOC.format("Fix").replace("EOF\n)", "EOF\nid\n)"),
+    ],
+)
+def test_any_other_form_of_it_asks(repository: str, command: str) -> None:
+    assert not _harmless(command, repository)
+
+
+def test_git_is_looked_at_last_and_only_when_it_is_used(repository: str) -> None:
+    asked: list[str] = []
+
+    def look() -> bool:
+        asked.append("git")
+        return False
+
+    def harmless(command: str) -> bool:
+        return command_is_harmless(
+            command, cwd=repository, workspace_root=repository, git_runs_nothing=look
+        )
+
+    assert harmless("ls")
+    assert not harmless("git push")
+    assert not harmless("git status | sh")
+    assert asked == []
+    assert not harmless("ls | cat; git status")
+    assert asked == ["git"]
+
+
+@pytest.mark.parametrize(("environ", "expected"), [({}, True), ({"CDPATH": "/x"}, False)])
+def test_after_cd_the_new_directory_counts(
+    filled: str, environ: dict[str, str], expected: bool
+) -> None:
+    Path(filled, "src", ".git").mkdir()
+    assert _harmless("git status", filled)
+    assert not _harmless("cd src && git status", filled)
+    found = command_is_harmless("cd src && ls", cwd=filled, workspace_root=filled, environ=environ)
+    assert found is expected
 
 
 def test_of_the_known_clean_commands_those_that_run_code_of_the_project_ask(
@@ -363,7 +527,13 @@ def test_git_asks_where_settings_the_session_can_write_would_count(
     inside = os.path.join(repository, "src")
 
     def harmless(text: str) -> bool:
-        return command_is_harmless(text, cwd=inside, workspace_root=repository, git_is_closed=True)
+        return command_is_harmless(
+            text,
+            cwd=inside,
+            workspace_root=repository,
+            git_is_closed=True,
+            git_runs_nothing=lambda: True,
+        )
 
     assert harmless(command)
     Path(repository, planted).mkdir()
@@ -375,9 +545,13 @@ def test_git_asks_outside_the_workspace_and_without_a_repository(
     repository: str, real_tmp: Path
 ) -> None:
     outside = str(real_tmp)
-    assert not command_is_harmless("git status", cwd=outside, workspace_root=repository)
+    assert not command_is_harmless(
+        "git status", cwd=outside, workspace_root=repository, git_runs_nothing=lambda: True
+    )
     Path(repository, ".git").rmdir()
-    assert not command_is_harmless("git status", cwd=repository, workspace_root=repository)
+    assert not command_is_harmless(
+        "git status", cwd=repository, workspace_root=repository, git_runs_nothing=lambda: True
+    )
 
 
 @pytest.mark.parametrize("entry", ["{root}/bin", "bin", "{outside}/link"])
@@ -398,7 +572,7 @@ def test_a_program_of_the_project_on_the_path_asks(
 
     def harmless(command: str, path_env: str) -> bool:
         return command_is_harmless(
-            command, cwd=repository, workspace_root=repository, path_env=path_env
+            command, cwd=repository, workspace_root=repository, environ={"PATH": path_env}
         )
 
     assert harmless("rg x", path)

@@ -180,8 +180,6 @@ class PolicyDecisionPoint:
         """
         if session_id in self._conversations:
             return frozenset()
-        first = not self._conversations
-        self._conversations.add(session_id)
         own = os.path.basename(self._config.session_dir)
         sessions = os.path.dirname(self._config.session_dir)
         name = counter_name(session_id)
@@ -190,6 +188,9 @@ class PolicyDecisionPoint:
             for entry in os.listdir(sessions)
             if entry != own and os.path.lexists(os.path.join(sessions, entry, SEQ_DIR_NAME, name))
         ]
+        # Only now: when the look failed, the call is refused and the next one looks again.
+        first = not self._conversations
+        self._conversations.add(session_id)
         if not earlier:
             return frozenset({OUTSIDE_RESUMED} if self._config.resumed and first else ())
         return frozenset[str]().union(*(outside_of_earlier(labels) for labels in earlier))

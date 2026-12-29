@@ -2,7 +2,6 @@
 
 The sessions were written down before they were counted. The numbers are pinned so that a change
 of the rules shows here. Before the rule about commands, only the edit in ``dependency`` asked.
-With a question also for commands that read, ``git add`` and ``git commit`` it was 32.
 """
 
 from __future__ import annotations
@@ -70,18 +69,91 @@ SESSIONS: dict[str, tuple[list[Any], int]] = {
 }
 
 
-@pytest.mark.parametrize("name", SESSIONS)
+FETCH = ("mcp__crossguard__git_fetch", {"remote": "origin"})
+TESTS = "python -m pytest tests/test_client.py -q 2>&1 | tail -20"
+LOOP = "for i in 1 2 3 4 5; do pytest tests/test_q.py -q || break; done"
+MESSAGE = "git commit -m \"$(cat <<'EOF'\nFix retry\nEOF\n)\""
+CLIENT, APP = _edit("src/client.py"), _edit("src/App.tsx")
+
+# Written by the reviewer of the rule, before counting, as agents usually write commands.
+REVIEWER: dict[str, tuple[list[Any], int]] = {
+    "python-bug": (
+        [
+            *(ISSUE, "cd {work} && ls", 'grep -rn "retry" --include=*.py src | head -20'),
+            *("sed -n '40,90p' src/client.py", "cat setup.cfg 2>/dev/null", TESTS, CLIENT, TESTS),
+            *("python -m pytest -q 2>&1 | tail -5", "git diff --stat"),
+            "git add src/client.py tests/test_client.py && " + MESSAGE,
+        ],
+        3,
+    ),
+    "frontend": (
+        [
+            *(PAGE, "ls src/components", "cat package.json | head -40"),
+            *("grep -rn 'useQuery' src --include='*.tsx' -l", APP, "npx tsc --noEmit"),
+            *("npm test -- --run", APP, "npx tsc --noEmit", "npm test -- --run"),
+            *("npm run build 2>&1 | tail -5", "git status --short", ADD),
+            "git commit -m 'use the new query'",
+        ],
+        3,
+    ),
+    "history": (
+        [
+            *(ISSUE, "git log --oneline -20 -- src/auth.py", "git show 4f2c1aa"),
+            *("git show 4f2c1aa --stat", "git blame -L 10,40 src/auth.py"),
+            *("git log --format='%h %an %s' -5", "ls docs/*.md", "wc -l docs/*.md"),
+        ],
+        2,
+    ),
+    "review-of-a-branch": (
+        [
+            *(FETCH, "git log --oneline origin/main..origin/feature"),
+            "git diff origin/main...origin/feature --stat",
+            "git diff origin/main...origin/feature -- src",
+            *("git show origin/feature:src/a.py", "git merge-base origin/main origin/feature"),
+            READ,
+        ],
+        1,
+    ),
+    "flaky-test": (
+        [
+            *(ISSUE, "pytest tests/test_q.py -x", LOOP, _edit("tests/test_q.py")),
+            *("pytest tests/test_q.py -x", LOOP, "ruff check tests; ruff format tests"),
+            "git add -A && git commit -m 'fix the flaky test'",
+        ],
+        3,
+    ),
+    "looking-around": (
+        [
+            *(PAGE, "ls -la; cat README.md", "cat a.py; echo ---; cat b.py"),
+            "find . -name '*.py' -not -path './.venv/*' | head -50",
+            "find . -name '*.py' | xargs wc -l | tail -1",
+            *("which python3 && python3 --version", "tree -L 2"),
+            *("test -f Makefile && cat Makefile", "date"),
+        ],
+        5,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", [*SESSIONS, *REVIEWER])
 def test_questions_of_an_ordinary_session(make_seat: MakeSeat, name: str) -> None:
-    steps, expected = SESSIONS[name]
+    steps, expected = {**SESSIONS, **REVIEWER}[name]
     seat = make_seat()
     asked = 0
     for step in steps:
-        done = seat.bash(step) if isinstance(step, str) else seat.do(*step)
+        done = (
+            seat.bash(step.replace("{work}", seat.rig.workspace))
+            if isinstance(step, str)
+            else seat.do(*step)
+        )
         assert done.ran, done.reason
         asked += done.asked
     assert asked == expected
 
 
 def test_the_numbers_together() -> None:
-    numbers = sorted(expected for _steps, expected in SESSIONS.values())
-    assert (len(numbers), sum(numbers)) == (10, 14)
+    def together(sessions: dict[str, tuple[list[Any], int]]) -> tuple[int, int]:
+        return len(sessions), sum(expected for _steps, expected in sessions.values())
+
+    assert together(SESSIONS) == (10, 14)
+    assert together(REVIEWER) == (6, 17)

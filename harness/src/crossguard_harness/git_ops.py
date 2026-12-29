@@ -25,6 +25,7 @@ from typing import Protocol
 
 from crossguard_contracts import ArgLabel, match_any
 
+from .git_settings import proxy_starts_project_program, read_settings
 from .github_api import REPOSITORY
 
 REF_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
@@ -155,7 +156,23 @@ class GitRunner:
         return self._exec(args, self._local_env(), LOCAL_TIMEOUT_SECONDS, limit)
 
     def network(self, *args: str) -> GitResult:
+        self._check_settings()
         return self._exec(args, self._network_env(), NETWORK_TIMEOUT_SECONDS, None)
+
+    def _check_settings(self) -> None:
+        """This git runs outside the sandbox and may use the person's credentials, so it must not
+        start a program of the project, which the session can write."""
+
+        def git(*args: str) -> bytes | None:
+            done = self._exec(args, self._network_env(), LOCAL_TIMEOUT_SECONDS, None)
+            return done.stdout if done.returncode == 0 else None
+
+        settings = read_settings(git, self._workspace)
+        if settings is None or proxy_starts_project_program(settings, self._workspace):
+            raise GitToolError(
+                "a git setting names a program or a file of the project, which the session can "
+                "change; the person has to run this command"
+            )
 
     def _exec(
         self, args: Sequence[str], env: dict[str, str], timeout: float, limit: int | None

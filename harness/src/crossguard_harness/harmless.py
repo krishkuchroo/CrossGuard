@@ -2,8 +2,8 @@
 
 The whole command is judged, never its first word. It has to be written in a small part of the
 shell's language that bash and zsh read the same way, so nothing in it is expanded: plain words,
-words in quotes, ``|`` and ``&&``. Then each program needs a rule here, and each of its options a
-place in that rule. What a rule does not know is asked about.
+words in quotes, ``|``, ``&&``, ``;``, ``2>&1`` and ``2>/dev/null``. Then each program needs a rule
+here, and each of its options a place in that rule. What a rule does not know is asked about.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import re
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from .labels import is_inside
@@ -25,33 +25,69 @@ _WORD = re.compile(
     r"(?:'(?P<single>[^'\x00-\x1f\x7f]*)'|\"(?P<double>[^\"$`\\!\x00-\x1f\x7f]*)\")?"
     rf"(?P<tail>{_PLAIN}*)"
 )
-_NEXT = re.compile(r" *(\||&&)? *")
+_NEXT = re.compile(r" *(\||&&|;)? *")
+_QUIET = re.compile(r"2>(?:&1|/dev/null)(?=[ ;|&]|$)")
+"""Errors go where the output goes, or nowhere. Any other redirection may write a file."""
 _PROGRAM_PATH = "="
 """To zsh a plain word that begins so is the path of a program."""
 
 
-def simple_commands(command: str) -> list[list[str]] | None:
-    """The words of each command in a chain of ``|`` and ``&&``; None for anything else."""
-    found: list[list[str]] = [[]]
+@dataclass
+class SimpleCommand:
+    """``after`` is what joins it to the command before it."""
+
+    after: str
+    words: list[str] = field(default_factory=list[str])
+
+
+def simple_commands(command: str) -> list[SimpleCommand] | None:
+    """The commands of a chain; None for anything that is not in the small part of the language."""
+    found = [SimpleCommand("")]
     at = _NEXT.match(command, 0)
     position = 0 if at is None else at.end()
     if at is None or at[1]:
         return None
     while position < len(command):
-        word = _WORD.match(command, position)
-        if word is None or word.end() == position or word["head"].startswith(_PROGRAM_PATH):
-            return None
-        quoted = word["single"] if word["single"] is not None else word["double"]
-        if not found[-1] and quoted is not None:
-            return None
-        found[-1].append(word["head"] + (quoted or "") + word["tail"])
-        gap = _NEXT.match(command, word.end())
-        if gap is None or (gap.end() == word.end() and gap.end() < len(command)):
+        words = found[-1].words
+        quiet = _QUIET.match(command, position) if words and command[position - 1] == " " else None
+        if quiet is not None:
+            end = quiet.end()
+        else:
+            word = _WORD.match(command, position)
+            if word is None or word.end() == position or word["head"].startswith(_PROGRAM_PATH):
+                return None
+            quoted = word["single"] if word["single"] is not None else word["double"]
+            if not words and quoted is not None:
+                return None
+            words.append(word["head"] + (quoted or "") + word["tail"])
+            end = word.end()
+        gap = _NEXT.match(command, end)
+        if gap is None or (gap.end() == end and end < len(command)):
             return None
         if gap[1]:
-            found.append([])
+            found.append(SimpleCommand(gap[1]))
         position = gap.end()
-    return found if all(found) else None
+    return found if all(one.words for one in found) else None
+
+
+_HEREDOC_MESSAGE = re.compile(
+    r"(?P<before>[^\n]* )\"\$\(cat <<'EOF'\n"
+    r"(?P<text>[^'\"`$\\()\x00-\x09\x0b-\x1f\x7f]*)\nEOF\n\)\""
+)
+
+
+def _without_heredoc(command: str) -> str:
+    """``-m "$(cat <<'EOF' ...)"`` at the end of a command, as agents write a commit message, with a
+    plain word in the place of the message.
+
+    Nothing in the message is expanded, because ``EOF`` is quoted. Quotes, backslashes and brackets
+    are not allowed in it all the same: the bash of macOS (3.2) looks for the end of ``$(`` without
+    knowing the heredoc. Any other form stays as it is, and asks.
+    """
+    found = _HEREDOC_MESSAGE.fullmatch(command)
+    if found is None or "<<" in found["text"] or "EOF" in found["text"].split("\n"):
+        return command
+    return f"{found['before']}'message'"
 
 
 # -- the programs ------------------------------------------------------------------------------
@@ -88,7 +124,7 @@ class _Rule:
             return False
         return all(
             self.operand.fullmatch(operand) is not None
-            and (not self.reads_operands or _is_ordinary(os.path.join(cwd, operand)))
+            and (not self.reads_operands or _is_ordinary(operand, cwd))
             for operand in operands
         )
 
@@ -112,11 +148,11 @@ class _Rule:
         return found
 
 
-def _is_ordinary(path: str) -> bool:
+def _is_ordinary(name: str, cwd: str) -> bool:
     """False for what is there and is no file or directory: a device or a pipe can hold the
     command up, or give more than it should."""
     try:
-        mode = os.stat(path).st_mode
+        mode = os.stat(os.path.join(cwd, os.path.expanduser(name))).st_mode
     except (OSError, ValueError):
         return True
     return stat.S_ISREG(mode) or stat.S_ISDIR(mode)
@@ -189,6 +225,8 @@ _READERS: Mapping[str, _Rule] = {
 """Not here: programs that run others or that write by one of their operands or a part of their
 script (``awk``, ``less``, ``xargs``, ``tee``, ``file``, ``env``)."""
 
+# `%G` starts the program for signatures, `%(describe)` another git.
+_FORMAT = r"--(?:format|pretty)=(?!.*%[G(]).*"
 _COMMON = r"--no-color|--stat|--shortstat|--numstat|--name-only|--name-status|--summary|-p"
 _GIT_LOOKS: Mapping[str, _Rule] = {
     "status": _Rule(
@@ -208,9 +246,18 @@ _GIT_LOOKS: Mapping[str, _Rule] = {
     "log": _Rule(
         flags=_c(
             _COMMON + r"|--oneline|--graph|--all|--decorate|--no-merges|--merges|--reverse|--follow"
-            r"|--first-parent|--abbrev-commit|-n?[0-9]+|--max-count=[0-9]+"
+            r"|--first-parent|--abbrev-commit|-n?[0-9]+|--max-count=[0-9]+|" + _FORMAT
         ),
         values={_c("-n"): _c("[0-9]+")},
+        reads_operands=False,
+    ),
+    "show": _Rule(
+        flags=_c(_COMMON + r"|--oneline|--no-patch|-s|-q|--quiet|-w|-U[0-9]+|" + _FORMAT),
+        reads_operands=False,
+    ),
+    "blame": _Rule(
+        flags=_c(r"-[wMCeltsn]+|-L[0-9]+(,\+?[0-9]+)?|--show-email|--porcelain|--line-porcelain"),
+        values={_c("-L"): _c(r"[0-9]+(,\+?[0-9]+)?")},
         reads_operands=False,
     ),
     # A name after `git branch` makes a branch.
@@ -231,8 +278,9 @@ _GIT_REFUSED: Mapping[str, _Rule] = {
         reads_operands=False,
     ),
 }
-"""While commands cannot write ``.git``, git ends these before it starts anything: it cannot make
-its lock. An option that loads or runs something is not here."""
+"""While commands cannot write ``.git``, these change nothing: git cannot make its lock. It may have
+started a file monitor by then, so its settings count here too. An option that loads or runs
+something is not here."""
 
 
 def command_is_harmless(
@@ -241,21 +289,31 @@ def command_is_harmless(
     cwd: str,
     workspace_root: str,
     git_is_closed: bool = False,
-    path_env: str = "",
+    environ: Mapping[str, str] | None = None,
+    git_runs_nothing: Callable[[], bool] = lambda: False,
 ) -> bool:
     """Whether the whole command only reads, and runs nothing that a file of the project names.
 
     ``git_is_closed``: the settings of the session close the git directories to commands.
-    ``path_env``: the ``PATH`` on which the shell finds the programs. Tests and linters are on no
-    list: they run code and settings of the project, which the session can write.
+    ``environ``: where the shell finds ``PATH``. ``git_runs_nothing``: whether git would start no
+    program, by its settings; asked only for a git command that passes otherwise. Tests and
+    linters are on no list: they run code and settings of the project, which the session can write.
     """
-    commands = simple_commands(command)
+    plain = _without_heredoc(command)
+    commands = simple_commands(plain)
     if commands is None:
         return False
+    env: Mapping[str, str] = {} if environ is None else environ
+    if commands[0].words[0] == "cd" and len(commands) > 1:
+        # Behind `|` it would change the directory of its own shell only.
+        if commands[1].after == "|" or "CDPATH" in env:
+            return False
+        moved = _plain_directory(commands[0].words[1:], cwd, workspace_root)
+        if moved is None:
+            return False
+        cwd, commands = moved, commands[1:]
 
     def harmless(argv: Sequence[str]) -> bool:
-        if _is_of_the_project(argv[0], cwd, workspace_root, path_env):
-            return False
         if argv[0] != "git":
             rule = _READERS.get(argv[0])
             return rule is not None and rule.allows(argv[1:], cwd)
@@ -267,7 +325,26 @@ def command_is_harmless(
             and _git_settings_are_closed(cwd, workspace_root)
         )
 
-    return all(map(harmless, commands))
+    if not all(harmless(one.words) for one in commands):
+        return False
+    programs = {one.words[0] for one in commands}
+    if plain != command:
+        programs.add("cat")
+    if "git" in programs:
+        programs.add("git-lfs")
+    if any(_is_of_the_project(name, cwd, workspace_root, env.get("PATH", "")) for name in programs):
+        return False
+    return "git" not in programs or git_runs_nothing()
+
+
+def _plain_directory(arguments: Sequence[str], cwd: str, workspace_root: str) -> str | None:
+    """Where ``cd`` goes, when that is a directory of the workspace that no link leads to."""
+    if len(arguments) != 1 or arguments[0].startswith(("-", "~")):
+        return None
+    path = os.path.normpath(os.path.join(cwd, arguments[0]))
+    if not is_inside(path, os.path.realpath(workspace_root)) or os.path.realpath(path) != path:
+        return None
+    return path if os.path.isdir(path) else None
 
 
 def _is_of_the_project(name: str, cwd: str, workspace_root: str, path_env: str) -> bool:

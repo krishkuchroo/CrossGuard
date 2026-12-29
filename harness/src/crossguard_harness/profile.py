@@ -297,6 +297,16 @@ def select_profile(manifest: Manifest, name: str) -> AgentProfile:
             remedy="pass --profile with one of the listed names, or add the profile to "
             "security-arch.yaml on the default branch",
         )
+    servers = [server.name for server in profiles[name].mcp_servers]
+    repeated = sorted({server for server in servers if servers.count(server) > 1})
+    if repeated:
+        # The proxy would start the first, and asks_first of the last would count.
+        raise HarnessError(
+            f"profile {name!r} has more than one MCP server of the same name: "
+            f"{', '.join(map(repr, repeated))}",
+            remedy="give each server of the profile a name of its own in security-arch.yaml on "
+            "the default branch",
+        )
     return profiles[name]
 
 

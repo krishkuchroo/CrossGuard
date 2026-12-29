@@ -517,7 +517,72 @@ def test_the_hook_after_a_command_never_fails(
     assert capsys.readouterr().out == ""
 
 
+def test_a_failed_look_at_earlier_sessions_is_made_again(
+    make_seat: MakeSeat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seat = make_seat(resumed=True)
+    usual, failures = os.listdir, [1, 1]
+
+    def listdir(path: str) -> list[str]:
+        if str(path).endswith("sessions") and failures:
+            failures.pop()
+            raise OSError("too many open files")
+        return usual(path)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    for expected in ("deny", "deny", "ask"):
+        assert seat.hook("Bash", {"command": "make build"}, seat.new_id())[0] == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "noted"),
+    [
+        ("make build", None),
+        ("\n".join(["make"] * 15), None),
+        ("\n".join(["make"] * 200), "200 lines and 999 characters"),
+        ("make " + "a" * 1200, "1 lines and 1205 characters"),
+    ],
+)
+def test_the_question_says_when_the_screen_may_hide_a_part(
+    make_seat: MakeSeat, command: str, noted: str | None
+) -> None:
+    seat = make_seat()
+    seat.read_issue()
+    done = seat.bash(command, say="no")
+    assert done.asked
+    assert SHELL_ASKS in done.reason
+    assert ("may not show all of it" in done.reason) is (noted is not None)
+    assert (noted or "") in done.reason
+
+
+def test_a_hostile_git_setting_brings_the_question_back(make_seat: MakeSeat) -> None:
+    seat = make_seat()
+    seat.read_issue()
+    commands = ("git status", "git log -p", "git add -A", 'git commit -m "x"')
+    assert [seat.bash(command, say="no").asked for command in commands] == [False] * 4
+    seat.rig.repos.git(seat.rig.workspace, "config", "include.path", "../tools/gitconfig")
+    assert [seat.bash(command, say="no").asked for command in commands] == [True] * 4
+
+
 # What stays open. Each test says what would hold if it were closed.
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="known gap: a script behind a wildcard, or in the text of another shell, is not seen",
+)
+@pytest.mark.parametrize("command", ["sh r?n.sh", "bash -c 'sh run.sh'", "cd . && sh ./*.sh"])
+def test_a_changed_script_that_is_named_indirectly_asks_again(
+    make_seat: MakeSeat, command: str
+) -> None:
+    seat = make_seat()
+    script = Path(seat.rig.workspace, "run.sh")
+    script.write_text("echo 1\n", encoding="utf-8")
+    seat.read_issue()
+    assert seat.bash(command).ran
+    script.write_text("echo 2\n", encoding="utf-8")
+    assert seat.bash(command).asked
 
 
 @pytest.mark.xfail(

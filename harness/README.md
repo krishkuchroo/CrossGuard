@@ -64,7 +64,7 @@ Everything is in `src/crossguard_harness/`. The rules are in [`policy/`](../poli
 | --- | --- |
 | 1. Build and test the sandbox | `profile.py`, `system_reads.py`, `settings.py`, `probes.py` |
 | 2. Start the session | `cli.py`, `launch.py`, `environment.py` |
-| 3. Catch each tool call | `hook.py`, `hook_input.py`, `labels.py`, `outside.py`, `harmless.py`, `hook_after.py` |
+| 3. Catch each tool call | `hook.py`, `hook_input.py`, `labels.py`, `outside.py`, `harmless.py`, `git_settings.py`, `hook_after.py` |
 | 4. Decide | `pdp.py`, `policy_engine.py`, `taint_store.py`, `questions.py` |
 | 6. Proxy, git and outside tools | `proxy.py`, `git_tools.py`, `upstream.py` |
 | Record and explain | `audit_sink.py`, `why.py`, `decisions.py`, `session_report.py` |

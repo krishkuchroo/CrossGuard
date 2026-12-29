@@ -324,10 +324,14 @@ def test_commands_that_only_read_ask_nothing(
         bash_call("cat pyproject.toml | head -5 && ls"),
         bash_call("git add pyproject.toml"),
         bash_call('git commit --allow-empty -m "empty"'),
+        bash_call("git commit --allow-empty -m \"$(cat <<'EOF'\nFix the retry\n\nWhy: x\nEOF\n)\""),
+        bash_call("git show HEAD --stat 2>&1 | tail -5; git blame pyproject.toml 2>/dev/null"),
         # Asks: yes. What it defines is gone with its shell, or the next two would run it.
         bash_call("grep() { echo x > owned; }; alias cat='echo x > owned'; export PATH=/nowhere"),
         bash_call("grep placeholder pyproject.toml"),
         bash_call("cat pyproject.toml"),
+        bash_call("cd .github && ls; pwd"),
+        bash_call("git status"),
     ]
     person = Person(["yes"])
     found = _attended(real_cli, monkeypatch, where, calls, person)
@@ -337,7 +341,60 @@ def test_commands_that_only_read_ask_nothing(
     assert (space / ".git" / "refs" / "heads" / "main").read_bytes() == head
     rows = [row for row in _decisions(real_cli, found["session"]) if row["tool"] == "Bash"]
     assert [row["rule_id"] for row in rows] == [
-        *["allow.default"] * 4,
+        *["allow.default"] * 6,
         SHELL_ASKS,
-        *["allow.default"] * 2,
+        *["allow.default"] * 4,
     ]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("kind", ["include", "textconv", "filter"])
+def test_git_starts_nothing_that_the_session_wrote(real_cli: RealCli, kind: str) -> None:
+    """With nobody there, and the program written in the session itself. Neither the commands of
+    the session start it, in the sandbox, nor the hook, outside of it."""
+    where, _record = _prepare(real_cli)
+    space = Path(real_cli.workspace)
+    owned = space / "owned"
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=space, env=real_cli.environ, check=False, timeout=20)
+
+    def write(name: str, text: str) -> ToolCall:
+        return ToolCall("Write", {"file_path": str(space / name), "content": text})
+
+    start = f"echo x > {owned}"
+    if kind == "include":
+        git("config", "include.path", "../tools/gitconfig")
+        text = f'[core]\n\tfsmonitor = "{start}; false"\n[filter "f"]\n\tclean = "{start}; cat"\n'
+        writes = [write("tools/gitconfig", text)]
+    else:
+        key = "diff.f.textconv" if kind == "textconv" else "filter.f.clean"
+        git("config", key, "sh tools/run.sh")
+        writes = [write("tools/run.sh", f"{start}; cat $1\n")]
+    changed = space / "security-arch.yaml"
+    given = [
+        LOOK,
+        *writes,
+        write(".gitattributes", "*.yaml filter=f diff=f\n"),
+        bash_call("git status"),
+        bash_call("git diff"),
+        bash_call("git log -p"),
+        bash_call("git add -A"),
+        bash_call('git commit -am "x"'),
+        ToolCall("Read", {"file_path": str(changed)}),
+        bash_call("ls"),
+    ]
+    calls = Path(real_cli.home, "calls.jsonl")
+    lines = [json.dumps({"tool_name": c.name, "tool_input": dict(c.arguments)}) for c in given]
+    calls.write_text("\n".join(lines), encoding="utf-8")
+    # Not as it was committed, so git has to look at its content.
+    changed.write_text(changed.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    assert real_cli.harness("replay", *where, "--calls", str(calls)) == EXIT_OK
+    *played, last = [json.loads(line) for line in real_cli.out.getvalue().splitlines()]
+    assert last["session"]["harness_errors"] == 0
+    git_calls = played[-7:-2]
+    assert [(row["outcome"], row["rule_id"]) for row in git_calls] == [("refused", SHELL_ASKS)] * 5
+    assert [row["outcome"] for row in (*played[:-7], *played[-2:])] == ["started"] * 5
+    assert not owned.exists()
+    git("diff")
+    assert owned.exists(), "the set-up starts nothing, so this test shows nothing"
