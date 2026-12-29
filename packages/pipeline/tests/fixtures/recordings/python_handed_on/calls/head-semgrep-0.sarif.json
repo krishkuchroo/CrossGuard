@@ -79,41 +79,12 @@
          "uriBaseId": "%SRCROOT%"
         },
         "region": {
-         "endColumn": 51,
-         "endLine": 18,
-         "snippet": {
-          "text": "    return subprocess.run(map(subprocess.getoutput, names))"
-         },
-         "startColumn": 31,
-         "startLine": 18
-        }
-       }
-      }
-     ],
-     "message": {
-      "text": "A function that starts a program is handed on as a value, so no rule sees what it is given."
-     },
-     "properties": {},
-     "ruleId": "crossguard.python.runner-as-value"
-    },
-    {
-     "fingerprints": {
-      "matchBasedId/v1": "requires login"
-     },
-     "locations": [
-      {
-       "physicalLocation": {
-        "artifactLocation": {
-         "uri": "tree/app/jobs.py",
-         "uriBaseId": "%SRCROOT%"
-        },
-        "region": {
-         "endColumn": 25,
+         "endColumn": 35,
          "endLine": 22,
          "snippet": {
           "text": "    return partial(Popen, command)"
          },
-         "startColumn": 20,
+         "startColumn": 12,
          "startLine": 22
         }
        }
@@ -211,6 +182,64 @@
      },
      "properties": {},
      "ruleId": "crossguard.python.loader-as-value"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/jobs.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 10,
+         "endLine": 37,
+         "snippet": {
+          "text": "class Job(Popen):"
+         },
+         "startColumn": 7,
+         "startLine": 37
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "A function that starts a program is handed on as a value, so no rule sees what it is given."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.runner-as-value"
+    },
+    {
+     "fingerprints": {
+      "matchBasedId/v1": "requires login"
+     },
+     "locations": [
+      {
+       "physicalLocation": {
+        "artifactLocation": {
+         "uri": "tree/app/jobs.py",
+         "uriBaseId": "%SRCROOT%"
+        },
+        "region": {
+         "endColumn": 10,
+         "endLine": 42,
+         "snippet": {
+          "text": "def start(command, runner=Popen):"
+         },
+         "startColumn": 5,
+         "startLine": 42
+        }
+       }
+      }
+     ],
+     "message": {
+      "text": "A function that starts a program is handed on as a value, so no rule sees what it is given."
+     },
+     "properties": {},
+     "ruleId": "crossguard.python.runner-as-value"
     }
    ],
    "tool": {

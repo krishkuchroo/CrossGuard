@@ -56,7 +56,7 @@
    "properties": {
     "metrics": {
      "_totals": {
-      "loc": 23,
+      "loc": 30,
       "nosec": 0,
       "skipped_tests": 0,
       "SEVERITY.UNDEFINED": 0,
@@ -69,7 +69,7 @@
       "CONFIDENCE.HIGH": 4
      },
      "./tree/app/jobs.py": {
-      "loc": 23,
+      "loc": 30,
       "nosec": 0,
       "skipped_tests": 0,
       "SEVERITY.UNDEFINED": 0,

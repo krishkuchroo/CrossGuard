@@ -34,6 +34,19 @@ class Loader(pickle.Unpickler):
     pass
 
 
+class Job(Popen):
+    def stop(self):
+        self.kill()
+
+
+def start(command, runner=Popen):
+    return runner(command)
+
+
+def flags():
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
 def is_running(job: Popen) -> bool:
     return isinstance(job, Popen) and job.poll() is None
 

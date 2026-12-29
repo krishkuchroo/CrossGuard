@@ -191,7 +191,8 @@ def test_recorded_findings_ignore_nosemgrep_and_keep_cwe_order(tmp_path: Path) -
 
 
 def test_a_loader_or_a_runner_that_is_handed_on_is_reported_once(tmp_path: Path) -> None:
-    """Not reported: the annotation, the ``isinstance`` and ``pickle.dumps`` at the end."""
+    """Not reported: what is inside a call that is reported itself (line 18), a constant that is
+    looked up, the annotation, the ``isinstance`` and ``pickle.dumps``."""
     run, replay = _semgrep(_ctx(HANDED_ON, tmp_path), HANDED_ON)
     assert replay.mismatches == []
     assert run.head is not None and run.head.status is RunStatus.OK
@@ -201,11 +202,12 @@ def test_a_loader_or_a_runner_that_is_handed_on_is_reported_once(tmp_path: Path)
     assert found == [
         ((10, 10), "loader-as-value", ("CWE-502",)),
         ((14, 14), "runner-as-value", ("CWE-78",)),
-        ((18, 18), "runner-as-value", ("CWE-78",)),
         ((22, 22), "runner-as-value", ("CWE-78",)),
         ((26, 26), "loader-as-value", ("CWE-502",)),
         ((30, 30), "async-shell", ("CWE-78",)),
         ((33, 33), "loader-as-value", ("CWE-502",)),
+        ((37, 37), "runner-as-value", ("CWE-78",)),
+        ((42, 42), "runner-as-value", ("CWE-78",)),
     ]
 
 

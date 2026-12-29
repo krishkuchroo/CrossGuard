@@ -25,7 +25,10 @@ rules:
       cwe:
         - "CWE-502: Deserialization of Untrusted Data"
     pattern-either:
-      - pattern: getattr(pickle, ...)
+      # A constant such as HIGHEST_PROTOCOL is looked up this way too.
+      - patterns:
+          - pattern: getattr(pickle, ...)
+          - pattern-not: getattr(pickle, "=~/^[A-Z][A-Z_]*$/", ...)
       - pattern: getattr(_pickle, ...)
       - pattern: getattr(dill, ...)
       - pattern: getattr(marshal, ...)
@@ -51,29 +54,6 @@ rules:
           - pattern-not-inside: dill.Unpickler(...)
           - pattern-not-inside: marshal.loads(...)
           - pattern-not-inside: marshal.load(...)
-      # As an argument, also of a call of one of them.
-      - patterns:
-          - pattern-either:
-              - pattern: $CALL(..., $VALUE, ...)
-              - pattern: $CALL(..., $KEY=$VALUE, ...)
-          - metavariable-pattern:
-              metavariable: $VALUE
-              patterns:
-                - pattern-either:
-                    - pattern: pickle.loads
-                    - pattern: pickle.load
-                    - pattern: pickle.Unpickler
-                    - pattern: _pickle.loads
-                    - pattern: _pickle.load
-                    - pattern: _pickle.Unpickler
-                    - pattern: dill.loads
-                    - pattern: dill.load
-                    - pattern: dill.Unpickler
-                    - pattern: marshal.loads
-                    - pattern: marshal.load
-                # The value itself, and not a call that stands there.
-                - pattern-not-inside: $OTHER(...)
-          - focus-metavariable: $VALUE
 
   - id: crossguard.python.yaml-load
     languages: [python]
@@ -123,7 +103,10 @@ rules:
       cwe:
         - "CWE-78: Improper Neutralization of Special Elements used in an OS Command"
     pattern-either:
-      - pattern: getattr(subprocess, ...)
+      # A constant such as CREATE_NO_WINDOW is looked up this way too.
+      - patterns:
+          - pattern: getattr(subprocess, $NAME, ...)
+          - pattern-not: getattr(subprocess, "=~/^[A-Z][A-Z_]*$/", ...)
       # Anywhere but in a call of one of them.
       - patterns:
           - pattern-either:
@@ -139,43 +122,27 @@ rules:
           - pattern-not-inside: subprocess.check_output(...)
           - pattern-not-inside: subprocess.getoutput(...)
           - pattern-not-inside: subprocess.getstatusoutput(...)
-      # As an argument, also of a call of one of them.
-      - patterns:
-          - pattern-either:
-              - pattern: $CALL(..., $VALUE, ...)
-              - pattern: $CALL(..., $KEY=$VALUE, ...)
-          - metavariable-pattern:
-              metavariable: $VALUE
-              patterns:
-                - pattern-either:
-                    - pattern: subprocess.run
-                    - pattern: subprocess.call
-                    - pattern: subprocess.check_call
-                    - pattern: subprocess.check_output
-                    - pattern: subprocess.getoutput
-                    - pattern: subprocess.getstatusoutput
-                # The value itself, and not a call that stands there.
-                - pattern-not-inside: $OTHER(...)
-          - focus-metavariable: $VALUE
       # Popen is a type as well: an annotation or a test for it runs nothing.
       - patterns:
           - pattern-either:
-              - pattern: $CALL(..., $VALUE, ...)
-              - pattern: $CALL(..., $KEY=$VALUE, ...)
-              - pattern: $NAME = $VALUE
-              - pattern: |
-                  class $NAME(..., $VALUE, ...):
-                      ...
+              - pattern: $CALL(..., subprocess.Popen, ...)
+              - pattern: $CALL(..., $KEY=subprocess.Popen, ...)
+              - pattern: $NAME = subprocess.Popen
+              - pattern: return subprocess.Popen
+              # Only the name, so that a change further down does not make an old finding new.
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          def $NAME(..., $KEY=subprocess.Popen, ...):
+                              ...
+                      - pattern: |
+                          class $NAME(..., subprocess.Popen, ...):
+                              ...
+                  - focus-metavariable: $NAME
           - pattern-not: isinstance(...)
           - pattern-not: issubclass(...)
           - pattern-not: cast(...)
           - pattern-not: typing.cast(...)
-          - metavariable-pattern:
-              metavariable: $VALUE
-              patterns:
-                - pattern: subprocess.Popen
-                - pattern-not-inside: $OTHER(...)
-          - focus-metavariable: $VALUE
 
   - id: crossguard.python.async-shell
     languages: [python]

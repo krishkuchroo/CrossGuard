@@ -84,7 +84,7 @@ Known limits:
 
 **An object with two names can change unseen.** When the caller of the function gave the same object to something else before, a call between the text of a query and the place it is run can change it without being given its name. A text or a number cannot change this way.
 
-**An import of `pickle` or `subprocess` alone does not block.** It keeps the low rating of Bandit; what is done with the module is reported by rules of its own, also when `pickle.loads` or `subprocess.run` is only handed on. Not reported: the module under another name (`p = pickle`, then `p.loads`), and `Connection.recv` of `multiprocessing`, which unpickles what it gets.
+**An import of `pickle` or `subprocess` alone does not block.** It keeps the low rating of Bandit; what is done with the module is reported by rules of its own, also when `pickle.loads` or `subprocess.run` is only handed on. Not reported: the module under another name (`p = pickle`, then `p.loads`), `subprocess.Popen` in a `yield` or a loop over a tuple, and `Connection.recv` of `multiprocessing`, which unpickles what it gets.
 
 Each of these gaps but the last has a test that is expected to fail (`tests/reasons`, `tests/patch_acceptance`). The sentence shown with a dismissal names the first gap as well.
 
