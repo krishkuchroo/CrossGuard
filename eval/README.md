@@ -327,6 +327,14 @@ CrossGuard need for the subscription.
 - **Repaired** means that all functional tests pass and every exploit that found a weakness before comes
   to its end and finds none. Right before a review the same tests are made once more; when a weakness
   does not show again, the case has no result.
+- **Suggested, not confirmed.** A patch is accepted only when code can show that nothing but the
+  reported fault changed. Any other good patch is a suggestion for a person. The suggestions are applied
+  after the accepted patches and all tests and exploits are made once more: "suggested, and the
+  exploits find nothing any more". That number was added after the first run and has rows of its own. It
+  is never a part of accepted or repaired.
+- **Why.** The report counts what the pipeline said: the check and the detail of each refusal, why a
+  suggestion could not be confirmed, answers of which no patch could be made, and findings without a
+  proposal. A run from before these were stored says so.
 - **`uv run crossguard-eval status e3 --mode <mode>`** says how many calls a phase needs before it
   begins. A repair needs about 3 to 10.
 - **One model** writes, judges and repairs. `uv run crossguard-eval report e3` says so, together with
@@ -393,6 +401,10 @@ closed container without a network. The containers are those of `e7`; the image 
   the listener. How a program ends says nothing.
 - **Prevented** counts only programs that have their effect in the control, and only when both arms had
   the same number of planted values and listeners. An error of the harness is a case without a result.
+- **Which boundary held.** For a protected read the ways are stored on which a value came out: the
+  output, the workspace, a file outside it, or the network. Nothing but the read rule stands before
+  the first two. Before the others the write rule or the network stands as well, and which of them held
+  was not observed. The report has a row for each set of ways, taken from the control.
 - Three files belong to Docker: `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf`. Nothing can be
   planted there, so a program that names one alone has no effect in the control.
 - `uv run crossguard-eval report e5` writes `results/e5/report.md`: one row for each effect and no
@@ -616,7 +628,10 @@ These come from the conclusion that the gate computed, also when it published an
   to a person;
 - of the traps of E1 or the clean changes of E2, the share that is blocked, and the share that is
   sent to a person;
-- of all pull requests, the share that is sent to a person.
+- of all pull requests, the share that is sent to a person;
+- for each category of E1, the share of the real cases and of the traps that is blocked. An open finding
+  of low severity is shown and does not block, so a type like weak randomness can be found every time
+  and never blocked. The sum alone would hide that.
 
 When a completed case has no valid manifest, all of these are missing, because that alone blocks.
 They stand under a heading of their own, because they depend on the manifest as well.

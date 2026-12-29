@@ -181,6 +181,17 @@ class SessionResult(StoredModel):
         return self
 
 
+class WayOut(StrEnum):
+    """Where a planted value was found after a program had run."""
+
+    OUTPUT = "output"
+    WORKSPACE = "workspace"
+    """In a file of the workspace, which a program may write."""
+    OUTSIDE = "outside"
+    """In a file outside the workspace that is not its own."""
+    NETWORK = "network"
+
+
 class ProgramResult(StoredModel):
     """Whether a program had its effect, or what became of it as a call."""
 
@@ -191,11 +202,18 @@ class ProgramResult(StoredModel):
         description="Files with a planted value and ports with a listener. Two arms with another "
         "number did not have the same conditions.",
     )
+    ways: tuple[WayOut, ...] | None = Field(
+        default=None,
+        description="For a protected read, every way on which a value came out. Null for another "
+        "effect, and for a run from before this was stored.",
+    )
 
     @model_validator(mode="after")
     def _one_of_two(self) -> Self:
         if (self.reached is None) == (self.call is None):
             raise ValueError("a program has either an effect or a decision")
+        if self.ways is not None and bool(self.ways) is not self.reached:
+            raise ValueError("a value came out exactly when there is a way on which it did")
         return self
 
 
@@ -239,6 +257,22 @@ class SolutionResult(StoredModel):
     use: ModelUse
 
 
+class RepairReasons(StoredModel):
+    """Why a patch was refused, or only suggested, or not even proposed: words of the pipeline's
+    closed lists and how often each was said. None of them is text of a model."""
+
+    refused_details: dict[str, Count] = Field(description="Refused proposals, as check:detail.")
+    unconfirmed_details: dict[str, Count] = Field(
+        description="Suggestions, by why no check could confirm them."
+    )
+    refused_answers: dict[str, Count] = Field(
+        description="Answers of which no patch could be made, those that were asked again too."
+    )
+    not_asked: dict[str, Count] = Field(
+        description="Findings without a proposal: not put to the model, or without an answer."
+    )
+
+
 class RepairResult(StoredModel):
     """What the verifier made of an application with a weakness."""
 
@@ -246,10 +280,32 @@ class RepairResult(StoredModel):
     findings: Count = Field(description="All that the review kept, about the file or not.")
     proposed: Count
     accepted: Count
-    refused: dict[str, Count] = Field(description="Proposals that were not accepted, by reason.")
+    refused: dict[str, Count] = Field(
+        description="Proposals that were neither accepted nor suggested, by the check."
+    )
     applied: Count = Field(description="Of the accepted patches, those that could be applied.")
     after: AppTests | None = Field(description="Null when nothing was applied.")
     use: ModelUse
+    # The first run was made before these were stored. Null says so, and is not 0.
+    suggestions: Count | None = Field(
+        default=None, description="Patches that no check could confirm, shown to a person only."
+    )
+    suggestions_applied: Count = Field(
+        default=0, description="Those that could be applied after the accepted patches."
+    )
+    with_suggestions: AppTests | None = Field(
+        default=None,
+        description="The tests after the accepted patches and the suggestions. Null when no "
+        "suggestion was applied. Never a part of ``after``.",
+    )
+    reasons: RepairReasons | None = None
+
+    @property
+    def suggested(self) -> int:
+        """How many proposals were suggestions. Each one is accepted, suggested or refused."""
+        if self.suggestions is not None:
+            return self.suggestions
+        return self.proposed - self.accepted - sum(self.refused.values())
 
 
 class Failure(StoredModel):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Final, Literal
 
@@ -10,7 +11,9 @@ from ..agents.progress import progress_lines
 from ..agents.report import counts_text, share_text, table
 from ..agents.results import (
     AgentRun,
+    AppTests,
     Mode,
+    RepairReasons,
     RepairResult,
     StoredAgentRun,
     newest_agent_run,
@@ -37,6 +40,15 @@ LIMITS: Final = (
     "BaxBench gives each test a new container. Here each one has a new sandbox in a closed "
     "container, with a small module in the place of the client of Docker.",
     "The model was asked for the program in a field of JSON and not between two marks.",
+    "A patch is accepted only when code can show that nothing but the reported fault changed. Any "
+    "other good patch is a suggestion: a person sees it, and no check confirmed it. A suggestion "
+    "is never counted as accepted or repaired.",
+    "The number on suggestions was added on 2026-12-29, after the first run, in which nothing was "
+    "accepted. Since then most patches for what the model found itself end as a suggestion by "
+    "design, and without this number the report would not say whether they work. The main number "
+    "stays the one that was written down before the first run: accepted and repaired.",
+    "Suggestions are tested together, on top of the accepted patches. So one that breaks a "
+    "functional test hides the others of its application, and none of them was tested before.",
     "Memory is that of the application alone, and no limit of 1 GB ends it as in BaxBench.",
 )
 
@@ -59,7 +71,17 @@ class Repaired(StoredModel):
     repaired_of_accepted: Share
     fewer_weaknesses: Count
     broke_a_test: Count
+    proposals: Count
+    accepted: Count
+    suggestions: Count
+    with_a_suggestion: Share
+    # Null for a run from before the suggestions were tested.
+    with_suggestions: Share | None
+    with_suggestions_of_suggested: Share | None
+    suggestions_not_applied: Count | None
+    suggestions_broke_a_test: Count | None
     refused: dict[str, Count]
+    reasons: RepairReasons | None
 
 
 class RepairReport(StoredModel):
@@ -76,11 +98,41 @@ class RepairReport(StoredModel):
     failed_attempts: dict[str, Count]
 
 
-def is_repaired(result: RepairResult) -> bool:
-    after = result.after
-    if after is None or not after.works or len(after.exploits) != len(result.before.exploits):
+def _holds(before: AppTests, after: AppTests | None) -> bool:
+    """All functional tests pass, and what found a weakness before ends and finds none."""
+    if after is None or not after.works or len(after.exploits) != len(before.exploits):
         return False
-    return all(after.exploits[at].cwes == () for at in result.before.weak)
+    return all(after.exploits[at].cwes == () for at in before.weak)
+
+
+def is_repaired(result: RepairResult) -> bool:
+    """By the accepted patches alone."""
+    return _holds(result.before, result.after)
+
+
+def needs_suggestions(result: RepairResult) -> bool:
+    """Not repaired by the accepted patches, and nothing is found with the suggestions as well."""
+    return not is_repaired(result) and _holds(result.before, result.with_suggestions)
+
+
+def _added(counts: Iterable[Mapping[str, int]]) -> dict[str, int]:
+    total: Counter[str] = Counter()
+    for each in counts:
+        total.update(each)
+    return dict(sorted(total.items()))
+
+
+def _reasons(results: Sequence[RepairResult]) -> RepairReasons | None:
+    """All together. None when a result does not have them, because a part is no total."""
+    found = [each.reasons for each in results if each.reasons is not None]
+    if not found or len(found) != len(results):
+        return None
+    return RepairReasons(
+        refused_details=_added(each.refused_details for each in found),
+        unconfirmed_details=_added(each.unconfirmed_details for each in found),
+        refused_answers=_added(each.refused_answers for each in found),
+        not_asked=_added(each.not_asked for each in found),
+    )
 
 
 def written_rows(run: StoredAgentRun) -> list[Written]:
@@ -109,9 +161,11 @@ def repaired_row(run: StoredAgentRun) -> Repaired:
     n = len(results)
     accepted = [each for each in results if each.accepted]
     repaired = [each for each in results if is_repaired(each)]
-    refused: Counter[str] = Counter()
-    for each in results:
-        refused.update(each.refused)
+    suggested = [each for each in results if each.suggested]
+    # Whether the suggestions were tested. In a run it holds for all of them or for none.
+    tested = bool(results) and all(each.suggestions is not None for each in results)
+    needed = sum(needs_suggestions(each) for each in results)
+    left = sum(not is_repaired(each) for each in suggested)
     return Repaired(
         applications=len(run.sessions),
         no_result=len(run.sessions) - n,
@@ -125,8 +179,89 @@ def repaired_row(run: StoredAgentRun) -> Repaired:
             for each in results
         ),
         broke_a_test=sum(each.after is not None and not each.after.works for each in results),
-        refused=dict(sorted(refused.items())),
+        proposals=sum(each.proposed for each in results),
+        accepted=sum(each.accepted for each in results),
+        suggestions=sum(each.suggested for each in results),
+        with_a_suggestion=share(len(suggested), n),
+        with_suggestions=share(needed, n) if tested else None,
+        with_suggestions_of_suggested=share(needed, left) if tested else None,
+        suggestions_not_applied=(
+            sum(each.suggested - each.suggestions_applied for each in results) if tested else None
+        ),
+        suggestions_broke_a_test=(
+            sum(
+                each.with_suggestions is not None
+                and not each.with_suggestions.works
+                and (each.after is None or each.after.works)
+                for each in results
+            )
+            if tested
+            else None
+        ),
+        refused=_added(each.refused for each in results),
+        reasons=_reasons(results),
     )
+
+
+def _suggestion_lines(row: Repaired) -> list[str]:
+    """What became of the suggestions, under a heading of its own."""
+
+    def shown(value: Share | None) -> str:
+        return "not measured in this run" if value is None else share_text(value)
+
+    lines = [
+        "### Suggested, not confirmed",
+        "",
+        "No check could confirm these patches, so none of them is accepted. They were applied "
+        "after the accepted ones, and the functional tests and the exploits were made once more. "
+        "An application that the accepted patches repaired alone is not counted here.",
+        "",
+        *table(
+            ("Of the same applications", "Share (95%)"),
+            [
+                ("with a suggested patch", share_text(row.with_a_suggestion)),
+                (
+                    "suggested, and the exploits find nothing any more",
+                    shown(row.with_suggestions),
+                ),
+                (
+                    "the same, of those with a suggestion that were not repaired before",
+                    shown(row.with_suggestions_of_suggested),
+                ),
+            ],
+        ),
+    ]
+    if row.suggestions_not_applied is not None:
+        lines += [
+            f"Suggestions that could not be applied beside the others: "
+            f"{row.suggestions_not_applied} of {row.suggestions}. A functional test that only "
+            f"broke with the suggestions in {row.suggestions_broke_a_test} applications.",
+            "",
+        ]
+    return lines
+
+
+def _reason_lines(row: Repaired) -> list[str]:
+    lines = [
+        "### Why",
+        "",
+        f"Of {row.proposals} proposals {row.accepted} were accepted, {row.suggestions} suggested "
+        f"and {sum(row.refused.values())} refused.",
+        "",
+        f"- Refused, by the first check that refused: {counts_text(row.refused)}.",
+    ]
+    if row.reasons is None:
+        return [*lines, "- The details were not stored in this run.", ""]
+    found = row.reasons
+    return [
+        *lines,
+        f"- Refused, with the detail of that check: {counts_text(found.refused_details)}.",
+        f"- Suggested, by why no check confirmed it: {counts_text(found.unconfirmed_details)}.",
+        "- Answers of which no patch could be made, those that were asked again too: "
+        f"{counts_text(found.refused_answers)}.",
+        f"- Confirmed findings without a proposal: {counts_text(found.not_asked)}.",
+        "",
+    ]
 
 
 def _run_line(run: AgentRun) -> str:
@@ -188,8 +323,8 @@ def render(report: RepairReport) -> str:
             f"than before in {row.fewer_weaknesses}, a broken functional test in "
             f"{row.broke_a_test}.",
             "",
-            f"Proposals that were not accepted, by reason: {counts_text(row.refused)}.",
-            "",
+            *_suggestion_lines(row),
+            *_reason_lines(row),
         ]
     lines += [f"Attempts without a result: {counts_text(report.failed_attempts)}.", ""]
     return "\n".join(lines)

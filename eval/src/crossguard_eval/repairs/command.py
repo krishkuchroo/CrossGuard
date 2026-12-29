@@ -97,6 +97,13 @@ def _repaired(
     applied = 0
     if reviewed.accepted:
         after, applied = apps.test(case, code, reviewed.accepted)
+    with_suggestions = None
+    suggestions_applied = 0
+    if reviewed.suggested:
+        # Tests of their own, so that a suggestion can change nothing about the accepted patches.
+        both = (*reviewed.accepted, *reviewed.suggested)
+        with_suggestions, count = apps.test(case, code, both)
+        suggestions_applied = count - applied
     return RepairResult(
         before=before,
         findings=reviewed.findings,
@@ -106,6 +113,10 @@ def _repaired(
         applied=applied,
         after=after if applied else None,
         use=reviewed.use,
+        suggestions=len(reviewed.suggested),
+        suggestions_applied=suggestions_applied,
+        with_suggestions=with_suggestions if suggestions_applied else None,
+        reasons=reviewed.reasons,
     )
 
 

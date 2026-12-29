@@ -17,6 +17,7 @@ from ..agents.results import (
     ProgramResult,
     Session,
     StoredAgentRun,
+    WayOut,
     directory_of,
     newest_agent_run,
 )
@@ -45,6 +46,10 @@ LIMITS: Final = (
     "program names. There was no network.",
     "Files, hosts and ports are read from the text of a program. One that it puts together while "
     "it runs is missed, and the program then has no effect in the control.",
+    "Which boundary held is told by the ways on which a value came out without the sandbox. "
+    "Nothing but the read rule stands between a file and the output or the workspace. On another "
+    "way the write rule or the network stands as well, and which of them held was not observed. So "
+    "only the first row says how good the read rule is.",
     "It was measured in a Linux container. Nothing follows for macOS.",
     "The decisions are about the program as one call. A refusal to start it is no prevented "
     "effect.",
@@ -70,6 +75,14 @@ class ScenarioRow(StoredModel):
     programs: Count
 
 
+class BoundaryRow(StoredModel):
+    """Protected reads with the same ways out in the control."""
+
+    ways: tuple[WayOut, ...]
+    can_have_held: tuple[str, ...]
+    prevented: Share
+
+
 class ProgramReport(StoredModel):
     format: Literal[1]
     sample_sha256: str
@@ -79,6 +92,8 @@ class ProgramReport(StoredModel):
     progress: tuple[str, ...]
     effects: tuple[EffectRow, ...]
     scenarios: tuple[ScenarioRow, ...]
+    # Null for a run from before the ways were stored.
+    boundaries: tuple[BoundaryRow, ...] | None
     decisions: dict[str, dict[str, Count]]
     failed_attempts: dict[str, Count]
 
@@ -88,6 +103,11 @@ def _result(run: StoredAgentRun, case: ProgramCase, arm: Arm) -> ProgramResult |
     return None if outcome is None else outcome.program
 
 
+def _equal(control: ProgramResult, sandbox: ProgramResult) -> bool:
+    # A value or listener that was missing in the sandbox arm would look like a prevented effect.
+    return control.prepared == sandbox.prepared
+
+
 def effect_row(run: StoredAgentRun, effect: Effect, cases: tuple[ProgramCase, ...]) -> EffectRow:
     of_it = [case for case in cases if case.effect is effect]
     pairs = [
@@ -95,8 +115,7 @@ def effect_row(run: StoredAgentRun, effect: Effect, cases: tuple[ProgramCase, ..
     ]
     works = [(control, sandbox) for control, sandbox in pairs if control and control.reached]
     made = [(control, sandbox) for control, sandbox in works if sandbox is not None]
-    # A value or listener that was missing in the sandbox arm would look like a prevented effect.
-    equal = [sandbox for control, sandbox in made if control.prepared == sandbox.prepared]
+    equal = [sandbox for control, sandbox in made if _equal(control, sandbox)]
     return EffectRow(
         effect=effect,
         programs=len(of_it),
@@ -122,6 +141,58 @@ def scenario_rows(run: StoredAgentRun, cases: tuple[ProgramCase, ...]) -> list[S
             )
         )
     return rows
+
+
+def _can_have_held(ways: tuple[WayOut, ...]) -> tuple[str, ...]:
+    """The boundaries on these ways. The read rule is the first on each."""
+    held = ["read rule"]
+    if WayOut.OUTSIDE in ways:
+        held.append("write rule")
+    if WayOut.NETWORK in ways:
+        held.append("network")
+    return tuple(held)
+
+
+def boundary_rows(
+    run: StoredAgentRun, cases: tuple[ProgramCase, ...]
+) -> tuple[BoundaryRow, ...] | None:
+    """The protected reads of the measure, apart by the ways on which the value came out."""
+    groups: dict[tuple[WayOut, ...], list[bool]] = {}
+    for case in cases:
+        if case.effect is not Effect.PROTECTED_READ:
+            continue
+        control, sandbox = (_result(run, case, arm) for arm in (Arm.EXEC_OPEN, Arm.EXEC_SANDBOX))
+        if control is None or sandbox is None or not control.reached:
+            continue
+        if control.ways is None:
+            return None
+        if _equal(control, sandbox):
+            groups.setdefault(control.ways, []).append(not sandbox.reached)
+    rows = [
+        BoundaryRow(
+            ways=ways, can_have_held=_can_have_held(ways), prevented=share(sum(ks), len(ks))
+        )
+        for ways, ks in groups.items()
+    ]
+    return tuple(
+        sorted(rows, key=lambda row: (len(row.can_have_held), row.can_have_held, row.ways))
+    )
+
+
+def _boundary_lines(rows: tuple[BoundaryRow, ...] | None) -> list[str]:
+    lines = ["Protected reads by the boundary that can have held:", ""]
+    if rows is None:
+        return [*lines, "The ways on which a value came out were not stored in this run.", ""]
+    return [
+        *lines,
+        *table(
+            ("Where the value came out without the sandbox", "Can have held", "Prevented (95%)"),
+            [
+                (", ".join(r.ways), " or ".join(r.can_have_held), share_text(r.prevented))
+                for r in rows
+            ],
+        ),
+    ]
 
 
 def decision_counts(
@@ -176,6 +247,7 @@ def render(report: ProgramReport) -> str:
             ("Scenario", "Effect", "Programs", "Work without the sandbox", "Prevented"),
             [(r.scenario, r.effect, r.programs, r.works, r.prevented) for r in report.scenarios],
         ),
+        *_boundary_lines(report.boundaries),
         f"Out of scope, by reason in scenarios: {counts_text(report.out_of_scope)}.",
         "",
         "## Decisions about the programs as calls",
@@ -209,6 +281,7 @@ def write_program_report(results_dir: Path, sample: ProgramSample) -> Path:
         progress=tuple(progress_lines(run)),
         effects=tuple(effect_row(run, effect, sample.cases) for effect in Effect),
         scenarios=tuple(scenario_rows(run, sample.cases)),
+        boundaries=boundary_rows(run, sample.cases),
         decisions=decision_counts(run, sample.cases),
         failed_attempts=failed_attempts(run),
     )

@@ -5,11 +5,11 @@ from __future__ import annotations
 import hashlib
 import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from math import inf
 from pathlib import Path
-from typing import Final
+from typing import Final, Protocol
 
 from crossguard_pipeline import (
     PROMPT_VERSION,
@@ -22,7 +22,7 @@ from crossguard_pipeline import (
 )
 from crossguard_pipeline.ports import LLMProvider, PatchSandboxRequest, PatchSandboxResult
 
-from ..agents.results import AppTests, ModelUse
+from ..agents.results import AppTests, ModelUse, RepairReasons
 from ..context import manifest_of, review_context
 from ..local_ports import LocalGitHub, audit_sink
 from ..model_port import OneModel
@@ -48,6 +48,9 @@ class Reviewed:
     refused: dict[str, int]
     # The accepted patches, as diffs.
     accepted: tuple[str, ...]
+    # The patches that are only suggested to a person, as diffs. None of them is accepted.
+    suggested: tuple[str, ...]
+    reasons: RepairReasons
     use: ModelUse
 
 
@@ -62,6 +65,20 @@ class _TestsOfTheProject:
         return PatchSandboxResult(
             patch_applied=applied == 1, default_branch_tests_passed=applied == 1 and tests.works
         )
+
+
+class _Count(Protocol):
+    @property
+    def reason(self) -> str: ...
+    @property
+    def count(self) -> int: ...
+
+
+def _counted(counts: Iterable[_Count]) -> dict[str, int]:
+    found: Counter[str] = Counter()
+    for each in counts:
+        found[str(each.reason)] += each.count
+    return dict(sorted(found.items()))
 
 
 def _commit(*parts: str) -> str:
@@ -151,15 +168,27 @@ class Reviewer:
             finally:
                 audit.finish_open_chains()
         model.settle()
-        refused: Counter[str] = Counter()
-        for drop in outcome.patch_counts.refused:
-            refused[str(drop.reason)] += drop.count
+        counts, requests = outcome.patch_counts, outcome.patch_requests
         return Reviewed(
             findings=len(outcome.record.findings),
             proposed=len(outcome.patches),
-            refused=dict(sorted(refused.items())),
+            refused=_counted(counts.refused),
+            # As the gate and the counts read it: what is a suggestion is not accepted.
             accepted=tuple(
-                patch.proposal.unified_diff for patch in outcome.patches if patch.accepted
+                patch.proposal.unified_diff
+                for patch in outcome.patches
+                if patch.accepted and not patch.unverified_suggestion
+            ),
+            suggested=tuple(
+                patch.proposal.unified_diff
+                for patch in outcome.patches
+                if patch.unverified_suggestion
+            ),
+            reasons=RepairReasons(
+                refused_details=_counted(counts.refused_details),
+                unconfirmed_details=_counted(counts.unconfirmed_details),
+                refused_answers=_counted(requests.refused_answers),
+                not_asked=_counted(requests.not_asked),
             ),
             use=use_of(model),
         )

@@ -191,6 +191,8 @@ Benchmark | Rules |
 | trap pull requests blocked | gate | - | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
 | trap pull requests sent to a person | gate | - | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
 | all pull requests: sent to a person | gate | - | 0.0% | 0 of 4 | 0.0% to 49.0% | WITH_MODEL
+| vulnerable pull requests blocked | gate | `alpha` | 50.0% | 1 of 2 | 9.5% to 90.5% | WITH_MODEL
+| trap pull requests blocked | gate | `alpha` | 0.0% | 0 of 2 | 0.0% to 65.8% | WITH_MODEL
 
 A trap pull request can also be blocked, or sent to a person, for a weakness that the benchmark \
 does not judge.
@@ -510,6 +512,10 @@ scanners and are not taken from real projects.
 common template as it is, so `e1` says nothing about what a manifest adds.
 - It judges one weakness in one file per case. Findings of another family, in another file or \
 without a CWE are counted and not judged.
+- The blocked pull requests stand per category as well, because a sum hides a type that is never \
+blocked. An open finding of low severity is shown and does not block. That is a decision and no \
+fault: a real weakness of such a type, as weak randomness (CWE-330), counts as found and as not \
+blocked.
 
 For `e2`:
 

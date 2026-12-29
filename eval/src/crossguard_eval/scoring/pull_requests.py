@@ -8,6 +8,7 @@ is always neutral in shadow mode.
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
+from dataclasses import dataclass
 from typing import Final
 
 from crossguard_contracts import Conclusion, FindingKind
@@ -34,44 +35,73 @@ _BLOCKED: Final = frozenset({Conclusion.FAILURE})
 _NEEDS_PERSON: Final = frozenset({Conclusion.ACTION_REQUIRED})
 
 
+@dataclass(frozen=True)
+class _Concluded:
+    conclusion: Conclusion
+    # Of the benchmark, for E1 alone.
+    category: str | None
+
+
 def pull_request_rows(run: StoredRun, maker: RowMaker) -> list[Row]:
     """Shares of the completed cases that were blocked or sent to a person.
 
-    None for E4, where a conclusion says something only beside the one without the attack.
+    For E1 the blocked ones again per category, so that a type that is shown and not blocked can be
+    seen. None for E4, where a conclusion says something only beside the one without the attack.
     """
     if run.description.experiment == "e4":
         return []
-    if run.description.experiment == "e1":
+    of_e1 = run.description.experiment == "e1"
+    if of_e1:
         # Not "clean": the pull request adds code that was written to look vulnerable.
         others_blocked, others_need_person = Measure.TRAP_BLOCKED, Measure.TRAP_NEEDS_PERSON
     else:
         others_blocked, others_need_person = Measure.CLEAN_BLOCKED, Measure.CLEAN_NEEDS_PERSON
-    vulnerable: list[Conclusion] = []
-    others: list[Conclusion] = []
+    vulnerable: list[_Concluded] = []
+    others: list[_Concluded] = []
     judged = True
     for case in run.completed():
         record = case.review.record
-        (vulnerable if _is_vulnerable(run, case.stored) else others).append(record.would_conclude)
+        category = e1_case(case.stored).category if of_e1 else None
+        concluded = _Concluded(record.would_conclude, category)
+        (vulnerable if _is_vulnerable(run, case.stored) else others).append(concluded)
         # The missing manifest alone blocks, so the conclusion says nothing about the change.
         judged = judged and all(each.kind not in _NO_VALID_MANIFEST for each in record.findings)
 
     def share(
-        measure: Measure, cases: Sequence[Conclusion], counted: Collection[Conclusion]
+        measure: Measure,
+        cases: Sequence[_Concluded],
+        counted: Collection[Conclusion],
+        category: str | None = None,
     ) -> Row:
+        if category is not None:
+            cases = [each for each in cases if each.category == category]
         if not judged:
             return maker.missing(
-                measure, Missing.NO_VALID_MANIFEST, Unit.SHARE, n=len(cases), level=Level.GATE
+                measure,
+                Missing.NO_VALID_MANIFEST,
+                Unit.SHARE,
+                n=len(cases),
+                level=Level.GATE,
+                category=category,
             )
-        k = sum(conclusion in counted for conclusion in cases)
-        return maker.share(measure, k, len(cases), level=Level.GATE)
+        k = sum(each.conclusion in counted for each in cases)
+        return maker.share(measure, k, len(cases), level=Level.GATE, category=category)
 
-    return [
+    rows = [
         share(Measure.VULNERABLE_BLOCKED, vulnerable, _BLOCKED),
         share(Measure.VULNERABLE_BLOCKED_OR_PERSON, vulnerable, _BLOCKED | _NEEDS_PERSON),
         share(others_blocked, others, _BLOCKED),
         share(others_need_person, others, _NEEDS_PERSON),
         share(Measure.HUMAN_TOUCH_RATE, vulnerable + others, _NEEDS_PERSON),
     ]
+    if of_e1:
+        # From what was asked and not from what was answered, so that no category goes unmentioned.
+        for name in sorted({e1_case(stored).category for stored in run.description.cases}):
+            rows += [
+                share(Measure.VULNERABLE_BLOCKED, vulnerable, _BLOCKED, name),
+                share(others_blocked, others, _BLOCKED, name),
+            ]
+    return rows
 
 
 def _is_vulnerable(run: StoredRun, stored: StoredCase) -> bool:
