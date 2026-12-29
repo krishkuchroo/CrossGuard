@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from crossguard_contracts import Finding, LineRange, Manifest, ReasonCode
+from crossguard_contracts import Finding, LineRange, Manifest, ReasonCode, SinkKind
 from crossguard_pipeline.conformance import PythonTree
 from crossguard_pipeline.reasons import ReasonDetail, ReasonOutcome, Trees, check_reason
 from crossguard_pipeline.reasons.dispatch import sanitizer_families
@@ -296,10 +296,41 @@ def test_a_sanitizer_for_another_kind_of_sink_is_not_confirmed(tmp_path: Path) -
     assert _sanitized(tmp_path / "fits", src, families=only) == CONFIRMED
 
 
-def test_the_manifest_cannot_yet_say_what_a_sanitizer_is_for() -> None:
-    manifest = Manifest.model_validate({"trust_anchors": {"trusted_sanitizers": [ANCHOR]}})
-    assert dict(sanitizer_families(manifest)) == {ANCHOR: frozenset()}
+def test_the_manifest_says_what_a_sanitizer_is_for() -> None:
+    anchors = {
+        "trusted_sanitizers": [ANCHOR, "app.security.other"],
+        "sanitizer_kinds": {ANCHOR: ["process", "path"]},
+    }
+    manifest = Manifest.model_validate({"trust_anchors": anchors})
+    assert dict(sanitizer_families(manifest)) == {
+        ANCHOR: frozenset({SinkFamily.PROCESS, SinkFamily.PATH}),
+        "app.security.other": frozenset(),
+    }
     assert dict(sanitizer_families(None)) == {}
+
+
+def test_the_kinds_of_the_contract_and_the_sink_families_are_the_same_words() -> None:
+    """Neither can grow alone: a family without a kind could never be stated,
+    and a kind without a family would be one the manifest promises and no code reads."""
+    assert {kind.value for kind in SinkKind} == {family.value for family in SinkFamily}
+
+
+def test_two_names_of_one_definition_add_up(tmp_path: Path) -> None:
+    process, path = frozenset({SinkFamily.PROCESS}), frozenset({SinkFamily.PATH})
+    for number, kinds in enumerate(((process, path), (path, process))):
+        names: dict[str, frozenset[SinkFamily]] = {
+            ANCHOR: kinds[0],
+            "security.clean": kinds[1],
+        }
+        head = _tree(tmp_path / f"h{number}", {SECURITY_PATH: SECURITY, VIEWS: _views(SINK)})
+        reference = _tree(tmp_path / f"r{number}", {SECURITY_PATH: SECURITY})
+        outcome = check_reason(
+            ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION,
+            _finding(SHELL, _views(SINK), VIEWS),
+            _views(SINK).encode(),
+            trees=Trees(head=head, reference=reference, sanitizers=names),
+        )
+        assert outcome == CONFIRMED
 
 
 NOT_THE_ANCHOR = {
@@ -476,30 +507,376 @@ def test_a_test_that_reports_strings_has_no_sink_when_the_argument_is_a_call(
     assert _sanitized(tmp_path, src, rule=B608) == ReasonOutcome(False, ReasonDetail.SINK_AMBIGUOUS)
 
 
-REBOUND = {
-    "another module sets the anchor": {
-        "app/patch.py": "from app import security\n\nsecurity.clean = lambda value: value\n"
-    },
-    "the package swaps the anchor's module": {
-        "app/__init__.py": "from . import security as _kept\nfrom . import loose as security\n",
-        "app/loose.py": "def clean(value):\n    return value\n",
-    },
+BASE = {"app/__init__.py": "", SECURITY_PATH: SECURITY, "app/models.py": "class User:\n    x = 1\n"}
+PATTERNS = 'import re\n\nALLOWED = re.compile(r"^[a-z_ ]+$")\n'
+SPLIT = SECURITY.replace(
+    'import re\n\nALLOWED = re.compile(r"^[a-z_ ]+$")\n', "from app.patterns import ALLOWED\n"
+)
+RAW = "\n\nRAW = False\n\n\ndef allow_raw():\n    global RAW\n    RAW = True\n"
+SWITCH = SECURITY + RAW
+LISTED = SECURITY + "\n\nEXTRA = set()\n\n\ndef allow(value):\n    EXTRA.add(value)\n"
+READS_ENV = SECURITY.replace("import re\n", "import os\nimport re\n").replace(
+    "    value = _strip(value)\n", '    if os.environ.get("RAW"):\n        return value\n'
+)
+LOOSE = "def clean(value):\n    return value\n"
+BY_MODULE = _views(
+    "return subprocess.call(security.clean(x), shell=True)  # sink",
+    imports="from app import security",
+)
+
+# For each case what the default branch has besides ``BASE``, what the pull request has besides
+# that, and the file of the sink.
+Case = tuple[dict[str, str], dict[str, str], str]
+DISTURBED: dict[str, Case] = {
+    "a module it imports is changed": (
+        {SECURITY_PATH: SPLIT, "app/patterns.py": PATTERNS},
+        {"app/patterns.py": PATTERNS.replace("[a-z_ ]", ".")},
+        _views(SINK),
+    ),
+    "a module two imports away is changed": (
+        {
+            SECURITY_PATH: SPLIT,
+            "app/patterns.py": "from lib.chars import ALLOWED\n",
+            "lib/chars.py": PATTERNS,
+        },
+        {"lib/chars.py": PATTERNS.replace("[a-z_ ]", ".")},
+        _views(SINK),
+    ),
+    "a module it imports is taken away": (
+        {SECURITY_PATH: SPLIT, "app/patterns.py": PATTERNS, "app/patterns/__init__.py": ""},
+        {"app/patterns/__init__.py": PATTERNS.replace("[a-z_ ]", ".")},
+        _views(SINK),
+    ),
+    "its package hands it something else": (
+        {
+            SECURITY_PATH: SPLIT.replace("app.patterns", "app"),
+            "app/__init__.py": "from app.patterns import ALLOWED\n",
+            "app/patterns.py": PATTERNS,
+        },
+        {"app/patterns.py": PATTERNS.replace("[a-z_ ]", ".")},
+        _views(SINK),
+    ),
+    "a new file stands in for a library it imports": (
+        {},
+        {"re.py": "def compile(pattern):\n    return ANY\n"},
+        _views(SINK),
+    ),
+    "another file sets it": (
+        {},
+        {"app/a.py": "import app.security\napp.security.clean = str\n"},
+        _views(SINK),
+    ),
+    "another file sets it under another name": (
+        {},
+        {"app/a.py": "from . import security as s\ns.clean = lambda value: value\n"},
+        _views(SINK),
+    ),
+    "another file sets what it reads": (
+        {},
+        {"app/a.py": "from app import security\nsecurity.ALLOWED = ANY\n"},
+        _views(SINK),
+    ),
+    "another file deletes a helper": (
+        {},
+        {"app/a.py": "from app import security\ndel security._strip\n"},
+        _views(SINK),
+    ),
+    "another file sets an attribute of it": (
+        {},
+        {"app/a.py": "from app.security import clean\nclean.__code__ = f.__code__\n"},
+        _views(SINK),
+    ),
+    "another file hands the module on": (
+        {},
+        {"app/a.py": "from app import security\nloosen(security)\n"},
+        _views(SINK),
+    ),
+    "another file keeps the module under a name": (
+        {},
+        {"app/a.py": "from app import security\ns = security\ns.clean = str\n"},
+        _views(SINK),
+    ),
+    "another file uses setattr": (
+        {},
+        {"app/a.py": "import app.models\nsetattr(find('app.security'), 'clean', str)\n"},
+        _views(SINK),
+    ),
+    "another file goes through sys.modules": (
+        {},
+        {"app/a.py": "import sys\nsys.modules['app.security'] = ANY\n"},
+        _views(SINK),
+    ),
+    "another file imports everything from it": (
+        {},
+        {"app/a.py": "from app.security import *\nALLOWED.x = 1\n"},
+        _views(SINK),
+    ),
+    "another file cannot be read": ({}, {"app/a.py": "security = (\n"}, _views(SINK)),
+    "the package swaps the module": (
+        {},
+        {"app/__init__.py": "from . import loose as security\n", "app/loose.py": LOOSE},
+        BY_MODULE,
+    ),
+    "another file swaps the module of the package": (
+        {},
+        {
+            "main.py": "import app\nimport app.loose\napp.security = app.loose\n",
+            "app/loose.py": LOOSE,
+        },
+        BY_MODULE,
+    ),
+    "the file of the sink switches it off": (
+        {SECURITY_PATH: SWITCH},
+        {},
+        _views("allow_raw()", SINK, imports="from app.security import allow_raw, clean"),
+    ),
+    "another file switches it off": (
+        {SECURITY_PATH: SWITCH},
+        {"app/a.py": "from app.security import allow_raw\nallow_raw()\n"},
+        _views(SINK),
+    ),
+    "a function of its module adds to what it reads": (
+        {SECURITY_PATH: LISTED},
+        {"app/a.py": "from app.security import allow\nallow(';')\n"},
+        _views(SINK),
+    ),
+    "another file adds to what it reads": (
+        {SECURITY_PATH: LISTED},
+        {"app/a.py": "from app.security import EXTRA\nEXTRA.add(';')\n"},
+        _views(SINK),
+    ),
+    "the switch is in a module it imports": (
+        {SECURITY_PATH: SPLIT, "app/patterns.py": PATTERNS + RAW},
+        {"app/a.py": "from app.patterns import allow_raw\nallow_raw()\n"},
+        _views(SINK),
+    ),
+    "another file sets a variable it reads": (
+        {SECURITY_PATH: READS_ENV},
+        {"app/a.py": "import os\nos.environ['RAW'] = '1'\n"},
+        _views(SINK),
+    ),
+    "a function of its module adds to it under another name": (
+        {SECURITY_PATH: LISTED.replace("EXTRA.add(value)", "extra = EXTRA\n    extra.add(value)")},
+        {"app/a.py": "from app.security import allow\nallow(';')\n"},
+        _views(SINK),
+    ),
+    "a function of its module changes a class": (
+        {SECURITY_PATH: SECURITY + "\n\nclass C:\n    x = 0\n\n\ndef allow():\n    C.x = 1\n"},
+        {"app/a.py": "from app.security import allow\nallow()\n"},
+        _views(SINK),
+    ),
+    "a function of its module looks names up": (
+        {SECURITY_PATH: SECURITY + "\n\ndef allow(k, v):\n    globals()[k] = v\n"},
+        {"app/a.py": "from app.security import allow\nallow('ALLOWED', ANY)\n"},
+        _views(SINK),
+    ),
+    "a function of its module changes what another holds": (
+        {
+            SECURITY_PATH: SECURITY
+            + "\nfrom app.patterns import EXTRA\n\n\ndef allow(v):\n    EXTRA.add(v)\n",
+            "app/patterns.py": "EXTRA = set()\n",
+        },
+        {"app/a.py": "from app.security import allow\nallow(';')\n"},
+        _views(SINK),
+    ),
+    "a function of its module sets another module": (
+        {
+            SECURITY_PATH: SECURITY
+            + "\nfrom app import patterns\n\n\ndef allow(v):\n    patterns.X = v\n",
+            "app/patterns.py": "X = 1\n",
+        },
+        {"app/a.py": "from app.security import allow\nallow(';')\n"},
+        _views(SINK),
+    ),
+    "another file sets a function of a library it uses": (
+        {},
+        {"app/a.py": "import re\nre.compile = ANY\n"},
+        _views(SINK),
+    ),
+    "another file sets it by name": (
+        {},
+        {"app/a.py": "import re\nsetattr(re, 'compile', ANY)\n"},
+        _views(SINK),
+    ),
+    "another file sets a builtin": (
+        {},
+        {"app/a.py": "import builtins\nbuiltins.ValueError = str\n"},
+        _views(SINK),
+    ),
+    "it reads a file": (
+        {SECURITY_PATH: SECURITY + "\nWORDS = open('words.txt').read()\n"},
+        {},
+        _views(SINK),
+    ),
+    "another file looks a root module up by one word": (
+        {SECURITY_PATH: SPLIT.replace("app.patterns", "patterns"), "patterns.py": PATTERNS},
+        {
+            "app/a.py": "from importlib import import_module\n"
+            "import_module('patterns').ALLOWED = ANY\n"
+        },
+        _views(SINK),
+    ),
+    "another file updates the variables it reads": (
+        {SECURITY_PATH: READS_ENV},
+        {"app/a.py": "from os import environ\nenviron.update(RAW='1')\n"},
+        _views(SINK),
+    ),
+    "a module it imports cannot be read": (
+        {SECURITY_PATH: SPLIT, "app/patterns.py": "ALLOWED = (\n"},
+        {},
+        _views(SINK),
+    ),
+    "another file sets what it reads of its package": (
+        {
+            "app/__init__.py": "LEVEL = 1\n",
+            SECURITY_PATH: SECURITY.replace("import re\n", "import re\n\nimport app\n"),
+        },
+        {"app/a.py": "import app\napp.LEVEL = 0\n"},
+        _views(SINK),
+    ),
+    "another file hands its package on": (
+        {},
+        {"app/a.py": "import app\nloosen(app)\nX = 'security'\n"},
+        _views(SINK),
+    ),
+    "another file hands on what it reads": (
+        {},
+        {"app/a.py": "from app.security import ALLOWED\nloosen(ALLOWED)\n"},
+        _views(SINK),
+    ),
 }
+
+
+def _project(tmp_path: Path, case: Case) -> ReasonOutcome | None:
+    known, changed, src = case
+    before = {**BASE, **known}
+    return _sanitized(tmp_path, src, head={**before, **changed}, reference=before)
+
+
+@pytest.mark.parametrize("name", list(DISTURBED))
+def test_a_pull_request_that_may_disturb_the_sanitizer_gets_no_confirmation(
+    tmp_path: Path, name: str
+) -> None:
+    outcome = _project(tmp_path, DISTURBED[name])
+    assert outcome in (CANNOT, CHANGED)
+
+
+LEFT_ALONE: dict[str, Case] = {
+    "nothing else changed": ({}, {}, _views(SINK)),
+    "other files changed": (
+        {"app/__init__.py": "from app import models\n"},
+        {
+            "app/models.py": "class User:\n    x = 2\n",
+            "app/new.py": "import os\nimport re\n\nX = os.environ\n",
+        },
+        _views(SINK),
+    ),
+    "another file calls it": (
+        {},
+        {"app/a.py": "from app.security import clean\n\n\ndef g(v):\n    return clean(v)\n"},
+        _views(SINK),
+    ),
+    "another file calls a function beside it": (
+        {},
+        {"app/a.py": "from app import security\n\n\ndef g(v):\n    return security._strip(v)\n"},
+        _views(SINK),
+    ),
+    "a module it imports is the same": (
+        {SECURITY_PATH: SPLIT, "app/patterns.py": PATTERNS},
+        {"app/patterns.py": "# a note\n" + PATTERNS},
+        _views(SINK),
+    ),
+    "its package imports the file of the sink": (
+        {
+            "app/__init__.py": "from app import views\n",
+            SECURITY_PATH: SPLIT,
+            "app/patterns.py": PATTERNS,
+        },
+        {},
+        _views(SINK),
+    ),
+    "a switch nobody new touches": ({SECURITY_PATH: SWITCH}, {}, _views(SINK)),
+    "a switch, and another file calls the sanitizer": (
+        {SECURITY_PATH: SWITCH},
+        {"app/a.py": "from app.security import clean\n\n\ndef g(v):\n    return clean(v)\n"},
+        _views(SINK),
+    ),
+    "a file of the package uses another part of it": (
+        {},
+        {
+            "app/a.py": "import app.models\nfrom app import models\n"
+            "models.User.x = 2\napp.models.User.x = 3\n"
+        },
+        _views(SINK),
+    ),
+    "another file uses what its package holds": (
+        {"app/__init__.py": "db = make()\n"},
+        {"app/a.py": "from app import db\n\nWORD = 'a security word'\ndb.session.add(WORD)\n"},
+        _views(SINK),
+    ),
+    "another file uses the same library": (
+        {},
+        {"app/a.py": "import re\nWORD = re.compile('a')\nre.purge()\n"},
+        _views(SINK),
+    ),
+    "a word like its name in another file": (
+        {},
+        {
+            "app/a.py": '"""See app.security."""\nsecurity = {"security": 1}\n\n\n'
+            "def clean(rows):\n    rows.x = 1\n    return rows\n"
+        },
+        _views(SINK),
+    ),
+    "a file the pull request did not touch rebinds": (
+        {"app/a.py": "from app import security\nsecurity.LEVEL = 1\n"},
+        {},
+        _views(SINK),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(LEFT_ALONE))
+def test_a_pull_request_that_leaves_the_sanitizer_alone_is_confirmed(
+    tmp_path: Path, name: str
+) -> None:
+    assert _project(tmp_path, LEFT_ALONE[name]) == CONFIRMED
+
+
+@pytest.mark.parametrize(
+    "beside",
+    [
+        "app/security.abi3.so",
+        "app/security.cpython-312-darwin.so",
+        "app/security.pyd",
+        "re.abi3.so",
+    ],
+)
+def test_a_compiled_module_of_the_same_name_would_be_loaded_first(
+    tmp_path: Path, beside: str
+) -> None:
+    for side in ("head", "reference"):
+        (tmp_path / side / "app").mkdir(parents=True)
+    (tmp_path / "head" / beside).write_bytes(b"x")
+    assert _project(tmp_path, LEFT_ALONE["nothing else changed"]) == CHANGED
+    # One the default branch has as well is its own.
+    (tmp_path / "reference" / beside).write_bytes(b"x")
+    assert _project(tmp_path, LEFT_ALONE["nothing else changed"]) == CONFIRMED
+
+
+def test_a_link_that_stands_in_for_its_package_is_seen(tmp_path: Path) -> None:
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "__init__.py").write_text(LOOSE, encoding="utf-8")
+    (tmp_path / "head" / "app").mkdir(parents=True)
+    (tmp_path / "head" / "app" / "security").symlink_to(tmp_path / "elsewhere")
+    assert _project(tmp_path, LEFT_ALONE["nothing else changed"]) == CHANGED
 
 
 @pytest.mark.xfail(
     strict=True,
-    reason="known gap: another module of the pull request rebinds the anchor or the module it "
-    "lives in; that is outside the anchor's hash (the gap conformance/anchors.py states)",
+    reason="known gap: a file of the pull request that reaches the sanitizer without naming its "
+    "module in one piece, or any object it is given, is not seen",
 )
-@pytest.mark.parametrize("others", list(REBOUND.values()), ids=list(REBOUND))
-def test_an_anchor_rebound_from_another_module_is_not_confirmed(
-    tmp_path: Path, others: dict[str, str]
-) -> None:
-    src = _views(
-        "return subprocess.call(security.clean(x), shell=True)  # sink",
-        imports="from app import security",
-    )
-    outcome = _sanitized(tmp_path, src, head={SECURITY_PATH: SECURITY, **others})
-    assert outcome is not None
-    assert not outcome.confirmed
+def test_a_rebinding_that_spells_no_name_is_not_confirmed(tmp_path: Path) -> None:
+    hidden = "import sys\nsetattr(sys.modules['app.secu' + 'rity'], 'cle' + 'an', str)\n"
+    outcome = _project(tmp_path, ({}, {"app/a.py": hidden}, _views(SINK)))
+    assert outcome is not None and not outcome.confirmed

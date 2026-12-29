@@ -20,9 +20,22 @@ A new run asks the model again, so such a finding can change between "blocked" a
 
 C2 confirms a small set of forms that are known to be safe and refuses everything else. A form it refuses wrongly stays open for a person.
 
+## A trusted sanitizer
+
+The reason `sanitized_by_trusted_function` is confirmed when the value at the reported call is directly the result of a function the default branch's manifest trusts, and `sanitizer_kinds` states that place for it: a function that makes a path safe does nothing for a shell. A name without an entry confirms nothing.
+
+The pull request writes every other file, so the function has to be left alone as well. It is not confirmed when
+
+- its module, a module it imports at any distance, or a package above it is changed, new or cannot be read;
+- a link or a compiled module would be loaded in the place of one of these or of a library they use;
+- a changed file does more with one of these modules than import it and call its functions, or stores into a library they use. When one of them can change what it holds, only the sanitizer itself may be called;
+- they read the environment and a changed file may set it, or they read a file.
+
+This looks at more than what a pull request is likely to do, so an honest one can end with "not confirmed" too: a test that patches the sanitizer is enough.
+
 ## Known gaps
 
-**C2 reads the file of the finding and no other.** So it does not see:
+**C2 reads the file of the finding and, for a trusted sanitizer, what is listed above.** So it does not see:
 
 - a wrapper in another module whose `execute` formats its values into the statement instead of binding them;
 - code in another module that changes a local variable or a library this file uses;
@@ -30,7 +43,9 @@ C2 confirms a small set of forms that are known to be safe and refuses everythin
 
 **The check of a patch looks at the reported call.** Another call the patch adds is refused when its name starts with `execute`, or when it is given a string built with `%`, `+`, `.format` or an f-string. A value handed over in any other form, such as `callproc(name, ...)`, `.replace`, `.join` or a string built in steps, is not refused.
 
-Each of these gaps has a test that is expected to fail (`tests/reasons`, `tests/patch_acceptance`). The sentence shown with a dismissal names the first gap as well.
+**A sanitizer can be reached without naming its module in one piece**, for example through `sys.modules` with a name put together, or through an object a function is given. Nor is a setting seen that a library reads for it, or another version of a library that is not in the repository.
+
+Each of these gaps but the two about libraries has a test that is expected to fail (`tests/reasons`, `tests/patch_acceptance`). The sentence shown with a dismissal names the first gap as well.
 
 ## What the secret scan reads
 

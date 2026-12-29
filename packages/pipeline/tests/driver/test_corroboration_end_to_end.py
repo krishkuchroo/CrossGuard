@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
 from pydantic import TypeAdapter
 
 from crossguard_contracts import (
@@ -848,3 +849,112 @@ def test_further_runs_may_report_the_place_of_a_claim_that_was_merged(tmp_path: 
         ctx = _ctx(tmp_path / str(number), {LEDGER: source})
         run = _run(ctx, _config(), [first, said(second), said(second)])
         assert run.decided(run.new(FindingKind.LLM_NET_NEW)).rule_id == "gate.net-new-blocking"
+
+
+# ------------------------------------------------------------------ a trusted sanitizer
+
+SECURITY = "app/security.py"
+CLEAN = """import re
+
+ALLOWED = re.compile(r"^[a-z ]+$")
+
+
+def clean(value):
+    if not ALLOWED.match(value):
+        raise ValueError("bad value")
+    return value
+"""
+CLEANED = "subprocess.run(clean(cmd), shell=True)"
+CLEANED_SOURCE = (
+    f"import subprocess\nfrom app.security import clean\n\ndef run(cmd):\n    return {CLEANED}\n"
+)
+
+
+def _anchors(*kinds: str, name: str = "app.security.clean") -> Manifest:
+    anchors: dict[str, object] = {"trusted_sanitizers": [name]}
+    if kinds:
+        anchors["sanitizer_kinds"] = {name: list(kinds)}
+    return Manifest.model_validate({"trust_anchors": anchors})
+
+
+def _sanitized(tmp_path: Path, manifest: Manifest, **changed: str) -> Run:
+    """A pull request that adds a call of a shell with a cleaned command to a
+    project whose default branch has the sanitizer. ``changed`` are more of its
+    files, by path with two underscores for a slash."""
+    more = {name.replace("__", "/") + ".py": text for name, text in changed.items()}
+    ctx = _ctx(tmp_path, {PATH: CLEANED_SOURCE}, manifest=manifest)
+    for root in (ctx.head_dir, ctx.merge_base_dir, ctx.default_branch_dir):
+        assert root is not None
+        _write(root, {SECURITY: CLEAN})
+    assert ctx.head_dir is not None
+    _write(ctx.head_dir, more)
+    entries = [
+        ChangedFile(path=name, status="modified" if name == SECURITY else "added") for name in more
+    ]
+    ctx = dataclasses.replace(ctx, changed_files=(*ctx.changed_files, *entries))
+    config = _config(SHELL_HIT)
+    finding_id = _finding_id(ctx, config, tmp_path)
+    answer = _dismissal(finding_id, reason=ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION, quote=CLEANED)
+    return _run(ctx, config, [answer] * 3)
+
+
+def test_a_finding_behind_a_sanitizer_for_its_kind_of_sink_is_dismissed(tmp_path: Path) -> None:
+    run = _sanitized(tmp_path, _anchors("path", "process"))
+    finding = run.new()
+    assert finding.severity is Severity.HIGH
+    assert run.lines(finding) == [("c1", True, ""), ("c2", True, ""), ("c3", True, "")]
+    assert finding.resolution is Resolution.OK
+    assert run.outcome.conclusion is Conclusion.SUCCESS
+
+
+NOT_STATED, CHANGED = "sanitizer-kind-not-stated", "anchor-changed"
+
+
+@pytest.mark.parametrize(
+    ("kinds", "changed", "detail"),
+    [
+        (("path", "sql"), {}, NOT_STATED),
+        ((), {}, NOT_STATED),
+        (("process",), {"app__security": CLEAN.replace("[a-z ]", ".")}, CHANGED),
+        (("process",), {"app__a": "import app.security\napp.security.clean = str\n"}, CHANGED),
+        (("process",), {"re": "def compile(pattern):\n    return ANY\n"}, CHANGED),
+    ],
+    ids=["another kind", "no entry", "changed", "rebound", "its library replaced"],
+)
+def test_a_finding_behind_another_or_a_disturbed_sanitizer_is_not_dismissed(
+    tmp_path: Path, kinds: tuple[str, ...], changed: dict[str, str], detail: str
+) -> None:
+    run = _sanitized(tmp_path, _anchors(*kinds), **changed)
+    finding = run.new()
+    assert ("c2", False, detail) in run.lines(finding)
+    assert finding.resolution in (Resolution.NEEDS_PERSON, Resolution.BLOCKING)
+    assert run.outcome.conclusion is not Conclusion.SUCCESS
+
+
+def test_a_kind_that_only_the_pull_request_states_dismisses_nothing(tmp_path: Path) -> None:
+    before = "trust_anchors:\n  trusted_sanitizers: [app.security.clean]\n"
+    after = before + "  sanitizer_kinds: {app.security.clean: [process]}\n"
+    ctx = _ctx(tmp_path, {PATH: CLEANED_SOURCE}, manifest=_anchors())
+    for root, text in (
+        (ctx.head_dir, after),
+        (ctx.merge_base_dir, before),
+        (ctx.default_branch_dir, before),
+    ):
+        assert root is not None
+        _write(root, {SECURITY: CLEAN, "security-arch.yaml": text})
+    own = ChangedFile(path="security-arch.yaml", status="modified")
+    ctx = dataclasses.replace(ctx, changed_files=(*ctx.changed_files, own))
+    config = _config(SHELL_HIT)
+    answer = _dismissal(
+        _finding_id(ctx, config, tmp_path),
+        reason=ReasonCode.SANITIZED_BY_TRUSTED_FUNCTION,
+        quote=CLEANED,
+    )
+    run = _run(ctx, config, [answer] * 3)
+    assert ("c2", False, NOT_STATED) in run.lines(run.new())
+    rules = {(f.kind, f.rule_id) for f in run.outcome.record.findings}
+    assert (
+        FindingKind.MANIFEST_LOOSENED,
+        "manifest.trust_anchors.sanitizer_kinds",
+    ) in rules
+    assert run.outcome.conclusion is not Conclusion.SUCCESS

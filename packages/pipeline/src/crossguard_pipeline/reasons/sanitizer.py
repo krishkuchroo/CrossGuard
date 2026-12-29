@@ -14,6 +14,7 @@ from .options import plain_call
 from .outcome import ReasonDetail
 from .sinks import Sink
 from .texts import scope_of
+from .undisturbed import disturbed
 
 if TYPE_CHECKING:
     from .dispatch import Trees
@@ -88,11 +89,14 @@ def sanitized_by_trusted_function(sink: Sink, trees: Trees | None) -> ReasonDeta
     definition of a name in ``trees.sanitizers``, the import names that
     anchor, and ``anchor_state`` says the anchor's module is the same in the
     head tree and the reference tree. When that anchor changed the answer is
-    ``anchor-changed``.
+    ``anchor-changed``. It is the same when something else in the pull request
+    may change what the anchor does (``undisturbed.disturbed``): a module it
+    imports, a file that sets something in it, a file that is loaded in its place.
 
     The kind: what makes a value safe in HTML does nothing in a shell. The
     call is confirmed only for a sink family ``trees.sanitizers`` gives for the
-    anchor; for any other the answer is ``sanitizer-kind-not-stated``.
+    anchor; for any other the answer is ``sanitizer-kind-not-stated``. When two
+    names of the manifest are one definition, the families of both count.
 
     Anchors of this check: the sanitizer names come from the default branch's
     manifest. Whether an anchor changed is decided against the reference tree,
@@ -100,9 +104,8 @@ def sanitized_by_trusted_function(sink: Sink, trees: Trees | None) -> ReasonDeta
     writes, only says which definition the call reaches, and a definition the
     pull request changed is refused.
 
-    Gap, with a strict expected-fail test: another module that rebinds the
-    anchor or the module it lives in (``security.clean = ...``) is outside the
-    anchor's hash, as ``conformance/anchors.py`` states.
+    Gap, with a strict expected-fail test: a module of the pull request that
+    rebinds the anchor without naming its module in one piece is not seen.
     """
     if trees is None or trees.head is None:
         return ReasonDetail.NO_TREE
@@ -119,7 +122,7 @@ def sanitized_by_trusted_function(sink: Sink, trees: Trees | None) -> ReasonDeta
     symbol, imported_as = found
     if len(trees.head.modules_for(module_parts(symbol.file))) != 1:
         return ReasonDetail.CANNOT_CONFIRM
-    changed = False
+    changed = stated = unstated = False
     for anchor in dict.fromkeys(trees.sanitizers):
         if not _names(imported_as, anchor):
             continue
@@ -127,10 +130,15 @@ def sanitized_by_trusted_function(sink: Sink, trees: Trees | None) -> ReasonDeta
             continue
         state = anchor_state(anchor, head=trees.head, reference=trees.reference)
         if state.head == symbol and not state.changed:
-            if sink.family in trees.sanitizers[anchor]:
-                return None
-            return ReasonDetail.SANITIZER_KIND_NOT_STATED
-        changed = True
+            stated = stated or sink.family in trees.sanitizers[anchor]
+            unstated = True
+        else:
+            changed = True
+    if stated and trees.reference is not None:
+        found = disturbed(symbol, trees.head, trees.reference)
+        return ReasonDetail.ANCHOR_CHANGED if found else None
+    if unstated:
+        return ReasonDetail.SANITIZER_KIND_NOT_STATED
     if changed and trees.reference is None:
         return ReasonDetail.NO_TREE
     return ReasonDetail.ANCHOR_CHANGED if changed else ReasonDetail.CANNOT_CONFIRM
