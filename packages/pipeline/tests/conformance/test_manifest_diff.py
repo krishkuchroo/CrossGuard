@@ -252,11 +252,39 @@ def test_unparsable_or_removed_head_is_loosening() -> None:
     assert compare_manifest_sources(base, b"gate: {mode: sometimes}\n") == document
 
 
-def test_a_missing_or_invalid_base_compares_against_the_defaults() -> None:
+def test_a_missing_base_compares_against_the_defaults() -> None:
     head = b"sensitive_paths: [app/**]\n"
-    expected = (ManifestChange("sensitive_paths", T),)
-    assert compare_manifest_sources(None, head) == expected
-    assert compare_manifest_sources(b"gate: [\n", head) == expected
+    assert compare_manifest_sources(None, head) == (ManifestChange("sensitive_paths", T),)
+    assert compare_manifest_sources(b"{}\n", head) == (ManifestChange("sensitive_paths", T),)
+
+
+NOT_A_MANIFEST = {
+    "not yaml": b"gate: [\n",
+    "not utf-8": b"\xff\xfe",
+    "empty": b"",
+    "a comment": b"# nothing yet\n",
+    "a misspelt key": b"protected_flies: []\nsensitive_paths: [app/**]\n",
+    "a wrong value": b"gate: {mode: sometimes}\n",
+}
+
+
+@pytest.mark.parametrize("name", list(NOT_A_MANIFEST))
+def test_a_base_that_is_there_and_is_no_manifest_is_one_loosening(name: str) -> None:
+    """What the base meant cannot be told, so neither can what the head takes away."""
+    base = NOT_A_MANIFEST[name]
+    for head in (b"sensitive_paths: [app/**]\n", b"{}\n", base, None):
+        assert compare_manifest_sources(base, head) == (ManifestChange("document", L),)
+
+
+def test_a_repair_of_an_invalid_base_that_also_loosens_is_for_a_person(tmp_path: Path) -> None:
+    """The default branch has repaired the misspelt key already. The pull request
+    repairs it in the same way and drops a protected path, which merges cleanly."""
+    text = _yaml(_base_doc())
+    base, head = _checkouts(tmp_path, _variant(lambda d: d.update(protected_files=[])))
+    (base / MANIFEST_PATH).write_bytes(text + b"protected_flies: []\n")
+    changed = (ChangedFile(path=MANIFEST_PATH, status="modified"),)
+    findings = manifest_checks(_ctx(base, head, changed))
+    assert _manifest_findings(findings) == [(FindingKind.MANIFEST_LOOSENED, "manifest.document")]
 
 
 def test_changes_are_sorted_and_unique() -> None:
@@ -408,7 +436,7 @@ DOCUMENT_ONLY = (ManifestChange("document", L),)
 
 @pytest.mark.parametrize("text", [b"a: !!bool nope\n", b"version: !!timestamp nope\n"])
 def test_a_tagged_scalar_yaml_cannot_build_is_one_loosening(tmp_path: Path, text: bytes) -> None:
-    assert compare_manifest_sources(b"", text) == DOCUMENT_ONLY
+    assert compare_manifest_sources(None, text) == DOCUMENT_ONLY
     base, head = _checkouts(tmp_path, text)
     changed = (ChangedFile(path=MANIFEST_PATH, status="modified"),)
     findings = manifest_checks(_ctx(base, head, changed))
