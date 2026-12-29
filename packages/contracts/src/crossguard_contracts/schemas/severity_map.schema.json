@@ -74,6 +74,28 @@
       ],
       "title": "SeverityRule",
       "type": "object"
+    },
+    "ToolRatedRule": {
+      "additionalProperties": false,
+      "description": "One rule of one scanner.",
+      "properties": {
+        "rule_id": {
+          "minLength": 1,
+          "title": "Rule Id",
+          "type": "string"
+        },
+        "tool": {
+          "minLength": 1,
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "rule_id"
+      ],
+      "title": "ToolRatedRule",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -96,6 +118,14 @@
       "default": "1",
       "title": "Schema Version",
       "type": "string"
+    },
+    "tool_rated": {
+      "description": "Scanner rules whose findings keep the tool's rating, whatever their CWE says: they report something that does no harm by itself.",
+      "items": {
+        "$ref": "#/$defs/ToolRatedRule"
+      },
+      "title": "Tool Rated",
+      "type": "array"
     },
     "tool_rating_fallback": {
       "additionalProperties": {

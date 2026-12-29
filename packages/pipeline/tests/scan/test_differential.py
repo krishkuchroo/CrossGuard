@@ -6,7 +6,9 @@ from __future__ import annotations
 import dataclasses
 from pathlib import Path
 
-from crossguard_contracts import FindingClass, FindingKind, Novelty
+import pytest
+
+from crossguard_contracts import FindingClass, FindingKind, Novelty, Severity
 from crossguard_pipeline.scanning import (
     RawResult,
     ReplayRunner,
@@ -15,6 +17,7 @@ from crossguard_pipeline.scanning import (
     case_context,
     mark_novelty,
     materialize_case,
+    severity_for,
 )
 from crossguard_pipeline.stages import scan
 from crossguard_pipeline.types import ReviewContext, ScanResult
@@ -54,6 +57,34 @@ def test_replayed_differential(tmp_path: Path) -> None:
         assert marks[(tool, rule, "load_b")] is Novelty.NEW
         assert marks[(tool, rule, "load_a")] is Novelty.PRE_EXISTING
     assert marks[("bandit", "B403", None)] is Novelty.NEW
+
+
+def test_an_import_keeps_the_rating_of_the_tool_and_its_use_does_not(tmp_path: Path) -> None:
+    findings = _scan(_ctx(tmp_path)).findings
+    bandit = {f.rule_id: (f.cwe, f.severity) for f in findings if f.tool == "bandit"}
+    assert bandit == {
+        "B403": ("CWE-502", Severity.LOW),
+        "B301": ("CWE-502", Severity.HIGH),
+    }
+
+
+@pytest.mark.parametrize(
+    ("tool_rule", "severity"),
+    [
+        (("bandit", "B404"), Severity.LOW),
+        (("bandit", "B602"), Severity.HIGH),
+        (("bandit", "B603"), Severity.HIGH),
+        (("semgrep", "B404"), Severity.HIGH),
+        (None, Severity.HIGH),
+    ],
+)
+def test_only_a_listed_rule_of_the_same_tool_keeps_its_rating(
+    tool_rule: tuple[str, str] | None, severity: Severity
+) -> None:
+    found = severity_for(
+        FindingClass.SAST, ("CWE-78",), "low", on_production=True, tool_rule=tool_rule
+    )
+    assert found == (severity, "CWE-78")
 
 
 def test_findings_hold_both_novelties(tmp_path: Path) -> None:
