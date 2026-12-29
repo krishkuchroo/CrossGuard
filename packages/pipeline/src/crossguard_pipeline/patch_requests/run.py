@@ -90,6 +90,8 @@ class _Call[T]:
     """For the id of the asked finding and its input: the reader of a raw
     answer, or why no answer could be read, in which case none is asked for."""
     slice_for: Callable[[Finding], str]
+    tell_window: bool
+    """Whether the input says which lines may be changed."""
     context_lines: int
     cap: int
     budget_s: float
@@ -149,6 +151,7 @@ def _ask_each[T](
             finding,
             slice_line=call.slice_for(finding),
             context_lines=call.context_lines,
+            tell_window=call.tell_window,
         )
         if isinstance(parts, NotAsked):
             gathered.not_asked[parts.value] += 1
@@ -249,6 +252,7 @@ def request_proofs(
         schema=ProofTest.model_json_schema(),
         reader=lambda finding_id, _parts: lambda raw: parse_proof(raw, finding_id),
         slice_for=lambda _finding: slice_line,
+        tell_window=False,
         context_lines=CONTEXT_LINES,
         cap=_cap(MAX_PROOF_CALLS, opts.max_proof_calls),
         budget_s=DEFAULT_PROOF_BUDGET_S,
@@ -313,7 +317,9 @@ def propose_patches(
     manifest (``material.finding_input``, ``material.patch_slice``). The lines
     reach from ``max(CONTEXT_LINES, patch_window_lines + PATCH_WINDOW_MARGIN)``
     before the finding's first line to as many after its last, with
-    ``patch_window_lines`` the manifest's. A candidate in a file that holds a
+    ``patch_window_lines`` the manifest's. The call is also told which of them
+    a patch may change (``change_window``); a change elsewhere is not refused
+    here but by the check of the place. A candidate in a file that holds a
     secret finding, or on a secret path, is counted and never sent. No call
     is given a proof.
 
@@ -361,6 +367,7 @@ def propose_patches(
         schema=PatchAnswer.model_json_schema(),
         reader=reader,
         slice_for=lambda finding: patch_slice(manifest, finding),
+        tell_window=True,
         context_lines=max(CONTEXT_LINES, window + PATCH_WINDOW_MARGIN),
         cap=_cap(MAX_PATCH_CALLS, opts.max_patch_calls),
         budget_s=DEFAULT_PATCH_BUDGET_S,

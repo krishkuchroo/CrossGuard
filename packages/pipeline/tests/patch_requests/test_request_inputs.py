@@ -48,7 +48,12 @@ from crossguard_pipeline import (
     ToolCall,
     run_review,
 )
+from crossguard_pipeline.patch_acceptance import apply_patch, check_place
 from crossguard_pipeline.patch_requests import (
+    CHANGE_KEY,
+    AnswerRefusal,
+    HeadFile,
+    LineEdit,
     PatchOptions,
     PatchRequests,
     ProofRequests,
@@ -58,6 +63,7 @@ from crossguard_pipeline.patch_requests import (
     propose_patches,
     request_proofs,
 )
+from crossguard_pipeline.patch_requests.edits import build_diff
 from crossguard_pipeline.types import (
     CorroboratedNetNew,
     CorroboratedVerdict,
@@ -321,8 +327,83 @@ def test_the_patch_call_is_given_the_finding_its_head_lines_and_the_manifest_sli
         json.dumps(PATH),
         *(f"{number}\t{head[number - 1]}" for number in shown),
     ]
-    assert blocks[LABEL_MANIFEST] == [manifest_slice(MANIFEST)]
+    shown_slice = json.loads(blocks[LABEL_MANIFEST][0])
+    del shown_slice[CHANGE_KEY]
+    assert shown_slice == json.loads(manifest_slice(MANIFEST))
     assert len(patches.proposals) == 1
+
+
+def _slice_without_window(request: LLMRequest) -> dict[str, object]:
+    """The manifest slice of a request, without the lines a patch may change."""
+    held: dict[str, object] = json.loads(_split(request.input_text)[1][LABEL_MANIFEST][0])
+    assert (CHANGE_KEY in held) == (request.purpose == "patch")
+    held.pop(CHANGE_KEY, None)
+    return held
+
+
+def _told(ctx: ReviewContext, finding: Finding) -> tuple[int, int]:
+    """The first and the last line the patch call is told it may change."""
+    llm, _, _ = _both(ctx, (finding,))
+    (request,) = llm.requests
+    held = json.loads(_split(request.input_text)[1][LABEL_MANIFEST][0])[CHANGE_KEY]
+    assert set(held) == {"first_line", "last_line"}
+    return held["first_line"], held["last_line"]
+
+
+@pytest.mark.parametrize("window", [None, 0, 1, 5, 12])
+@pytest.mark.parametrize("line", [1, 3, LINE, LINES - 2, LINES])
+def test_the_lines_the_patch_call_is_told_are_the_ones_the_check_of_the_place_lets_through(
+    tmp_path: Path, window: int | None, line: int
+) -> None:
+    """Every line of the file is changed once, through ``git apply`` and
+    ``check_place``: it passes exactly inside the lines that were told."""
+    manifest = (
+        None if window is None else _manifest(gate={"limits": {"patch_window_lines": window}})
+    )
+    ctx = _ctx(tmp_path, manifest=manifest)
+    finding = _scanner(line=line)
+    first, last = _told(ctx, finding)
+    assert first == max(1, line - (5 if window is None else window))
+    assert last == min(LINES, line + (5 if window is None else window))
+    head = HeadFile.of(PATH, _source().encode(), (1, LINES))
+    assert head is not None
+    text = _source().split("\n")
+    replaced = {at: ["x = 1"] for at in (1, first - 1, first, line, last, last + 1, LINES)}
+    tried = [(at, new, first <= at <= last) for at, new in replaced.items() if 0 < at <= LINES]
+    # A line added before the first one counts as inside. One added after the last one does
+    # not, but for the end of the file, as the prompt says.
+    tried.append((first, ["x = 1", text[first - 1]], True))
+    tried.append((last, [text[last - 1], "x = 1"], last == LINES))
+    for at, new, inside in tried:
+        diff = build_diff(head, [LineEdit(first_line=at, last_line=at, new_lines=new)])
+        assert not isinstance(diff, AnswerRefusal)
+        applied, tree = apply_patch(ctx, diff, finding)
+        assert applied.passed and tree is not None
+        try:
+            assert check_place(ctx, tree, finding).passed is inside, (at, new)
+        finally:
+            tree.close()
+
+
+def test_a_finding_over_several_lines_gets_the_window_around_all_of_them(tmp_path: Path) -> None:
+    finding = _scanner(line=LINE).model_copy(update={"lines": LineRange(start=10, end=14)})
+    ctx = _ctx(tmp_path, manifest=_manifest(gate={"limits": {"patch_window_lines": 2}}))
+    assert _told(ctx, finding) == (8, 16)
+    past = finding.model_copy(update={"lines": LineRange(start=LINES - 1, end=LINES + 9)})
+    assert _told(ctx, past) == (LINES - 3, LINES)
+
+
+def test_a_change_outside_the_told_lines_is_left_to_the_check(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path, manifest=_manifest(gate={"limits": {"patch_window_lines": 1}}))
+    finding = _scanner()
+    llm = FakeLLM([_patch(finding.finding_id, LINE + 5)])
+    result = propose_patches(ctx, (finding,), _corroborated(finding), ELIGIBLE, llm)
+    assert len(result.proposals) == 1 and result.refused_answers == ()
+
+
+def test_the_prompt_names_the_field_of_the_lines_that_may_be_changed() -> None:
+    assert f"the key {CHANGE_KEY}" in prompts.PATCH_SYSTEM_PROMPT.replace("\n", " ")
+    assert CHANGE_KEY not in prompts.PROOF_SYSTEM_PROMPT
 
 
 @pytest.mark.parametrize(("window", "around"), [(0, 10), (5, 10), (7, 10), (8, 11), (20, 23)])
@@ -358,8 +439,8 @@ def test_a_route_finding_is_also_given_its_rules_requires_name_and_no_other_find
 
     llm, _, _ = _both(_ctx(tmp_path), (_route(), _scanner(line=50)))
     route_request, scanner_request = llm.requests
-    assert json.loads(_split(route_request.input_text)[1][LABEL_MANIFEST][0]) == with_name
-    assert json.loads(_split(scanner_request.input_text)[1][LABEL_MANIFEST][0]) == base
+    assert _slice_without_window(route_request) == with_name
+    assert _slice_without_window(scanner_request) == base
 
 
 def test_a_manifest_on_a_secret_path_is_shown_to_neither_call(tmp_path: Path) -> None:
@@ -368,7 +449,7 @@ def test_a_manifest_on_a_secret_path_is_shown_to_neither_call(tmp_path: Path) ->
     llm, _, _ = _both(_ctx(tmp_path, manifest=hidden), (_net_new(), _route(line=50)))
     assert len(llm.requests) == 3
     for request in llm.requests:
-        assert _split(request.input_text)[1][LABEL_MANIFEST] == ["{}"]
+        assert _slice_without_window(request) == {}
         assert "require_admin" not in request.input_text
 
 

@@ -14,6 +14,7 @@ a prompt's version name and nothing of its text.
 
 from .edits import MAX_EDITS, AnswerRefusal, HeadFile, LineEdit, PatchAnswer
 from .material import (
+    CHANGE_KEY,
     REQUIRES_KEY,
     NotAsked,
     finding_input,
@@ -50,6 +51,7 @@ from .validate import (
 )
 
 __all__ = [
+    "CHANGE_KEY",
     "DEFAULT_PATCH_BUDGET_S",
     "DEFAULT_PROOF_BUDGET_S",
     "MAX_ANSWER_BYTES",

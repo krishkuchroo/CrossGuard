@@ -37,6 +37,7 @@ from crossguard_contracts import (
 )
 
 from ..analysis.pysource import is_python_file, split_lines
+from ..change_window import change_window
 from ..conformance import MANIFEST_PATH
 from ..scanning.fs import read_regular
 from ..types import ChangedFile, ReviewContext
@@ -49,6 +50,10 @@ _SNIFF_BYTES: Final = 256
 REQUIRES_KEY: Final = "finding_requires"
 """The key of the patch call's slice under which a route finding's rule names
 the dependency the route has to declare."""
+
+CHANGE_KEY: Final = "lines_to_change"
+"""The key of the patch call's slice under which stand, as ``first_line`` and
+``last_line``, the lines of the file a patch may change."""
 
 
 class NotAsked(StrEnum):
@@ -141,6 +146,7 @@ def finding_input(
     *,
     slice_line: str,
     context_lines: int,
+    tell_window: bool = False,
 ) -> InputParts | NotAsked:
     """The input for a call about ``finding``, or why there is none.
 
@@ -148,6 +154,8 @@ def finding_input(
     id, rule id, severity, CWE, file and lines), one file with the head lines
     from ``context_lines`` before the finding's first line to ``context_lines``
     after its last, and ``slice_line`` as the manifest slice. No author text.
+    With ``tell_window`` the slice also holds ``CHANGE_KEY``: the lines of
+    ``change_window``, which the check of the place uses, inside the file.
 
     Refused, in this order: a secret finding (``secret-file``); a finding
     without a file or lines (``no-location``); a path a record cannot hold
@@ -182,6 +190,10 @@ def finding_input(
         return NotAsked.UNREADABLE_FILE
     around = max(0, context_lines)
     first, last = max(1, lines.start - around), min(len(text), lines.end + around)
+    if tell_window:
+        low, high = change_window(lines, ctx.manifest)
+        told = {"first_line": max(1, low), "last_line": min(len(text), high)}
+        slice_line = json_line({**json.loads(slice_line), CHANGE_KEY: told})
     return InputParts(
         fixed=FixedParts(manifest_slice=slice_line),
         findings=(

@@ -22,7 +22,7 @@ C2 confirms a small set of forms that are known to be safe and refuses everythin
 
 ## How a patch comes about
 
-The model gives line numbers and the new lines, and code builds the unified diff from the head file. The model names no file and writes no context. An answer is refused, never repaired, when it
+The model gives line numbers and the new lines, and code builds the unified diff from the head file. The model names no file and writes no context. It is told which lines it may change; a change elsewhere is refused by the check of the place. An answer is refused, never repaired, when it
 
 - names a line it was not shown, a range that ends before it starts, or one line twice;
 - holds a line break, a control character or a character nobody sees in a new line, or starts one with the line number of the input;
