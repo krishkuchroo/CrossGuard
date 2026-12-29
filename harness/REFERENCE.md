@@ -334,7 +334,7 @@ until somebody has looked at it.
 | --- | --- |
 | on the list of harmless ones, or one of `git-lfs` as it writes them itself | no |
 | a pager, an alias, `blame.ignoreRevsFile` | no: without a terminal no pager starts, git takes no alias for a command of its own, and of the file it reads commit ids |
-| `core.hooksPath`, also of the project, as Husky sets it | no, while the settings of the session close `.git`: then git writes no index, and no hook runs. Otherwise yes |
+| `core.hooksPath`, also of the project, as Husky sets it, and hooks in `.git/hooks` | no, while the settings of the session close `.git`: then git writes no index, and no hook runs. Otherwise yes |
 | any other one of the repository, such as a filter, a text converter, `core.sshCommand` or `status.submoduleSummary` | yes, also when none of these commands uses it |
 | an include that leads into the project, also of a file that is not there yet or a condition that does not hold | yes; a session does not begin with one |
 | of the person: a filter, text converter, file monitor or external diff other than `git-lfs` | yes |

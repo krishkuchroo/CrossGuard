@@ -397,6 +397,22 @@ def test_hooks_of_the_project_pass_only_while_the_git_directory_is_closed(
     assert not repo.passes(closed=False)
 
 
+def test_a_hook_in_the_usual_place_passes_only_while_the_git_directory_is_closed(
+    repo: Repo,
+) -> None:
+    hooks = repo.root / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    (hooks / "pre-commit.sample").write_text("x\n", encoding="utf-8")
+    assert repo.passes(closed=False)
+    (hooks / "post-index-change").write_text("x\n", encoding="utf-8")
+    assert repo.passes()
+    assert not repo.passes(closed=False)
+    shutil.rmtree(hooks)
+    assert repo.passes(closed=False)
+    hooks.write_text("no directory\n", encoding="utf-8")
+    assert not repo.passes(closed=False)
+
+
 def test_a_hook_runs_when_the_git_directory_is_open(repo: Repo) -> None:
     """The control for the test above, both ways."""
     hook = repo.write("hooks/post-index-change", f"#!/bin/sh\necho x > {repo.root}/owned\n")

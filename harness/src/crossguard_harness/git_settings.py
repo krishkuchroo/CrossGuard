@@ -303,10 +303,23 @@ def runs_nothing(
         return False
     if not all(_starts_nothing(one, repository, git_is_closed) for one in settings):
         return False
+    if not git_is_closed and not _has_no_hook(repository):
+        return False
     index = git("ls-files", "--stage", "-z")
     return index is not None and all(
         entry.startswith(_FILES_AND_LINKS) for entry in index.split(b"\0") if entry
     )
+
+
+def _has_no_hook(repository: Repository) -> bool:
+    """Whether the usual place for hooks holds the samples of git only, or is not there."""
+    try:
+        names = os.listdir(os.path.join(repository.git_dirs[-1], "hooks"))
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return all(name.endswith(".sample") for name in names)
 
 
 def _starts_nothing(setting: Setting, repository: Repository, git_is_closed: bool) -> bool:
