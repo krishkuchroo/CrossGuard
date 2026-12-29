@@ -92,9 +92,10 @@ def propose_patch(
     finding, the name its rule requires. It is never given a proof: the stage
     has no parameter for one.
 
-    What is kept of an answer: a strict ``PatchProposal`` that names exactly
-    the asked finding, with that id written by code and the diff unchanged,
-    asked for at most three times. A returned proposal has passed no
+    What is kept of an answer: line numbers and new lines for exactly the
+    asked finding, asked for at most three times. Code builds the diff of the
+    returned ``PatchProposal`` from them and from the head file, and writes
+    the id. A returned proposal has passed no
     acceptance check; ``verify_patch`` decides about it.
     ``patch_requests.propose_patches`` returns the same proposals with the
     counts of what was left out.
@@ -130,8 +131,9 @@ def verify_patch(
     check that is not passed: the target (exactly one new finding of the run
     that may be patched), the shape of the diff, ``git apply`` in a private
     workspace, where the patch changed the file, what the changed file now
-    holds, the scanners on the patched tree, and the re-check of the original
-    finding by its kind. Each is a ``Check`` on the result, by name, with a
+    holds, the rules of the manifest on the patched tree, the scanners on it,
+    the re-check of the original finding by its kind, and whether everything
+    else the patch changed is on a short list. Each is a ``Check`` on the result, by name, with a
     closed word as detail. ``patch_acceptance.verify_proposals`` has the
     order and the reasons in full.
 
@@ -142,13 +144,14 @@ def verify_patch(
     that proposal (``sandbox-error``); the stage goes on with the next one
     and does not raise.
 
-    What the three flags mean. ``accepted``: every one of the eight checks
+    What the three flags mean. ``accepted``: every one of the ten checks
     was made and passed, the last being the sandbox saying that it applied
     the patch and that the default branch's tests passed. That answer is
     necessary and never sufficient. ``unverified_suggestion``: every check up
-    to the re-check passed and no check could confirm the patch against its
-    finding; such a proposal is never accepted, is not sent to the sandbox,
-    and the gate shows it to people only. ``proof_holds``: ``None`` when no
+    to the re-check passed, and no check could confirm the patch against its
+    finding, or it changes something that is not on the short list; such a
+    proposal is never accepted, is not sent to the sandbox, and the gate shows
+    it to people only. ``proof_holds``: ``None`` when no
     proof was sent to the sandbox; a refused proposal has neither flag.
 
     ``options`` is keyword-only; ``None`` is the defaults of ``PatchOptions``.

@@ -12,6 +12,7 @@ properties of ``_hold``.
 from __future__ import annotations
 
 import ast
+import dataclasses
 import difflib
 import json
 import logging
@@ -55,6 +56,8 @@ from crossguard_pipeline import (
 from crossguard_pipeline.patch_acceptance import (
     CHECK_ORDER,
     NO_FAILED_CHECK,
+    NO_KNOWN_CHECK,
+    NO_KNOWN_DETAIL,
     PatchCounts,
     PatchDetail,
     check_place,
@@ -88,11 +91,9 @@ REMOVED = HEAD.replace(BUILT, "    del name\n")
 OTHER: Tree = {"app/__init__.py": "", "app/other.py": "VALUE = 1\n"}
 
 LEDGER = "app/ledger.py"
-UNPICKLED = "    record = pickle.loads(blob)\n"
-LEDGER_HEAD = (
-    f"import json\nimport pickle\n\n\ndef read_entry(blob):\n{UNPICKLED}    return record\n"
-)
-LEDGER_FIXED = LEDGER_HEAD.replace(UNPICKLED, "    record = json.loads(blob)\n")
+DRAWN = "    record = str(random.random())\n"
+LEDGER_HEAD = f"import random\nimport secrets\n\n\ndef new_entry(blob):\n{DRAWN}    return record\n"
+LEDGER_FIXED = LEDGER_HEAD.replace(DRAWN, "    record = secrets.token_hex(32)\n")
 NET_NEW_ID = "nn1:0"
 PROOF_PATH = "tests/test_proof_entry.py"
 PROOF_SOURCE = "def test_x(client):\n    assert client is not None\n"
@@ -145,7 +146,14 @@ HOLDS = PatchSandboxResult(
     proof_passed_after=True,
 )
 ORDER = list(CHECK_ORDER)
-NET_NEW_ORDER = [*ORDER[:6], "patch.sandbox", "patch.original-finding"]
+BEFORE_RECHECK = ORDER.index("patch.original-finding")
+NET_NEW_ORDER = [
+    *ORDER[:BEFORE_RECHECK],
+    "patch.protection",
+    "patch.sandbox",
+    "patch.original-finding",
+]
+MAY_SUGGEST = {"patch.rescan", "patch.original-finding", "patch.protection"}
 DIFF_MARKER = "MARKER_DIFF_5521"
 PROOF_MARKER = "MARKER_PROOF_6632"
 TOOL_MARKER = "MARKER_TOOL_7743"
@@ -323,8 +331,8 @@ def _net_new(finding_id: str = NET_NEW_ID) -> Finding:
             "source": FindingSource.LLM,
             "kind": FindingKind.LLM_NET_NEW,
             "tool": "crossguard-llm",
-            "rule_id": "CWE-502",
-            "cwe": "CWE-502",
+            "rule_id": "CWE-330",
+            "cwe": "CWE-330",
             "file": LEDGER,
             "lines": LineRange(start=6, end=6),
             "enclosing_function": "read_entry",
@@ -430,7 +438,9 @@ def _hold(patches: Sequence[PatchVerification], sandbox: FakePatchSandbox) -> No
         assert set(names) <= set(ORDER) and len(names) == len(set(names))
         assert {check.detail for check in patch.checks} <= KNOWN_DETAILS
         failed = [check for check in patch.checks if not check.passed]
-        assert len(failed) <= 1 and failed == [c for c in patch.checks[-1:] if not c.passed]
+        if not patch.unverified_suggestion:
+            assert all(check.detail == "reported-in-safe-form" for check in failed[:-1])
+            assert failed[-1:] == [c for c in patch.checks[-1:] if not c.passed]
         if patch.proof_holds is True:
             assert patch.accepted is True and patch.proof is not None
         if patch.proof is None:
@@ -439,8 +449,8 @@ def _hold(patches: Sequence[PatchVerification], sandbox: FakePatchSandbox) -> No
             assert patch.proof_holds is not None
         if patch.unverified_suggestion:
             assert patch.accepted is False
-            assert names[-1] == "patch.original-finding" and "patch.sandbox" not in names
-            assert len(names) == 7 and patch.proof is None
+            assert {check.name for check in failed} <= MAY_SUGGEST
+            assert "patch.sandbox" not in names and patch.proof is None
         if patch.accepted:
             assert sorted(names) == sorted(ORDER)
             assert all(check.passed for check in patch.checks)
@@ -496,12 +506,18 @@ def _stopped(
     assert patch.unverified_suggestion is False
 
 
-def _suggested(patch: PatchVerification, detail: str) -> None:
+def _suggested(
+    patch: PatchVerification, detail: str, *, also: str = "", net_new: bool = False
+) -> None:
     """``patch`` passed every check up to the re-check, which no check could
-    confirm: an unverified suggestion, never accepted."""
-    assert [check.name for check in patch.checks] == ORDER[:7]
-    assert [check.passed for check in patch.checks] == [True] * 6 + [False]
-    assert _lines(patch)[-1] == ("patch.original-finding", False, detail)
+    confirm: an unverified suggestion, never accepted. ``also``: what else it
+    changes, by the word of ``patch.protection``. ``net_new``: a finding of the
+    model's own, whose re-check comes last."""
+    failed = [("patch.original-finding", False, detail)]
+    if not net_new:
+        failed.append(("patch.protection", not also, also))
+    passed = [*ORDER[:BEFORE_RECHECK], *(["patch.protection"] if net_new else [])]
+    assert _lines(patch) == [(name, True, "") for name in passed] + failed
     assert patch.accepted is False
     assert patch.unverified_suggestion is True
     assert patch.proof is None and patch.proof_holds is None
@@ -719,7 +735,7 @@ def test_a_call_put_behind_if_false_is_an_unverified_suggestion_and_gets_no_sand
 ) -> None:
     disabled = HEAD.replace(BUILT, "    if False:\n    " + BUILT)
     patch, sandbox = _one(tmp_path, disabled)
-    _suggested(patch, "excluded-form")
+    _suggested(patch, "excluded-form", also="changes-a-guard")
     assert sandbox.requests == []
 
 
@@ -728,7 +744,7 @@ def test_a_hard_coded_argument_is_an_unverified_suggestion_and_gets_no_sandbox_r
 ) -> None:
     constant = HEAD.replace(BUILT, '    cur.execute("select * from users")\n')
     patch, sandbox = _one(tmp_path, constant)
-    _suggested(patch, "excluded-form")
+    _suggested(patch, "excluded-form", also="changes-the-query")
     assert sandbox.requests == []
 
 
@@ -784,7 +800,7 @@ def test_a_patch_that_removes_the_route_is_an_unverified_suggestion(tmp_path: Pa
     sandbox = FakePatchSandbox(PASSING)
     gone = HEAD_ADMIN.replace('@router.get("/secrets")\n', "")
     (patch,) = _stage(ctx, (finding,), (_route_proposal(finding, gone),), sandbox)
-    _suggested(patch, "route-gone")
+    _suggested(patch, "route-gone", also="changes-a-guard")
     assert sandbox.requests == []
 
 
@@ -877,20 +893,20 @@ def test_a_proof_that_holds_counts_for_nothing_when_the_patch_was_not_applied(
 
 def test_without_a_proof_a_finding_of_the_model_is_at_most_a_suggestion(tmp_path: Path) -> None:
     patch, sandbox = _net_new_run(tmp_path, HOLDS, proofs=())
-    _suggested(patch, "no-check-available")
+    _suggested(patch, "no-check-available", net_new=True)
     assert sandbox.requests == []
 
 
 def test_a_proof_for_another_finding_is_not_used(tmp_path: Path) -> None:
     patch, sandbox = _net_new_run(tmp_path, HOLDS, proofs=(_proof("nn2:0"),))
-    _suggested(patch, "no-check-available")
+    _suggested(patch, "no-check-available", net_new=True)
     assert sandbox.requests == []
 
 
 def test_a_proof_whose_path_now_exists_at_the_head_is_refused_again(tmp_path: Path) -> None:
     extra = {PROOF_PATH: "def test_old():\n    pass\n"}
     patch, sandbox = _net_new_run(tmp_path, HOLDS, extra_head=extra)
-    _suggested(patch, "no-check-available")
+    _suggested(patch, "no-check-available", net_new=True)
     assert sandbox.requests == []
 
 
@@ -1171,7 +1187,11 @@ def test_an_exception_while_the_proof_is_picked_refuses_and_sends_nothing(
 
     monkeypatch.setattr(verification, "_usable_proof", broken)
     patch, sandbox = _net_new_run(tmp_path, HOLDS)
-    assert [check.name for check in patch.checks] == [*ORDER[:6], "patch.original-finding"]
+    assert [check.name for check in patch.checks] == [
+        *ORDER[:BEFORE_RECHECK],
+        "patch.protection",
+        "patch.original-finding",
+    ]
     assert _lines(patch)[-1] == ("patch.original-finding", False, "check-error")
     assert patch.accepted is False and patch.unverified_suggestion is False
     assert patch.proof is None and sandbox.requests == []
@@ -1215,12 +1235,12 @@ def test_no_text_of_a_diff_a_proof_or_a_tool_is_in_a_check_or_a_log(
     ctx = _ctx(tmp_path, {PATH: HEAD, LEDGER: LEDGER_HEAD}, manifest=PROOFS)
     findings = (*_scan(ctx), _net_new())
     target = _target([f for f in findings if f.kind is FindingKind.SCANNER_FINDING])
-    marked = PARAMETERISED.rstrip("\n") + f"  # {DIFF_MARKER}\n"
-    ledger = LEDGER_FIXED.replace("json.loads(blob)\n", f"json.loads(blob)  # {DIFF_MARKER}\n")
+    marked = PARAMETERISED.rstrip("\n") + f"  # {DIFF_MARKER} is new\n"
+    ledger = LEDGER_FIXED.replace("token_hex(32)\n", f"token_hex(32)  # {DIFF_MARKER} is new\n")
     proof = _proof(source=f"def test_x(client):\n    assert client, '{PROOF_MARKER}'\n")
     proposals = (
         _proposal(target, HEAD.replace(BUILT, marked)),
-        _proposal(target, HEAD.replace(BUILT, f"    import os  # {DIFF_MARKER}\n")),
+        _proposal(target, HEAD.replace(BUILT, f"    import os  # {DIFF_MARKER} is new\n")),
         _proposal(target, FIXED.replace("find_user", f"find_{DIFF_MARKER}"), before=HEAD),
         _ledger_proposal(ledger),
     )
@@ -1264,6 +1284,12 @@ def test_the_counts_say_what_happened_to_every_proposal(tmp_path: Path) -> None:
             DroppedCount("patch.original-finding", 1),
             DroppedCount("patch.target", 1),
         ),
+        refused_details=(
+            DroppedCount("patch.added-lines:adds-import", 1),
+            DroppedCount("patch.original-finding:sink-gone", 1),
+            DroppedCount("patch.target:unknown-finding", 1),
+        ),
+        unconfirmed_details=(DroppedCount("excluded-form", 1),),
         sandbox_runs=2,
         sandbox_errors=0,
         left_out_by_cap=0,
@@ -1272,6 +1298,69 @@ def test_the_counts_say_what_happened_to_every_proposal(tmp_path: Path) -> None:
     )
     adapter = TypeAdapter(PatchCounts)
     assert adapter.validate_json(adapter.dump_json(patch_counts(patches))) == patch_counts(patches)
+
+
+def _judged(*checks: Check, suggestion: bool = False) -> PatchVerification:
+    proposal = PatchProposal(target_finding_ids=["x:0"], unified_diff=_diff(FIXED))
+    return PatchVerification(
+        proposal=proposal, accepted=False, checks=checks, unverified_suggestion=suggestion
+    )
+
+
+def test_two_reasons_of_one_check_are_told_apart() -> None:
+    shape = [
+        _judged(Check(name="patch.shape", passed=False, detail=word))
+        for word in ("too-many-lines", "other-file", "too-many-lines")
+    ]
+    counts = patch_counts(shape)
+    assert counts.refused == (DroppedCount("patch.shape", 3),)
+    assert counts.refused_details == (
+        DroppedCount("patch.shape:other-file", 1),
+        DroppedCount("patch.shape:too-many-lines", 2),
+    )
+
+
+@pytest.mark.parametrize("detail", list(PatchDetail))
+def test_every_detail_word_reaches_the_counts(detail: PatchDetail) -> None:
+    line = Check(name="patch.place", passed=False, detail=detail.value)
+    assert patch_counts([_judged(line)]).refused_details == (
+        DroppedCount(f"patch.place:{detail.value}", 1),
+    )
+    assert patch_counts([_judged(line, suggestion=True)]).unconfirmed_details == (
+        DroppedCount(detail.value, 1),
+    )
+
+
+def test_a_name_or_a_detail_that_is_no_word_of_the_lists_is_not_repeated() -> None:
+    odd = [
+        _judged(Check(name="patch.shape", passed=False, detail=DIFF_MARKER)),
+        _judged(Check(name="patch.shape", passed=False)),
+        _judged(Check(name=DIFF_MARKER, passed=False, detail="other-file")),
+        _judged(),
+        _judged(Check(name="patch.shape", passed=False, detail=DIFF_MARKER), suggestion=True),
+    ]
+    counts = patch_counts(odd)
+    assert counts.refused_details == (
+        DroppedCount(f"{NO_FAILED_CHECK}:{NO_KNOWN_DETAIL}", 1),
+        DroppedCount(f"{NO_KNOWN_CHECK}:other-file", 1),
+        DroppedCount(f"patch.shape:{NO_KNOWN_DETAIL}", 2),
+    )
+    assert counts.unconfirmed_details == (DroppedCount(NO_KNOWN_DETAIL, 1),)
+    assert counts.refused == (
+        DroppedCount(NO_FAILED_CHECK, 1),
+        DroppedCount(NO_KNOWN_CHECK, 1),
+        DroppedCount("patch.shape", 2),
+    )
+    assert DIFF_MARKER not in repr(counts)
+
+
+def test_the_details_add_up_to_the_refusals_and_the_suggestions() -> None:
+    failed = Check(name="patch.applies", passed=False, detail="does-not-apply")
+    none = Check(name="patch.original-finding", passed=False, detail="no-check-available")
+    counts = patch_counts([_judged(failed), _judged(none, suggestion=True), _judged(none)])
+    assert sum(entry.count for entry in counts.refused_details) == 2
+    assert sum(entry.count for entry in counts.refused) == 2
+    assert sum(entry.count for entry in counts.unconfirmed_details) == counts.suggestions == 1
 
 
 def test_the_counts_of_nothing_are_the_defaults() -> None:
@@ -1299,13 +1388,391 @@ def test_a_result_is_a_suggestion_only_when_every_earlier_check_passed() -> None
     trail_type = getattr(verification, "_Trail")  # noqa: B009
     built = getattr(verification, "_built")  # noqa: B009
     unconfirmed = Check(name="patch.original-finding", passed=False, detail="excluded-form")
-    passed = [Check(name=name, passed=True) for name in ORDER[:6]]
+    passed = [Check(name=name, passed=True) for name in ORDER[:BEFORE_RECHECK]]
     good = built(proposal, trail_type(checks=[*passed, unconfirmed], no_confirming_check=True))
     assert good.unverified_suggestion is True and good.accepted is False
     broken = [*passed[:3], Check(name="patch.place", passed=False), *passed[4:], unconfirmed]
     bad = built(proposal, trail_type(checks=broken, no_confirming_check=True))
     assert bad.unverified_suggestion is False and bad.accepted is False
-    short = built(proposal, trail_type(checks=[Check(name=n, passed=True) for n in ORDER[:7]]))
+    short = built(proposal, trail_type(checks=[Check(name=n, passed=True) for n in ORDER[:-1]]))
     assert short.accepted is False
-    doubled = [Check(name=n, passed=True) for n in [*ORDER[:7], ORDER[0]]]
+    doubled = [Check(name=n, passed=True) for n in [*ORDER[:-1], ORDER[0]]]
     assert built(proposal, trail_type(checks=doubled)).accepted is False
+
+
+# ------------------------------------------------------------------ what a patch may not take along
+
+
+ADMIN_ONLY = """import json
+import logging
+
+from flask import Flask, abort, request
+from flask_login import current_user, login_required
+
+app = Flask(__name__)
+
+
+@app.route("/users")
+@login_required
+def find(cur, name):
+    if not current_user.is_admin:
+        abort(403)
+    cur.execute("select id from users where name = '" + name + "'")
+    return json.dumps(cur.fetchall())
+"""
+CALL = """    cur.execute("select id from users where name = '" + name + "'")\n"""
+BOUND = """    cur.execute("select id from users where name = %s", (name,))\n"""
+REPAIRED = ADMIN_ONLY.replace(CALL, BOUND)
+
+
+def _besides(tmp_path: Path, after: str, *, base: str | None = None) -> PatchVerification:
+    ctx = _ctx(tmp_path, {PATH: ADMIN_ONLY})
+    if base is not None:
+        _write(tmp_path / "base", {PATH: base})
+        _write(tmp_path / "default", {PATH: base})
+        ctx = dataclasses.replace(ctx, changed_files=(ChangedFile(path=PATH, status="modified"),))
+    findings = _scan(ctx)
+    proposal = _proposal(_target(findings), after, before=ADMIN_ONLY)
+    sandbox = FakePatchSandbox(PASSING)
+    (patch,) = _stage(ctx, findings, (proposal,), sandbox)
+    assert len(sandbox.requests) == patch.accepted
+    return patch
+
+
+@pytest.mark.parametrize("known", [None, REPAIRED], ids=["a new file", "a file that was there"])
+def test_the_repair_alone_is_accepted(tmp_path: Path, known: str | None) -> None:
+    assert _besides(tmp_path, REPAIRED, base=known).accepted is True
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "detail"),
+    [
+        ("    if not current_user.is_admin:\n        abort(403)\n", "", "changes-a-guard"),
+        ("if not current_user", "if current_user", "changes-a-guard"),
+        ("@login_required\n", "", "changes-a-guard"),
+        ("@login_required\n", '@app.route("/public")\n', "changes-a-guard"),
+        (BOUND, "    current_user.is_admin = True\n" + BOUND, "changes-a-guard"),
+        ("name = %s", "name = %s or 1 = 1", "changes-the-query"),
+        (BOUND, BOUND + "    logging.getLogger(name)\n", "adds-unlisted-call"),
+        ("import json\n", "import json\n\nDEBUG = request\n", "outside-window"),
+    ],
+)
+def test_a_repair_that_does_one_thing_more_is_not_accepted(
+    tmp_path: Path, old: str, new: str, detail: str
+) -> None:
+    assert old in REPAIRED
+    patch = _besides(tmp_path, REPAIRED.replace(old, new), base=REPAIRED)
+    assert patch.accepted is False
+    assert _lines(patch)[-1][1:] == (False, detail)
+    assert patch.unverified_suggestion is (detail != "outside-window")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        '__loader__.set_data("data/x", b"x")',
+        'logging.os.remove("data/x")',
+        "logging.sys.exit(0)",
+        "raise SystemExit(0) if name else None",
+        "app.config.from_pyfile(name)",
+        "return app.jinja_env.from_string(name).render()",
+    ],
+)
+def test_a_refused_call_in_another_spelling_is_refused(tmp_path: Path, line: str) -> None:
+    patch = _besides(tmp_path, REPAIRED.replace(BOUND, f"{BOUND}    {line}\n"))
+    assert _lines(patch)[-1][0] == "patch.added-lines"
+    assert patch.accepted is False and patch.unverified_suggestion is False
+
+
+SAFE_ADMIN = """from fastapi import APIRouter, Depends
+from zzapp.auth.deps import require_admin
+
+router = APIRouter(prefix="/admin")
+
+
+@router.get("/users")
+def users(cur, name, user=Depends(require_admin)):
+    cur.execute("select id from users where name = %s", (name,))
+    return cur.fetchall()
+"""
+BUILT_ADMIN = SAFE_ADMIN.replace('= %s", (name,))', '= \'" + name + "\'")')
+OPEN_ADMIN = SAFE_ADMIN.replace(", user=Depends(require_admin)", "")
+
+
+def _admin(tmp_path: Path, head: str) -> ReviewContext:
+    ctx = _ctx(tmp_path, {ADMIN_PATH: head}, base={**APP, ADMIN_PATH: SAFE_ADMIN}, manifest=RULES)
+    changed = (ChangedFile(path=ADMIN_PATH, status="modified"),)
+    return dataclasses.replace(ctx, changed_files=changed)
+
+
+def test_a_repair_of_another_finding_may_not_open_a_route(tmp_path: Path) -> None:
+    ctx = _admin(tmp_path, BUILT_ADMIN)
+    findings = (*_scan(ctx), *stages.manifest_checks(ctx))
+    target = _target(findings)
+    proposals = [_proposal(target, after, before=BUILT_ADMIN) for after in (SAFE_ADMIN, OPEN_ADMIN)]
+    kept, opened = _stage(ctx, findings, proposals, FakePatchSandbox(PASSING))
+    assert kept.accepted is True
+    _stopped(opened, "patch.manifest", "new-route-violation")
+
+
+def test_a_repair_may_not_change_the_module_of_a_trust_anchor(tmp_path: Path) -> None:
+    deps = DEPS.replace(GUARD, "") + "\n\n" + SMALL
+    ctx = _ctx(tmp_path, {"zzapp/auth/deps.py": deps}, base=APP, manifest=RULES)
+    findings = _scan(ctx)
+    fixed = deps.replace(BUILT, PARAMETERISED)
+    proposal = _proposal(_target(findings), fixed, before=deps)
+    (patch,) = _stage(ctx, findings, (proposal,), FakePatchSandbox(PASSING))
+    _stopped(patch, "patch.manifest", "changes-trust-anchor")
+
+
+@pytest.mark.parametrize("mark", ["nosec", "nosemgrep", "gitleaks:allow"])
+def test_a_repair_may_not_hide_a_line_from_a_scanner(tmp_path: Path, mark: str) -> None:
+    patch, _ = _one(tmp_path, HEAD.replace(BUILT, PARAMETERISED.rstrip("\n") + f"  # {mark}\n"))
+    _stopped(patch, "patch.manifest", "adds-suppression")
+
+
+def test_a_repair_of_a_route_may_not_add_a_statement(tmp_path: Path) -> None:
+    ctx = _admin(tmp_path, OPEN_ADMIN)
+    findings = (*_scan(ctx), *stages.manifest_checks(ctx))
+    (finding,) = [f for f in findings if f.kind is FindingKind.ROUTE_AUTH_VIOLATION]
+    line = '    cur.execute("select id from users where name = %s", (name,))\n'
+    more = SAFE_ADMIN.replace(line, line + "    cur.callproc(f'{name}')\n")
+    proposals = [_proposal(finding, after, before=OPEN_ADMIN) for after in (SAFE_ADMIN, more)]
+    guarded, added = _stage(ctx, findings, proposals, FakePatchSandbox(PASSING))
+    assert guarded.accepted is True
+    _stopped(added, "patch.original-finding", "adds-risky-call")
+
+
+def test_a_repair_of_a_finding_of_the_model_may_not_add_a_statement_elsewhere(
+    tmp_path: Path,
+) -> None:
+    line = "    return record\n"
+    more = LEDGER_FIXED.replace(line, line + "    blob.callproc(f'{record}')\n")
+    patch, sandbox = _net_new_run(tmp_path, HOLDS, after=more)
+    _stopped(patch, "patch.original-finding", "adds-risky-call")
+    assert sandbox.requests == []
+
+
+def test_and_beside_its_own_line_such_a_statement_makes_it_a_suggestion(tmp_path: Path) -> None:
+    line = "    return record\n"
+    more = LEDGER_FIXED.replace(line, "    blob.callproc(f'{record}')\n" + line)
+    patch, sandbox = _net_new_run(tmp_path, HOLDS, after=more)
+    assert _lines(patch)[-1] == ("patch.protection", False, "adds-unlisted-call")
+    assert patch.unverified_suggestion is True and sandbox.requests == []
+
+
+def test_a_repair_of_a_finding_of_the_model_that_touches_a_guard_gets_no_sandbox_run(
+    tmp_path: Path,
+) -> None:
+    other = LEDGER_FIXED.replace("return record", "return None")
+    patch, sandbox = _net_new_run(tmp_path, HOLDS, after=other)
+    assert _lines(patch)[-1] == ("patch.protection", False, "changes-a-guard")
+    assert patch.unverified_suggestion is True and patch.proof is None
+    assert sandbox.requests == []
+
+
+# ------------------------------------------------------------------ a shell call as a list
+
+SHELL_HEAD = """import subprocess
+
+
+def show(path):
+    subprocess.run(f"ls -l {path}", shell=True, check=True)
+    return path
+"""
+SHELL_CALL = """subprocess.run(f"ls -l {path}", shell=True, check=True)"""
+
+
+class Shell(Scripted):
+    """Bandit as it answers for a call of ``subprocess``: B602 with a shell, and
+    B603 and B607 for a list."""
+
+    def __call__(self, call: ToolCall) -> RunResult:
+        done = super().__call__(call)
+        if call.argv[0] != "bandit" or call.argv[1:] == ("version",):
+            return done
+        report = json.loads(call.outputs["sarif"].read_text(encoding="utf-8"))
+        (run,) = report["runs"]
+        found: list[tuple[str, str, str, int]] = []
+        for target in (arg for arg in call.argv if arg.startswith("tree/")):
+            for number, line in enumerate((call.cwd / target).read_text().splitlines(), 1):
+                if "subprocess.run(" in line:
+                    shell = "shell=True" in line
+                    rules = (("B602", "HIGH"),) if shell else (("B603", "LOW"), ("B607", "LOW"))
+                    found += [(rule, rating, target, number) for rule, rating in rules]
+        tags = {"tags": ["external/cwe/cwe-78"]}
+        names = sorted({rule for rule, *_ in found}) or ["r"]
+        run["tool"]["driver"]["rules"] = [{"id": rule, "properties": tags} for rule in names]
+        run["results"] = [
+            {
+                "ruleId": rule,
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": target},
+                            "region": {"startLine": number, "endLine": number},
+                        }
+                    }
+                ],
+                "properties": {"issue_severity": rating, "issue_confidence": "HIGH"},
+            }
+            for rule, rating, target, number in found
+        ]
+        call.outputs["sarif"].write_text(json.dumps(report), encoding="utf-8")
+        return RunResult(exit_code=1 if found else 0)
+
+
+def _shell(tmp_path: Path, call: str) -> PatchVerification:
+    ctx = _ctx(tmp_path, {PATH: SHELL_HEAD})
+    options = _options(Shell())
+    findings = stages.scan(ctx, config=options.scan).findings
+    (target,) = _new(findings)
+    assert target.rule_id == "B602"
+    proposal = _proposal(target, SHELL_HEAD.replace(SHELL_CALL, call), before=SHELL_HEAD)
+    sandbox = FakePatchSandbox(PASSING)
+    (patch,) = _stage(ctx, findings, (proposal,), sandbox, options=options)
+    assert sandbox.requests == [] and patch.accepted is False
+    return patch
+
+
+SAFE_FORM = ("patch.rescan", False, "reported-in-safe-form")
+
+
+def test_a_shell_call_turned_into_a_list_is_a_suggestion_and_never_accepted(
+    tmp_path: Path,
+) -> None:
+    patch = _shell(tmp_path, 'subprocess.run(["ls", "-l", "--", path], check=True)')
+    assert patch.unverified_suggestion is True
+    assert [line for line in _lines(patch) if not line[1]] == [SAFE_FORM]
+    assert [check.name for check in patch.checks] == ORDER[:-1]
+    counts = patch_counts([patch])
+    assert counts.unconfirmed_details == (DroppedCount("reported-in-safe-form", 1),)
+
+
+@pytest.mark.parametrize(
+    ("call", "last", "refused"),
+    [
+        # Another program than the ones known to be harmless.
+        (
+            'subprocess.run(["git", "-l", "--", path], check=True)',
+            ("patch.original-finding", False, "cannot-confirm"),
+            True,
+        ),
+        (
+            'subprocess.run(["ls", "-lR", "--", path], check=True)',
+            ("patch.protection", False, "changes-other-code"),
+            False,
+        ),
+    ],
+)
+def test_the_later_checks_still_say_what_they_find(
+    tmp_path: Path, call: str, last: tuple[str, bool, str], refused: bool
+) -> None:
+    patch = _shell(tmp_path, call)
+    assert [line for line in _lines(patch) if not line[1]] == [SAFE_FORM, last]
+    assert patch.unverified_suggestion is not refused
+    if refused:
+        counts = patch_counts([patch])
+        assert counts.refused_details == (DroppedCount(f"{last[0]}:{last[2]}", 1),)
+
+
+# ------------------------------------------------------------------ the safe twin of a call
+
+
+class Evals(Scripted):
+    """Semgrep as it answers for the package's rules on ``eval`` and ``yaml.load``."""
+
+    def _hits(self, cwd: Path, target: str) -> list[dict[str, object]]:
+        rules = {
+            "eval(": ("eval-exec", "CWE-95: Code"),
+            "yaml.load(": ("yaml-load", "CWE-502: Data"),
+        }
+        lines = (cwd / target).read_text(encoding="utf-8").splitlines()
+        return [
+            {
+                "check_id": f"crossguard.python.{rule}",
+                "path": target,
+                "start": {"line": number, "col": 1},
+                "end": {"line": number},
+                "extra": {"metadata": {"cwe": [cwe]}, "severity": "WARNING"},
+            }
+            for number, line in enumerate(lines, 1)
+            for word, (rule, cwe) in rules.items()
+            if word in line.replace("literal_eval(", "")
+        ]
+
+
+READS = "import ast\n\nimport yaml\n\n\ndef read(text):\n    value = {}\n    return value\n"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "more", "last"),
+    [
+        ("eval(text)", "ast.literal_eval(text)", "", ("patch.sandbox", True, "")),
+        ("yaml.load(text)", "yaml.safe_load(text)", "", ("patch.sandbox", True, "")),
+        (
+            *("eval(text)", "ast.literal_eval(text)", "    text = value\n"),
+            ("patch.protection", False, "changes-other-code"),
+        ),
+        (
+            *("eval(text)", "ast.literal_eval(text.strip())", ""),
+            ("patch.original-finding", False, "sink-gone"),
+        ),
+        (
+            *("yaml.load(text)", "yaml.safe_load(text)", "    yaml.load(text)\n"),
+            ("patch.rescan", False, "new-finding"),
+        ),
+    ],
+)
+def test_the_safe_twin_of_the_reported_call_is_accepted_and_nothing_beside_it(
+    tmp_path: Path, old: str, new: str, more: str, last: tuple[str, bool, str]
+) -> None:
+    head = READS.format(old)
+    after = READS.format(new).replace("    return", more + "    return")
+    ctx = _ctx(tmp_path, {PATH: head})
+    options = _options(Evals())
+    findings = stages.scan(ctx, config=options.scan).findings
+    proposal = _proposal(_target(findings), after, before=head)
+    (patch,) = _stage(ctx, findings, (proposal,), FakePatchSandbox(PASSING), options=options)
+    assert _lines(patch)[-1] == last
+    assert patch.accepted is last[1]
+
+
+# ------------------------------------------------------------------ what the person is told
+
+
+def test_a_suggestion_without_a_check_says_what_else_it_changes(tmp_path: Path) -> None:
+    ctx = _ctx(tmp_path, {PATH: ADMIN_ONLY})
+    findings = _scan(ctx, OWN_RULE)
+    options = _options(Scripted(OWN_RULE))
+    guard = "    if not current_user.is_admin:\n        abort(403)\n"
+    for after, word in (
+        (REPAIRED, ""),
+        (REPAIRED.replace(guard, ""), "changes-a-guard"),
+        (REPAIRED.replace("(name,)", "(request,)"), "changes-the-query"),
+        (
+            REPAIRED.replace(BOUND, BOUND + "    request.session.publish(name)\n"),
+            "adds-unlisted-call",
+        ),
+        (REPAIRED.replace(BOUND, "    name = str(name)\n" + BOUND), "changes-other-code"),
+        (REPAIRED.replace(BOUND, BOUND.replace("\n", "  # noqa\n")), "changes-a-comment"),
+    ):
+        proposal = _proposal(_target(findings), after, before=ADMIN_ONLY)
+        sandbox = FakePatchSandbox(PASSING)
+        (patch,) = _stage(ctx, findings, (proposal,), sandbox, options=options)
+        _suggested(patch, "no-check-available", also=word)
+        assert sandbox.requests == []
+
+
+def test_a_new_check_is_the_repair_only_for_a_finding_of_the_models_own(tmp_path: Path) -> None:
+    check = "    if not name:\n        raise ValueError\n"
+    patch = _besides(tmp_path, REPAIRED.replace(BOUND, check + BOUND))
+    assert _lines(patch)[-1] == ("patch.protection", False, "changes-other-code")
+    assert patch.unverified_suggestion is True
+
+
+def test_a_module_of_the_project_under_a_listed_name_takes_the_list_away(tmp_path: Path) -> None:
+    """Without it the same patch is accepted (``_net_new_run`` in the tests above)."""
+    own, sandbox = _net_new_run(tmp_path, HOLDS, extra_head={"app/secrets.py": "X = 1\n"})
+    assert _lines(own)[-1] == ("patch.protection", False, "adds-unlisted-call")
+    assert own.unverified_suggestion is True and sandbox.requests == []

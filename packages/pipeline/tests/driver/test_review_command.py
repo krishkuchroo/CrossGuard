@@ -9,7 +9,6 @@ runs: a scripted runner answers every tool call with empty output.
 from __future__ import annotations
 
 import argparse
-import difflib
 import json
 import os
 import subprocess
@@ -23,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from crossguard_contracts import Conclusion, FindingKind, PatchProposal, RunRecord, Verdict
+from crossguard_contracts import Conclusion, FindingKind, RunRecord, Verdict
 from crossguard_pipeline import (
     REAL_STAGES,
     TOOL_PINS,
@@ -45,6 +44,7 @@ from crossguard_pipeline import (
     run_review,
 )
 from crossguard_pipeline.local_clone import local_clone
+from crossguard_pipeline.patch_requests import LineEdit, PatchAnswer
 from crossguard_pipeline.stages import STUB_STAGES
 from crossguard_testkit import FakeGitHub, FakeLLM, FakePatchSandbox, skeleton_ports
 from crossguard_testkit.fixtures import EXAMPLE_MANIFEST, PULL_REQUEST_OPENED, load_webhook
@@ -588,7 +588,7 @@ def test_a_repository_name_with_control_characters_is_printed_on_one_line(
     out = capsys.readouterr().out
     assert "\x1b" not in out and "\u202e" not in out
     (run_line,) = [line for line in out.splitlines() if line.startswith("run:")]
-    assert "evil\ufffd[2J\ufffdconclusion: success\ufffd/x" in run_line
+    assert "evil{U+001B}[2J{U+000A}conclusion: success{U+202E}/x" in run_line
     assert [line for line in out.splitlines() if line.startswith("conclusion: ")] == [
         "conclusion: failure"
     ]
@@ -655,7 +655,7 @@ class _ByPurpose(FakeLLM):
     """A provider that answers a patch request with ``patch`` and every other
     request with a verdict that says nothing. It never fails, so no run waits."""
 
-    def __init__(self, patch: PatchProposal) -> None:
+    def __init__(self, patch: PatchAnswer) -> None:
         super().__init__()
         self._patch = patch
 
@@ -673,8 +673,8 @@ class _RaisingSandbox(FakePatchSandbox):
         raise RuntimeError(RAISED)
 
 
-def _route_patch(clone: Clone, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> PatchProposal:
-    """A proposal that attaches the rule's dependency to the new route of the
+def _route_patch(clone: Clone, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> PatchAnswer:
+    """An answer that attaches the rule's dependency to the new route of the
     clone's head. The finding's id is read from the record of a first run."""
     stored = tmp_path / "first.json"
     args = _args(
@@ -689,13 +689,10 @@ def _route_patch(clone: Clone, tmp_path: Path, capsys: pytest.CaptureFixture[str
     capsys.readouterr()
     record = RunRecord.model_validate_json(stored.read_bytes())
     (violation,) = [f for f in record.findings if f.kind is FindingKind.ROUTE_AUTH_VIOLATION]
-    diff = difflib.unified_diff(
-        UNGUARDED.splitlines(keepends=True),
-        GUARDED_AUDIT.splitlines(keepends=True),
-        f"a/{ADMIN_PATH}",
-        f"b/{ADMIN_PATH}",
-    )
-    return PatchProposal(target_finding_ids=[violation.finding_id], unified_diff="".join(diff))
+    old, new = UNGUARDED.splitlines(), GUARDED_AUDIT.splitlines()
+    (at,) = [n for n, (a, b) in enumerate(zip(old, new, strict=True), start=1) if a != b]
+    edit = LineEdit(first_line=at, last_line=at, new_lines=[new[at - 1]])
+    return PatchAnswer(finding_id=violation.finding_id, edits=[edit])
 
 
 def _make_eligible(monkeypatch: pytest.MonkeyPatch) -> None:

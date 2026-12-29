@@ -126,10 +126,13 @@ REFUSED_NAMES: Final[Mapping[str, PatchDetail]] = MappingProxyType(
         "exit": PatchDetail.ADDS_EXIT_OR_TEST_HOOK,
         "quit": PatchDetail.ADDS_EXIT_OR_TEST_HOOK,
         "breakpoint": PatchDetail.ADDS_EXIT_OR_TEST_HOOK,
+        "SystemExit": PatchDetail.ADDS_EXIT_OR_TEST_HOOK,
+        "KeyboardInterrupt": PatchDetail.ADDS_EXIT_OR_TEST_HOOK,
+        "BaseException": PatchDetail.ADDS_EXIT_OR_TEST_HOOK,
     }
 )
 """Bare names a patch may not add a reference to, called or not, whatever the
-file imports (D-14). A new attribute whose name starts and ends with two
+file imports (D-14). A new name or attribute that starts and ends with two
 underscores is refused the same way (``adds-dynamic-access``)."""
 
 CALL_REFUSED_ROOTS: Final = frozenset(
@@ -191,6 +194,13 @@ REFERENCE_REFUSED_ROOTS: Final[Mapping[str, PatchDetail]] = MappingProxyType(
 the coordinator's note: process exit, the test framework, import machinery)."""
 
 IMPORT_CALL_NAMES: Final = frozenset({"import_module"})
+EXECUTION_CALL_NAMES: Final = frozenset(
+    {
+        *("from_pyfile", "from_object", "from_envvar", "from_string"),
+        *("exec_module", "load_module", "run_path", "run_module"),
+    }
+)
+"""Methods that run a file, a module or the text of a template."""
 EXIT_CALL_NAMES: Final = frozenset({"kill", "killpg", "abort", "_exit"})
 IO_CALL_NAMES: Final = frozenset(
     {
@@ -254,6 +264,7 @@ IO_CALL_NAMES: Final = frozenset(
 REFUSED_CALL_NAMES: Final[Mapping[str, PatchDetail]] = MappingProxyType(
     {
         **dict.fromkeys(IMPORT_CALL_NAMES, PatchDetail.ADDS_IMPORT),
+        **dict.fromkeys(EXECUTION_CALL_NAMES, PatchDetail.ADDS_CODE_EXECUTION),
         **dict.fromkeys(EXIT_CALL_NAMES, PatchDetail.ADDS_EXIT_OR_TEST_HOOK),
         **dict.fromkeys(IO_CALL_NAMES, PatchDetail.ADDS_IO_CALL),
     }

@@ -667,6 +667,7 @@ def test_every_reason_of_a_count_is_a_word_of_a_closed_list(tmp_path: Path) -> N
         "secret-file",
         "secret-path",
         "unreadable-file",
+        "lines-too-long",
         "no-location",
         "no-test-surface",
         "over-size",
@@ -688,11 +689,13 @@ def test_every_reason_of_a_count_is_a_word_of_a_closed_list(tmp_path: Path) -> N
     assert total == len(findings)
 
 
-def test_the_text_of_an_answer_is_read_in_two_modules_only_and_nothing_logs_or_prints() -> None:
+def test_the_text_of_an_answer_is_read_in_named_modules_only_and_nothing_logs_or_prints() -> None:
     folder = Path(inspect.getfile(package)).parent
-    readers: dict[str, set[str]] = {"test_source": set(), "unified_diff": set()}
+    readers: dict[str, set[str]] = {"test_source": set(), "new_lines": set()}
     modules = sorted(folder.glob("*.py"))
-    assert {"call.py", "material.py", "run.py", "validate.py"} <= {m.name for m in modules}
+    assert {"call.py", "edits.py", "material.py", "run.py", "validate.py"} <= {
+        m.name for m in modules
+    }
     for module in modules:
         tree = ast.parse(module.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -705,4 +708,4 @@ def test_the_text_of_an_answer_is_read_in_two_modules_only_and_nothing_logs_or_p
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 assert node.func.id != "print", module.name
     assert readers["test_source"] == {"validate.py", "proof_rules.py"}
-    assert readers["unified_diff"] == {"validate.py"}
+    assert readers["new_lines"] == {"edits.py"}

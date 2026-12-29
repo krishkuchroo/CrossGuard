@@ -165,8 +165,8 @@ class ScriptedModel:
 
     provider = Provider.CLAUDE_SUBSCRIPTION
 
-    def __init__(self, code: str = "", finding: str = "", diff: str = "") -> None:
-        self.code, self.finding, self.diff = code, finding, diff
+    def __init__(self, code: str = "", finding: str = "", edits: Sequence[object] = ()) -> None:
+        self.code, self.finding, self.edits = code, finding, list(edits)
         self.asked: list[LLMRequest] = []
         self.error: LLMError | None = None
 
@@ -189,11 +189,7 @@ class ScriptedModel:
             "net_new_findings": [],
         }
         if request.purpose == "patch":
-            answer = {
-                "schema_version": "1",
-                "target_finding_ids": [self.finding],
-                "unified_diff": self.diff,
-            }
+            answer = {"finding_id": self.finding, "edits": self.edits}
         if self.code:
             answer = {"code": self.code}
         return LLMResponse(
@@ -252,7 +248,9 @@ def test_a_review_gives_its_patches(tmp_path: Path, port: int) -> None:
         material, artifact_dir=tmp_path / "place" / "artifacts", manifest=manifest_of(material)
     )
     [finding] = stages.scan(context, config=SCAN).findings
-    model = ScriptedModel(finding=finding.finding_id, diff=fix())
+    new = "            with open(os.path.basename(name)) as file:"
+    edit = {"first_line": 9, "last_line": 9, "new_lines": [new]}
+    model = ScriptedModel(finding=finding.finding_id, edits=[edit])
     sent: list[tuple[str, ...]] = []
 
     def functional(diffs: tuple[str, ...]) -> tuple[AppTests, int]:

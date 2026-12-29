@@ -71,29 +71,45 @@ def _recorded() -> set[tuple[str, str, str | None]]:
     return seen
 
 
-def test_every_rule_of_the_package_rule_file_has_a_row_of_its_category() -> None:
+NO_ROW = {
+    "crossguard.python.loader-as-value",
+    "crossguard.python.runner-as-value",
+    "crossguard.python.async-shell",
+}
+"""Rules of the package without a row, so code confirms no dismissal of their findings: two are
+about a function that is not called where it stands, one about a call no reason is checked for."""
+
+
+def test_every_other_rule_of_the_package_rule_file_has_a_row_of_its_category() -> None:
     rules = _rule_file()
-    assert len(rules) == 7
-    assert {rule for tool, rule in SINK_TABLE if tool == "semgrep"} == set(rules)
+    assert len(rules) == 10
+    assert {rule for tool, rule in SINK_TABLE if tool == "semgrep"} == set(rules) - NO_ROW
+    assert {cwe_category(rules[rule]) for rule in NO_ROW} == {
+        CweCategory.DESERIALISATION,
+        CweCategory.COMMAND_OR_CODE_EXECUTION,
+    }
     for rule, cwe in rules.items():
+        if rule in NO_ROW:
+            continue
         assert cwe_category(cwe) in SINK_TABLE["semgrep", rule].categories, rule
 
 
 def test_every_row_marked_recorded_is_in_a_recording_with_a_cwe_of_its_category() -> None:
     recorded = _recorded()
     marked = {key for key, row in SINK_TABLE.items() if row.source is RowSource.RECORDED}
-    assert len(marked) == 8
+    assert len(marked) == 9
     for tool, rule in marked:
         categories = {cwe_category(c) for t, r, c in recorded if (t, r) == (tool, rule)}
         assert categories, (tool, rule)
         assert categories <= SINK_TABLE[tool, rule].categories, (tool, rule)
     # The labels are honest both ways: no other row is in a recording, and the
-    # recorded rules without a row are the three that name no call.
+    # recorded rules without a row are the ones that name no call and ``NO_ROW``.
     with_call = {(t, r) for t, r, _ in recorded}
     assert with_call - set(SINK_TABLE) == {
         ("bandit", "B403"),
         ("bandit", "B404"),
         ("bandit", "B105"),
+        *(("semgrep", rule) for rule in NO_ROW),
     }
     assert with_call & set(SINK_TABLE) == marked
 
@@ -103,7 +119,7 @@ def test_the_table_is_eighteen_rows_over_seven_families() -> None:
     assert {row.family for row in SINK_TABLE.values()} == set(SinkFamily)
     by_source = [row.source for row in SINK_TABLE.values()]
     assert by_source.count(RowSource.RULE_FILE) == 3
-    assert by_source.count(RowSource.RULE_SET) == 7
+    assert by_source.count(RowSource.RULE_SET) == 6
     assert all(row.callees and row.categories for row in SINK_TABLE.values())
 
 

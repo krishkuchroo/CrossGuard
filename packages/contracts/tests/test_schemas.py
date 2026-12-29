@@ -374,3 +374,8 @@ def test_an_unchecked_certificate_is_high_on_production_only() -> None:
 def test_severity_map_has_one_rule_for_each_cwe_and_class() -> None:
     keys = [(rule.cwe, rule.finding_class) for rule in DEFAULT_SEVERITY_MAP.rules]
     assert len(keys) == len(set(keys))
+
+
+def test_only_the_two_import_rules_keep_the_rating_of_the_tool() -> None:
+    listed = [(rule.tool, rule.rule_id) for rule in DEFAULT_SEVERITY_MAP.tool_rated]
+    assert listed == [("bandit", "B403"), ("bandit", "B404")]

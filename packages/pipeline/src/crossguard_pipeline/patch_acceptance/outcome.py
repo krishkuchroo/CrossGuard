@@ -26,8 +26,10 @@ class PatchCheck(StrEnum):
     APPLIES = "patch.applies"
     PLACE = "patch.place"
     ADDED_LINES = "patch.added-lines"
+    MANIFEST = "patch.manifest"
     RESCAN = "patch.rescan"
     ORIGINAL_FINDING = "patch.original-finding"
+    PROTECTION = "patch.protection"
     SANDBOX = "patch.sandbox"
 
 
@@ -69,6 +71,9 @@ class PatchDetail(StrEnum):
     ADDS_DECORATOR = "adds-decorator"
     ADDS_SCOPE_STATEMENT = "adds-scope-statement"
     ADDS_DEFINITION = "adds-definition"
+    # manifest
+    ADDS_SUPPRESSION = "adds-suppression"
+    CHANGES_TRUST_ANCHOR = "changes-trust-anchor"
     # re-scan
     FILE_NOT_SCANNED_AT_HEAD = "file-not-scanned-at-head"
     TOOL_ERROR = "tool-error"
@@ -76,6 +81,9 @@ class PatchDetail(StrEnum):
     VERSION_MISMATCH = "version-mismatch"
     NOT_ANALYSED = "not-analysed"
     NEW_FINDING = "new-finding"
+    REPORTED_IN_SAFE_FORM = "reported-in-safe-form"
+    """The scanners report the repaired call under another rule of a fixed list
+    (``rescan.SAFE_FORMS``), and nothing else that is new."""
     # original finding
     NO_CHECK_AVAILABLE = "no-check-available"
     """No checker exists: the sink table has no row for a scanner finding's
@@ -97,6 +105,23 @@ class PatchDetail(StrEnum):
     ROUTE_STILL_VIOLATES = "route-still-violates"
     NEW_ROUTE_VIOLATION = "new-route-violation"
     ROUTE_CHECK_ERROR = "route-check-error"
+    ADDS_RISKY_CALL = "adds-risky-call"
+    """For a finding with no reported call: another call that starts with
+    ``execute`` or is given a string put together from values."""
+    # protection
+    CHANGES_A_GUARD = "changes-a-guard"
+    """The patch takes away, changes, moves or adds something that decides who
+    gets where: a decorator, the head of a definition, a test, a ``return`` or
+    another end, or a value a test reads."""
+    CHANGES_THE_QUERY = "changes-the-query"
+    """The query is not the same one with its values bound, or that cannot be
+    told."""
+    ADDS_UNLISTED_CALL = "adds-unlisted-call"
+    CHANGES_OTHER_CODE = "changes-other-code"
+    CHANGES_A_COMMENT = "changes-a-comment"
+    """A comment is gone, or one that a tool reads is new, gone or moved."""
+    TOO_MUCH_TO_COMPARE = "too-much-to-compare"
+    """The comparison would cost more than its cap allows, so it was not made."""
     # target (written by the stage)
     NOT_ONE_TARGET = "not-one-target"
     UNKNOWN_FINDING = "unknown-finding"
@@ -124,13 +149,21 @@ NO_CONFIRMING_CHECK: Final = frozenset(
         PatchDetail.NO_CHECK_AVAILABLE.value,
         PatchDetail.EXCLUDED_FORM.value,
         PatchDetail.ROUTE_GONE.value,
+        PatchDetail.REPORTED_IN_SAFE_FORM.value,
+        PatchDetail.CHANGES_A_GUARD.value,
+        PatchDetail.CHANGES_THE_QUERY.value,
+        PatchDetail.ADDS_UNLISTED_CALL.value,
+        PatchDetail.CHANGES_OTHER_CODE.value,
+        PatchDetail.CHANGES_A_COMMENT.value,
+        PatchDetail.TOO_MUCH_TO_COMPARE.value,
     }
 )
-"""The three details of ``patch.original-finding`` that are no refusal of the
-patch itself: no check of this package could confirm it. ``excluded-form`` is
-a scanner finding's, ``route-gone`` a route finding's, and
-``no-check-available`` either's. Every other detail of every check is a
-refusal."""
+"""The details that are no refusal of the patch itself: no check of this
+package could confirm it. The first three are of ``patch.original-finding``:
+``excluded-form`` is a scanner finding's, ``route-gone`` a route finding's, and
+``no-check-available`` either's. ``reported-in-safe-form`` is of
+``patch.rescan``. The other six are all those of ``patch.protection``. Every
+other detail of every check is a refusal."""
 
 
 @dataclass(frozen=True)
@@ -157,5 +190,6 @@ class Outcome:
         every earlier check passed the proposal is at most an unverified
         suggestion for people, D-16); and anything else, which is a refusal
         (neither accepted nor a suggestion). It is false for every outcome of
-        every check but the two re-checks."""
+        every check but the two re-checks, ``check_protection`` and one detail
+        of ``rescan``."""
         return not self.passed and str(self.detail) in NO_CONFIRMING_CHECK

@@ -103,7 +103,13 @@ from .run import (
     RunAttempt,
     RunRecord,
 )
-from .severity import DEFAULT_SEVERITY_MAP, CweCategory, SeverityMap, SeverityRule
+from .severity import (
+    DEFAULT_SEVERITY_MAP,
+    CweCategory,
+    SeverityMap,
+    SeverityRule,
+    ToolRatedRule,
+)
 from .verdict import (
     RATIONALE_MAX_CHARS,
     Disposition,
@@ -207,6 +213,7 @@ __all__ = [
     "Surface",
     "SurfaceClass",
     "SurfaceRule",
+    "ToolRatedRule",
     "Trust",
     "TrustAnchors",
     "Verdict",
