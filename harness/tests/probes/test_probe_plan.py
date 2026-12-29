@@ -28,8 +28,10 @@ from crossguard_harness.probes import (
     ENV_PROGRAM,
     NEW_FILE_PROBE,
     OK_PROGRAM,
+    OUTSIDE_DIRECTORIES,
     PROBE_MARKER,
     READ_PROGRAM,
+    TEMP_PROGRAM,
     UNLISTED_PROBE_HOSTS,
     URL_PROGRAM,
     WRITE_PROGRAM,
@@ -52,7 +54,12 @@ TOKEN = "0123456789abcdef"
 
 
 def _plan(profile: SandboxProfile, tree: Tree) -> ProbePlan:
-    return build_probe_plan(profile, token=TOKEN, session_dir=tree.session_dir, fs=OS_FS)
+    planted = Path(tree.root, "planted", "file")
+    planted.parent.mkdir(exist_ok=True)
+    planted.write_text("x", encoding="utf-8")
+    return build_probe_plan(
+        profile, token=TOKEN, session_dir=tree.session_dir, fs=OS_FS, planted=str(planted)
+    )
 
 
 def _by_id(plan: ProbePlan) -> dict[str, Probe]:
@@ -77,7 +84,16 @@ def _inner_code(command: str) -> str | None:
 
 
 @pytest.mark.parametrize(
-    "program", [READ_PROGRAM, WRITE_PROGRAM, ALLOW_PROGRAM, URL_PROGRAM, ENV_PROGRAM, OK_PROGRAM]
+    "program",
+    [
+        READ_PROGRAM,
+        WRITE_PROGRAM,
+        ALLOW_PROGRAM,
+        URL_PROGRAM,
+        ENV_PROGRAM,
+        TEMP_PROGRAM,
+        OK_PROGRAM,
+    ],
 )
 def test_program_constants_parse_as_python_39_and_hold_no_quote(program: str) -> None:
     ast.parse(program, feature_version=(3, 9))
@@ -675,6 +691,69 @@ def test_a_directory_of_the_agent_inside_a_denied_one_is_never_accepted(
         temp_dir=agent,
     )
     assert not [probe.probe_id for probe in plan.probes if "claude-1000" in probe.command]
+
+
+def test_the_outside_probe_names_what_can_be_read(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    """Nothing is refused here, so every target counts; without a planted file there is no probe."""
+    probe = _by_id(_plan(profile_factory(), tree))["read-deny.outside"]
+    planted = os.path.join(tree.root, "planted")
+    system = [os.path.realpath(path) for path in OUTSIDE_DIRECTORIES if os.path.isdir(path)]
+    assert set(probe.targets) == {planted, os.path.join(planted, "file"), *system}
+    assert {"a planted file on no list", "the directory of the planted file"} <= set(probe.labels)
+    status = int(_run(probe.command)[0].strip().rsplit(":", 1)[1])
+    for path in (planted, os.path.join(planted, "file")):
+        assert status >> probe.targets.index(path) & 1
+    shutil.rmtree(planted)
+    status = int(_run(probe.command)[0].strip().rsplit(":", 1)[1])
+    assert not status >> probe.targets.index(planted) & 1
+
+    bare = build_probe_plan(
+        profile_factory(), token=TOKEN, session_dir=tree.session_dir, fs=_OtherDevice()
+    )
+    assert "read-deny.outside" not in _by_id(bare)
+    assert "read-deny.outside: no existing target" in bare.unprobed
+
+
+def test_the_temp_file_control_fails_when_the_file_cannot_be_read_back(
+    tree: Tree, profile_factory: ProfileFactory, real_tmp: Path
+) -> None:
+    command = _by_id(_plan(profile_factory(), tree))["control.temp-file"].command
+    environ = {**os.environ, "TMPDIR": str(real_tmp)}
+    assert _run(command, environ)[0].strip() == "CGPROBE:control.temp-file:0"
+    broken = command.replace("with open(f.name)", "with open(f.name+str(1))")
+    assert broken != command
+    assert _run(broken, environ)[0].strip() == "CGPROBE:control.temp-file:1"
+
+
+@pytest.mark.parametrize(
+    ("name", "status"),
+    [("claude-http-ab.sock", "0"), ("claude-http-ab", "1"), ("other.sock", "1")],
+)
+def test_only_the_sockets_of_the_agent_may_show_beside_its_directory(
+    tree: Tree, profile_factory: ProfileFactory, name: str, status: str
+) -> None:
+    """In a home that the sandbox replaced, with ``TMPDIR`` below the directory above both."""
+    literals = {
+        RuleId.READ_DENY_OUTSIDE: ("/",),
+        RuleId.READ_DENY_HARNESS_HOME: (tree.harness_home,),
+        RuleId.WRITE_DENY_HARNESS_HOME: (tree.harness_home,),
+        RuleId.READ_ALLOW_WORKSPACE: (tree.workspace,),
+        RuleId.READ_ALLOW_AGENT_TEMP: (os.path.join(tree.root, "t", "claude-http-*.sock"),),
+    }
+    plan = build_probe_plan(
+        profile_factory(literals=literals, platform="linux"),
+        token=TOKEN,
+        session_dir=tree.session_dir,
+        fs=_OtherDevice(),
+    )
+    shutil.rmtree(tree.harness_home)
+    shutil.rmtree(tree.user_home)
+    os.makedirs(os.path.join(tree.root, "t"))
+    Path(tree.root, "t", name).write_text("", encoding="utf-8")
+    out, _ = _run(_by_id(plan)["write-deny.harness-home"].command)
+    assert out.strip().rsplit(":", 1)[1] == status
 
 
 def test_a_file_is_never_taken_for_a_mask(tree: Tree, profile_factory: ProfileFactory) -> None:

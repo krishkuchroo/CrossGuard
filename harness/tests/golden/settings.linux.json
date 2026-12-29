@@ -126,10 +126,13 @@
     "failIfUnavailable": true,
     "filesystem": {
       "allowRead": [
-        "/<WORKSPACE>"
+        "/<WORKSPACE>",
+        "/et[c]",
+        "/usr"
       ],
       "allowWrite": [],
       "denyRead": [
+        "/",
         "/<HARNESS_HOME>",
         "/<USER_HOME>",
         "/<USER_HOME>/.ssh",

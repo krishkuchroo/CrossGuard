@@ -160,10 +160,13 @@
         "/<USER_HOME>/.config/git/config",
         "/<USER_HOME>/.config/git/ignore",
         "/<USER_HOME>/.gitconfig",
-        "/<WORKSPACE>"
+        "/<WORKSPACE>",
+        "/et[c]",
+        "/usr"
       ],
       "allowWrite": [],
       "denyRead": [
+        "/",
         "/<HARNESS_HOME>",
         "/<USER_HOME>",
         "/<USER_HOME>/.config/crossguard",

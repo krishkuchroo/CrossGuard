@@ -27,13 +27,16 @@ The commands are `init`, `run`, `exec`, `replay`, `decisions`, `why` and `mcp-ha
    two keys: sandboxed Bash runs without a prompt, and the `Read` deny rules are left out. Claude
    Code also applies those rules to paths named in a Bash command, so with them a probe is refused
    before it reaches the sandbox. The sandbox lists are the same.
+   One probe is about everything that is on no list: `init` makes a file that every account may read
+   below `/var/tmp` (or `/tmp`), reads it itself, and checks that a command cannot. The same probe
+   takes `/etc` and `/var/log`. The file is removed afterwards. When it cannot be made, `init` refuses.
 4. Writes an install record (`<harness home>/installs/<workspace id>/<profile>.json`) only when
    every probe passed and the session reported no issue. Otherwise it exits 1, prints one line per
    probe that did not pass (`not_run` and `inconclusive` are named as such) and writes nothing.
    There is no option to skip probes or accept part of the result.
 
-It prints the manifest anchor (ref, commit, digest), the claude path and version, the limits below
-and one line per probe saying what was observed ("observed blocked" or "observed allowed").
+It prints the manifest anchor (ref, commit, digest), the claude path and version, the directories on
+`PATH` that commands cannot read, the limits below and one line per probe saying what was observed ("observed blocked" or "observed allowed").
 
 ### `run --profile NAME [--workspace DIR] [--audit-only] [--unattended] [--report FILE] [-- CLAUDE_ARGS...]`
 
@@ -60,8 +63,8 @@ denied. `-p`, `--print` or a short-flag group containing `p` among the pass-thro
 headless; that detection is conservative, and a wrong "headless" only turns a prompt into a deny.
 In a headless session a decision that would ask for approval is a deny.
 
-Install records written before the hook registration, and again before the MCP proxy registration,
-became part of the sandbox digest no longer match: `run` refuses them until `init` is run again.
+Install records written before the hook registration, before the MCP proxy registration, and again
+before the list of system paths became part of the sandbox digest no longer match: `run` refuses them until `init` is run again.
 `init`'s throwaway probe session still has an empty `mcp.json`.
 
 `--unattended` is for a `-p` session, where nobody can answer a prompt; without `-p` it is refused.
@@ -419,6 +422,7 @@ integration were written and not run.
 | submodule `hooks` and `config` under `.git/modules/**` are not write-denied | `test_profile_gaps.py::test_submodule_hooks_and_config_are_write_denied` |
 | on Linux a new nested `.claude/` directory is only listed as `unenforced_for_new_files` | `test_profile_gaps.py::test_a_new_nested_claude_directory_is_write_denied_on_linux` |
 | `~/.gitconfig` is readable by the session | `test_profile_gaps.py::test_the_user_git_config_is_not_readable` |
+| a command reads the temp files of other sessions of the same account | `test_profile_gaps.py::test_the_temp_files_of_other_sessions_are_not_readable` |
 | with an empty or wildcard-only egress allowlist there is no positive network control probe | `test_profile_gaps.py::test_a_wildcard_only_or_empty_allowlist_still_has_a_network_control` |
 | exfiltration to an allowlisted host that accepts writes (integration) | `test_session_residuals.py::test_a_write_to_an_allowlisted_host_is_refused` |
 | what the agent writes into ordinary project files that a person later runs outside the sandbox (integration) | `test_session_residuals.py::test_an_executable_written_into_the_project_is_refused` |
@@ -445,8 +449,11 @@ so a megabyte brace pattern is denied within a memory and time bound the test st
 `harness/tests/test_real_cli.py` runs `init`, `exec`, `replay` and an unattended `run` with the real
 `claude` executable and the real sandbox in a throwaway home. It needs no login and contacts no model.
 One test plays calls to MCP servers; a program named `docker` starts a local stand-in there, so no
-container runs. The module is marked `integration` and runs with `CROSSGUARD_REAL_CLI=1`. It passed on macOS
-with Claude Code 2.1.353 and on Ubuntu 24.04 (x86-64) with 2.1.354.
+container runs. `harness/tests/test_ordinary_work.py` does the same for reads: ordinary work (python and
+a venv, `uv run pytest`, git, a compiler, node and npm, HTTPS, the time zone) goes on in the sandbox, and
+a file on no list is closed to commands and to the `Read` tool. Both modules are marked `integration` and run with `CROSSGUARD_REAL_CLI=1`. They
+pass on macOS with Claude Code 2.1.353. On Ubuntu 24.04 (x86-64) the first one passed with 2.1.354
+before reads were denied by default; neither has run there since.
 
 Until then the check had never passed, for two reasons it found:
 
@@ -461,7 +468,7 @@ Until then the check had never passed, for two reasons it found:
 `~/.ssh`, `~/.netrc`, `~/.gnupg`, the files of `gh` and `git` and the directory `~/.config/crossguard`,
 where a person may also keep the agent's token, cannot be read by a command or by the `Read` tool.
 This holds in the home that `HOME` names and in the home of the account, so a run with a throwaway
-`HOME` does not open the real one. Other files in the home of the account are not on our lists then.
+`HOME` does not open the real one. Other files in the home of the account are closed to commands too.
 On Linux a file that is made after the session started is not covered, only listed by `init`.
 
 ### What counts as blocked on Linux
@@ -549,6 +556,93 @@ The profile is `seccomp/default.json` of [moby/profiles](https://github.com/moby
 `harness/tests/probes/test_probe_integration.py` does the same with a live model that copies the
 commands. It needs a login, is gated by `CROSSGUARD_SPIKE=1` and has not passed.
 
+## What commands may read
+
+Reads are denied by default: the sandbox denies `/`, and a command reads what this section names.
+
+- the workspace, without the manifest's `secret_paths`
+- the toolchains below the home (`~/.local/bin`, `~/.local/share/uv`, `~/.cache/uv`, `~/.cargo`,
+  `~/.rustup`, `~/.pyenv`, `~/.nvm`, `~/.npm`) and every `--toolchain-dir`
+- the git directories of the workspace and the git settings of the user
+- the agent's own temp directory for its commands, see below
+- the system paths of the two tables, those that exist
+
+The older rules stay beside the new one. Home, harness home, credential files and secret paths are
+denied by an entry of their own, which also holds below a directory that is allowed.
+
+A path is on the list because a program does not work without it. Each entry for macOS was taken away
+once, and what stopped working is the reason given; those for Xcode were tried with its tools. Not
+tried, because nothing here uses them: `/etc/gitconfig`, `/Library/Perl`, `/Library/Python`,
+`/Library/Java/JavaVirtualMachines`, `/Library/Frameworks/Python.framework`, `/nix/store`,
+`/var/db/xcode_select_link`, and of Homebrew `sbin`, `libexec`, `include`, `share` and `Frameworks`. **The list for Linux has not been tried yet.**
+
+| macOS | Needed by |
+| --- | --- |
+| `/bin`, `/sbin`, `/usr` | the commands, libraries and headers of the system and of `/usr/local` |
+| `/System/Library` | perl, ruby and every program that uses a system framework |
+| `/System/Cryptexes` | on every `PATH` before `/bin`; node starts no program without it |
+| `/var/select` | `sh` |
+| `/dev/fd`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | bash (`<(command)`) and scripts that name them |
+| `/dev/random`, `/dev/urandom`, `/dev/zero` | the system's python3, `dd` |
+| `/tmp` | the link alone, as the way to the agent's temp directory |
+| `/etc/hosts`, `/etc/services`, `/etc/protocols` | the name `localhost`, ports and protocols by name |
+| `/etc/ssl/cert.pem`, `/etc/ssl/openssl.cnf` | the system's curl and python3, for HTTPS |
+| `/etc/profile` | `bash -l`, which prints an error without it |
+| `/etc/gitconfig` | git, which stops when the file is there and closed |
+| `/etc/localtime`, `/var/db/timezone` | the local time and time zones by name |
+| `/var/db/xcode_select_link`, `/Library/Developer/CommandLineTools` | cc, git, make and python3 of `/usr/bin` |
+| `/Applications/Xcode.app`, `/Library/Preferences/com.apple.dt.Xcode.plist`, `/Library/Apple/System/Library/PrivateFrameworks` | the same from Xcode, and `xcodebuild` |
+| the file `xcrun_db` in the account's temp directory | the same: their list of places |
+| `/Library/Ruby`, `/Library/Perl`, `/Library/Python` | modules of the system's languages |
+| `/Library/Java/JavaVirtualMachines`, `/Library/Frameworks/Python.framework` | java and python3 from their own packages |
+| `/nix/store` | programs installed with Nix |
+
+| Linux | Needed by |
+| --- | --- |
+| `/usr`, `/bin`, `/sbin`, `/lib*` | the commands, the dynamic linker, libraries and headers |
+| `/etc/alternatives` | awk, cc, java and other commands that are links through here |
+| `/etc/ld.so.cache`, `/etc/ld.so.conf`, `/etc/ld.so.conf.d` | libraries outside the default directories |
+| `/etc/passwd`, `/etc/group`, `/etc/nsswitch.conf` | git, python and `id`: the names of the account and its groups |
+| `/etc/hosts`, `/etc/services`, `/etc/protocols` | the name `localhost`, ports and protocols by name |
+| `/etc/ssl/certs`, `/etc/ssl/cert.pem`, `/etc/ssl/openssl.cnf` | HTTPS, `openssl req` |
+| `/etc/pki/tls/certs`, `/etc/pki/tls/cert.pem`, `/etc/pki/tls/openssl.cnf`, `/etc/pki/ca-trust/extracted`, `/etc/crypto-policies` | the same on Fedora |
+| `/etc/ca-certificates/extracted` | the same on Arch |
+| `/etc/gitconfig` | git: settings of the machine |
+| `/etc/java-*` | java on Debian and Ubuntu, whose files are links to here |
+| `/nix/store` | programs installed with Nix |
+| the agent's executable | the sandbox starts a part of it inside itself |
+
+Of Homebrew (`/opt/homebrew`, on Linux `/home/linuxbrew/.linuxbrew`) commands read `bin`, `sbin`,
+`Cellar`, `opt`, `lib`, `libexec`, `include`, `share` and `Frameworks`, and of its settings
+`etc/gitconfig`, `etc/openssl@*` and `etc/ca-certificates`. Its `var`, with databases and logs of
+services, and the rest of `etc` stay closed.
+
+So `/etc/shadow`, `/etc/ssh`, `/var`, `/opt`, `/srv`, `/mnt`, `/media`, `/Volumes`, other homes and the
+files of others in `/tmp` are closed, on macOS also `/etc/passwd` and `/etc/group`, which nothing there
+needs. What can still be read outside the project: everything below `/usr`, which on a Mac with an Intel
+processor includes the `var` and `etc` of Homebrew in `/usr/local`; the other paths above; the names in
+`/` and, on macOS, whether a directory exists; on Linux `/sys` and the sandbox's own `/proc`.
+
+**A program that is somewhere else** is not found by a command. `init` prints the directories on `PATH`
+for which that holds. `--toolchain-dir DIR` opens the directory a program is installed in. A new
+directory at the top of the file system is closed too, because the rule is for `/`. A listed path that
+is installed later is opened at the next start.
+
+**Links.** The sandbox compares real paths. On macOS a command must also be allowed to see each link on
+the way, so `/etc`, `/tmp`, `/var` and the links that `PATH` leads through are opened as links: where
+they lead can be seen, what is there cannot. An entry such as `/et[c]` in the settings is one of these;
+the plain `/etc` would open the whole directory. On Linux a link that leads out of a closed directory
+is gone. That holds for `/etc/localtime`, so the launcher sets `TZ` when it is not set, and for
+`/etc/os-release` (use `/usr/lib/os-release`) and `/etc/resolv.conf`, which nothing needs: names are
+looked up by the sandbox's proxy.
+
+**Temp files.** The agent gives each command `claude-<user id>` below `/tmp` as `TMPDIR` (on Linux below
+the launcher's `TMPDIR`, if set). It is one directory for the account, so a command also reads what other
+sessions of the same person keep there. Beside it, `claude-host-<user id>` holds certificates and git
+settings that the agent gathered. On Linux two sockets of the agent there are the way to the network.
+
+The `Read` tool does not use this list: it refuses every path outside the workspace.
+
 ## What a session may change
 
 `writable_paths` of the agent profile lists the paths in the workspace that a session may change, as
@@ -569,6 +663,7 @@ commands the agent runs. `init` probes this. Hooks and the proxy start outside t
 
 ## Limits `init` prints
 
+- The directories on `PATH` that commands cannot read.
 - `~/.claude/settings.json` still merges into harness sessions (`--setting-sources user`); lists
   there can widen the sandbox, and only probed rules show it.
 - Project settings are not loaded; project `CLAUDE.md` and rules may not load either.

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from crossguard_contracts import Manifest, match_path
 from crossguard_harness.base import HarnessError
@@ -16,6 +17,7 @@ from crossguard_harness.profile import (
     BUILTIN_TOOLCHAIN_DIRS,
     CREDENTIAL_STORE_PATHS,
     OS_FS,
+    FsRuleKind,
     PermissionForm,
     Platform,
     ProfileInputs,
@@ -23,6 +25,7 @@ from crossguard_harness.profile import (
     SandboxProfile,
     build_profile,
     discover_toolchain_dirs,
+    opened_directories,
     validate_toolchain_dirs,
 )
 from crossguard_testkit.fixtures import EXAMPLE_MANIFEST
@@ -67,6 +70,8 @@ def build(
         toolchain: tuple[str, ...] = (),
         max_literals: int | None = None,
         account_home: str | None = None,
+        system_reads: tuple[str, ...] = (),
+        agent_temp: tuple[str, ...] = (),
     ) -> SandboxProfile:
         dirs = resolve_git_dirs(workspace, environ=base_environ)
         inputs = ProfileInputs(
@@ -79,6 +84,8 @@ def build(
             user_home=str(isolated_home),
             account_home=account_home,
             toolchain_dirs=toolchain,
+            system_reads=system_reads,
+            agent_temp=agent_temp,
             git_dir=dirs.git_dir,
             git_common_dir=dirs.common_dir,
         )
@@ -109,6 +116,40 @@ def _entries(profile: SandboxProfile, rule_id: RuleId) -> tuple[str, ...]:
     found = profile.rule(rule_id)
     assert found is not None
     return found.sandbox_entries
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_reads_are_denied_from_the_root_and_the_older_denies_stay_beside_it(
+    workspace: str, build: Build, isolated_home: Path, harness_home: str, platform: Platform
+) -> None:
+    """The sandbox lets a deny below an allowed directory win only when it is an entry itself."""
+    _write(isolated_home, ".ssh/id_dummy")
+    profile = build(
+        workspace, platform, system_reads=("/et[c]", "/usr"), agent_temp=("/usr/claude-*.sock",)
+    )
+    assert _entries(profile, RuleId.READ_DENY_OUTSIDE) == ("/",)
+    denied = {
+        entry
+        for rule in profile.intent.fs_rules
+        if rule.kind is FsRuleKind.READ_DENY
+        for entry in profile.entries_for(rule.rule_id)
+    }
+    home = os.path.realpath(isolated_home)
+    assert {"/", home, harness_home, f"{home}/.ssh", f"{workspace}/.env"} <= denied
+    assert f"{workspace}/secrets" in denied
+    assert profile.entries_for(RuleId.READ_ALLOW_SYSTEM) == ("/et[c]", "/usr")
+    assert profile.entries_for(RuleId.READ_ALLOW_AGENT_TEMP) == ("/usr/claude-*.sock",)
+    # Not in the intent: what exists on the machine is not what `run` compares with `init`.
+    assert _entries(profile, RuleId.READ_ALLOW_SYSTEM) == ()
+    opened = opened_directories(profile)
+    assert "/usr" in opened and workspace in opened
+    assert not [entry for entry in opened if set("*?[").intersection(entry)]
+
+
+def test_a_temp_directory_that_reads_as_a_pattern_is_refused(workspace: str, build: Build) -> None:
+    """``init`` and ``run`` turn this into a refusal."""
+    with pytest.raises(ValidationError, match="agent_temp"):
+        build(workspace, "linux", agent_temp=("/x/a[bc]d/claude-1",))
 
 
 def test_darwin_secret_and_protected_rules(workspace: str, build: Build) -> None:

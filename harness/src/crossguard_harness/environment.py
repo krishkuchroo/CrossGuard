@@ -6,8 +6,10 @@ subprocess scrub leaves GitHub tokens in place, so this one runs in the launcher
 
 from __future__ import annotations
 
+import os
 import re
 import secrets
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -108,6 +110,18 @@ def scrub_environment(environ: Mapping[str, str]) -> ScrubResult:
     removed = tuple(sorted(name for name in environ if is_scrubbed_name(name)))
     kept["GIT_TERMINAL_PROMPT"] = "0"
     return ScrubResult(env=kept, removed=removed)
+
+
+def local_timezone(localtime: str = "/etc/localtime") -> str | None:
+    """On Linux the name of the machine's time zone, such as ``Europe/Berlin``; None elsewhere.
+
+    ``/etc/localtime`` is a link out of ``/etc``, which the sandbox there cannot give back. With
+    ``TZ`` a command finds the same zone below ``/usr/share/zoneinfo``.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    _, found, name = os.path.realpath(localtime).partition("/zoneinfo/")
+    return name if found and re.fullmatch(r"[A-Za-z0-9_+/-]+", name) else None
 
 
 def new_root_session() -> str:

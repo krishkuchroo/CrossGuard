@@ -27,6 +27,7 @@ from .environment import (
     DISABLE_AUTO_MEMORY_VAR,
     ROOT_SESSION_VAR,
     ScrubResult,
+    local_timezone,
     scrub_environment,
 )
 from .install import SessionDir
@@ -123,11 +124,15 @@ def validate_passthrough(args: Sequence[str]) -> tuple[str, ...]:
 
 
 def build_session_environment(environ: Mapping[str, str], *, root_session: str) -> ScrubResult:
-    """The scrubbed environment plus the session identifier and the auto-memory switch."""
+    """The scrubbed environment plus the session identifier, the auto-memory switch and, on Linux,
+    the time zone."""
     scrubbed = scrub_environment(environ)
     env = dict(scrubbed.env)
     env[ROOT_SESSION_VAR] = root_session
     env[DISABLE_AUTO_MEMORY_VAR] = "1"
+    zone = local_timezone()
+    if zone is not None:
+        env.setdefault("TZ", zone)
     return ScrubResult(env=env, removed=scrubbed.removed)
 
 

@@ -273,3 +273,39 @@ def test_init_ignores_a_working_tree_manifest_edit_and_a_moved_ref_changes_the_a
     assert second.manifest_commit != first.manifest_commit
     assert second.manifest_digest == first.manifest_digest
     assert second.sandbox_digest == first.sandbox_digest
+
+
+def test_init_plants_a_file_opens_the_system_paths_and_names_what_stays_closed(
+    wired: WiredFactory, git_workspace: str, real_tmp: Path
+) -> None:
+    closed, opened = real_tmp / "closed" / "bin", real_tmp / "tools"
+    closed.mkdir(parents=True)
+    opened.mkdir()
+    path_env = os.pathsep.join([str(closed), str(opened), os.environ["PATH"]])
+    setup = wired(environ={"PATH": path_env, "HOME": os.environ["HOME"]})
+    status = _init(setup, git_workspace, "--toolchain-dir", str(opened))
+    assert status == EXIT_OK, setup.err.getvalue()
+    plan, settings = setup.runner.plan, setup.runner.settings
+    assert plan is not None and settings is not None
+    probe = next(item for item in plan.probes if item.probe_id == "read-deny.outside")
+    planted = [path for path in probe.targets if path.startswith(f"{real_tmp}/crossguard-probe-")]
+    assert len(planted) == 2
+    assert not any(os.path.lexists(path) for path in planted)
+    files = settings.sandbox.filesystem
+    assert "/" in files.deny_read
+    assert {"/usr", str(opened), git_workspace} <= set(files.allow_read)
+    notice = next(line for line in setup.out.getvalue().splitlines() if "closed to com" in line)
+    assert str(closed) in notice and str(opened) not in notice
+    assert "/usr/bin" not in notice.split(": ")[1].split("; ")[0].split(", ")
+
+
+def test_init_refuses_when_no_file_can_be_planted(
+    wired: WiredFactory, git_workspace: str, harness_home: str, real_tmp: Path
+) -> None:
+    setup = wired()
+    deps = replace(setup.deps, plant_dirs=(str(real_tmp / "missing"),))
+    args = _parse("init", "--profile", "default", "--workspace", git_workspace)
+    assert run(args, deps) == EXIT_REFUSED
+    assert "no file can be planted" in setup.err.getvalue()
+    assert setup.runner.calls == 0
+    assert _has_no_record(harness_home)

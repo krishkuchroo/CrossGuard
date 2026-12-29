@@ -27,6 +27,8 @@ flowchart TD
     L --> W["why<br/>explains any decision"]
 ```
 
+- Commands read the project, the toolchains and a [short list](REFERENCE.md#what-commands-may-read) of
+  system paths. Everything else is closed. The list for Linux has not been tried yet.
 - "Ask" becomes a deny for proxy tools and when nobody is at the keyboard (`-p`).
 - If the decision point cannot be reached, the call is blocked. The one exception is reading an
   ordinary file in the project.
@@ -57,7 +59,7 @@ Everything is in `src/crossguard_harness/`. The rules are in [`policy/`](../poli
 
 | Step | Files |
 | --- | --- |
-| 1. Build and test the sandbox | `profile.py`, `settings.py`, `probes.py` |
+| 1. Build and test the sandbox | `profile.py`, `system_reads.py`, `settings.py`, `probes.py` |
 | 2. Start the session | `cli.py`, `launch.py`, `environment.py` |
 | 3. Catch each tool call | `hook.py`, `hook_input.py`, `labels.py` |
 | 4. Decide | `pdp.py`, `policy_engine.py`, `taint_store.py` |

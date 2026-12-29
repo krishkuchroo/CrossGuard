@@ -68,7 +68,7 @@ from .policy_session import (
     is_headless,
     prepare_policy_session,
 )
-from .probe_session import HttpsReachability, ScriptedProbeRunner
+from .probe_session import PLANT_DIRS, HttpsReachability, ScriptedProbeRunner, planted_file
 from .probe_stream import collect_stream
 from .probes import (
     HostReachability,
@@ -89,6 +89,7 @@ from .profile import (
     SandboxProfile,
     build_profile,
     discover_toolchain_dirs,
+    opened_directories,
     read_only_notice,
     select_profile,
 )
@@ -105,6 +106,7 @@ from .sandbox_exec import DEFAULT_TIMEOUT_S, ExecResult, exec_command, run_in_sa
 from .scripted_model import ScriptedModel
 from .session_report import SessionFacts, build_report, check_report_path, write_report
 from .settings import compute_digests, write_session_files
+from .system_reads import agent_temp_reads, closed_path_entries, discover_system_reads
 from .upstream import hash_tool_json
 
 EXIT_OK = 0
@@ -117,6 +119,10 @@ PROBE_TOOLS = ("Bash",)
 USER_SETTINGS_NOTICE = (
     "user-level settings: ~/.claude/settings.json still merges into harness sessions "
     "(--setting-sources user); lists there can widen the sandbox, and only probed rules show it"
+)
+CLOSED_PATH_NOTICE = (
+    "on PATH, but closed to commands: {}; a session does not find the programs there unless "
+    "--toolchain-dir names the directory they are installed in"
 )
 PROJECT_SETTINGS_NOTICE = (
     "project settings are not loaded; project CLAUDE.md and rules may not load either"
@@ -149,6 +155,7 @@ class HarnessDeps:
     run_in_sandbox: Callable[..., ExecResult] = run_in_sandbox
     spawn_captured: Callable[[LaunchPlan, TextIO], int] = spawn_captured
     sandbox_advice: Callable[[Mapping[str, str], str], Sequence[str]] | None = None
+    plant_dirs: Sequence[str] = PLANT_DIRS
     policy_dir: str | None = None
     python: str = field(default_factory=lambda: os.path.abspath(sys.executable))
     clock: Callable[[], datetime] = _utc_now
@@ -326,9 +333,11 @@ def _generate(
     platform: Platform,
     where: _Locations,
     toolchain: tuple[str, ...],
+    claude: ClaudeBinary,
     deps: HarnessDeps,
 ) -> SandboxProfile:
     select_profile(loaded.manifest, profile_name)
+    account = os.path.realpath(deps.account_home) if deps.account_home is not None else None
     git_dirs = resolve_git_dirs(where.workspace, environ=deps.environ)
     return build_profile(
         ProfileInputs(
@@ -339,10 +348,18 @@ def _generate(
             workspace_root=where.workspace,
             harness_home=where.home,
             user_home=where.user_home,
-            account_home=(
-                os.path.realpath(deps.account_home) if deps.account_home is not None else None
-            ),
+            account_home=account,
             toolchain_dirs=toolchain,
+            system_reads=discover_system_reads(
+                platform=platform,
+                path_env=deps.environ.get("PATH", ""),
+                private=[path for path in (where.user_home, account, where.home) if path],
+                view=deps.fs,
+                agent=claude.path,
+            ),
+            agent_temp=agent_temp_reads(
+                platform=platform, environ=deps.environ, harness_home=where.home
+            ),
             git_dir=git_dirs.git_dir,
             git_common_dir=git_dirs.common_dir,
         ),
@@ -368,46 +385,50 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
     toolchain = discover_toolchain_dirs(
         user_home=where.user_home, extra=tuple(args.toolchain_dir), fs=deps.fs
     )
+    claude = deps.locate_claude(deps.environ, where.workspace)
+    check_version_floor(claude.version)
     profile = _generate(
         loaded=loaded,
         profile_name=profile_name,
         platform=platform,
         where=where,
         toolchain=toolchain,
+        claude=claude,
         deps=deps,
     )
-    claude = deps.locate_claude(deps.environ, where.workspace)
-    check_version_floor(claude.version)
+    opened = opened_directories(profile)
     token = new_root_session()
     session = create_session_dir(where.home, token)
     try:
         write_session_files(session, profile, include_probe_variant=True)
         digests = compute_digests(profile)
-        plan = build_probe_plan(
-            profile,
-            token=token,
-            session_dir=session.path,
-            fs=deps.fs,
-            temp_dir=agent_temp_dir(deps.environ),
-        )
-        # Computed here, outside any sandbox: a refusal inside the session shows nothing when the
-        # host cannot be reached from outside it.
-        hosts = sorted({p.network_host for p in plan.probes if p.network_host is not None})
-        reachable = {host: deps.reachability.reachable(host) for host in hosts}
-        observations = deps.probe_runner.run(
-            plan,
-            ProbeLaunch(
-                claude_path=claude.path,
-                claude_version=claude.version_text,
-                settings_path=session.probe_settings_path,
-                mcp_config_path=session.mcp_config_path,
-                workspace=where.workspace,
-                env=build_session_environment(deps.environ, root_session=token).env,
-                # Bash alone: the probe settings hold no Read deny rules, so the session gets no
-                # tool that those rules would have covered.
-                tools=PROBE_TOOLS,
-            ),
-        )
+        with planted_file(token, opened=opened, directories=deps.plant_dirs) as planted:
+            plan = build_probe_plan(
+                profile,
+                token=token,
+                session_dir=session.path,
+                fs=deps.fs,
+                temp_dir=agent_temp_dir(deps.environ),
+                planted=planted,
+            )
+            # Computed here, outside any sandbox: a refusal inside the session shows nothing when
+            # the host cannot be reached from outside it.
+            hosts = sorted({p.network_host for p in plan.probes if p.network_host is not None})
+            reachable = {host: deps.reachability.reachable(host) for host in hosts}
+            observations = deps.probe_runner.run(
+                plan,
+                ProbeLaunch(
+                    claude_path=claude.path,
+                    claude_version=claude.version_text,
+                    settings_path=session.probe_settings_path,
+                    mcp_config_path=session.mcp_config_path,
+                    workspace=where.workspace,
+                    env=build_session_environment(deps.environ, root_session=token).env,
+                    # Bash alone: the probe settings hold no Read deny rules, so the session gets no
+                    # tool that those rules would have covered.
+                    tools=PROBE_TOOLS,
+                ),
+            )
         results = evaluate(plan, observations, reachable=reachable)
     finally:
         shutil.rmtree(session.path, ignore_errors=True)
@@ -420,6 +441,7 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
         profile=profile,
         plan=plan,
         results=results,
+        closed=closed_path_entries(deps.environ.get("PATH", ""), opened=opened, view=deps.fs),
     )
     if all_passed(results) and not observations.session_issues:
         record = InstallRecord(
@@ -458,6 +480,7 @@ def _print_report(
     profile: SandboxProfile,
     plan: ProbePlan,
     results: Sequence[ProbeResult],
+    closed: Sequence[str],
 ) -> None:
     """What was anchored on, what is not enforced or not probed, and what each probe saw."""
     source = loaded.source
@@ -474,6 +497,8 @@ def _print_report(
     notice = read_only_notice(select_profile(loaded.manifest, profile_name), profile_name)
     if notice is not None:
         print(notice, file=stream)
+    if closed:
+        print(CLOSED_PATH_NOTICE.format(", ".join(closed)), file=stream)
     limits = profile.expansion.unenforced_for_new_files
     if not limits:
         print("unenforced_for_new_files: none", file=stream)
@@ -534,6 +559,7 @@ def _installed(
         platform=_platform(deps),
         where=where,
         toolchain=record.toolchain_dirs,
+        claude=claude,
         deps=deps,
     )
     refusals = install_refusals(
@@ -820,8 +846,8 @@ def run(args: argparse.Namespace, deps: HarnessDeps | None = None) -> int:
             file=active.stderr,
         )
         print(
-            "  would change it: use a workspace, harness home and home directory whose paths "
-            "hold no glob characters",
+            "  would change it: use a workspace, harness home, home directory and TMPDIR whose "
+            "paths hold no glob characters",
             file=active.stderr,
         )
         return EXIT_REFUSED

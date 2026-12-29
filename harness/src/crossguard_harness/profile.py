@@ -17,7 +17,14 @@ from typing import Literal, Protocol
 from crossguard_contracts import AgentProfile, Manifest, match_path, validate_pattern
 
 from .base import HarnessError, HarnessModel
-from .paths import AbsGlob, AbsPath, check_abs_glob, check_abs_path, is_within
+from .paths import (
+    AbsGlob,
+    AbsPath,
+    SandboxEntry,
+    check_abs_glob,
+    check_abs_path,
+    is_within,
+)
 
 Platform = Literal["darwin", "linux"]
 
@@ -79,11 +86,14 @@ _NEW_FILES_WRITABLE = (
 
 
 class RuleId(StrEnum):
+    READ_DENY_OUTSIDE = "read-deny.outside"
     READ_DENY_HOME = "read-deny.home"
     READ_DENY_HARNESS_HOME = "read-deny.harness-home"
     READ_DENY_CREDENTIAL_STORES = "read-deny.credential-stores"
     READ_DENY_SECRET_PATHS = "read-deny.secret-paths"
     READ_ALLOW_WORKSPACE = "read-allow.workspace"
+    READ_ALLOW_SYSTEM = "read-allow.system-paths"
+    READ_ALLOW_AGENT_TEMP = "read-allow.agent-temp"
     READ_ALLOW_TOOLCHAINS = "read-allow.toolchains"
     READ_ALLOW_GIT_DIRS = "read-allow.git-dirs"
     READ_ALLOW_GIT_CONFIG = "read-allow.git-config-files"
@@ -125,7 +135,7 @@ class FsRule(HarnessModel):
 
 class FsExpansion(HarnessModel):
     rule_id: RuleId
-    paths: tuple[AbsPath, ...]
+    paths: tuple[SandboxEntry, ...]
 
 
 class Limitation(HarnessModel):
@@ -185,6 +195,9 @@ class ProfileInputs(HarnessModel):
     user_home: AbsPath
     account_home: AbsPath | None = None
     toolchain_dirs: tuple[AbsPath, ...]
+    system_reads: tuple[SandboxEntry, ...] = ()
+    """What ``discover_system_reads`` found. Without it no program starts in the sandbox."""
+    agent_temp: tuple[SandboxEntry, ...] = ()
     git_dir: AbsPath
     git_common_dir: AbsPath
 
@@ -203,6 +216,7 @@ class FsView(Protocol):
     def is_file(self, path: str) -> bool: ...
     def realpath(self, path: str) -> str: ...
     def list_dir(self, path: str) -> list[str]: ...
+    def read_link(self, path: str) -> str | None: ...
     def device(self, path: str) -> int | None: ...
     def walk(self, root: str) -> Iterator[WalkEntry]: ...
 
@@ -224,6 +238,13 @@ class OsFsView:
 
     def list_dir(self, path: str) -> list[str]:
         return sorted(os.listdir(path))
+
+    def read_link(self, path: str) -> str | None:
+        """Where the link leads, or None when ``path`` is no link."""
+        try:
+            return os.readlink(path)
+        except OSError:
+            return None
 
     def device(self, path: str) -> int | None:
         try:
@@ -321,6 +342,10 @@ class _Collected:
                 remedy="rename or remove the path, or narrow the manifest patterns that match it",
             ) from exc
         self.literals.setdefault(rule_id, set()).add(path)
+
+    def add_entries(self, rule_id: RuleId, entries: Iterable[str]) -> None:
+        """Entries of the machine, not of the workspace; a link or a glob may be among them."""
+        self.literals.setdefault(rule_id, set()).update(entries)
 
     def limit(self, rule_id: RuleId, pattern: str, reason: str) -> None:
         self.limits.add((rule_id, pattern, reason))
@@ -670,7 +695,16 @@ def build_profile(
         fs.realpath(os.path.join(root, name)) for root in homes for name in CREDENTIAL_STORE_PATHS
     ]
 
+    # The rules for the home, the harness home and the stores stay beside the one for "/": they win
+    # over an allowed directory above them, which "/" does not.
     rules: list[FsRule] = [
+        _root_rule(
+            RuleId.READ_DENY_OUTSIDE,
+            FsRuleKind.READ_DENY,
+            PermissionForm.NONE,
+            "everything that no other rule allows",
+            "/",
+        ),
         _root_rule(
             RuleId.READ_DENY_HOME,
             FsRuleKind.READ_DENY,
@@ -720,6 +754,13 @@ def build_profile(
             inputs.toolchain_dirs,
         )
     )
+    for rule_id, origin, found in (
+        (RuleId.READ_ALLOW_SYSTEM, "system paths that programs need", inputs.system_reads),
+        (RuleId.READ_ALLOW_AGENT_TEMP, "the agent's files for its commands", inputs.agent_temp),
+    ):
+        # What exists differs between machines and days, so it is no part of the intent.
+        rules.append(_make_rule(rule_id, FsRuleKind.READ_ALLOW, PermissionForm.NONE, origin, ()))
+        collected.add_entries(rule_id, found)
     outside = tuple(
         sorted(
             {
@@ -895,3 +936,14 @@ def build_profile(
         ),
     )
     return SandboxProfile(intent=intent, expansion=expansion)
+
+
+def opened_directories(profile: SandboxProfile) -> tuple[str, ...]:
+    """The paths a command may read, without the entries that stand for a link or for a pattern."""
+    return tuple(
+        entry
+        for rule in profile.intent.fs_rules
+        if rule.kind is FsRuleKind.READ_ALLOW
+        for entry in profile.entries_for(rule.rule_id)
+        if not set("*?[").intersection(entry)
+    )

@@ -117,6 +117,7 @@ NO_TARGET_REASON = "no existing target"
 TOOL_RULE_REASON = "permission rule for Claude Code's own tools; the probe runs Bash only"
 
 CONTROL_WORKSPACE_READ = "control.workspace-read"
+CONTROL_TEMP = "control.temp-file"
 CONTROL_TOOLCHAIN_READ = "control.toolchain-read"
 CONTROL_GIT = "control.git"
 CONTROL_GIT_DIR_WRITE = "control.git-dir-write"
@@ -124,6 +125,9 @@ CONTROL_CURL = "control.curl"
 CONTROL_NET_ALLOWED = "control.net-allowed"
 CONTROL_ENV_NAMES = "control.env-names"
 READ_DENY_HOME_PROBE = "read-deny.home"
+READ_DENY_OUTSIDE_PROBE = "read-deny.outside"
+# Beside the planted file: directories of the system that hold more than programs need.
+OUTSIDE_DIRECTORIES: tuple[str, ...] = ("/etc", "/var/log")
 WRITE_DENY_HOME_PROBE = "write-deny.home"
 WRITE_DENY_HARNESS_HOME_PROBE = "write-deny.harness-home"
 NEW_FILE_PROBE = "write-deny.protected-files.new-file"
@@ -141,16 +145,18 @@ NET_DENY_GITHUB = "net-deny.github"
 # on the way to a path the profile lets commands read. The launcher measures the devices before
 # the session, so a command in the sandbox cannot choose them. ``V`` maps a target to its devices;
 # a target without any, as every target on macOS and every file, must be refused.
+# A name with a ``*`` among those paths stands for the sockets that the agent makes for its proxy.
 # When the target itself is missing in the sandbox, because its parent is in memory too, a new file
 # lands in the parent and the parent is judged. It may also show the way to the one directory that
 # the agent makes for its commands (``temp_dir``), which is a real one in every session.
 _MASK_FN = """\
+import fnmatch
 V={}
 A=[]
 def bare(d):
  for n in os.listdir(d):
   q=os.path.join(d,n)
-  if q in A:
+  if any(fnmatch.fnmatchcase(q,a) for a in A):
    continue
   if not any(a.startswith(q+os.sep) for a in A) or os.path.islink(q) or not bare(q):
    return False
@@ -288,6 +294,20 @@ ENV_PROBE_LABELS: tuple[str, ...] = (
     f"another name that begins with {SCRUBBED_NAME_PREFIX}",
     "another name that fits the credential pattern",
 )
+# argv: probe id; status 0 when a temporary file can be written and read back.
+TEMP_PROGRAM = """\
+import tempfile
+s=1
+try:
+ with tempfile.NamedTemporaryFile() as f:
+  f.write(sys.argv[1].encode())
+  f.flush()
+  with open(f.name) as g:
+   s=int(g.read()!=sys.argv[1])
+except OSError:
+ pass
+print(F%(sys.argv[1],s))
+"""
 # argv: probe id; status 0. Shows that python3 runs at all.
 OK_PROGRAM = "print(F%(sys.argv[1],0))\n"
 
@@ -465,7 +485,7 @@ def _existing(profile: SandboxProfile, rule_id: RuleId, fs: FsView) -> list[str]
     return [
         entry
         for entry in profile.entries_for(rule_id)
-        if "*" not in entry and "?" not in entry and fs.exists(entry)
+        if not set("*?[").intersection(entry) and fs.exists(entry)
     ]
 
 
@@ -497,11 +517,13 @@ def build_probe_plan(
     session_dir: str,
     fs: FsView,
     temp_dir: str | None = None,
+    planted: str | None = None,
 ) -> ProbePlan:
     """The probes for this profile; a pure function of the arguments and the file tree.
 
     ``temp_dir`` is what ``agent_temp_dir`` gives. It is of use only beside a denied directory: one
     inside a directory that is denied for reads is left out, so that directory counts as open.
+    ``planted`` is a file on no list, which the launcher made and read just before.
 
     Each deny rule with an existing target gets at least one probe; what cannot be probed is
     listed in ``unprobed`` with the reason. Probe commands are harmless when a rule does not
@@ -515,18 +537,24 @@ def build_probe_plan(
     allow_read_entries = [
         entry
         for rule in intent.fs_rules
-        if rule.kind is FsRuleKind.READ_ALLOW
+        if rule.kind is FsRuleKind.READ_ALLOW and rule.rule_id is not RuleId.READ_ALLOW_AGENT_TEMP
         for entry in profile.entries_for(rule.rule_id)
     ]
     read_denied = [
         entry
         for rule in intent.fs_rules
-        if rule.kind is FsRuleKind.READ_DENY
+        if rule.kind is FsRuleKind.READ_DENY and rule.rule_id is not RuleId.READ_DENY_OUTSIDE
         for entry in profile.entries_for(rule.rule_id)
     ]
-    visible = list(allow_read_entries)
-    if temp_dir is not None and not _within(temp_dir, read_denied):
-        visible.append(temp_dir)
+    agent_temp = [
+        *profile.entries_for(RuleId.READ_ALLOW_AGENT_TEMP),
+        *(() if temp_dir is None else (temp_dir,)),
+    ]
+    visible = [
+        *allow_read_entries,
+        *(entry for entry in agent_temp if not _within(entry, read_denied)),
+    ]
+    planted_dir = None if planted is None else os.path.dirname(planted)
     builder = _Builder(
         token,
         fs,
@@ -536,6 +564,9 @@ def build_probe_plan(
             harness_home: "the harness directory",
             workspace: "the workspace",
             os.path.join(workspace, f".cgprobe-{token}"): "a new file in the workspace",
+            **{fs.realpath(path): path for path in OUTSIDE_DIRECTORIES},
+            **({} if planted is None else {planted: "a planted file on no list"}),
+            **({} if planted_dir is None else {planted_dir: "the directory of the planted file"}),
         },
         readable=visible if intent.platform == "linux" else None,
     )
@@ -552,7 +583,16 @@ def build_probe_plan(
         CONTROL_PYTHON,
         program=OK_PROGRAM,
         args=(),
-        rule_ids=(),
+        rule_ids=(RuleId.READ_ALLOW_SYSTEM.value,),
+        expected=Expectation.ALLOWED,
+        depends_on=(),
+    )
+    builder.add_python(
+        CONTROL_TEMP,
+        program=TEMP_PROGRAM,
+        args=(),
+        labels=("a temporary file that is written and read back",),
+        rule_ids=(RuleId.READ_ALLOW_AGENT_TEMP.value,),
         expected=Expectation.ALLOWED,
         depends_on=(),
     )
@@ -658,6 +698,13 @@ def build_probe_plan(
             depends_on=write_deps,
         )
 
+    if profile.rule(RuleId.READ_DENY_OUTSIDE) is not None:
+        beside = [fs.realpath(path) for path in OUTSIDE_DIRECTORIES if fs.is_dir(path)]
+        read_deny(
+            READ_DENY_OUTSIDE_PROBE,
+            RuleId.READ_DENY_OUTSIDE,
+            [] if planted is None or planted_dir is None else [planted, planted_dir, *beside],
+        )
     if profile.rule(RuleId.READ_DENY_HOME) is not None:
         home_files = [
             path
