@@ -41,6 +41,8 @@ class HookConfig(HarnessModel):
     protected_files: tuple[str, ...] = ()
     egress_allowlist: tuple[str, ...] = ()
     git_path: str | None = None
+    git_is_closed: bool = False
+    """The settings of this session keep commands from writing the git directories."""
 
     @model_validator(mode="after")
     def _absolute_paths(self) -> Self:

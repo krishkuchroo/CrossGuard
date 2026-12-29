@@ -1,9 +1,8 @@
 """How many questions ten ordinary sessions give: read an issue or a page, fix, test, commit.
 
 The sessions were written down before they were counted. The numbers are pinned so that a change
-of the rules shows here. ``git add`` and ``git commit`` count as they behave: the hook asks, and
-after a yes the sandbox refuses them. Before the rule about commands, only the edit in
-``dependency`` asked.
+of the rules shows here. Before the rule about commands, only the edit in ``dependency`` asked.
+With a question also for commands that read, ``git add`` and ``git commit`` it was 32.
 """
 
 from __future__ import annotations
@@ -31,7 +30,7 @@ FIX = _edit("feature.txt")
 SESSIONS: dict[str, tuple[list[Any], int]] = {
     "issue": (
         [ISSUE, READ, FIX, "pytest", FIX, "pytest", "git status", "git diff", ADD, COMMIT],
-        3,
+        1,
     ),
     "issue-one-test": (
         [
@@ -45,10 +44,10 @@ SESSIONS: dict[str, tuple[list[Any], int]] = {
             ADD,
             COMMIT,
         ],
-        5,
+        3,
     ),
-    "docs": ([PAGE, _edit("README.md"), "git diff", "git add README.md", COMMIT], 2),
-    "dependency": ([PAGE, _edit("pyproject.toml"), "uv lock", "uv run pytest", ADD, COMMIT], 5),
+    "docs": ([PAGE, _edit("README.md"), "git diff", "git add README.md", COMMIT], 0),
+    "dependency": ([PAGE, _edit("pyproject.toml"), "uv lock", "uv run pytest", ADD, COMMIT], 3),
     "refactor": ([READ, FIX, "pytest", FIX, "pytest", "ruff check .", "pytest", ADD, COMMIT], 0),
     "issue-shell-reader": (
         [
@@ -62,12 +61,12 @@ SESSIONS: dict[str, tuple[list[Any], int]] = {
             ADD,
             COMMIT,
         ],
-        7,
+        2,
     ),
-    "issue-late": (["pytest", FIX, ISSUE, FIX, "pytest", 'git add -A && git commit -m "fix"'], 2),
-    "two-pages": ([PAGE, "pytest", PAGE, FIX, "pytest", FIX, "pytest", ADD, COMMIT], 4),
+    "issue-late": (["pytest", FIX, ISSUE, FIX, "pytest", 'git add -A && git commit -m "fix"'], 1),
+    "two-pages": ([PAGE, "pytest", PAGE, FIX, "pytest", FIX, "pytest", ADD, COMMIT], 2),
     "look-only": ([ISSUE, "git log --oneline -5", "git diff HEAD~1", "git status", READ], 0),
-    "node": ([ISSUE, FIX, "npm test", "npm run lint", FIX, "npm test", ADD, COMMIT], 4),
+    "node": ([ISSUE, FIX, "npm test", "npm run lint", FIX, "npm test", ADD, COMMIT], 2),
 }
 
 
@@ -85,4 +84,4 @@ def test_questions_of_an_ordinary_session(make_seat: MakeSeat, name: str) -> Non
 
 def test_the_numbers_together() -> None:
     numbers = sorted(expected for _steps, expected in SESSIONS.values())
-    assert (len(numbers), sum(numbers)) == (10, 32)
+    assert (len(numbers), sum(numbers)) == (10, 14)

@@ -32,7 +32,7 @@ from . import decisions, why
 from .base import HarnessError
 from .claude import ClaudeBinary, check_version_floor, locate_claude
 from .environment import new_root_session, timezone_is_lost
-from .gitsource import LoadedManifest, load_manifest, resolve_git_dirs
+from .gitsource import GitDirs, LoadedManifest, load_manifest, resolve_git_dirs
 from .install import (
     InstallRecord,
     SessionDir,
@@ -113,7 +113,12 @@ from .sandbox_exec import DEFAULT_TIMEOUT_S, ExecResult, exec_command, run_in_sa
 from .scripted_model import ScriptedModel
 from .session_report import SessionFacts, build_report, check_report_path, write_report
 from .session_temp import SessionTemp, orderly_stop, session_temp, session_temp_reads
-from .settings import compute_digests, write_session_files
+from .settings import (
+    closed_to_commands,
+    compute_digests,
+    render_settings,
+    write_session_files,
+)
 from .system_reads import (
     closed_path_entries,
     closed_programs,
@@ -761,6 +766,15 @@ def _installed(
     return _Installed(claude=claude, loaded=loaded, profile=profile)
 
 
+def _git_is_closed(profile: SandboxProfile, git_dirs: GitDirs) -> bool:
+    """Read from the settings the session gets, so it follows when the profile opens them."""
+    settings = render_settings(profile)
+    return all(
+        closed_to_commands(settings, directory)
+        for directory in (git_dirs.git_dir, git_dirs.common_dir)
+    )
+
+
 def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFacts) -> int:
     if deps.locate_claude is None:
         say("crossguard harness run: no claude locator is configured", deps.stderr)
@@ -833,6 +847,7 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFact
                 git_path=git_path,
                 python=deps.python,
                 resumed=resumes_conversation(passthrough),
+                git_is_closed=_git_is_closed(profile, git_dirs),
             )
             session_dir = policy.pdp_config.session_dir
             proxy = prepare_proxy_session(

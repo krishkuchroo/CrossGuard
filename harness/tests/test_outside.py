@@ -1,4 +1,4 @@
-"""What brings outside content in, which commands are harmless, and when two are the same."""
+"""What brings outside content in, and when two commands are the same."""
 
 from __future__ import annotations
 
@@ -10,10 +10,8 @@ import pytest
 
 from crossguard_contracts import PolicyInput
 from crossguard_harness import outside
-from crossguard_harness.labels import KNOWN_CLEAN_COMMANDS
 from crossguard_harness.outside import (
     command_fingerprint,
-    command_is_harmless,
     outside_labels,
     outside_read,
 )
@@ -84,120 +82,6 @@ def repository(real_tmp: Path) -> str:
     (root / ".git").mkdir(parents=True)
     (root / "src").mkdir()
     return str(root)
-
-
-HARMLESS = """\
-ls
-ls -la src
-pwd
-true
-echo done
-git status
-git status -sb
-git status --porcelain=v2
-git diff
-git diff --stat HEAD~1 -- src/app.py
-git diff --cached
-git log --oneline -5
-git log -n 3 main..HEAD
-git branch
-git branch --show-current
-"""
-
-ASKS = r"""
-pytest
-uv run pytest
-ruff check .
-uv run ruff check
-pyright
-uv run pyright
-git add .
-git commit -m fix
-git
-git push
-git -C sub status
-git -c core.fsmonitor=./x status
-git --git-dir=sub/.git status
-git diff --output=src/app.py
-git diff --ext-diff
-git diff --textconv
-git diff --no-index a b
-git log --output=x
-git log --show-signature
-git branch new
-git branch -D main
-git branch -rd origin/main
-git diff --statx
-git branch --edit-description
-git status -v
-git status; id
-git status && id
-git status & id
-git status | sh
-echo x > run.sh
-cat < x
-echo `id`
-echo $(id)
-echo $HOME
-echo ${x@P}
-echo {a,b}
-echo *
-echo "$(id)"
-echo 'a b'
-echo a\ b
-A=b ls
-GIT_EXTERNAL_DIFF=./x git diff
-env ls
-command ls
-/bin/ls
-./ls
-sudo ls
-lsof
-echo "unclosed
-""".strip().split("\n")
-
-
-@pytest.mark.parametrize("command", HARMLESS.splitlines())
-def test_a_command_that_only_looks_is_harmless(repository: str, command: str) -> None:
-    assert command_is_harmless(command, cwd=repository, workspace_root=repository)
-
-
-@pytest.mark.parametrize(
-    "command", [*ASKS, "", "git status\nid", "git status\rid", "ls\x00", "ls ü"]
-)
-def test_any_other_command_is_not(repository: str, command: str) -> None:
-    assert not command_is_harmless(command, cwd=repository, workspace_root=repository)
-
-
-def test_the_harmless_commands_are_fewer_than_the_known_clean_ones(repository: str) -> None:
-    """The older list decides about labels; it holds commands that run code of the project."""
-    kept = {
-        prefix
-        for prefix in KNOWN_CLEAN_COMMANDS
-        if command_is_harmless(" ".join(prefix), cwd=repository, workspace_root=repository)
-    }
-    looks = {("git", name) for name in ("status", "diff", "log", "branch")}
-    assert kept == {("ls",), ("pwd",), ("echo",), ("true",)} | looks
-
-
-@pytest.mark.parametrize("planted", ["src/.git", "src/HEAD", ".gitmodules", ".git/modules"])
-def test_git_asks_where_settings_the_session_can_write_would_count(
-    repository: str, planted: str
-) -> None:
-    """A repository made in a directory below can name a program that `git status` starts."""
-    inside = os.path.join(repository, "src")
-    assert command_is_harmless("git status", cwd=inside, workspace_root=repository)
-    Path(repository, planted).mkdir()
-    assert not command_is_harmless("git status", cwd=inside, workspace_root=repository)
-    assert command_is_harmless("ls", cwd=inside, workspace_root=repository)
-
-
-def test_git_asks_outside_the_workspace_and_without_a_repository(
-    repository: str, real_tmp: Path
-) -> None:
-    assert not command_is_harmless("git status", cwd=str(real_tmp), workspace_root=repository)
-    Path(repository, ".git").rmdir()
-    assert not command_is_harmless("git status", cwd=repository, workspace_root=repository)
 
 
 def _print(command: str, cwd: str, **more: Any) -> str | None:

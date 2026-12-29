@@ -419,6 +419,7 @@ def make_scenario(
             opa_path=opa_path,
             git_path=git_path,
             python=sys.executable,
+            git_is_closed=True,
         )
         rig = ScenarioRig(
             repos=scenario_repos,

@@ -27,9 +27,10 @@ from crossguard_contracts import (
     canonical_json,
 )
 
+from .harmless import command_is_harmless
 from .hook_config import HookConfig
 from .labels import MCP_PREFIX, command_is_known_clean, derive_labels, is_inside
-from .outside import command_fingerprint, command_is_harmless
+from .outside import command_fingerprint
 from .pdp_client import CallNote, NotedInput
 from .proxy_calls import valid_call_id
 
@@ -409,6 +410,12 @@ def call_note(event: HookInput, config: HookConfig) -> CallNote:
         tool_use_id=valid_call_id(event.tool_use_id),
         harmless=event.tool_name == "Bash"
         and isinstance(command, str)
-        and command_is_harmless(command, cwd=cwd, workspace_root=config.workspace_root),
+        and command_is_harmless(
+            command,
+            cwd=cwd,
+            workspace_root=config.workspace_root,
+            git_is_closed=config.git_is_closed,
+            path_env=os.environ.get("PATH", ""),
+        ),
         fingerprint=command_fingerprint({**event.tool_input, "tool": event.tool_name}, cwd=cwd),
     )

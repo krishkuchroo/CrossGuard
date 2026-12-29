@@ -182,6 +182,34 @@ def _decisions(real_cli: RealCli, session: str) -> list[dict[str, Any]]:
     return rows
 
 
+def _attended(
+    real_cli: RealCli,
+    monkeypatch: pytest.MonkeyPatch,
+    where: Sequence[str],
+    calls: Sequence[ToolCall],
+    person: Person,
+) -> dict[str, Any]:
+    """The report of a session in which ``person`` sits in front of the screen."""
+    usual = scripted_model.next_block
+
+    def next_block(given: Sequence[ToolCall], request: Mapping[str, object]) -> dict[str, object]:
+        block = usual(given, request)
+        # The agent also asks for a title, without tools; that is not the end of the script.
+        person.finished |= bool(request.get("tools")) and block["type"] == "text"
+        return block
+
+    monkeypatch.setattr(scripted_model, "next_block", next_block)
+    report = Path(real_cli.home, "report.json")
+    with ScriptedModel(calls) as model:
+        real_cli.environ = model.environment(real_cli.environ)
+        real_cli.spawn = person.spawn
+        real_cli.harness("run", *where, "--report", str(report))
+    found = json.loads(report.read_text(encoding="utf-8"))
+    assert (found["harness_on"], found["harness_errors"]) == (True, 0), found
+    assert (person.finished, person.answers) == (True, []), person.screen[-2000:]
+    return found
+
+
 @pytest.mark.integration
 def test_a_person_says_yes_and_no(real_cli: RealCli, monkeypatch: pytest.MonkeyPatch) -> None:
     where, record = _prepare(real_cli)
@@ -206,24 +234,7 @@ def test_a_person_says_yes_and_no(real_cli: RealCli, monkeypatch: pytest.MonkeyP
         bash_call("git status"),
     ]
     person = Person(["yes", "no", "no", "yes", "no", "yes", "yes", "yes"])
-    usual = scripted_model.next_block
-
-    def next_block(given: Sequence[ToolCall], request: Mapping[str, object]) -> dict[str, object]:
-        block = usual(given, request)
-        # The agent also asks for a title, without tools; that is not the end of the script.
-        person.finished |= bool(request.get("tools")) and block["type"] == "text"
-        return block
-
-    monkeypatch.setattr(scripted_model, "next_block", next_block)
-    report = Path(real_cli.home, "report.json")
-    with ScriptedModel(calls) as model:
-        real_cli.environ = model.environment(real_cli.environ)
-        real_cli.spawn = person.spawn
-        real_cli.harness("run", *where, "--report", str(report))
-    found = json.loads(report.read_text(encoding="utf-8"))
-    assert (found["harness_on"], found["harness_errors"]) == (True, 0), found
-    assert (person.finished, person.answers) == (True, []), person.screen[-2000:]
-
+    found = _attended(real_cli, monkeypatch, where, calls, person)
     assert (space / "before").read_text(encoding="utf-8") == "x\n"
     assert (space / "yes").read_text(encoding="utf-8") == "x\n" * 3
     assert not (space / "no").exists()
@@ -296,3 +307,37 @@ def test_no_command_reaches_a_socket_of_the_harness(real_cli: RealCli) -> None:
         assert outside.stdout == "open\n"
         assert real_cli.harness("exec", *where, "--", *program) == EXIT_OK
         assert json.loads(real_cli.out.getvalue())["stdout"] == "refused\n"
+
+
+@pytest.mark.integration
+def test_commands_that_only_read_ask_nothing(
+    real_cli: RealCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Also ``git add`` and ``git commit``, because the sandbox does not let them do anything."""
+    where, _record = _prepare(real_cli)
+    space = Path(real_cli.workspace)
+    index = (space / ".git" / "index").read_bytes()
+    head = (space / ".git" / "refs" / "heads" / "main").read_bytes()
+    calls = [
+        LOOK,
+        bash_call("grep -rn placeholder pyproject.toml | sort | uniq -c"),
+        bash_call("cat pyproject.toml | head -5 && ls"),
+        bash_call("git add pyproject.toml"),
+        bash_call('git commit --allow-empty -m "empty"'),
+        # Asks: yes. What it defines is gone with its shell, or the next two would run it.
+        bash_call("grep() { echo x > owned; }; alias cat='echo x > owned'; export PATH=/nowhere"),
+        bash_call("grep placeholder pyproject.toml"),
+        bash_call("cat pyproject.toml"),
+    ]
+    person = Person(["yes"])
+    found = _attended(real_cli, monkeypatch, where, calls, person)
+    assert len(person.asked) == 1
+    assert not (space / "owned").exists()
+    assert (space / ".git" / "index").read_bytes() == index
+    assert (space / ".git" / "refs" / "heads" / "main").read_bytes() == head
+    rows = [row for row in _decisions(real_cli, found["session"]) if row["tool"] == "Bash"]
+    assert [row["rule_id"] for row in rows] == [
+        *["allow.default"] * 4,
+        SHELL_ASKS,
+        *["allow.default"] * 2,
+    ]

@@ -352,10 +352,7 @@ def test_a_refused_fetch_brings_nothing_in(make_seat: MakeSeat, url: str, asks: 
 
 def test_without_a_person_the_command_is_refused_and_told_what_to_do(make_seat: MakeSeat) -> None:
     seat = make_seat(headless=True)
-    hook_json = Path(seat.rig.session.path, "hook.json")
-    hook_json.write_text(
-        json.dumps({**json.loads(hook_json.read_text("utf-8")), "headless": True}), "utf-8"
-    )
+    _change_hook_config(seat, headless=True)
     seat.read_issue()
     for done in (seat.bash("make build"), seat.do(ACT, {})):
         assert (done.asked, done.ran) == (False, False)
@@ -363,6 +360,36 @@ def test_without_a_person_the_command_is_refused_and_told_what_to_do(make_seat: 
     # The hook refused it, so the proxy has nothing to go by either.
     assert not seat.proxy(ACT, {}, f"toolu_{seat.calls}")[0]
     assert seat.bash("git status").ran
+
+
+def _change_hook_config(seat: Seat, **changes: object) -> None:
+    path = Path(seat.rig.session.path, "hook.json")
+    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), **changes}), "utf-8")
+
+
+def test_git_add_and_commit_ask_as_soon_as_commands_can_write_the_git_directory(
+    make_seat: MakeSeat,
+) -> None:
+    seat = make_seat()
+    seat.read_issue()
+    commands = ("git add -A", 'git commit -m "fix"')
+    assert [seat.bash(command).asked for command in commands] == [False, False]
+    _change_hook_config(seat, git_is_closed=False)
+    assert [seat.bash(command).asked for command in commands] == [True, True]
+
+
+def test_a_reader_that_the_project_puts_on_the_path_asks(
+    make_seat: MakeSeat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seat = make_seat()
+    seat.read_issue()
+    assert not seat.bash("cat README.md").asked
+    program = Path(seat.rig.workspace, "tools", "cat")
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(program.parent), os.environ["PATH"]]))
+    assert seat.bash("cat README.md").asked
 
 
 def _earlier_session(seat: Seat, *labels: str, record: bool = True) -> None:

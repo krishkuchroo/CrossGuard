@@ -1,24 +1,23 @@
-"""Outside content, harmless commands, and what makes two commands the same.
+"""Outside content, and what makes two commands the same.
 
 Once a session has read something from outside, a person is asked before a shell command that is
-not harmless. This module holds the three questions behind that rule: does a call bring outside
-content in, does a command need no question, and is it the command a person already approved.
+not harmless (``harmless.py``). This module says whether a call brings outside content in, and
+whether a command is the one that a person already approved.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
-import re
 import shlex
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 
 from pydantic import JsonValue
 
 from crossguard_contracts import ArgLabel, PolicyInput, PolicySource, canonical_json
 
-from .labels import MCP_PREFIX, SHELL_OPERATOR_MARKERS, is_inside
+from .labels import MCP_PREFIX
 from .taint_store import FOREIGN_ROOT_SESSION, NO_ROOT_SESSION, STORE_MISSING, STORE_UNREADABLE
 
 OUTSIDE_PREFIX = "outside."
@@ -70,86 +69,6 @@ def outside_of_earlier(labels: frozenset[str] | None) -> frozenset[str]:
         return frozenset({OUTSIDE_RESUMED})
     found = frozenset(outside_read(labels))
     return found or frozenset({OUTSIDE_RESUMED} if labels & {*_BY_LABEL} else ())
-
-
-# -- harmless commands -------------------------------------------------------------------------
-
-# A token of these characters means to every shell what it says: nothing in it is expanded into a
-# command, a variable or a list of files.
-_PLAIN_TOKEN = re.compile(r"[A-Za-z0-9_@%+=:,./~^-]+")
-_ANY_ARGUMENT = frozenset({"ls", "pwd", "echo", "true"})
-_COMMON = r"--no-color|--stat|--shortstat|--numstat|--name-only|--name-status|--summary|-p"
-_GIT_OPTIONS: Mapping[str, re.Pattern[str]] = {
-    "status": re.compile(
-        r"-s|-b|-sb|--short|--branch|--long|--porcelain(=v?[12])?|-u(no|normal|all)?"
-        r"|--untracked-files(=(no|normal|all))?|--ignored"
-    ),
-    "diff": re.compile(
-        _COMMON + r"|--cached|--staged|--check|--quiet|--exit-code|--word-diff|-w|-b|-M|-U[0-9]+"
-    ),
-    "log": re.compile(
-        _COMMON + r"|--oneline|--graph|--all|--decorate|--no-merges|--merges|--reverse|--follow"
-        r"|--first-parent|--abbrev-commit|-n|-n?[0-9]+|--max-count=[0-9]+"
-    ),
-    "branch": re.compile(r"-a|-r|-v|-vv|--all|--remotes|--verbose|--list|--show-current"),
-}
-"""The options of each git command that only look. Another option may write a file
-(``--output``), run a program (``--ext-diff``) or delete a branch (``-D``)."""
-
-
-def command_is_harmless(command: str, *, cwd: str, workspace_root: str) -> bool:
-    """Whether the whole command only looks, and runs nothing that a file of the project names.
-
-    Tests and linters are not here: they run code and settings of the project, which the session
-    can write. ``git add`` and ``git commit`` neither: they change something, and a commit runs
-    hooks that may lead into the project.
-    """
-    if any(marker in command for marker in SHELL_OPERATOR_MARKERS):
-        return False
-    try:
-        argv = shlex.split(command)
-    except ValueError:
-        return False
-    if not argv or any(_PLAIN_TOKEN.fullmatch(token) is None for token in argv):
-        return False
-    if argv[0] in _ANY_ARGUMENT:
-        return True
-    if argv[0] != "git" or len(argv) < 2:
-        return False
-    return _git_only_looks(argv[1], argv[2:]) and _git_settings_are_closed(cwd, workspace_root)
-
-
-def _git_only_looks(command: str, arguments: Sequence[str]) -> bool:
-    options = _GIT_OPTIONS.get(command)
-    if options is None:
-        return False
-    for argument in arguments:
-        if argument == "--" or options.fullmatch(argument) is not None:
-            continue
-        # A name after `git branch` makes a branch; elsewhere it is a commit or a path.
-        if argument.startswith("-") or command == "branch":
-            return False
-    return True
-
-
-def _git_settings_are_closed(cwd: str, workspace_root: str) -> bool:
-    """Whether git takes its settings, which can name programs, from the workspace's own ``.git``.
-
-    The session cannot write there, but it can make a repository in a directory below, or inside
-    a submodule, and git then runs what that one's settings name.
-    """
-    root = os.path.realpath(workspace_root)
-    current = os.path.realpath(cwd)
-    if not os.path.lexists(os.path.join(root, ".git")) or not is_inside(current, root):
-        return False
-    if any(os.path.lexists(os.path.join(root, name)) for name in (".gitmodules", ".git/modules")):
-        return False
-    while current != root:
-        # A directory with a HEAD can be a repository without a `.git`.
-        if any(os.path.lexists(os.path.join(current, name)) for name in (".git", "HEAD")):
-            return False
-        current = os.path.dirname(current)
-    return True
 
 
 # -- the same command --------------------------------------------------------------------------

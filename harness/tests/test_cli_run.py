@@ -11,7 +11,8 @@ import socket
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
@@ -31,8 +32,10 @@ from crossguard_harness.launch import LaunchPlan
 from crossguard_harness.pdp_config import read_pdp_config
 from crossguard_harness.policy_bundle import bundle_version, default_policy_dir
 from crossguard_harness.policy_session import hook_registration
+from crossguard_harness.profile import SandboxProfile
 from crossguard_harness.proxy_config import read_proxy_config
 from crossguard_harness.proxy_session import proxy_registration
+from crossguard_harness.settings import ClaudeSettings, closed_to_commands, render_settings
 from crossguard_harness.upstream import descriptor_hash
 
 if TYPE_CHECKING:
@@ -824,3 +827,35 @@ def test_the_hook_after_a_call_is_there_for_every_tool() -> None:
     # A failure of this hook stops nothing: the person is asked again.
     assert "onFailure" not in entry["hooks"][0]
     assert hook_after.SOCKET_NAME == SOCKET_NAME
+
+
+@pytest.mark.parametrize("opened", [None, 0, 1], ids=["as-generated", "directory", "content"])
+def test_the_hook_is_told_that_git_is_closed_by_the_settings_that_close_it(
+    wired: WiredFactory, git_workspace: str, monkeypatch: pytest.MonkeyPatch, opened: int | None
+) -> None:
+    """When one of the two rules for ``.git`` is gone, the hook no longer counts on it."""
+    setup = wired(child_status=CHILD_STATUS)
+    _init(setup, git_workspace)
+    if opened is not None:
+        rule = (f"Edit(/{git_workspace}/.git)", f"Edit(/{git_workspace}/.git/**)")[opened]
+
+        def without(profile: SandboxProfile) -> ClaudeSettings:
+            settings = render_settings(profile)
+            deny = settings.permissions.deny
+            assert rule in deny
+            kept = tuple(entry for entry in deny if entry != rule)
+            permissions = settings.permissions.model_copy(update={"deny": kept})
+            return settings.model_copy(update={"permissions": permissions})
+
+        monkeypatch.setattr("crossguard_harness.cli.render_settings", without)
+    assert run(_run_args(git_workspace), setup.deps) == CHILD_STATUS
+    assert read_hook_config(_kept_session(setup)).git_is_closed is (opened is None)
+
+
+def test_in_a_linked_worktree_both_git_directories_have_to_be_closed() -> None:
+    closed = SimpleNamespace(
+        permissions=SimpleNamespace(deny=("Edit(//r/.git)", "Edit(//r/.git/**)"))
+    )
+    settings = cast("ClaudeSettings", closed)
+    assert closed_to_commands(settings, "/r/.git")
+    assert not closed_to_commands(settings, "/r/.git/worktrees/w")

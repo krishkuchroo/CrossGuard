@@ -163,6 +163,7 @@ def prepare_policy_session(
     git_path: str | None,
     python: str,
     resumed: bool = False,
+    git_is_closed: bool = False,
 ) -> PolicySession:
     """Write ``hook.json`` and ``pdp.json`` and return the hook registration."""
     agent = select_profile(manifest, profile_name)
@@ -182,6 +183,7 @@ def prepare_policy_session(
         protected_files=protected_files,
         egress_allowlist=tuple(agent.egress_allowlist),
         git_path=git_path,
+        git_is_closed=git_is_closed,
     )
     pdp_config = PdpConfig(
         config_version=1,

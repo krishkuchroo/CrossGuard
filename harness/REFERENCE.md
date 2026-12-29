@@ -290,13 +290,35 @@ nothing is asked. `init` prints which tools of a server ask nobody.
 | a resumed conversation (`--continue`, `--resume`, `--from-pr`, `--teleport`, or `/resume` in the middle of a session) | what it read before, by the records of the earlier sessions in the same harness home. Without a record, one that the arguments asked for counts from the start |
 | a record of the session that is missing or damaged | from then on |
 
-**Commands that need no question:** `ls`, `pwd`, `echo`, `true`, and `git status`, `git diff`, `git log`,
-`git branch` with options that only look. The whole command is judged: every word has to be plain, so
-there is no variable, wildcard, quote with a blank, pipe or second command. The git commands ask when
-git could take its settings from a place where the session can write: in a directory with a repository of
-its own, or in a project with submodules. Tests and linters ask, because they run code and settings that
-the session can write. So do `git add` and `git commit`. The sandbox refuses these two in the
-workspace's own repository, but the question comes first, so a yes does not help there.
+**Commands that need no question** (`harmless.py`). The whole command is judged. It has to consist of
+plain words, words in quotes, `|` and `&&`. With a variable, a wildcard outside quotes, a redirection, `;`,
+a substitution or a second line it asks. Then every part has to be on this list, with these options:
+
+| Program | Asks with |
+| --- | --- |
+| `ls`, `pwd`, `echo`, `true` | nothing |
+| `cat`, `head`, `tail`, `wc`, `cut`, `tr` | an option that is not on the list, such as `tail -f`; a device or a pipe |
+| `grep` | `-f`, `-z` and other options that are not on the list |
+| `rg` | `--pre`, `--hostname-bin` and `-z`, which start programs; `-f` |
+| `sed` | anything but line numbers to print, such as `sed -n '1,40p;$p' FILE` |
+| `find` | `-exec`, `-delete`, `-fprint` and all that is not `-name`, `-path`, `-type`, `-maxdepth`, `-mindepth`, `-print`, `-prune`, `-not`, `-a`, `-o` |
+| `sort` | `-o`, `--compress-program`, `-T` |
+| `uniq` | a file name; it works behind a pipe only, because a second name is the file it writes |
+| `git status`, `diff`, `log`, `branch` | an option that writes, deletes or runs something |
+| `git add`, `git commit -m` | an option that loads or runs something, or starts an editor; always, when commands may write `.git` |
+
+- Commands read only what the [sandbox](#what-commands-may-read) lets them, with or without a question.
+- `awk`, `less`, `xargs`, `tee` and `env` ask: they run programs or write. So do tests and linters, which run
+  code and settings that the session can write.
+- `git add` and `git commit` need no question because the sandbox refuses both in the workspace's own
+  repository: the profile closes `.git` to commands. `run` reads that from the settings of the session, so the
+  question comes back when the profile opens `.git`. The refusal was seen on macOS; on Linux it follows from
+  the same rule and was not tried. A message made with `$(cat <<EOF ...)` asks.
+- The git commands ask where git could take its settings from a place the session can write: in a directory
+  with a repository of its own, or in a project with submodules.
+- A program from the list asks when `PATH` leads to one inside the workspace, which the session can overwrite.
+- What a command defines (a function, an alias, `PATH`) is gone for the next one, because each has its own
+  shell. A test tries that.
 
 **The same command** is not asked again when the person said yes, until new outside content comes in. It
 has to be the same text and options, in the same directory, and the files it names must have the same
@@ -316,9 +338,8 @@ say what is left. No option allows it.
 In Claude Code 2.1.353 the question also comes when the session was switched to auto mode, in which the
 agent otherwise answers for the person.
 
-**How many questions:** ten ordinary sessions that we wrote down (`test_questions_per_session.py`) give 32,
-one of them for a protected file, as before. Two give none. The others give 2 to 7. 15 of the 32 are for
-`git add` and `git commit`.
+**How many questions:** ten ordinary sessions that we wrote down (`test_questions_per_session.py`) give 14,
+one of them for a protected file, as before. Three give none, the others 1 to 3. Most are for tests and linters.
 
 What stays open:
 
@@ -330,8 +351,9 @@ What stays open:
 - A path behind a variable, or after a `cd` in the same command, is not seen as a file that is named.
 - Text that the person pastes, and a conversation held outside the harness and opened with `/resume`.
 - An MCP tool that acts and is not in `asks_first`. Only the manifest knows which act.
+- `grep -r` over a directory in which a command made a pipe waits until the time limit.
 - `git status` runs a filter that the person's own git settings name; when that one is a script of the
-  project, the session can change it. The same goes for an `ls` in a directory of the project on `PATH`.
+  project, the session can change it.
 
 ## MCP proxy and git tools
 
