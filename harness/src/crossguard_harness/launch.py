@@ -2,7 +2,8 @@
 
 ``build_launch_plan`` turns validated inputs into a ``LaunchPlan`` (argv, environment, working
 directory, layer list) without starting anything. ``execute_launch`` supervises one child
-process: services start before it and stop after it, SIGINT and SIGTERM are forwarded to it.
+process: services start before it and stop after it, and SIGINT, SIGTERM
+and SIGHUP are forwarded to it.
 
 Terminal interrupts: Claude Code's interactive screen reads Ctrl-C as input, so an interrupt
 there is not delivered twice. In a ``-p`` run started from a terminal both processes receive
@@ -292,8 +293,10 @@ def execute_launch(
         for service in plan.services:
             service.start()
             started.append(service)
-        for signum in (signal.SIGINT, signal.SIGTERM):
-            previous[signum] = signal.signal(signum, forward)
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            # ``nohup`` ignores the last one for the launcher and the child.
+            if signum != signal.SIGHUP or signal.getsignal(signum) is not signal.SIG_IGN:
+                previous[signum] = signal.signal(signum, forward)
         child = spawn(plan)
         for signum in pending:
             child.send_signal(signum)

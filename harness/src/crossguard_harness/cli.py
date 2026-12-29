@@ -17,8 +17,8 @@ import shlex
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -110,7 +110,7 @@ from .sandbox_exec import COMPLETED as EXEC_COMPLETED
 from .sandbox_exec import DEFAULT_TIMEOUT_S, ExecResult, exec_command, run_in_sandbox
 from .scripted_model import ScriptedModel
 from .session_report import SessionFacts, build_report, check_report_path, write_report
-from .session_temp import SessionTemp, session_temp, session_temp_reads
+from .session_temp import SessionTemp, orderly_stop, session_temp, session_temp_reads
 from .settings import compute_digests, write_session_files
 from .system_reads import (
     closed_path_entries,
@@ -365,15 +365,19 @@ def _private_places(deps: HarnessDeps, where: _Locations) -> list[str]:
     return [path for path in places if path is not None and path != "/"]
 
 
+@contextmanager
 def _session_temp(
     deps: HarnessDeps, where: _Locations, platform: Platform
-) -> AbstractContextManager[SessionTemp]:
-    return session_temp(
+) -> Generator[SessionTemp]:
+    made = session_temp(
         platform=platform,
         environ=deps.environ,
         harness_home=where.home,
         private=[*_private_places(deps, where), where.workspace],
+        tell=lambda line: say(line, deps.stderr),
     )
+    with orderly_stop(), made as temp:
+        yield temp
 
 
 def _generate(

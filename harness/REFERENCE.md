@@ -692,12 +692,19 @@ lands in this directory: the agent goes back to one for the whole account when t
   a larger disk. It has to be short, one that others cannot change, and outside every home, the harness
   home and the workspace. When it does not fit, `init`, `run` and `exec` say so and use `/tmp`. On macOS
   `TMPDIR` is not looked at, as by the agent.
-- A launcher that is killed leaves its directory behind. A record in the harness home names it, with its
-  file number. A later `init`, `run`, `exec` or `replay` removes it when nothing has used it for a day,
-  because the agent of the killed launcher may still run. What has the name but is not that directory is
-  left alone.
-- `/tmp/claude` is not made by the harness, but the agent lets every command write there if it exists,
-  and on Linux also read. Do not make a directory with that name.
+- SIGINT, SIGTERM and a closed terminal (SIGHUP) end a session in order, and the directory goes. A
+  launcher that is killed (SIGKILL) leaves it behind. A record in the harness home names it, with its
+  file number. A later `init`, `run`, `exec` or `replay` with the same harness home removes it when nothing
+  has used it for a day, because the agent of the killed launcher may still run. The day is judged by the
+  times of the directory and of `claude-<user id>` in it, not of what lies deeper. What has the name but is
+  not that directory is left alone.
+- Directories without rights and files with the macOS flag `uchg` are removed too. Something can stay all
+  the same: a mount, or a flagged file that has a second name, because the flag would change there as well.
+  Then a line names the path.
+- Where the harness home is on a file system without locks, sessions run, nothing old is removed, and a
+  line says so. When there is no room for the directory or its record, the harness refuses.
+- `/tmp/claude` is not made by the harness, but the agent lets every command write there, and on macOS a
+  command can also make it. So sessions can leave each other files there; on macOS they cannot read them.
 
 The `Read` tool does not use this list: it refuses every path outside the workspace.
 

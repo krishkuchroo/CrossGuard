@@ -386,8 +386,8 @@ def test_started_services_stop_when_a_later_one_fails_to_start(build: BuildPlan)
     assert events == ["start pdp", "start proxy", "stop pdp"]
 
 
-@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
-def test_sigint_and_sigterm_are_forwarded_to_the_child_while_it_runs(
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_a_signal_to_stop_is_forwarded_to_the_child_while_it_runs(
     build: BuildPlan, sent: signal.Signals
 ) -> None:
     events: list[str] = []
