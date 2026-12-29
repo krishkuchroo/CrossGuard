@@ -22,10 +22,11 @@ from crossguard_contracts import canonical_json
 from .base import HarnessError, HarnessModel
 from .environment import SESSION_DENIED_NAMES
 from .install import SessionDir
-from .paths import AbsGlob, write_private_file
+from .paths import SandboxEntry, write_private_file
 from .policy_session import hook_registration_shape
 from .profile import FsRuleKind, PermissionForm, ProfileExpansion, SandboxProfile
 from .proxy_session import PROXY_SERVER_NAME, proxy_registration_shape
+from .system_reads import SYSTEM_READS
 
 GENERATOR_VERSION = "1"
 SETTINGS_MAX_BYTES = 2 * 1024 * 1024
@@ -41,10 +42,10 @@ class _SettingsModel(HarnessModel):
 
 
 class SandboxFilesystem(_SettingsModel):
-    deny_read: tuple[AbsGlob, ...]
-    allow_read: tuple[AbsGlob, ...]
-    allow_write: tuple[AbsGlob, ...]
-    deny_write: tuple[AbsGlob, ...]
+    deny_read: tuple[SandboxEntry, ...]
+    allow_read: tuple[SandboxEntry, ...]
+    allow_write: tuple[SandboxEntry, ...]
+    deny_write: tuple[SandboxEntry, ...]
 
 
 class SandboxNetwork(_SettingsModel):
@@ -253,6 +254,8 @@ def compute_digests(profile: SandboxProfile) -> ProfileDigests:
                 "intent": profile.intent.model_dump(mode="json"),
                 "mcp": proxy_registration_shape(),
                 "settings": _dump(render_settings(bare, probe=False)),
+                # The list as it is written, not what exists of it: a new list needs a new init.
+                "system_reads": [entry.path for entry in SYSTEM_READS[profile.intent.platform]],
             }
         )
     )

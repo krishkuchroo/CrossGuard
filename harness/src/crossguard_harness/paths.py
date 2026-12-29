@@ -77,8 +77,41 @@ def check_abs_glob(value: str) -> str:
     return value
 
 
+_LINK_ENTRY = re.compile(r"(?P<head>/(?:.*/)?[^/]*)\[(?P<last>[A-Za-z0-9])\]")
+
+
+def link_entry(path: str) -> str | None:
+    """The sandbox entry on macOS for the link ``path`` alone, not for what it leads to.
+
+    The sandbox resolves a plain path, so the entry ``/etc`` would open all of ``/private/etc``. A
+    pattern is compared as it stands: ``/et[c]`` fits the one name ``/etc``. None when the name does
+    not end in a letter or digit, or holds a character that a pattern reads differently.
+    """
+    entry = f"{path[:-1]}[{path[-1:]}]"
+    try:
+        return check_sandbox_entry(entry)
+    except ValueError:
+        return None
+
+
+def check_sandbox_entry(value: str) -> str:
+    """An entry of a sandbox list: a path, a glob, or a link as ``link_entry`` writes it."""
+    found = _LINK_ENTRY.fullmatch(value)
+    if found is None:
+        return check_abs_glob(value)
+    path = found["head"] + found["last"]
+    _check_common(path, "link")
+    if _GLOB_CHARS.intersection(path):
+        raise ValueError(f"link must not hold * or ?: {value!r}")
+    parent = os.path.dirname(path)
+    if os.path.realpath(parent) != parent:
+        raise ValueError(f"the directory of the link is not symlink-resolved: {value!r}")
+    return value
+
+
 AbsPath = Annotated[str, AfterValidator(check_abs_path)]
 AbsGlob = Annotated[str, AfterValidator(check_abs_glob)]
+SandboxEntry = Annotated[str, AfterValidator(check_sandbox_entry)]
 
 
 def resolve_dir(path: str, *, what: str) -> str:
@@ -177,17 +210,6 @@ def temp_roots(environ: Mapping[str, str]) -> tuple[str, ...]:
     if environ.get("TMPDIR"):
         roots.append(os.path.realpath(environ["TMPDIR"]))
     return tuple(dict.fromkeys(roots))
-
-
-def agent_temp_dir(environ: Mapping[str, str]) -> str | None:
-    """The directory below ``TMPDIR`` that Claude Code makes for the commands of this account.
-
-    It stays the real one in the sandbox and is writable there. None when ``TMPDIR`` does not
-    decide the place.
-    """
-    if environ.get("CLAUDE_CODE_TMPDIR") or not environ.get("TMPDIR"):
-        return None
-    return os.path.join(os.path.realpath(environ["TMPDIR"]), f"claude-{os.getuid()}")
 
 
 def check_workspace_root(path: str, *, user_home: str) -> str:

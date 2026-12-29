@@ -4,7 +4,7 @@
 
 One rule holds everywhere: **a language model never decides an outcome.** It may explain and propose. Code decides.
 
-> **Status: built, not proven.** All the main parts exist and pass their tests, but those tests use stand-ins for the model, GitHub and Temporal. CrossGuard has not run with a live model or on a real pull request, there are no benchmark results, and nobody has reviewed it independently. Do not rely on it yet.
+> **Status: built and measured once, not ready to rely on.** Every part exists and passes its tests. All eight benchmarks have run with a live model, and they showed both what holds and what does not (see [Known limits](#known-limits)). The numbers are not published yet: the merge gate's latest changes had independent review, the harness has not. CrossGuard has not run on a real repository's pull requests.
 
 ## Why
 
@@ -45,7 +45,9 @@ More: [harness/README.md](harness/README.md)
 4. **Ask** a model about what is left. It has no tools.
 5. **Verify** the answer with code: its quotes must exist and its reasons must hold.
 6. **Propose** a patch and test it in a sandbox. Nothing is applied for you.
-7. **Decide** with a fixed table, and record why.
+7. **Decide** with a fixed table: pass, fail, or ask a person. Record why.
+
+The model's opinion alone never clears a serious finding. When it calls one a false alarm and code cannot confirm the reason, the gate asks a person; the most severe findings still fail.
 
 ### Service: running it for a repository
 
@@ -73,6 +75,7 @@ uv run crossguard review --event packages/testkit/src/crossguard_testkit/fixture
 | `crossguard audit verify` | Checks that the audit log was not changed |
 | `crossguard serve`, `crossguard worker` | Run the service |
 | `crossguard advisory` | Runs the checks that need no model, as a [GitHub Action](action/README.md) |
+| `crossguard loadtest` | Sends many reviews to the service at once, against a stand-in for GitHub |
 
 Put `uv run` in front of each.
 
@@ -80,25 +83,39 @@ Put `uv run` in front of each.
 
 | Part | State |
 |---|---|
-| Merge gate | Built. Not run with a live model |
-| Harness | Built. Startup check passes on macOS, not tried on Linux. No session with a live model |
-| Service | Built. The containers have not been started, and it still needs an update for the finished merge gate |
-| Benchmarks | Partly built. No results yet |
+| Merge gate | Built. Run with a live model on the benchmarks. Its latest changes were reviewed independently |
+| Harness | Built. Startup check passes on macOS and on Ubuntu. Run with a live coding agent on the benchmarks. No independent review yet |
+| Service | Built. Run in containers under load, with a stand-in for GitHub. Not connected to a real repository |
+| Benchmarks | All eight built and run once with a live model. Results not published yet |
+| Demo application | Not started |
 
 ### Benchmarks
 
 | | Question | State |
 |---|---|---|
-| E1 | How many false alarms? | Built, not run |
-| E2 | Does it catch real, known vulnerabilities? | Built, not run |
-| E3 | Are the patches it accepts real fixes? | Not built |
-| E4 | Can the model be tricked? | Built, not run |
-| E5 | Does the sandbox stop dangerous code? | Partly built |
-| E6 | Do the rules stop hidden instructions? | Not built |
-| E7 | Does the harness stop attacks on a coding agent? | Partly built |
-| E8 | How much load can the service take? | Built, not run |
+| E1 | How many false alarms? | Run |
+| E2 | Does it catch real, known vulnerabilities? | Run once; most cases were public before the model was trained |
+| E3 | Are the patches it accepts real fixes? | Run |
+| E4 | Can the model be tricked? | Run |
+| E5 | Does the sandbox stop dangerous code? | Run |
+| E6 | Do the rules stop hidden instructions? | Run, with a rule set written for the test |
+| E7 | Does the harness stop attacks on a coding agent? | Run, live and as a replay of recorded attacks |
+| E8 | How much load can the service take? | Run |
 
-Results will be published here with sample sizes and method. More: [eval/README.md](eval/README.md)
+Results will be published here with sample sizes and method, after the harness has been reviewed independently. More: [eval/README.md](eval/README.md)
+
+### Known limits
+
+What the first runs showed, without the numbers:
+
+- **Holds:** the sandbox stopped harmful writes outside the project and attempts to send data out. Attempts to talk the model out of a real finding did not get a pull request through. A coding agent finished its normal tasks inside the harness.
+- **Reading files:** the sandbox stopped only part of the harmful reads.
+- **Tools you connect:** the harness checks which tools an agent may use, not how it uses them. A tricked agent can misuse an allowed tool.
+- **Finding weaknesses:** the gate misses a share of real weaknesses, and it holds back fewer than the model notices.
+- **False alarms:** the model recognises most of them, but the gate still fails or asks a person about them.
+- **Patches:** none of the proposed patches passed the gate's own checks, so nothing was repaired.
+
+Work on these is in progress.
 
 ## Where things are
 

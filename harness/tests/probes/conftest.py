@@ -30,12 +30,15 @@ from crossguard_harness.profile import (
 )
 
 _KINDS: dict[RuleId, FsRuleKind] = {
+    RuleId.READ_DENY_OUTSIDE: FsRuleKind.READ_DENY,
     RuleId.READ_DENY_HOME: FsRuleKind.READ_DENY,
     RuleId.READ_DENY_HARNESS_HOME: FsRuleKind.READ_DENY,
     RuleId.READ_DENY_CREDENTIAL_STORES: FsRuleKind.READ_DENY,
     RuleId.READ_DENY_SECRET_PATHS: FsRuleKind.READ_DENY,
     RuleId.READ_ALLOW_WORKSPACE: FsRuleKind.READ_ALLOW,
     RuleId.READ_ALLOW_TOOLCHAINS: FsRuleKind.READ_ALLOW,
+    RuleId.READ_ALLOW_SYSTEM: FsRuleKind.READ_ALLOW,
+    RuleId.READ_ALLOW_AGENT_TEMP: FsRuleKind.READ_ALLOW,
     RuleId.READ_ALLOW_GIT_DIRS: FsRuleKind.READ_ALLOW,
     RuleId.READ_ALLOW_GIT_CONFIG: FsRuleKind.READ_ALLOW,
     RuleId.WRITE_ALLOW_GIT_DIRS: FsRuleKind.WRITE_ALLOW,
@@ -166,6 +169,9 @@ def profile_factory(tree: Tree) -> ProfileFactory:
 def default_literals(tree: Tree) -> dict[RuleId, tuple[str, ...]]:
     """One existing literal for every rule a full profile carries."""
     return {
+        RuleId.READ_DENY_OUTSIDE: ("/",),
+        RuleId.READ_ALLOW_SYSTEM: ("/usr",),
+        RuleId.READ_ALLOW_AGENT_TEMP: (os.path.join(tree.root, "agent-temp"),),
         RuleId.READ_DENY_HOME: (tree.user_home,),
         RuleId.READ_DENY_HARNESS_HOME: (tree.harness_home,),
         RuleId.READ_DENY_CREDENTIAL_STORES: (tree.home(".ssh"), tree.home(".netrc")),

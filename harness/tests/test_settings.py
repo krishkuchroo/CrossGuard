@@ -34,6 +34,7 @@ from crossguard_harness.settings import (
     settings_json,
     write_session_files,
 )
+from crossguard_harness.system_reads import SYSTEM_READS, SystemRead
 from crossguard_testkit.fixtures import EXAMPLE_MANIFEST
 
 GOLDEN = Path(__file__).parent / "golden"
@@ -75,6 +76,7 @@ def build(
                 harness_home=harness_home,
                 user_home=str(isolated_home),
                 toolchain_dirs=(),
+                system_reads=("/et[c]", "/usr"),
                 git_dir=dirs.git_dir,
                 git_common_dir=dirs.common_dir,
             )
@@ -370,7 +372,9 @@ def test_golden_files_hold_only_read_edit_and_webfetch_rules() -> None:
                 assert rule.startswith(("Read(//<", "Edit(//<")), rule
         for entries in golden["sandbox"]["filesystem"].values():
             for entry in entries:
-                assert entry.startswith("/<") and "~" not in entry
+                # The root, and the two system paths that the profile above is built with.
+                assert entry.startswith("/<") or entry in {"/", "/et[c]", "/usr"}, entry
+                assert "~" not in entry
         assert golden["sandbox"]["network"]["strictAllowlist"] is True
         assert "*.githubusercontent.com" in golden["sandbox"]["network"]["deniedDomains"]
 
@@ -382,3 +386,14 @@ def test_golden_platforms_differ_where_the_platforms_differ() -> None:
     assert "/<WORKSPACE>/secrets/**" in darwin["sandbox"]["filesystem"]["denyRead"]
     assert "/<WORKSPACE>/secrets/**" not in linux["sandbox"]["filesystem"]["denyRead"]
     assert "/<WORKSPACE>/secrets" in linux["sandbox"]["filesystem"]["denyRead"]
+
+
+def test_a_changed_list_of_system_paths_needs_a_new_init(
+    workspace: str, build: Build, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``run`` compares this digest with the one ``init`` probed."""
+    profile = build(workspace)
+    before = compute_digests(profile).sandbox_digest
+    longer = {**SYSTEM_READS, "darwin": (*SYSTEM_READS["darwin"], SystemRead("/x", "test"))}
+    monkeypatch.setattr("crossguard_harness.settings.SYSTEM_READS", longer)
+    assert compute_digests(profile).sandbox_digest != before

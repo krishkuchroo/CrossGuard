@@ -2,7 +2,8 @@
 
 ``build_launch_plan`` turns validated inputs into a ``LaunchPlan`` (argv, environment, working
 directory, layer list) without starting anything. ``execute_launch`` supervises one child
-process: services start before it and stop after it, SIGINT and SIGTERM are forwarded to it.
+process: services start before it and stop after it, and SIGINT, SIGTERM
+and SIGHUP are forwarded to it.
 
 Terminal interrupts: Claude Code's interactive screen reads Ctrl-C as input, so an interrupt
 there is not delivered twice. In a ``-p`` run started from a terminal both processes receive
@@ -25,11 +26,15 @@ from .base import HarnessError
 from .claude import ClaudeBinary
 from .environment import (
     DISABLE_AUTO_MEMORY_VAR,
+    LOCALTIME,
     ROOT_SESSION_VAR,
     ScrubResult,
+    local_timezone,
+    names_localtime,
     scrub_environment,
 )
 from .install import SessionDir
+from .terminal import say
 
 _PREFIX = "crossguard harness run"
 
@@ -122,12 +127,20 @@ def validate_passthrough(args: Sequence[str]) -> tuple[str, ...]:
     return tuple(args)
 
 
-def build_session_environment(environ: Mapping[str, str], *, root_session: str) -> ScrubResult:
-    """The scrubbed environment plus the session identifier and the auto-memory switch."""
+def build_session_environment(
+    environ: Mapping[str, str], *, root_session: str, temp: str | None = None
+) -> ScrubResult:
+    """The scrubbed environment plus the session identifier, the auto-memory switch, the temp
+    directory of the session and, on Linux, the time zone."""
     scrubbed = scrub_environment(environ)
     env = dict(scrubbed.env)
     env[ROOT_SESSION_VAR] = root_session
     env[DISABLE_AUTO_MEMORY_VAR] = "1"
+    if temp is not None:
+        env.update(CLAUDE_CODE_TMPDIR=temp, TMPDIR=temp)
+    zone = local_timezone()
+    if zone is not None and names_localtime(env.get("TZ", LOCALTIME)):
+        env["TZ"] = zone
     return ScrubResult(env=env, removed=scrubbed.removed)
 
 
@@ -154,6 +167,7 @@ def build_launch_plan(
     passthrough: Sequence[str],
     environ: Mapping[str, str],
     root_session: str,
+    temp: str | None = None,
     hooks_registered: bool = False,
     mcp_proxy: bool = False,
     services: Sequence[SessionService] = (),
@@ -163,7 +177,7 @@ def build_launch_plan(
     """Build the launch without running it. Project and local settings are not loaded."""
     extra = validate_passthrough(passthrough)
     tools = _check_tools(allowed_tools)
-    result = build_session_environment(environ, root_session=root_session)
+    result = build_session_environment(environ, root_session=root_session, temp=temp)
     argv = (
         claude.path,
         "--setting-sources",
@@ -258,7 +272,7 @@ def execute_launch(
 ) -> int:
     """Run the plan: services up, one supervised child, services down; return its exit code."""
     for line in format_layers(plan):
-        print(line, file=stderr)
+        say(line, stderr)
     stdout.flush()
     stderr.flush()
 
@@ -279,8 +293,10 @@ def execute_launch(
         for service in plan.services:
             service.start()
             started.append(service)
-        for signum in (signal.SIGINT, signal.SIGTERM):
-            previous[signum] = signal.signal(signum, forward)
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            # ``nohup`` ignores the last one for the launcher and the child.
+            if signum != signal.SIGHUP or signal.getsignal(signum) is not signal.SIG_IGN:
+                previous[signum] = signal.signal(signum, forward)
         child = spawn(plan)
         for signum in pending:
             child.send_signal(signum)

@@ -34,6 +34,7 @@ from .install import SessionDir
 from .profile import select_profile
 from .proxy_config import ProxyConfig, write_proxy_config
 from .proxy_relay import PROXY_SOCKET_NAME
+from .terminal import say
 from .upstream import SERVER_NAME, TOOL_NAME, UPSTREAM_START_TIMEOUT_SECONDS
 
 PROXY_MODULE = "crossguard_harness.proxy"
@@ -268,21 +269,21 @@ def print_status_report(session_dir: str, stream: TextIO) -> None:
     """One line per unavailable server and per refused tool; names are pattern-checked."""
     status = read_status(session_dir)
     if status is None:
-        print(f"{_REPORT_PREFIX}status file not readable", file=stream)
+        say(f"{_REPORT_PREFIX}status file not readable", stream)
         return
     for entry in status.unavailable:
         if SERVER_NAME.fullmatch(entry.server) and _REASON.fullmatch(entry.reason):
-            print(f"{_REPORT_PREFIX}server {entry.server} unavailable: {entry.reason}", file=stream)
+            say(f"{_REPORT_PREFIX}server {entry.server} unavailable: {entry.reason}", stream)
     for refused in status.refused:
         if (
             SERVER_NAME.fullmatch(refused.server)
             and TOOL_NAME.fullmatch(refused.tool)
             and _REASON.fullmatch(refused.reason)
         ):
-            print(
+            say(
                 f"{_REPORT_PREFIX}tool {refused.tool} of server {refused.server} "
                 f"refused: {refused.reason}",
-                file=stream,
+                stream,
             )
 
 

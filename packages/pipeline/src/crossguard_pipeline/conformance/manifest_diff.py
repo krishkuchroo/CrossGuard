@@ -6,7 +6,10 @@ compared with the head version, and each changed field path is classed
 table names (shrinking an allowlist, adding a protected path, raising a
 requirement). A field the table does not name is compared by equality and any
 difference is loosening; a head manifest that is missing, not UTF-8, not YAML
-or not a valid ``Manifest`` is one loosening at ``document``.
+or not a valid ``Manifest`` is one loosening at ``document``. So is a merge-base
+manifest that is there and is not valid: what it was meant to say cannot be
+told, and neither can what the head takes away from it. A merge base without a
+manifest compares as the contract's defaults.
 
 ``routes`` is compared field by field. Any change of ``routes.framework`` or
 ``routes.rules`` is loosening. ``routes.public`` is a set: an entry the base
@@ -477,16 +480,16 @@ def parse_manifest(data: bytes) -> Manifest | None:
 def compare_manifest_sources(base: bytes | None, head: bytes | None) -> tuple[ManifestChange, ...]:
     """Compare two ``security-arch.yaml`` files as bytes.
 
-    ``base`` is the merge-base file (``None``: absent); one that does not parse
-    or validate compares as ``Manifest()``. ``head`` that is ``None`` (removed)
-    or that ``parse_manifest`` refuses (not UTF-8, not YAML, too large, not a
-    valid manifest) gives exactly one loosening at ``document``, and so does a
-    comparison that exhausts the stack or memory (never an exception).
+    ``base`` is the merge-base file; ``None``, for none, compares as
+    ``Manifest()``. ``head`` that is ``None`` (removed), either file that
+    ``parse_manifest`` refuses (not UTF-8, not YAML, empty, too large, not a
+    valid manifest) and a comparison that exhausts the stack or memory give
+    exactly one loosening at ``document`` (never an exception).
     """
     head_manifest = None if head is None else parse_manifest(head)
-    if head_manifest is None:
+    base_manifest = Manifest() if base is None else parse_manifest(base)
+    if head_manifest is None or base_manifest is None:
         return (ManifestChange(DOCUMENT, _L),)
-    base_manifest = (None if base is None else parse_manifest(base)) or Manifest()
     try:
         return compare_manifests(base_manifest, head_manifest)
     except (RecursionError, MemoryError):

@@ -362,6 +362,7 @@ def wired(
             ),
             pdp_service=PdpService.from_spec if real_pdp else fake_service,
             proxy_service=real_proxy_service if real_proxy else fake_proxy_service,
+            plant_dirs=(str(isolated_home.parent),),
             policy_dir=default_policy_dir(),
             stdout=out,
             stderr=err,
