@@ -20,7 +20,7 @@ import pytest
 from crossguard_contracts import Manifest, match_path
 from crossguard_harness.claude import ClaudeBinary, parse_claude_version
 from crossguard_harness.environment import new_root_session
-from crossguard_harness.gitsource import resolve_git_dirs
+from crossguard_harness.gitsource import find_git_place, resolve_git_dirs
 from crossguard_harness.hook_config import HookConfig
 from crossguard_harness.hook_input import Normalised, normalise, parse_hook_input
 from crossguard_harness.install import create_session_dir
@@ -99,6 +99,7 @@ def gap_config(gap_workspace: str) -> Iterator[HookConfig]:
             protected_files=tuple(manifest.effective_protected_files()),
             egress_allowlist=tuple(profile.egress_allowlist),
             git_path=shutil.which("git"),
+            git_place=find_git_place(gap_workspace, environ=os.environ),
         )
     finally:
         shutil.rmtree(session_dir, ignore_errors=True)

@@ -261,7 +261,9 @@ def build_proxy(
         ),
         policy=policy,
         audit=audit,
-        runner=GitRunner(config.git_path, config.workspace_root, environ=environ),
+        runner=GitRunner(
+            config.git_path, config.workspace_root, place=config.git_place, environ=environ
+        ),
         scanner=(
             scanner
             if scanner is not None

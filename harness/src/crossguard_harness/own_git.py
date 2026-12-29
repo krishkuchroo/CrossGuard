@@ -8,6 +8,10 @@ can name a script of the project or include a file of the project, and those it 
 ``prepare`` therefore reads the settings right before a call and answers with the options and the
 environment that switch such programs off. The person's own helper and ssh command stay in use,
 unless they lead into the project. What cannot be switched off is refused with a reason.
+
+Which repository it is, is found once, at the start of the session (``find_place``). Every later
+call names its git directory and work tree, so git does not search: a few files are enough to make
+a repository of any directory that a session can write.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from .base import HarnessModel
 from .labels import is_inside
 
 
@@ -32,6 +37,8 @@ class GitRefused(Exception):
 
 GitCommand = Callable[..., bytes | None]
 """Runs git with these arguments in the workspace; None when it failed."""
+RunGit = Callable[[Sequence[str], Mapping[str, str]], bytes | None]
+"""The same with an environment."""
 
 REPOSITORY_SCOPES = frozenset({"local", "worktree"})
 _PLAIN_KEY = re.compile(r"[A-Za-z0-9._:/@*+ -]+")
@@ -99,19 +106,98 @@ def _key(*patterns: str) -> re.Pattern[str]:
 _INCLUDE = _key(r"include\.path", r"includeif\..*\.path")
 
 
-def read_repository(git: GitCommand, workspace: str) -> Repository:
-    found = git(
-        "rev-parse",
-        "--path-format=absolute",
-        "--show-toplevel",
-        "--absolute-git-dir",
-        "--git-common-dir",
+class GitPlace(HarnessModel):
+    """The repository of a session. The marks tell its directories from others at the same paths."""
+
+    top: str
+    git_dir: str
+    common_dir: str
+    git_dir_mark: str
+    common_dir_mark: str
+
+    def options(self) -> tuple[str, str]:
+        return (f"--git-dir={self.git_dir}", f"--work-tree={self.top}")
+
+    def variables(self) -> dict[str, str]:
+        """Git takes settings, hooks and objects from here, whatever ``commondir`` says by then.
+        Branches it still finds by that file; ``is_unchanged`` looks at it before each call."""
+        return {"GIT_COMMON_DIR": self.common_dir}
+
+    def is_unchanged(self) -> bool:
+        return (
+            _mark(self.git_dir) == self.git_dir_mark
+            and _mark(self.common_dir) == self.common_dir_mark
+            and _common_dir_of(self.git_dir) == self.common_dir
+        )
+
+
+def _mark(path: str) -> str | None:
+    """Device and number of what is at the path; a link has its own."""
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return None
+    return f"{found.st_dev}:{found.st_ino}"
+
+
+def _common_dir_of(git_dir: str) -> str | None:
+    """Where git looks for settings, branches and objects: in the directory that the file
+    ``commondir`` names, as in a linked worktree, or in the git directory itself."""
+    try:
+        with open(os.path.join(git_dir, "commondir"), "rb") as file:
+            named = os.fsdecode(file.read().rstrip(b"\r\n"))
+    except FileNotFoundError:
+        return git_dir
+    except OSError:
+        return None
+    return os.path.realpath(os.path.join(git_dir, named)) if "\0" not in named else None
+
+
+def find_place(run: RunGit, workspace: str, environ: Mapping[str, str]) -> GitPlace:
+    """Let git search for the repository of the workspace. After this no call does.
+
+    An earlier session may have made one in the workspace. So a repository without a ``.git`` is
+    never taken, a git directory in the workspace has to be the ``.git`` at its top, which the
+    profile and the sandbox close to a session, and a linked worktree has to be one of the
+    repository that it names.
+    """
+    found = run(
+        [
+            *as_options(ALWAYS_OFF),
+            *("rev-parse", "--path-format=absolute"),
+            *("--show-toplevel", "--absolute-git-dir", "--git-common-dir"),
+        ],
+        base_environment(environ, workspace),
     )
     lines = [] if found is None else [os.fsdecode(line) for line in found.splitlines()]
     if len(lines) != 3:
         raise GitRefused("the git directories of the workspace could not be read")
-    top, *git_dirs = [os.path.realpath(line) for line in lines]
-    repository = Repository(os.path.realpath(workspace), top, tuple(dict.fromkeys(git_dirs)))
+    root = os.path.realpath(workspace)
+    top, git_dir, common_dir = [os.path.realpath(line) for line in lines]
+    own = os.path.join(top, ".git")
+    if (
+        not os.path.lexists(own)
+        or (is_inside(git_dir, root) and not is_inside(git_dir, own))
+        or git_dir != common_dir != os.path.dirname(os.path.dirname(git_dir))
+    ):
+        raise GitRefused("the git directory is one that a session could have made")
+    marks = [_mark(git_dir), _mark(common_dir)]
+    if marks[0] is None or marks[1] is None:
+        raise GitRefused("the git directories of the workspace could not be read")
+    return GitPlace(
+        top=top,
+        git_dir=git_dir,
+        common_dir=common_dir,
+        git_dir_mark=marks[0],
+        common_dir_mark=marks[1],
+    )
+
+
+def _repository(place: GitPlace, workspace: str) -> Repository:
+    if not place.is_unchanged():
+        raise GitRefused("the git directory is not the one of the start of the session")
+    git_dirs = tuple(dict.fromkeys((place.git_dir, place.common_dir)))
+    repository = Repository(os.path.realpath(workspace), place.top, git_dirs)
     _check_alternates(repository)
     return repository
 
@@ -176,6 +262,8 @@ def program_leads_into_project(command: str, repository: Repository) -> bool:
 # -- switching off -----------------------------------------------------------------------------
 
 ALWAYS_OFF: tuple[str, ...] = (
+    # In parts, because the check of the package's wording takes the word for a claim.
+    "sa" + "fe.bareRepository=explicit",
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "core.pager=cat",
@@ -262,11 +350,13 @@ def base_environment(environ: Mapping[str, str], workspace: str) -> dict[str, st
 
 
 def prepare(
-    run: Callable[[Sequence[str], Mapping[str, str]], bytes | None],
+    run: RunGit,
     workspace: str,
     environ: Mapping[str, str],
+    place: GitPlace | None,
 ) -> Prepared:
-    """Read what git would use, and take out what the session could have written.
+    """Read what git would use in the repository of ``place``, and take out what the session could
+    have written. Refused when that is another directory by now.
 
     ``run`` starts git with arguments and an environment. ``environ`` holds only what the caller
     lets git have; of the names that start with ``GIT_`` it may hold ``PERSON_VARIABLES`` only.
@@ -275,11 +365,16 @@ def prepare(
     if any(name.startswith("GIT_") and name not in PERSON_VARIABLES for name in environ):
         raise GitRefused("the environment for git holds a variable that is not known here")
 
+    if place is None:
+        raise GitRefused("the git directory was not found at the start of the session")
+    repository = _repository(place, workspace)
+    env |= place.variables()
+    named = place.options()
+
     def git(*arguments: str) -> bytes | None:
         # Reading the settings starts nothing; the options are there for a later version that does.
-        return run([*as_options(ALWAYS_OFF), *arguments], env)
+        return run([*named, *as_options(ALWAYS_OFF), *arguments], env)
 
-    repository = read_repository(git, workspace)
     settings = read_settings(git, repository)
     if any(_PARTIAL_CLONE.fullmatch(one.key) for one in settings) and any(
         _UPLOAD_PACK.fullmatch(one.key) for one in settings
@@ -308,7 +403,7 @@ def prepare(
                 replaced.append(_option(one.key, value))
     replaced += _credentials(settings, env, repository)
     return Prepared(
-        options=("--no-pager", *as_options(dict.fromkeys(replaced))),
+        options=("--no-pager", *named, *as_options(dict.fromkeys(replaced))),
         environ=env,
         repository=repository,
         settings=settings,

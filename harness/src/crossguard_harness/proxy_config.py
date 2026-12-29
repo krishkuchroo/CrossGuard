@@ -17,6 +17,7 @@ from pydantic import Field, ValidationError, model_validator
 from crossguard_contracts import McpServer
 
 from .base import HarnessError, HarnessModel
+from .own_git import GitPlace
 from .paths import write_private_file
 
 PROXY_CONFIG_NAME = "proxy.json"
@@ -57,6 +58,8 @@ class ProxyConfig(HarnessModel):
     manifest_digest: _Digest
     pdp_socket_path: str
     git_path: str | None = None
+    git_place: GitPlace | None = None
+    """The repository, as the launcher found it. Without it no git tool runs."""
     gitleaks_path: str | None = None
     gh_path: str | None = None
     docker_path: str | None = None

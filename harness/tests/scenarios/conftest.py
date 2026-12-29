@@ -27,7 +27,7 @@ from crossguard_contracts import Manifest, McpServer, PolicyMode
 from crossguard_harness.audit_sink import AUDIT_LOG_NAME, SessionAuditSink
 from crossguard_harness.environment import ROOT_SESSION_VAR, new_root_session
 from crossguard_harness.github_api import GitHubApiError, IssueText, PullRequestRef
-from crossguard_harness.gitsource import resolve_git_dirs
+from crossguard_harness.gitsource import find_git_place
 from crossguard_harness.hook import HookResult, run_hook
 from crossguard_harness.install import SessionDir, create_session_dir
 from crossguard_harness.mcp_server import ToolResult
@@ -321,20 +321,21 @@ class ScenarioRig:
         git_path = shutil.which("git")
         assert git_path is not None
         environ = {"PATH": os.environ["PATH"], "HOME": self._user_home}
-        dirs = resolve_git_dirs(self.workspace, environ=environ)
+        place = find_git_place(self.workspace, environ=environ)
         config = ProxyConfig(
             config_version=1,
             session_dir=os.path.realpath(self.session.path),
             workspace_root=self.workspace,
             user_home=self._user_home,
             harness_home=self._harness_home,
-            git_dir=dirs.git_dir,
-            git_common_dir=dirs.common_dir,
+            git_dir=place.git_dir,
+            git_common_dir=place.common_dir,
             root_session=self.token,
             profile="default",
             manifest_digest=MANIFEST_DIGEST,
             pdp_socket_path=self.session.socket_path,
             git_path=git_path,
+            git_place=place,
             gitleaks_path=shutil.which("gitleaks"),
             protected_files=tuple(self.manifest.effective_protected_files()),
             human_approval_paths=tuple(self.manifest.human_approval_paths),
@@ -418,6 +419,7 @@ def make_scenario(
             policy_dir=policy_dir,
             opa_path=opa_path,
             git_path=git_path,
+            git_place=find_git_place(str(scenario_repos.work), environ=os.environ),
             python=sys.executable,
         )
         rig = ScenarioRig(

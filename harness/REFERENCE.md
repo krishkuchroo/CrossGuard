@@ -272,8 +272,8 @@ The harness runs git in the workspace itself, outside the sandbox and with the r
 
 | Who | Call | When |
 | --- | --- | --- |
-| launcher | `rev-parse` (four times), `symbolic-ref`, `cat-file blob` | `init`, `run`, `exec`, `replay`: where the repository is, and the manifest of the default branch |
-| hook | `rev-parse`, `config --list`, `status` | each `Read`, `Grep` and `Glob`: whether the file is tracked and unchanged |
+| launcher | `rev-parse` (three times), `symbolic-ref`, `cat-file blob` | `init`, `run`, `exec`, `replay`: where the repository is, and the manifest of the default branch |
+| hook | `config --list`, `status` | each `Read`, `Grep` and `Glob`: whether the file is tracked and unchanged |
 | proxy | `remote`, `remote get-url`, `rev-parse`, `cat-file -e`, `merge-base`, `log` (twice) | `git_push`, `git_fetch`, `open_pull_request` |
 | proxy, with the person's credentials | `ls-remote`, `fetch`, `push` | the same |
 
@@ -293,6 +293,18 @@ before the call and then:
   by a setting of the repository; `fetch.bundleURI`; `remote.*.uploadpack` in a partial clone.
 - leaves out every directory of the project from `PATH`, and passes no `GIT_*` variable but the person's
   `GIT_SSH_COMMAND`, `GIT_SSH` and `GIT_ASKPASS`.
+
+**Which repository it is, the launcher finds once, before the session.** Every later call names that git
+directory and work tree and sets `safe.bareRepository=explicit`, so git never searches. This matters when
+the workspace lies below the top of its repository: a session that writes `HEAD`, `config`, `objects` and
+`refs` into the workspace has made a repository of it, with settings of its own, and git takes the nearest
+one. Before each call the harness looks whether the git directory and the common directory are the same ones
+(device and number) and whether the file `commondir` still leads from the one to the other; if not, it
+refuses. No session starts when the git directory lies in the workspace and is not the `.git` at its top,
+when there is no `.git` at the top, or when a linked worktree is not one of the repository it names.
+
+`commondir` is looked at right before git starts. If it changes in between, git still takes settings, hooks
+and objects from the right repository, and only the branches from the other one.
 
 When the hook's git is refused, the file counts as untracked and changed, so the session counts as tainted.
 The launcher does not start then. A `git_fetch` or `git_push` that fails says which settings of the repository

@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from crossguard_contracts import Manifest
+from crossguard_harness.gitsource import find_git_place
 from crossguard_harness.hook_config import HookConfig, write_hook_config
 from crossguard_testkit.fixtures import EXAMPLE_MANIFEST
 
@@ -76,6 +77,7 @@ def hook_config(hook_workspace: str, hook_session_dir: str) -> HookConfig:
         protected_files=tuple(manifest.effective_protected_files()),
         egress_allowlist=tuple(profile.egress_allowlist),
         git_path=shutil.which("git"),
+        git_place=find_git_place(hook_workspace, environ=os.environ),
     )
     write_hook_config(config)
     return config

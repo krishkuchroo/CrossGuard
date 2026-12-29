@@ -19,7 +19,7 @@ import pytest
 
 from crossguard_contracts import Manifest, McpServer
 from crossguard_harness.base import HarnessError
-from crossguard_harness.gitsource import resolve_git_dirs
+from crossguard_harness.gitsource import find_git_place, resolve_git_dirs
 from crossguard_harness.install import SessionDir, create_session_dir
 from crossguard_harness.profile import ProfileInputs, SandboxProfile, build_profile
 from crossguard_harness.proxy import PROXY_STATUS_NAME
@@ -340,6 +340,7 @@ def test_prepare_writes_proxy_json_with_the_manifest_lists(
         mcp_config_path=os.path.join(proxy_dir, "mcp.json"),
         socket_path=os.path.join(proxy_dir, "pdp.sock"),
     )
+    place = find_git_place(git_workspace, environ=os.environ)
     config = prepare_proxy_session(
         session=session,
         workspace=git_workspace,
@@ -351,6 +352,7 @@ def test_prepare_writes_proxy_json_with_the_manifest_lists(
         harness_home="/home/someone/.config/crossguard",
         git_dir=git_workspace + "/.git",
         git_common_dir=git_workspace + "/.git",
+        git_place=place,
         git_path="/usr/bin/git",
         gitleaks_path=None,
         gh_path=None,
@@ -359,6 +361,7 @@ def test_prepare_writes_proxy_json_with_the_manifest_lists(
     path = os.path.join(proxy_dir, "proxy.json")
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert read_proxy_config(proxy_dir) == config
+    assert config.git_place == place
     assert config.protected_files == tuple(manifest.effective_protected_files())
     assert "pyproject.toml" in config.protected_files
     assert config.human_approval_paths == ("app/auth/**", "app/crypto/**")
@@ -391,6 +394,7 @@ def test_a_session_path_whose_socket_would_be_too_long_is_refused(
             harness_home="/home/someone/.config/crossguard",
             git_dir=git_workspace + "/.git",
             git_common_dir=git_workspace + "/.git",
+            git_place=None,
             git_path=None,
             gitleaks_path=None,
             gh_path=None,
