@@ -49,14 +49,25 @@ def sanitizer_families(manifest: Manifest | None) -> Mapping[str, frozenset[Sink
     """The trusted sanitizers of the default-branch manifest, each with the
     sink families it makes a value safe for.
 
-    The manifest lists names and has no field that says what a function is
-    for, and a name is no proof of it. So each has no family, and none is
-    confirmed until the contract can say it.
+    The families are the kinds ``trust_anchors.sanitizer_kinds`` states for the
+    name; ``SinkKind`` and ``SinkFamily`` are the same words. A name is no proof
+    of what a function is for, so one without an entry has no family and
+    confirms nothing.
+
+    Anchor: ``manifest`` is the default branch's. A kind the pull request adds
+    to its own manifest is a finding of the comparison and counts here only
+    once it is merged.
     """
     if manifest is None:
         return MappingProxyType({})
-    names = manifest.effective_trust_anchors().trusted_sanitizers
-    return MappingProxyType({name: frozenset[SinkFamily]() for name in names})
+    anchors = manifest.effective_trust_anchors()
+    stated = anchors.sanitizer_kinds
+    return MappingProxyType(
+        {
+            name: frozenset(SinkFamily(kind.value) for kind in stated.get(name, ()))
+            for name in anchors.trusted_sanitizers
+        }
+    )
 
 
 _EVERY_FAMILY: Final = frozenset(SinkFamily)

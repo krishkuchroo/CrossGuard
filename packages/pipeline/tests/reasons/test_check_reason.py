@@ -725,6 +725,7 @@ def _package_sources() -> list[Path]:
         "sinks.py",
         "statement.py",
         "texts.py",
+        "undisturbed.py",
         "unreachable.py",
     ]
     return sources

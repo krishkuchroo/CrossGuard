@@ -325,6 +325,10 @@ def bindings_of(bindings: dict[str, tuple[Binding, ...]], name: str) -> tuple[Bi
     return bindings.get(name, ()) + bindings.get(STAR, ())
 
 
+COMPILED: Final = (".so", ".pyd")
+"""The last ending of a compiled module."""
+
+
 class PythonTree:
     """The ``.py`` files of one checkout, read and parsed on demand.
 
@@ -387,6 +391,20 @@ class PythonTree:
                 None if module is None else scope_bindings(module.body, package=package_of(rel))
             )
         return self._bindings[rel]
+
+    def stands_in(self, folder: str, name: str) -> bool:
+        """Whether ``folder`` holds something this tree does not list and that
+        Python loads under ``name`` before a ``.py`` file or a library: a
+        symbolic link, which may be a package, or a compiled module. A folder
+        that cannot be read counts as one that does."""
+        try:
+            return any(
+                (entry.name == name and entry.is_symlink())
+                or (entry.name.startswith(name + ".") and entry.name.endswith(COMPILED))
+                for entry in (self.root / folder).iterdir()
+            )
+        except OSError:
+            return True
 
     def modules_for(self, parts: Sequence[str]) -> tuple[str, ...]:
         """Files whose module path ends with ``parts``."""
