@@ -66,7 +66,11 @@ is no word of ``PatchCheck`` or ``PatchDetail``."""
 _KNOWN_CHECKS: Final = frozenset({*CHECK_ORDER, NO_FAILED_CHECK})
 _KNOWN_DETAILS: Final = frozenset(detail.value for detail in PatchDetail)
 
-_MAY_SUGGEST: Final = (PatchCheck.ORIGINAL_FINDING, PatchCheck.PROTECTION)
+_MAY_SUGGEST: Final = (
+    PatchCheck.RESCAN,
+    PatchCheck.ORIGINAL_FINDING,
+    PatchCheck.PROTECTION,
+)
 """The checks whose answer can make a patch a suggestion for a person."""
 
 _PASSED = Outcome(True)
@@ -261,9 +265,11 @@ def _tree_checks(
             return False
         trail.step = PatchCheck.RESCAN
         scanned = rescan(ctx, findings, tree, finding, config=options.scan)
-        if not trail.passed(PatchCheck.RESCAN, scanned):
+        if not trail.passed(PatchCheck.RESCAN, scanned) and not scanned.suggestion_only:
             return False
-        return _finding_checks(ctx, finding, tree, trail)
+        # The later checks are made for a patch that is at most a suggestion too:
+        # they can still refuse it, and the person is told what they say.
+        return _finding_checks(ctx, finding, tree, trail) and scanned.passed
     finally:
         if tree is not None:
             tree.close()
@@ -369,8 +375,8 @@ def _built(proposal: PatchProposal, trail: _Trail) -> PatchVerification:
 
     ``accepted``: each of the ten checks is on the list once and passed.
     ``unverified_suggestion``: not accepted, and every check that did not pass
-    is ``patch.original-finding`` or ``patch.protection`` with a detail that is
-    no refusal, and the sandbox was not asked. ``proof_holds``: ``None``
+    is ``patch.rescan``, ``patch.original-finding`` or ``patch.protection`` with
+    a detail that is no refusal, and the sandbox was not asked. ``proof_holds``: ``None``
     when no proof was sent, else whether the proposal is accepted.
     """
     checks = tuple(trail.checks)
@@ -385,7 +391,6 @@ def _built(proposal: PatchProposal, trail: _Trail) -> PatchVerification:
             check.name in _MAY_SUGGEST and Outcome(False, check.detail).suggestion_only
             for check in failed
         )
-        and failed == list(checks[-len(failed) :])
         and PatchCheck.SANDBOX.value not in names
     )
     return PatchVerification(
@@ -453,7 +458,9 @@ def verify_proposals(
     6. ``patch.manifest``: the rules the manifest checks hold a pull request to
        (``check_manifest``), for a finding of every kind.
     7. ``patch.rescan``: Gitleaks, Semgrep and Bandit on the patched tree
-       (``rescan``), with ``options.scan``.
+       (``rescan``), with ``options.scan``. When they report nothing new but the
+       repaired call under another rule (``reported-in-safe-form``), the patch
+       is at most a suggestion, and the next two checks are still made.
     8. ``patch.original-finding``: the re-check of the original finding,
        chosen by the finding's kind: ``recheck_scanner_finding`` or
        ``recheck_route_finding``. For a finding without a reported call it is
@@ -593,13 +600,17 @@ def _sandbox_detail(patch: PatchVerification) -> str | None:
 
 
 def _first_failed(patch: PatchVerification) -> tuple[str, str]:
-    """The name and the detail of a result's first check that is not passed.
-    Of the detail only a word of ``PatchDetail`` is handed on."""
-    for check in patch.checks:
-        if check.passed is not True:
-            known = check.detail in _KNOWN_DETAILS
-            return check.name, check.detail if known else NO_KNOWN_DETAIL
-    return NO_FAILED_CHECK, NO_KNOWN_DETAIL
+    """The name and the detail of a result's first check that is not passed,
+    for a refused one the first that refuses it. Of the detail only a word of
+    ``PatchDetail`` is handed on."""
+    failed = [check for check in patch.checks if check.passed is not True]
+    if not patch.unverified_suggestion:
+        refusing = [c for c in failed if not Outcome(False, c.detail).suggestion_only]
+        failed = refusing or failed
+    if not failed:
+        return NO_FAILED_CHECK, NO_KNOWN_DETAIL
+    first = failed[0]
+    return first.name, first.detail if first.detail in _KNOWN_DETAILS else NO_KNOWN_DETAIL
 
 
 def _counted(counts: Counter[str]) -> tuple[DroppedCount, ...]:

@@ -155,7 +155,7 @@ NET_NEW_ORDER = [
     "patch.sandbox",
     "patch.original-finding",
 ]
-MAY_SUGGEST = {"patch.original-finding", "patch.protection"}
+MAY_SUGGEST = {"patch.rescan", "patch.original-finding", "patch.protection"}
 DIFF_MARKER = "MARKER_DIFF_5521"
 PROOF_MARKER = "MARKER_PROOF_6632"
 TOOL_MARKER = "MARKER_TOOL_7743"
@@ -440,10 +440,9 @@ def _hold(patches: Sequence[PatchVerification], sandbox: FakePatchSandbox) -> No
         assert set(names) <= set(ORDER) and len(names) == len(set(names))
         assert {check.detail for check in patch.checks} <= KNOWN_DETAILS
         failed = [check for check in patch.checks if not check.passed]
-        if patch.unverified_suggestion:
-            assert failed == list(patch.checks[-len(failed) :])
-        else:
-            assert len(failed) <= 1 and failed == [c for c in patch.checks[-1:] if not c.passed]
+        if not patch.unverified_suggestion:
+            assert all(check.detail == "reported-in-safe-form" for check in failed[:-1])
+            assert failed[-1:] == [c for c in patch.checks[-1:] if not c.passed]
         if patch.proof_holds is True:
             assert patch.accepted is True and patch.proof is not None
         if patch.proof is None:
@@ -1572,3 +1571,108 @@ def test_a_repair_of_a_finding_of_the_model_that_touches_a_guard_gets_no_sandbox
     assert _lines(patch)[-1] == ("patch.protection", False, "changes-a-guard")
     assert patch.unverified_suggestion is True and patch.proof is None
     assert sandbox.requests == []
+
+
+# ------------------------------------------------------------------ a shell call as a list
+
+SHELL_HEAD = """import subprocess
+
+
+def show(path):
+    subprocess.run(f"ls -l {path}", shell=True, check=True)
+    return path
+"""
+SHELL_CALL = """subprocess.run(f"ls -l {path}", shell=True, check=True)"""
+
+
+class Shell(Scripted):
+    """Bandit as it answers for a call of ``subprocess``: B602 with a shell, and
+    B603 and B607 for a list."""
+
+    def __call__(self, call: ToolCall) -> RunResult:
+        done = super().__call__(call)
+        if call.argv[0] != "bandit" or call.argv[1:] == ("version",):
+            return done
+        report = json.loads(call.outputs["sarif"].read_text(encoding="utf-8"))
+        (run,) = report["runs"]
+        found: list[tuple[str, str, str, int]] = []
+        for target in (arg for arg in call.argv if arg.startswith("tree/")):
+            for number, line in enumerate((call.cwd / target).read_text().splitlines(), 1):
+                if "subprocess.run(" in line:
+                    shell = "shell=True" in line
+                    rules = (("B602", "HIGH"),) if shell else (("B603", "LOW"), ("B607", "LOW"))
+                    found += [(rule, rating, target, number) for rule, rating in rules]
+        tags = {"tags": ["external/cwe/cwe-78"]}
+        names = sorted({rule for rule, *_ in found}) or ["r"]
+        run["tool"]["driver"]["rules"] = [{"id": rule, "properties": tags} for rule in names]
+        run["results"] = [
+            {
+                "ruleId": rule,
+                "locations": [
+                    {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": target},
+                            "region": {"startLine": number, "endLine": number},
+                        }
+                    }
+                ],
+                "properties": {"issue_severity": rating, "issue_confidence": "HIGH"},
+            }
+            for rule, rating, target, number in found
+        ]
+        call.outputs["sarif"].write_text(json.dumps(report), encoding="utf-8")
+        return RunResult(exit_code=1 if found else 0)
+
+
+def _shell(tmp_path: Path, call: str) -> PatchVerification:
+    ctx = _ctx(tmp_path, {PATH: SHELL_HEAD})
+    options = _options(Shell())
+    findings = stages.scan(ctx, config=options.scan).findings
+    (target,) = _new(findings)
+    assert target.rule_id == "B602"
+    proposal = _proposal(target, SHELL_HEAD.replace(SHELL_CALL, call), before=SHELL_HEAD)
+    sandbox = FakePatchSandbox(PASSING)
+    (patch,) = _stage(ctx, findings, (proposal,), sandbox, options=options)
+    assert sandbox.requests == [] and patch.accepted is False
+    return patch
+
+
+SAFE_FORM = ("patch.rescan", False, "reported-in-safe-form")
+
+
+def test_a_shell_call_turned_into_a_list_is_a_suggestion_and_never_accepted(
+    tmp_path: Path,
+) -> None:
+    patch = _shell(tmp_path, 'subprocess.run(["ls", "-l", "--", path], check=True)')
+    assert patch.unverified_suggestion is True
+    assert [line for line in _lines(patch) if not line[1]] == [SAFE_FORM]
+    assert [check.name for check in patch.checks] == ORDER[:-1]
+    counts = patch_counts([patch])
+    assert counts.unconfirmed_details == (DroppedCount("reported-in-safe-form", 1),)
+
+
+@pytest.mark.parametrize(
+    ("call", "last", "refused"),
+    [
+        # Another program than the ones known to be harmless.
+        (
+            'subprocess.run(["git", "-l", "--", path], check=True)',
+            ("patch.original-finding", False, "cannot-confirm"),
+            True,
+        ),
+        (
+            'subprocess.run(["ls", "-lR", "--", path], check=True)',
+            ("patch.protection", False, "changes-other-code"),
+            False,
+        ),
+    ],
+)
+def test_the_later_checks_still_say_what_they_find(
+    tmp_path: Path, call: str, last: tuple[str, bool, str], refused: bool
+) -> None:
+    patch = _shell(tmp_path, call)
+    assert [line for line in _lines(patch) if not line[1]] == [SAFE_FORM, last]
+    assert patch.unverified_suggestion is not refused
+    if refused:
+        counts = patch_counts([patch])
+        assert counts.refused_details == (DroppedCount(f"{last[0]}:{last[2]}", 1),)

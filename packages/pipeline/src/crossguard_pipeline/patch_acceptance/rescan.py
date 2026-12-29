@@ -4,7 +4,8 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from types import MappingProxyType
 from typing import Final
 
 from crossguard_contracts import Finding, FindingKind, SizeLimits
@@ -34,6 +35,18 @@ its result cannot differ from the head scan's, and this function then needs
 no network."""
 PYTHON_SCANNERS: Final = (Scanner.SEMGREP, Scanner.BANDIT)
 ARTIFACTS: Final = "rescan"
+
+_ARGUMENT_LIST: Final = frozenset({(Scanner.BANDIT.value, "B603"), (Scanner.BANDIT.value, "B607")})
+SAFE_FORMS: Final[Mapping[tuple[str, str], frozenset[tuple[str, str]]]] = MappingProxyType(
+    {
+        (Scanner.BANDIT.value, "B602"): _ARGUMENT_LIST,
+        (Scanner.SEMGREP.value, "crossguard.python.subprocess-shell"): _ARGUMENT_LIST,
+    }
+)
+"""For a rule about a call of ``subprocess`` with a shell, the rules that report
+the same call without one: B603 any such call, B607 a program without its whole
+path. No repair of the call can be without them."""
+LOWEST_RATING: Final = "low"
 
 _PASSED = Outcome(True)
 
@@ -72,11 +85,11 @@ def _overlap(a: tuple[int, int], b: tuple[int, int]) -> bool:
     return a[0] <= b[1] and b[0] <= a[1]
 
 
-def _stand_where_the_head_had_them(
+def _not_where_the_head_had_them(
     results: Sequence[RawResult], before: Sequence[Finding], head: bytes, patched: bytes
-) -> bool:
-    """Whether every result in the patched file stands where a head finding
-    with its fingerprint went (``map_lines``), each head finding counted once.
+) -> list[RawResult]:
+    """The results in the patched file that do not stand where a head finding
+    with their fingerprint went (``map_lines``), each head finding counted once.
 
     A fingerprint holds the lines' text and not their place, so a reported
     call that the patch writes again elsewhere keeps its fingerprint and its
@@ -88,15 +101,40 @@ def _stand_where_the_head_had_them(
         mapped = map_lines(head, patched, (finding.lines.start, finding.lines.end))
         if mapped is not None:
             places.append((finding.fingerprint, mapped))
+    new: list[RawResult] = []
     for result in results:
-        if result.lines is None:
-            return False
-        at = (result.lines[0], max(result.lines))
-        match = next((p for p in places if p[0] == result.fingerprint and _overlap(p[1], at)), None)
+        at = None if result.lines is None else (result.lines[0], max(result.lines))
+        match = next(
+            (p for p in places if at and p[0] == result.fingerprint and _overlap(p[1], at)), None
+        )
         if match is None:
-            return False
-        places.remove(match)
-    return True
+            new.append(result)
+        else:
+            places.remove(match)
+    return new
+
+
+def _is_the_safe_form(
+    new: Sequence[RawResult], finding: Finding, mapped: tuple[int, int] | None
+) -> bool:
+    """Whether everything new is the repaired call itself, under another rule:
+    each result is of a rule ``SAFE_FORMS`` names for the finding's, each such
+    rule once, with the tool's lowest rating and inside the lines the finding's
+    lines became."""
+    rules = SAFE_FORMS.get((finding.tool, finding.rule_id), frozenset())
+    found = [(result.scanner.value, result.rule_id) for result in new]
+    return (
+        mapped is not None
+        and rules.issuperset(found)
+        and len(found) == len(set(found))
+        and all(
+            result.tool_rating.lower() == LOWEST_RATING
+            and result.lines is not None
+            and mapped[0] <= result.lines[0]
+            and max(result.lines) <= mapped[1]
+            for result in new
+        )
+    )
 
 
 def rescan(
@@ -124,9 +162,12 @@ def rescan(
     * the patched file was not handed to Gitleaks, or it is a Python file and
       Semgrep or Bandit gives no positive evidence for it: ``not-analysed``;
     * a fingerprint the three runs hold more often than the run's scanner
-      findings of the three tools, in any file: ``new-finding``;
-    * a result in the patched file that does not stand where a head finding
-      with its fingerprint went: ``new-finding``.
+      findings of the three tools, in any file, or a result in the patched file
+      that does not stand where a head finding with its fingerprint went:
+      ``new-finding``. One case is told apart: when nothing is new but the
+      repaired call itself under a rule ``SAFE_FORMS`` names for the finding's,
+      with the tool's lowest rating, it is ``reported-in-safe-form``. That is no
+      pass. The patch can be a suggestion for a person and is never accepted.
 
     Raw output of these runs can hold lines a model wrote. It is stored
     inside the patched workspace and removed with it; no reference to it is
@@ -191,17 +232,23 @@ def _rescan(
         f for f in findings if f.kind is FindingKind.SCANNER_FINDING and f.tool in tools
     ]
     results = [result for run in runs.values() for result in run.results]
-    before = Counter(f.fingerprint for f in scanned_before)
-    after = Counter(result.fingerprint for result in results)
-    if after - before:
-        return _refused(PatchDetail.NEW_FINDING)
     if ctx.head_dir is None:
         return _refused(PatchDetail.FILE_NOT_SCANNED_AT_HEAD)
-    if not _stand_where_the_head_had_them(
+    head, patched = read_regular(ctx.head_dir, path), read_regular(tree.root, path)
+    new = _not_where_the_head_had_them(
         [result for result in results if result.file == path],
         [f for f in scanned_before if f.file == path],
-        read_regular(ctx.head_dir, path),
-        read_regular(tree.root, path),
-    ):
+        head,
+        patched,
+    )
+    before = Counter(f.fingerprint for f in scanned_before)
+    after = Counter(result.fingerprint for result in results)
+    after.subtract(result.fingerprint for result in new)
+    if +after - before:
         return _refused(PatchDetail.NEW_FINDING)
+    if new:
+        lines = finding.lines
+        mapped = None if lines is None else map_lines(head, patched, (lines.start, lines.end))
+        safe = _is_the_safe_form(new, finding, mapped)
+        return _refused(PatchDetail.REPORTED_IN_SAFE_FORM if safe else PatchDetail.NEW_FINDING)
     return _PASSED

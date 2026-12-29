@@ -404,6 +404,7 @@ adds-code-execution adds-io-call adds-exit-or-test-hook adds-decorator
 adds-scope-statement adds-definition
 adds-suppression changes-trust-anchor
 file-not-scanned-at-head tool-error tool-timeout version-mismatch not-analysed new-finding
+reported-in-safe-form
 no-check-available excluded-form sink-not-found-at-head sink-gone callee-changed
 cannot-confirm route-gone route-still-violates new-route-violation route-check-error
 adds-risky-call
@@ -421,9 +422,10 @@ def test_the_details_are_one_closed_list() -> None:
     assert all(re.fullmatch(r"[a-z]+(-[a-z]+)*", value) for value in values)
 
 
-def test_seven_details_mean_that_no_check_could_confirm() -> None:
+def test_eight_details_mean_that_no_check_could_confirm() -> None:
     unconfirmed = [d.value for d in PatchDetail if Outcome(False, d.value).suggestion_only]
     assert unconfirmed == [
+        "reported-in-safe-form",
         *("no-check-available", "excluded-form", "route-gone"),
         *("changes-a-guard", "changes-the-query", "adds-unlisted-call", "changes-other-code"),
     ]

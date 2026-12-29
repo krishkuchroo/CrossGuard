@@ -571,6 +571,8 @@ _WHY_SUGGESTED: Mapping[str, str] = MappingProxyType(
         "of harmless ones",
         PatchDetail.CHANGES_OTHER_CODE.value: "  - why: it changes more than the reported line "
         "needs",
+        PatchDetail.REPORTED_IN_SAFE_FORM.value: "  - why: a scanner reports the repaired call "
+        "as well, under a rule for calls without a shell, so the next review names it again",
         PatchDetail.NO_CHECK_AVAILABLE.value: "  - why: code has no check for this kind of finding",
         PatchDetail.EXCLUDED_FORM.value: "  - why: the reported call never runs any more, or is "
         "given fixed text",

@@ -81,6 +81,9 @@ class PatchDetail(StrEnum):
     VERSION_MISMATCH = "version-mismatch"
     NOT_ANALYSED = "not-analysed"
     NEW_FINDING = "new-finding"
+    REPORTED_IN_SAFE_FORM = "reported-in-safe-form"
+    """The scanners report the repaired call under another rule of a fixed list
+    (``rescan.SAFE_FORMS``), and nothing else that is new."""
     # original finding
     NO_CHECK_AVAILABLE = "no-check-available"
     """No checker exists: the sink table has no row for a scanner finding's
@@ -142,6 +145,7 @@ NO_CONFIRMING_CHECK: Final = frozenset(
         PatchDetail.NO_CHECK_AVAILABLE.value,
         PatchDetail.EXCLUDED_FORM.value,
         PatchDetail.ROUTE_GONE.value,
+        PatchDetail.REPORTED_IN_SAFE_FORM.value,
         PatchDetail.CHANGES_A_GUARD.value,
         PatchDetail.CHANGES_THE_QUERY.value,
         PatchDetail.ADDS_UNLISTED_CALL.value,
@@ -151,8 +155,9 @@ NO_CONFIRMING_CHECK: Final = frozenset(
 """The details that are no refusal of the patch itself: no check of this
 package could confirm it. The first three are of ``patch.original-finding``:
 ``excluded-form`` is a scanner finding's, ``route-gone`` a route finding's, and
-``no-check-available`` either's. The other four are all those of
-``patch.protection``. Every other detail of every check is a refusal."""
+``no-check-available`` either's. ``reported-in-safe-form`` is of
+``patch.rescan``. The other four are all those of ``patch.protection``. Every
+other detail of every check is a refusal."""
 
 
 @dataclass(frozen=True)
@@ -179,5 +184,6 @@ class Outcome:
         every earlier check passed the proposal is at most an unverified
         suggestion for people, D-16); and anything else, which is a refusal
         (neither accepted nor a suggestion). It is false for every outcome of
-        every check but the two re-checks and ``check_protection``."""
+        every check but the two re-checks, ``check_protection`` and one detail
+        of ``rescan``."""
         return not self.passed and str(self.detail) in NO_CONFIRMING_CHECK

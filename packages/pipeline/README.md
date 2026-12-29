@@ -45,6 +45,8 @@ A diff that code built is checked like any other: it has to pass every acceptanc
 
 Every other patch is a suggestion for a person, with the reason in the summary: it changes a guard, changes the query, adds a call that is not on the list, or changes other code. No agent gets it, and the tests are not run on it.
 
+**A shell call turned into an argument list is a suggestion at most.** Bandit reports the new form as well, as B603 and, for a program without its whole path, B607. For a finding of B602 or of the package's own rule for a shell, the re-scan tells these two apart from other new findings when they are about the repaired call, once each and with Bandit's lowest rating. Any other new finding still refuses the patch.
+
 Known limits:
 
 - Good repairs become suggestions as well: a `return` that is part of the fix, a condition added to a query, a `try` around a conversion, a helper of the project that is called.
