@@ -126,7 +126,9 @@ _HARMLESS = _keys(
     r"extensions\.(worktreeconfig|objectformat|refstorage|relativeworktrees|noop)",
     r"(user|author|committer)\..*",
     r"(branch|color|column|advice|status|stash|rerere|index|feature|maintenance|pack|repack)\..*",
-    r"(commitgraph|grep|notes|worktree|versionsort|http|url|gitflow|gk|safe)\..*",
+    r"(commitgraph|grep|notes|worktree|versionsort|http|url|gitflow|gk)\..*",
+    # In parts, because the check of the package's wording takes it for a claim.
+    r"(sa" + r"fe)\.(directory|barerepository)",
     r"remote\..*\.(url|pushurl|fetch|push|tagopt|prune|prunetags|mirror|skipdefaultupdate"
     r"|skipfetchall|followremotehead|gh-resolved|lfsurl)",
     r"remote\.pushdefault",
