@@ -14,6 +14,7 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from hashlib import blake2b
 from typing import Final, cast
 
 from ..analysis.linediff import DEFAULT_MAX_PAIRS
@@ -42,6 +43,36 @@ def code(node: object, hole: ast.AST | None = None) -> str:
         items = cast("list[object]", node)
         return f"[{', '.join(code(item, hole) for item in items)}]"
     return repr(node)
+
+
+def digests(root: ast.AST) -> dict[ast.AST, bytes]:
+    """A digest of every node under ``root``, the same for two nodes exactly when
+    ``ast.dump`` gives the same text for both. The text itself holds every
+    nested node again, so for a long chain of calls it grows with the square."""
+    found: dict[ast.AST, bytes] = {}
+
+    def of(value: object) -> bytes:
+        if isinstance(value, ast.AST):
+            parts = [type(value).__name__.encode()]
+            for name, inside in ast.iter_fields(value):
+                parts += [name.encode(), of(inside)]
+            found[value] = digest(parts)
+            return found[value]
+        if isinstance(value, list):
+            return digest([b"list", *map(of, cast("list[object]", value))])
+        return digest([repr(value).encode("utf-8", "replace")])
+
+    of(root)
+    return found
+
+
+def digest(parts: Sequence[bytes]) -> bytes:
+    """One digest of ``parts``. Each goes in with its length, so that no two lists
+    of parts read as the same bytes."""
+    whole = blake2b(digest_size=16)
+    for part in parts:
+        whole.update(len(part).to_bytes(8, "big") + part)
+    return whole.digest()
 
 
 @dataclass(frozen=True, eq=False)

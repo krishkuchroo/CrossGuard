@@ -120,6 +120,8 @@ class PatchDetail(StrEnum):
     CHANGES_OTHER_CODE = "changes-other-code"
     CHANGES_A_COMMENT = "changes-a-comment"
     """A comment is gone, or one that a tool reads is new, gone or moved."""
+    TOO_MUCH_TO_COMPARE = "too-much-to-compare"
+    """The comparison would cost more than its cap allows, so it was not made."""
     # target (written by the stage)
     NOT_ONE_TARGET = "not-one-target"
     UNKNOWN_FINDING = "unknown-finding"
@@ -153,13 +155,14 @@ NO_CONFIRMING_CHECK: Final = frozenset(
         PatchDetail.ADDS_UNLISTED_CALL.value,
         PatchDetail.CHANGES_OTHER_CODE.value,
         PatchDetail.CHANGES_A_COMMENT.value,
+        PatchDetail.TOO_MUCH_TO_COMPARE.value,
     }
 )
 """The details that are no refusal of the patch itself: no check of this
 package could confirm it. The first three are of ``patch.original-finding``:
 ``excluded-form`` is a scanner finding's, ``route-gone`` a route finding's, and
 ``no-check-available`` either's. ``reported-in-safe-form`` is of
-``patch.rescan``. The other five are all those of ``patch.protection``. Every
+``patch.rescan``. The other six are all those of ``patch.protection``. Every
 other detail of every check is a refusal."""
 
 

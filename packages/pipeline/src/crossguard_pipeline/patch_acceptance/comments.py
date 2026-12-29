@@ -77,7 +77,7 @@ class _Places:
     both files when the statement is."""
 
     def __init__(self, items: Sequence[Item]) -> None:
-        self._spans: list[tuple[int, int, int]] = []
+        spans: list[tuple[int, int, int]] = []
         """First line, last line and index of each statement, or of the head
         of a compound one."""
         counted: Counter[tuple[object, ...]] = Counter()
@@ -90,18 +90,20 @@ class _Places:
             body: list[ast.stmt] = getattr(item.node, "body", [])
             if body:
                 last = max(first, min(last, body[0].lineno - 1))
-            self._spans.append((first, last, index))
-        self._spans.sort()
+            spans.append((first, last, index))
+        self._spans = sorted(spans)
+        # The innermost statement on a line starts last.
+        self._on = {line: span for span in self._spans for line in range(span[0], span[1] + 1)}
 
     def of(self, comment: _Comment) -> tuple[object, ...]:
         """The statement a comment stands on; for one that has its line for
         itself between statements, the next one and its own column."""
-        around = [span for span in self._spans if span[0] <= comment.line <= span[1]]
-        if not around:
+        around = self._on.get(comment.line)
+        if around is None:
             at = bisect_left(self._spans, (comment.line, 0, 0))
             following = self._names[self._spans[at][2]] if at < len(self._spans) else None
             return (following, comment.column)
-        first, last, index = max(around)
+        first, last, index = around
         # In a statement of several lines a tool reads the line, not the statement.
         return (self._names[index], last - first, comment.line - first, comment.alone)
 

@@ -10,13 +10,14 @@ the patch is a suggestion that a person reads.
 What a patch may do:
 
 * repair the reported call, when it still is the same query, command or
-  document (``samecall``), with the assignments its text was built in;
+  document (``samecall``), with the assignments its text was built in, and
+  add a comment in plain words (``comments``). For a scanner's finding that is
+  all;
 * for a finding of the model's own, bind the values of a query on the reported
   line, or replace its value by a fixed pair of ``pairs``;
 * bind a new name to a value made of listed calls;
 * add a check that ends in an exception or an error answer with fixed words;
-* add a dependency of a kind the project has to a route;
-* add a comment in plain words (``comments``).
+* add a dependency of a kind the project has to a route.
 
 A name the file has keeps its value: a call that is on no list may be a check,
 and what it was given and what is used afterwards must stay the same.
@@ -31,6 +32,7 @@ import ast
 import tokenize
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from itertools import islice
 from typing import Final
 
 from ..reasons.bindings import NESTED_SCOPE, LocalNames, assigned, bound_names, root_name
@@ -38,16 +40,22 @@ from ..reasons.sinks import ModuleNames, Sink
 from .comments import keeps_the_comments
 from .outcome import Outcome, PatchDetail
 from .pairs import PAIR_MODULES, same_but_a_pair
-from .samecall import CallReader, reader_of, same_call, same_query
+from .samecall import CallReader, TooMuch, reader_of, same_call, same_query
 from .statements import Function, Item, code, compare, items_of
 
 _WORST_FIRST: Final = (
     PatchDetail.CHANGES_A_GUARD,
+    PatchDetail.TOO_MUCH_TO_COMPARE,
     PatchDetail.CHANGES_THE_QUERY,
     PatchDetail.ADDS_UNLISTED_CALL,
     PatchDetail.CHANGES_OTHER_CODE,
     PatchDetail.CHANGES_A_COMMENT,
 )
+
+MAX_FILE_NODES: Final = 100_000
+"""How large a file may be to be compared, in nodes of its tree. The largest
+module of the standard library has 42,000. The author of a pull request writes the
+file, and a patch for it is not worth minutes of a run."""
 
 _GUARDS: Final = frozenset(
     {
@@ -183,6 +191,7 @@ class _Judge:
         self._known = {node.id for node in nodes if isinstance(node, ast.Name)}
         self._known |= {name for node in nodes for name in bound_names(node)}
         """Every name the head file reads or binds, anywhere."""
+        self._reads_all_names = not self._known.isdisjoint(_ALL_NAMES)
         self._imported = {
             name
             for node in nodes
@@ -291,9 +300,14 @@ class _Judge:
             # A name of a class or a module is read by others, a framework too.
             return PatchDetail.CHANGES_A_GUARD
         word = self.plain(value)
-        if name in self._known or not self._known.isdisjoint(_ALL_NAMES):
+        if name in self._known or self._reads_all_names:
             return word or PatchDetail.CHANGES_OTHER_CODE
         return word
+
+    def is_read_by_all_names(self, item: Item) -> bool:
+        """Whether ``item`` binds a name that is new to a file with ``locals()`` or
+        the like, which reads it."""
+        return self._reads_all_names and self._known.isdisjoint(bound_names_in(item.node))
 
     # --- statements ---
 
@@ -462,14 +476,25 @@ class _Judge:
         one, two = _the_query(a, names[0]), _the_query(b, names[1])
         if one is not None and two is not None:
             same = code(a, one.call) == code(b, two.call)
-            same = same and code(one.call.func) == code(two.call.func) and same_query(one, two)
-            return None if same else PatchDetail.CHANGES_THE_QUERY
+            same = same and code(one.call.func) == code(two.call.func)
+            try:
+                return None if same and same_query(one, two) else PatchDetail.CHANGES_THE_QUERY
+            except TooMuch:
+                return PatchDetail.TOO_MUCH_TO_COMPARE
         calls = {code(node.func) for node in ast.walk(a) if isinstance(node, ast.Call)}
         added = [n for n in ast.walk(b) if isinstance(n, ast.Call) and code(n.func) not in calls]
         word = self.lost(old)
         if word is PatchDetail.CHANGES_OTHER_CODE and not all(map(self._only_computes, added)):
             return PatchDetail.ADDS_UNLISTED_CALL
         return word
+
+
+def _is_larger(module: ast.Module, nodes: int) -> bool:
+    return next(islice(ast.walk(module), nodes, None), None) is not None
+
+
+def bound_names_in(node: ast.AST) -> set[str]:
+    return {name for inside in ast.walk(node) for name in bound_names(inside)}
 
 
 def _has_unseen_text(node: ast.AST) -> bool:
@@ -531,13 +556,14 @@ def check_protection(
     sinks: tuple[Sink, Sink] | None,
     dependencies: frozenset[str] = frozenset(),
     own_modules: frozenset[str] = frozenset(),
+    extras: bool,
 ) -> Outcome:
     """Whether every difference between the two files is on the list this
-    module's docstring gives. It passes, or its detail is one of five words,
+    module's docstring gives. It passes, or its detail is one of six words,
     the first that holds of: ``changes-a-guard`` (a decorator, the head of a
     definition, a ``return``, a ``raise``, a removed call whose result nobody
     uses, a test, a value a test reads, or a statement on the other side of
-    another one or under another test), ``changes-the-query``,
+    another one or under another test), ``too-much-to-compare``, ``changes-the-query``,
     ``adds-unlisted-call``, ``changes-other-code``, ``changes-a-comment``.
     None of them refuses the patch (``Outcome.suggestion_only``).
 
@@ -548,6 +574,13 @@ def check_protection(
     Without it the statement on ``lines`` may change as ``other_value`` says.
     ``dependencies`` are the last names of the dependencies the manifest knows,
     and ``own_modules`` those of ``LISTED_MODULES`` that the project has itself.
+
+    ``extras`` says whether the patch may bring something new beside the reported
+    line: a check, a name, a dependency. That can be the repair of a finding of
+    the model's own or about a route. For a scanner's finding code knows what
+    the repair is, the reported call and the assignments it is read through. All
+    else is ``changes-other-code`` at least: a check that is new may end the
+    request before what stands below it, and a name may empty what is read next.
 
     Compared is what is there, not how many: a check that is replaced by another
     one is gone. Order counts too, so a check moved behind what it protects is
@@ -560,8 +593,12 @@ def check_protection(
     nothing about how it is compared.
     """
     try:
-        return _check(path, (head, patched), sources, lines, sinks, dependencies, own_modules)
-    except (RecursionError, ValueError, SyntaxError, tokenize.TokenError):
+        return _check(
+            path, (head, patched), sources, lines, sinks, dependencies, own_modules, extras
+        )
+    except RecursionError:
+        return Outcome(False, PatchDetail.TOO_MUCH_TO_COMPARE.value)
+    except (ValueError, SyntaxError, tokenize.TokenError):
         return Outcome(False, PatchDetail.CHANGES_OTHER_CODE.value)
 
 
@@ -573,13 +610,16 @@ def _check(
     sinks: tuple[Sink, Sink] | None,
     dependencies: frozenset[str],
     own_modules: frozenset[str],
+    extras: bool,
 ) -> Outcome:
     head, patched = modules
+    if any(_is_larger(module, MAX_FILE_NODES) for module in modules):
+        return Outcome(False, PatchDetail.TOO_MUCH_TO_COMPARE.value)
     holes = (None, None) if sinks is None else (sinks[0].call, sinks[1].call)
     before, after = items_of(head, holes[0]), items_of(patched, holes[1])
     changes = compare(before, after)
     if changes is None:
-        return Outcome(False, PatchDetail.CHANGES_OTHER_CODE.value)
+        return Outcome(False, PatchDetail.TOO_MUCH_TO_COMPARE.value)
     names = ModuleNames(patched, path)
     judge = _Judge(before, head, names, dependencies, own_modules)
     words: list[PatchDetail] = [PatchDetail.CHANGES_A_GUARD] if changes.moved else []
@@ -590,9 +630,13 @@ def _check(
     used: tuple[list[ast.stmt], list[ast.stmt]] = ([], [])
     if sinks is not None:
         readers = reader_of(sinks[0]), reader_of(sinks[1])
-        if not same_call(*sinks, *readers):
-            query = sinks[0].family.value == "sql"
-            words.append(PatchDetail.CHANGES_THE_QUERY if query else PatchDetail.CHANGES_OTHER_CODE)
+        try:
+            if not same_call(*sinks, *readers):
+                query = sinks[0].family.value == "sql"
+                changed = PatchDetail.CHANGES_THE_QUERY if query else PatchDetail.CHANGES_OTHER_CODE
+                words.append(changed)
+        except TooMuch:
+            words.append(PatchDetail.TOO_MUCH_TO_COMPARE)
         used = readers[0].used, readers[1].used
     new = list(changes.new)
     # An assignment the query was built in is read by the query alone, so no
@@ -600,7 +644,8 @@ def _check(
     for item in changes.gone:
         if any(item.node is node for node in used[0]):
             continue
-        twin = next((other for other in new if judge.stronger(item, other)), None)
+        stronger = (other for other in new if extras and judge.stronger(item, other))
+        twin = next(stronger, None)
         if twin is not None:
             new.remove(twin)
             continue
@@ -618,9 +663,12 @@ def _check(
         if isinstance(item.node, ast.If) and judge.leaves(item.node.test)
     }
     for item in new:
-        if any(item.node is node for node in used[1]):
-            continue
         word = judge.brought(item, checks)
+        if any(item.node is node for node in used[1]):
+            # Its value was compared with the head's. Only its name can say more.
+            word = word if judge.is_read_by_all_names(item) else None
+        elif not extras:
+            word = word or PatchDetail.CHANGES_OTHER_CODE
         words += [word] if word is not None else []
     return _worst(words)
 

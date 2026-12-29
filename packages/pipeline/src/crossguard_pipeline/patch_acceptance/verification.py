@@ -200,6 +200,7 @@ def _finding_checks(ctx: ReviewContext, finding: Finding, tree: PatchedTree, tra
         sinks=calls,
         dependencies=_dependencies(ctx),
         own_modules=_own_modules(ctx, tree),
+        extras=not scanner,
     )
     # Written also for a patch that is a suggestion already, so that the person is
     # told what else it changes.

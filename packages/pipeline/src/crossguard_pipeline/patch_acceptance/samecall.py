@@ -25,22 +25,26 @@ import re
 import shlex
 import string
 from collections.abc import Sequence
-from typing import Final, cast
+from typing import Final, NamedTuple, cast
 
 from ..reasons.bindings import NESTED_SCOPE, LocalNames, bound_names
 from ..reasons.sinks import ModuleNames, Sink, SinkFamily
 from ..reasons.statement import PLACEHOLDER
 from ..reasons.texts import scope_of
 from .pairs import are_twins, is_a_limit, reads_as_the_safe_loader
-from .statements import Function, code
+from .positions import Hole, pieces_of_the_query
+from .statements import Function, code, digest, digests
 
 Piece = str | ast.expr
 _Value = tuple[str, ...]
 
 MAX_DEPTH: Final = 50
+MAX_NODES: Final = 2_000_000
+"""How many nodes of the file one call's values may be compared with. The author
+of a pull request writes the file, and each value is held against all that runs
+between its text and the call."""
 _FORMAT: Final = re.compile(r"%(?:%|[sd])")
 _PARAMETERS: Final = frozenset({"params", "parameters", "vars", "args"})
-_CASTS: Final = frozenset({"str", "int", "float"})
 _SHELL_READS: Final = frozenset("|&;<>()$`\\*?[]#~!{}\n")
 _LOOPS: Final = (ast.For, ast.AsyncFor, ast.While)
 _OTHER_CODE_RUNS: Final = (
@@ -57,6 +61,10 @@ _READS_ONLY: Final = frozenset({"str", "int", "float", "len", "isinstance"})
 
 class _CannotRead(Exception):
     """The text of an expression cannot be told from its value."""
+
+
+class TooMuch(Exception):
+    """The comparison costs more than ``MAX_NODES`` allows."""
 
 
 def _start(node: ast.AST) -> tuple[int, int]:
@@ -93,6 +101,10 @@ class CallReader:
         self._read_at: dict[ast.expr, ast.AST] = {}
         """Where the value of a piece is read: the call, or a statement of ``used``."""
         self._given_at: ast.AST = call
+        self._looked_at = 0
+        self._after: dict[ast.AST, list[ast.AST]] = {}
+        self._is_own: dict[str, bool] = {}
+        self._digests: dict[ast.AST, bytes] = {}
 
     def _bound(self, name: ast.Name, at: ast.AST) -> tuple[ast.expr, ast.stmt] | None:
         if self._local is None or len(self._local.loads(name.id)) != 1:
@@ -137,7 +149,18 @@ class CallReader:
 
     # --- when a value is read ---
 
+    def _look_at(self, nodes: int) -> None:
+        self._looked_at += nodes
+        if self._looked_at > MAX_NODES:
+            raise TooMuch
+
     def _between(self, at: ast.AST) -> list[ast.AST]:
+        if at not in self._after:
+            self._after[at] = self._read_between(at)
+        self._look_at(len(self._after[at]))
+        return self._after[at]
+
+    def _read_between(self, at: ast.AST) -> list[ast.AST]:
         """What may run after the statement ``at`` and before the call is made,
         in the order it is written. ``at`` stands above the call in the same list of
         statements, or above the statement of that list that holds the call
@@ -147,9 +170,10 @@ class CallReader:
         while above[-1] in parents:
             above.append(parents[above[-1]])
         block = _block(parents[at], at)
+        holds = set(above)
         found: list[ast.AST] = []
         for statement in block[block.index(at) + 1 :]:
-            if statement not in above:
+            if statement not in holds:
                 found += ast.walk(statement)
                 continue
             inside = above[: above.index(statement) + 1]
@@ -171,20 +195,26 @@ class CallReader:
         """Whether only the function itself binds ``name``, no function inside it
         reads it, and no other name of it stands for the same object: a call that
         is not given the name can then not change what it stands for."""
+        if name not in self._is_own:
+            self._is_own[name] = self._read_own(name)
+        return self._is_own[name]
+
+    def _read_own(self, name: str) -> bool:
         around: ast.AST = self.call
         while around in self.names.parents and not isinstance(around, NESTED_SCOPE):
             around = self.names.parents[around]
         if not isinstance(around, Function):
             return False
-        nodes = list(ast.walk(around))
-        inner = {
-            n
-            for scope in nodes
-            if scope is not around and isinstance(scope, NESTED_SCOPE)
-            for n in ast.walk(scope)
-        }
-        if any(isinstance(n, ast.Name) and n.id == name for n in inner):
-            return False
+        nodes: list[ast.AST] = []
+        left = [(node, False) for node in ast.iter_child_nodes(around)]
+        while left:
+            node, inner = left.pop()
+            nodes.append(node)
+            inner = inner or isinstance(node, NESTED_SCOPE)
+            if inner and isinstance(node, ast.Name) and node.id == name:
+                return False
+            left += [(child, inner) for child in ast.iter_child_nodes(node)]
+        self._look_at(len(nodes))
         if any(isinstance(n, ast.Global | ast.Nonlocal) and name in n.names for n in nodes):
             return False
         loads = (n for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
@@ -201,16 +231,18 @@ class CallReader:
             return False
         return isinstance(above, ast.Assign | ast.AnnAssign | ast.NamedExpr)
 
-    def _without_casts(self, piece: ast.expr) -> ast.expr:
+    def _without_str(self, piece: ast.expr) -> ast.expr:
+        """``piece`` without ``str`` around it: a driver takes the value itself.
+        ``int`` stays, since it raises for what is no number."""
         while isinstance(piece, ast.Call) and len(piece.args) == 1 and not piece.keywords:
-            if not any(self.names.builtin(piece.func, cast) for cast in _CASTS):
+            if not self.names.builtin(piece.func, "str"):
                 break
             piece = piece.args[0]
         return piece
 
     def since(self, piece: ast.expr) -> str:
         """What may have changed the value of ``piece`` between the place it is
-        read and the call, as text; empty for nothing.
+        read and the call, as a digest; empty for nothing.
 
         A name of the function's own changes when it is bound, and its object when
         a call is given it. Everything else, an attribute, an item, a name of the
@@ -218,22 +250,40 @@ class CallReader:
         at = self._read_at.get(piece, self.call)
         if at is self.call:
             return ""
-        nodes = list(ast.walk(self._without_casts(piece)))
+        nodes = list(ast.walk(self._without_str(piece)))
         names = {node.id for node in nodes if isinstance(node, ast.Name)}
         plain = all(isinstance(n, ast.Name | ast.expr_context | ast.Constant) for n in nodes)
         plain = plain and all(self._own(name) for name in names)
-        found: list[str] = []
-        for node in self._between(at):
+        between = self._between(at)
+        given = self._that_name(names, between)
+        found = b""
+        for node in between:
             head = _head(node)
             stores = isinstance(node, ast.Attribute | ast.Subscript) and not isinstance(
                 node.ctx, ast.Load
             )
             runs = isinstance(node, _OTHER_CODE_RUNS) and not self._reads_only(node)
-            given = {n.id for part in head for n in ast.walk(part) if isinstance(n, ast.Name)}
-            changes = (stores or runs) and (not plain or not names.isdisjoint(given))
+            changes = (stores or runs) and (not plain or not given.isdisjoint(head))
             if changes or not names.isdisjoint(bound_names(node)):
-                found += map(ast.dump, head)
-        return " ".join(found)
+                for part in head:
+                    found = digest([found, self._written(part)])
+        return found.hex()
+
+    def _that_name(self, names: set[str], nodes: Sequence[ast.AST]) -> set[ast.AST]:
+        """Every node that holds one of ``names``, of ``nodes`` and above them."""
+        found: set[ast.AST] = set()
+        for node in nodes:
+            above: ast.AST | None = node
+            if isinstance(node, ast.Name) and node.id in names:
+                while above is not None and above not in found:
+                    found.add(above)
+                    above = self.names.parents.get(above)
+        return found
+
+    def _written(self, node: ast.AST) -> bytes:
+        if node not in self._digests:
+            self._digests |= digests(node)
+        return self._digests[node]
 
     def _reads_only(self, node: ast.AST) -> bool:
         return isinstance(node, ast.Call) and any(
@@ -301,14 +351,14 @@ class CallReader:
 
     def held(self, pieces: Sequence[Piece]) -> _Value:
         """``pieces`` with neighbouring strings joined, and without the casts
-        around a value: a driver binds a number as well as its text."""
+        around a value (``_without_str``)."""
         parts: list[str] = []
         text = ""
         for piece in pieces:
             if isinstance(piece, str):
                 text += piece
                 continue
-            since, piece = self.since(piece), self._without_casts(piece)
+            since, piece = self.since(piece), self._without_str(piece)
             parts += [repr(text), code(piece)] if text else [code(piece)]
             parts += [since] if since else []
             text = ""
@@ -341,8 +391,7 @@ class CallReader:
             return found
         raise _CannotRead
 
-    def query(self, text: ast.expr) -> list[str | _Value]:
-        """The statement as its words and the values between them."""
+    def query(self, text: ast.expr) -> Query:
         given = self.parameters()
         found = _Statement(self, given)
         for piece in self.pieces(text):
@@ -354,6 +403,25 @@ class CallReader:
 
     def others(self, left_out: frozenset[str]) -> dict[str | None, str]:
         return {k.arg: code(k.value) for k in self.call.keywords if k.arg not in left_out}
+
+
+class Query(NamedTuple):
+    """A statement as its words and the values between them."""
+
+    parts: list[str | _Value]
+    holes: list[Hole]
+    """How each value gets there."""
+    pieces: list[bool]
+    """Whether what is put there may be more than one value."""
+
+    def with_values_bound(self, patched: Query) -> bool:
+        """Whether ``patched`` is the same query, with values bound that this one
+        puts into its text. A value that was bound stays so, and a piece of the
+        query stays in the text."""
+        return self.parts == patched.parts and all(
+            before is after or (after is Hole.BOUND and before is not Hole.BOUND and not piece)
+            for before, after, piece in zip(self.holes, patched.holes, self.pieces, strict=True)
+        )
 
 
 class _Statement:
@@ -369,6 +437,7 @@ class _Statement:
         self._quote = ""
         self._quoted: list[Piece] = []
         self._found: list[str | _Value] = []
+        self._holes: list[Hole] = []
 
     def text(self, text: str) -> None:
         at = 0
@@ -402,18 +471,20 @@ class _Statement:
             inside = "".join(piece for piece in self._quoted if isinstance(piece, str))
             self._words += f"{self._quote}{inside}{self._quote}"
         else:
-            self._put(self._reader.held(self._quoted))
+            kind = Hole.QUOTED if self._quote == "'" else Hole.PLAIN
+            self._put(self._reader.held(self._quoted), kind)
         self._quote, self._quoted = "", []
 
-    def _put(self, value: _Value) -> None:
+    def _put(self, value: _Value, kind: Hole) -> None:
         self._found += [self._words, value]
+        self._holes.append(kind)
         self._words = ""
 
     def hole(self, piece: ast.expr) -> None:
         if self._quote:
             self._quoted.append(piece)
         else:
-            self._put(self._reader.held([piece]))
+            self._put(self._reader.held([piece]), Hole.PLAIN)
 
     def _place(self, mark: str) -> None:
         name = mark[2:-2] if mark.startswith("%(") else mark[1:] if mark[0] == ":" else ""
@@ -421,15 +492,15 @@ class _Statement:
             if name not in self._given:
                 raise _CannotRead
             self._used.append(name)
-            self._put(self._reader.value(self._given[name]))
+            self._put(self._reader.value(self._given[name]), Hole.BOUND)
             return
         number = len(self._used)
         if name or self._given is None or number >= len(self._given):
             raise _CannotRead
         self._used.append(number)
-        self._put(self._reader.value(self._given[number]))
+        self._put(self._reader.value(self._given[number]), Hole.BOUND)
 
-    def done(self) -> list[str | _Value]:
+    def done(self) -> Query:
         given = self._given
         if self._quote or (given is not None and len(set(self._used)) != len(given)):
             raise _CannotRead
@@ -439,7 +510,9 @@ class _Statement:
             if any(isinstance(node, _OTHER_CODE_RUNS) for node in nodes):
                 raise _CannotRead
         found = [*self._found, self._words.rstrip().removesuffix(";")]
-        return [part.strip() if isinstance(part, str) else part for part in found]
+        parts = [part.strip() if isinstance(part, str) else part for part in found]
+        texts = [part for part in found if isinstance(part, str)]
+        return Query(parts, self._holes, pieces_of_the_query(texts, self._holes))
 
 
 def same_query(head: CallReader, patched: CallReader) -> bool:
@@ -447,8 +520,10 @@ def same_query(head: CallReader, patched: CallReader) -> bool:
     try:
         if not head.call.args or not patched.call.args:
             return False
-        same = head.query(head.call.args[0]) == patched.query(patched.call.args[0])
-        return same and head.others(_PARAMETERS) == patched.others(_PARAMETERS)
+        before, after = head.query(head.call.args[0]), patched.query(patched.call.args[0])
+        return before.with_values_bound(after) and head.others(_PARAMETERS) == patched.others(
+            _PARAMETERS
+        )
     except (_CannotRead, ValueError, RecursionError):
         return False
 

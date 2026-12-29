@@ -9,9 +9,11 @@ confirmed: it is at most an unverified suggestion.
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import difflib
 import logging
+import tracemalloc
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -40,6 +42,8 @@ from crossguard_pipeline.patch_acceptance import (
     recheck_scanner_finding,
 )
 from crossguard_pipeline.patch_acceptance import recheck as recheck_module
+from crossguard_pipeline.patch_acceptance.recheck import adds_a_risky_call
+from crossguard_pipeline.patch_acceptance.statements import digest, digests
 from crossguard_pipeline.reasons import SINK_TABLE
 from crossguard_pipeline.scanning import digest_text, fingerprint
 from crossguard_testkit import examples
@@ -456,6 +460,61 @@ def test_a_twin_is_the_librarys_own_and_as_the_library_ships_it(tmp_path: Path) 
     bound = TWINS.replace("MODES", "ast = MODES")
     found = _twin(tmp_path / "bound", "eval(text)", "ast.literal_eval(text)", head=bound)
     assert found == _refused("sink-gone")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'setattr(sys.modules["yaml"], "safe_load", yaml.unsafe_load)',
+        'setattr(sys.modules["ast"], "literal_eval", print)',
+        "yaml.safe_load = yaml.unsafe_load",
+        "ast.literal_eval = yaml.unsafe_load",
+        'vars(ast)["literal_eval"] = print',
+    ],
+)
+def test_a_file_that_may_change_the_library_has_no_twin(tmp_path: Path, line: str) -> None:
+    head = TWINS.replace("import ast\n", "import ast\nimport sys\n").replace(
+        "MODES = ast.parse('1')", line
+    )
+    old, new = (
+        ("eval(text)", "ast.literal_eval(text)")
+        if "literal" in line
+        else ("yaml.load(text)", "yaml.safe_load(text)")
+    )
+    outcome = _twin(tmp_path, old, new, head=head)
+    assert not outcome.passed and not outcome.suggestion_only
+
+
+def test_the_calls_of_a_file_are_compared_without_writing_each_out() -> None:
+    lines = "".join(f"    a{n}" + ".b()" * 150 + "\n" for n in range(40))
+    module = ast.parse("def f(a, b):\n" + lines)
+    more = ast.parse("def f(a, b):\n" + lines + "    a.b(a + b)\n")
+    tracemalloc.start()
+    try:
+        assert not adds_a_risky_call(module, None, module, None)
+        assert adds_a_risky_call(module, None, more, None)
+        assert tracemalloc.get_traced_memory()[1] < 30_000_000
+    finally:
+        tracemalloc.stop()
+
+
+def test_a_digest_tells_where_one_part_ends() -> None:
+    assert digest([b"ab", b"c"]) != digest([b"a", b"bc"])
+    assert digest([b"a", b"b"]) == digest([b"a", b"b"])
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("a.b(1)", "a.b(True)"), ("a.b('x' + c)", "a.b(b'x' + c)"), ("a.b(c + 'x')", "a.b('x' + c)")],
+)
+def test_two_calls_are_the_same_only_when_every_part_is(old: str, new: str) -> None:
+    head, patched = (ast.parse(f"def f(a, c):\n    {call}\n") for call in (old, new))
+    counts = [digests(module) for module in (head, patched)]
+    calls = [next(n for n in ast.walk(m) if isinstance(n, ast.Call)) for m in (head, patched)]
+    assert counts[0][calls[0]] != counts[1][calls[1]]
+    again = ast.parse(f"def f(a, c):\n\n    {old}\n")
+    call = next(n for n in ast.walk(again) if isinstance(n, ast.Call))
+    assert digests(again)[call] == counts[0][calls[0]]
 
 
 def test_a_twin_under_a_branch_that_never_runs_is_not_confirmed(tmp_path: Path) -> None:

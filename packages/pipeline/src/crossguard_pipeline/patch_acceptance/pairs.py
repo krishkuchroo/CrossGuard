@@ -33,6 +33,7 @@ from typing import Final
 from ..conformance.pytree import PythonTree
 from ..reasons.safe_api import registers_a_constructor
 from ..reasons.sinks import (
+    ENDING_WORDS,
     Callee,
     CalleeKind,
     ModuleNames,
@@ -127,7 +128,11 @@ def twin_of(before: Sink, module: ast.Module, path: str, mapped: tuple[int, int]
 
 def ships_as_documented(twin: Sink, tree: PythonTree) -> bool:
     """Whether no module of ``tree`` stands in for the library of ``twin`` or
-    adds a constructor to YAML's safe loader (as ``safe_api_variant``)."""
+    adds a constructor to YAML's safe loader (as ``safe_api_variant``), and the
+    file itself names nothing through which it could change the library
+    (``ENDING_WORDS``)."""
+    if twin.names.words & ENDING_WORDS:
+        return False
     library = twin.callee.name.partition(".")[0]
     if tree.modules_for((library,)):
         return False
@@ -176,5 +181,7 @@ def same_but_a_pair(old: ast.expr, new: ast.expr, names: tuple[ModuleNames, Modu
     """Whether the whole value ``old`` became ``new`` by a pair of the model's
     own findings."""
     if not isinstance(old, ast.Call) or not isinstance(new, ast.Call):
+        return False
+    if any(side.words & ENDING_WORDS for side in names):
         return False
     return _limited(old, new, names) or _strong(old, new, names)

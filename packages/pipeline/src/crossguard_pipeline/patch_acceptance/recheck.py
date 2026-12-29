@@ -40,6 +40,7 @@ from ..types import ReviewContext
 from .outcome import Outcome, PatchDetail
 from .pairs import ships_as_documented, twin_of
 from .place import map_lines
+from .statements import digests
 from .tree import PatchedTree
 
 CONFIRMING_REASONS: Final = (
@@ -81,18 +82,19 @@ def _same_callee(head: Sink, patched: Sink) -> bool:
     return ast.dump(head.call.func) == ast.dump(patched.call.func)
 
 
-def _calls(module: ast.Module, checked: Sink | None) -> dict[str, list[ast.Call]]:
+def _calls(module: ast.Module, checked: Sink | None) -> dict[bytes, list[ast.Call]]:
     """Every call in the file, by how it is written, but for the checked one."""
+    written = digests(module)
     place: tuple[int | None, ...] = ()
     if checked is not None:
         own = checked.call
         place = (own.lineno, own.col_offset, own.end_lineno, own.end_col_offset)
-    found: dict[str, list[ast.Call]] = {}
+    found: dict[bytes, list[ast.Call]] = {}
     for node in ast.walk(module):
         if isinstance(node, ast.Call) and place != (
             *(node.lineno, node.col_offset, node.end_lineno, node.end_col_offset),
         ):
-            found.setdefault(ast.dump(node), []).append(node)
+            found.setdefault(written[node], []).append(node)
     return found
 
 
@@ -286,6 +288,7 @@ def _recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: Patched
         return _refused(PatchDetail.EXCLUDED_FORM)
     if twin is not None:
         if trees.head is None or not ships_as_documented(twin, trees.head):
+            # Also a file that may change the library, as for every other confirmation.
             return _refused(PatchDetail.CANNOT_CONFIRM)
         return Outcome(True, ReasonCode.SAFE_API_VARIANT.value)
     for reason in CONFIRMING_REASONS:

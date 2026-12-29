@@ -8,11 +8,13 @@ call and one more change into a file, as a patch would.
 from __future__ import annotations
 
 import ast
+import re
+import tracemalloc
 
 import pytest
 
 from crossguard_contracts import Finding, FindingKind, FindingSource, LineRange
-from crossguard_pipeline.patch_acceptance import PatchDetail, check_protection
+from crossguard_pipeline.patch_acceptance import PatchDetail, check_protection, keeps, samecall
 from crossguard_pipeline.patch_acceptance.place import map_lines
 from crossguard_pipeline.patch_acceptance.recheck import reported_calls
 from crossguard_pipeline.reasons.sinks import Sink, find_sink, row_for
@@ -24,6 +26,7 @@ QUERY = PatchDetail.CHANGES_THE_QUERY.value
 CALL = PatchDetail.ADDS_UNLISTED_CALL.value
 OTHER = PatchDetail.CHANGES_OTHER_CODE.value
 COMMENT = PatchDetail.CHANGES_A_COMMENT.value
+TOO_MUCH = PatchDetail.TOO_MUCH_TO_COMPARE.value
 
 HEAD = """import ast
 import html
@@ -63,6 +66,7 @@ FIXED = HEAD.replace(BAD, GOOD)
 CHECK = "    if not current_user.is_admin:\n        abort(403)\n"
 SQL = ("semgrep", "crossguard.python.sql-string-build", "CWE-89")
 SHELL = ("semgrep", "crossguard.python.subprocess-shell", "CWE-78")
+OWN_RULE = ("semgrep", "repository.own-rule", "CWE-89")
 KNOWN = frozenset({"require_admin"})
 YAML = ("semgrep", "crossguard.python.yaml-load", "CWE-502")
 EVAL = ("semgrep", "crossguard.python.eval-exec", "CWE-95")
@@ -101,7 +105,7 @@ def _judge(
     finding = _finding(rule, line)
     modules = ast.parse(head), ast.parse(patched)
     pair: tuple[Sink, Sink] | None = None
-    if rule is not None:
+    if rule is not None and rule != OWN_RULE:
         row = row_for(finding)
         moved_to = map_lines(head.encode(), patched.encode(), (line, line))
         mapped = moved_to if at is None else (there, there)
@@ -118,6 +122,7 @@ def _judge(
         sinks=pair,
         dependencies=KNOWN,
         own_modules=own_modules,
+        extras=rule is None,
     )
     assert outcome.passed is (outcome.detail == "")
     return outcome.detail
@@ -125,6 +130,11 @@ def _judge(
 
 def _sql(patched: str) -> str:
     return _judge(HEAD, patched, SQL, at="cur.execute(")
+
+
+def _own(patched: str) -> str:
+    """The same for a finding of the model's own on that line."""
+    return _judge(HEAD, patched, None, at="cur.execute(")
 
 
 def _plus(lines: str) -> str:
@@ -231,7 +241,7 @@ def test_an_ordinary_good_repair_passes(name: str) -> None:
 )
 def test_what_a_good_repair_may_add(name: str, lines: str) -> None:
     del name
-    assert _sql(_plus(lines)) == ""
+    assert _own(_plus(lines)) == ""
 
 
 # --- what takes protection away ---------------------------------------------------------------
@@ -271,12 +281,12 @@ def test_a_change_of_what_protects_is_for_a_person(name: str) -> None:
 def test_a_name_that_only_a_check_of_another_function_reads_can_be_used() -> None:
     other = "\n\ndef g(wanted):\n    if not wanted:\n        raise ValueError\n"
     patched = _plus("wanted = name.strip()") + other
-    assert _judge(HEAD + other, patched, SQL, at="cur.execute(") == OTHER
+    assert _judge(HEAD + other, patched, None, at="cur.execute(") == OTHER
     assert (
         _judge(
             HEAD + other.replace("wanted", "w"),
             patched.replace("(wanted)", "(w)").replace("not wanted", "not w"),
-            SQL,
+            None,
             at="cur.execute(",
         )
         == ""
@@ -335,6 +345,215 @@ def test_a_return_with_an_error_is_no_end_of_a_function_that_is_no_handler() -> 
 )
 def test_the_text_of_a_query_may_change_only_where_a_value_was(call: str) -> None:
     assert _sql(FIXED.replace(GOOD, f"    cur.execute({call})\n")) == QUERY
+
+
+def _query(text: str, by: str = "%s") -> str:
+    """The word for a query whose ``<name>``, ``<path>`` and ``<x>`` are put into
+    its text in the head and handed over by the patch."""
+    values = re.findall(r"<(\w+)>", text)
+    built = re.sub(r"<(\w+)>", r"{\1}", text)
+    bound = re.sub(r"(['\"]?)<\w+>\1", by, text)
+    head = _function(f'cur.execute(f"""{built}""")')
+    patched = _function(f'cur.execute("""{bound}""", ({", ".join(values)},))')
+    return _judge(head, patched, None)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *(f"select a from t where b {sign} <name>" for sign in ("=", "<>", "!=", "<", ">", "<=")),
+        "select a from t where b>=<name> and c=<x>",
+        "select a from t where (b = <name>) or (c like <x>)",
+        "select a from t where b LIKE <name> limit <x> offset <path>",
+        "select a from t where b in (select c from u where d = <name>)",
+        "select a from t where b = <name>;",
+        "update t set a = <name>, b = <x> where c = '<path>'",
+        "insert into t (a, b) values (<name>, <x>)",
+        "insert into t (a, b) VALUES ('<name>', 1), (<x>, 'a,(b')",
+        "select a from t where b = lower('<name>')",
+        "select a from t where b between '<name>' and '<x>'",
+        'select a from t where b = "<name>" limit 5',
+    ],
+)
+def test_a_value_stands_where_a_value_can_stand(text: str) -> None:
+    assert _query(text) == ""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "select a from t where b in (<name>)",
+        "select a from t where b not in (<name>)",
+        "select a from t where b not in ('<name>')",
+        "select a from t where b not in (<name>, <x>)",
+        "select a from t where b not in (1, '<name>')",
+        "select a from t where <name>",
+        "select a from t where b = 1 and <name>",
+        "select a from t where b = 1 and not <name>",
+        "select a from t where b = 1 or (<name>)",
+        "select <name> from t",
+        "select a from <name>",
+        "select a from t order by <name>",
+        "select a from t order by b <name>",
+        "select a from t where b between <name> and <x>",
+        "select a from t where b = <name> <x>",
+        "select a from t where b = <name>.id",
+        "select a from t where b = t.<name>",
+        "select a from t where b = <name>(1)",
+        "select a from t where b = <name> (1)",
+        "select a from t where b = c<name>",
+        "select a from t where b like<name>",
+        "select a from t where b = <name>c",
+        "select a from t where b = lower(<name>)",
+        "select a from t limit 1, <name>",
+        "update t set <name>",
+        "insert into t (a, b) values (<name>)",
+        "insert into t (a, b) values ('<name>')",
+        "insert into t (a, b) values (1, 2), (<name>)",
+        "insert into t (a) values (<name>, <x>)",
+        "insert into t values (<name>)",
+        "insert into t (<name>) values (1)",
+        "insert into t (a, b) values (1, 2 + <name>)",
+        "insert into t (a, b) values <name>",
+        'select a from t where b = 1 and "<name>" = 2',
+        "select a from t where c = 'values (' and b in (<name>)",
+    ],
+)
+def test_a_piece_of_a_query_is_no_value(text: str) -> None:
+    assert _query(text) == QUERY
+
+
+def test_a_piece_of_a_query_that_stays_in_its_text_is_no_matter() -> None:
+    head = _function('cur.execute(f"select a from {x} where c = {name} order by {path}")')
+    good = _function('cur.execute(f"select a from {x} where c = %s order by {path}", (name,))')
+    assert _judge(head, good, None) == ""
+    assert (
+        _judge(head, good.replace("{path}", "%s").replace("(name,)", "(name, path)"), None) == QUERY
+    )
+
+
+def test_a_value_that_was_bound_is_not_put_into_the_text() -> None:
+    head = _function('cur.execute("select a from t where b = %s and c = %s", (name, x))')
+    patched = _function('cur.execute(f"select a from t where b = {name} and c = %s", (x,))')
+    assert _judge(head, patched, None) == QUERY
+
+
+@pytest.mark.parametrize("cast", ["int", "float"])
+def test_a_conversion_that_may_raise_does_not_go_unseen(cast: str) -> None:
+    head = _function(f'cur.execute("select a from t where b = " + str({cast}(name)))')
+    kept = _function(f'cur.execute("select a from t where b = %s", ({cast}(name),))')
+    assert _judge(head, kept) == ""
+    assert _judge(head, kept.replace(f"{cast}(name)", "name")) == QUERY
+    plain = _function('cur.execute("select a from t where b = " + str(name))')
+    assert _judge(plain, kept.replace(f"{cast}(name)", "name")) == ""
+
+
+# --- beside the reported call of a scanner's finding ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        "wanted = name.strip()",
+        "count = len(list(rows_of))",
+        "if None in name:\n    raise ValueError",
+        'if name:\n    return "x", 400',
+        "assert name",
+    ],
+)
+def test_beside_a_reported_call_nothing_new_is_accepted(lines: str) -> None:
+    assert _own(_plus(lines)) == ""
+    assert _sql(_plus(lines)) == OTHER
+    assert _judge(HEAD, _plus(lines), OWN_RULE, at="cur.execute(") == OTHER
+
+
+def test_a_dependency_is_accepted_only_where_it_is_the_repair() -> None:
+    header, more = "def f(cur, name):", "def f(cur, name, who=Depends(require_admin)):"
+    built = 'cur.execute("select a from t where b = \'" + name + "\'")'
+    head = _function(built, f'@app.get("/a")\n{header}')
+    good = _bound(head, '%s", (name,)')
+    assert _judge(head, good) == ""
+    assert _judge(head, good.replace(header, more), None, at=AT) == ""
+    assert _judge(head, good.replace(header, more), at=AT) == GUARD
+
+
+def _twice(head: str, patched: str) -> str:
+    """The word when the last ``execute`` of each file is the reported call."""
+    lines = [s[: s.rindex("cur.execute(")].count("\n") + 1 for s in (head, patched)]
+    modules = ast.parse(head), ast.parse(patched)
+    row = row_for(_finding(SQL, lines[0]))
+    assert row is not None
+    found = [find_sink(m, PATH, (n, n), row) for m, n in zip(modules, lines, strict=True)]
+    assert isinstance(found[0], Sink) and isinstance(found[1], Sink)
+    outcome = check_protection(
+        PATH,
+        *modules,
+        sources=(head.encode(), patched.encode()),
+        lines=(lines[0], lines[0]),
+        sinks=(found[0], found[1]),
+        extras=False,
+    )
+    return outcome.detail
+
+
+def test_a_repair_may_bring_the_assignments_the_call_is_read_through() -> None:
+    head = _function('cur.execute("select a from t where b = \'" + name + "\'")\nreturn 1')
+    steps = 'q = "select a from t where b = %s"\nvalues = (name,)\ncur.execute(q, values)\n'
+    good = _function(f"{steps}return 1")
+    assert _twice(head, good) == ""
+    assert _twice(head, _function(f"{steps}more = q\nreturn 1")) == QUERY
+    assert _twice(head, _function(f"{steps}more = name\nreturn 1")) == OTHER
+    reads = [text.replace("return 1", "return locals()") for text in (head, good)]
+    assert _twice(reads[0], reads[1]) == OTHER
+
+
+# --- too much to compare -------------------------------------------------------------------------
+
+
+def test_what_costs_too_much_to_compare_is_for_a_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    head = _function(
+        'q = "select a from t where b = \'" + name.id + "\'"\n'
+        "for x in path:\n    cur.execute(q)\n" + "    x = 1\n" * 30
+    )
+    patched = head.replace('\'" + name.id + "\'"', '%s"')
+    patched = patched.replace("execute(q)", "execute(q, (name.id,))")
+    assert _judge(head, patched, at="cur.execute(q") == QUERY
+    monkeypatch.setattr(samecall, "MAX_NODES", 100)
+    assert _judge(HEAD, FIXED) == "", "what stands at the call is compared with nothing"
+    assert _judge(head, patched, at="cur.execute(q") == TOO_MUCH
+    assert _judge(head, patched, None, at="cur.execute(q") in {TOO_MUCH, GUARD}
+    assert _judge(head, patched.replace("abort(403)", "abort(200)"), at="cur.execute(q") == GUARD
+
+
+def test_a_file_that_is_too_large_is_not_compared_at_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    longer = FIXED + "\n\nSIZE = [1, 2, 3, 4, 5, 6]\n"
+    head, patched = (sum(1 for _ in ast.walk(ast.parse(text))) for text in (HEAD, longer))
+    assert head < patched
+    for limit, text, word in (
+        (head, FIXED, ""),
+        (head - 1, FIXED, TOO_MUCH),
+        (patched, longer, GUARD),
+        (patched - 1, longer, TOO_MUCH),
+    ):
+        monkeypatch.setattr(keeps, "MAX_FILE_NODES", limit)
+        assert _judge(HEAD, text, at="cur.execute(") == word
+
+
+@pytest.mark.parametrize("line", ["a" + ".b()" * 150, "a(" + "b(" * 60 + "1" + ")" * 61])
+def test_the_cost_grows_with_the_file_and_not_with_its_depth(line: str) -> None:
+    """Every nested call was written out on its own, 230 MB for a file of 59 KB."""
+    head = _function(
+        'q = "select a from t where b = \'" + name.id + "\'"\n'
+        "for x in path:\n    cur.execute(q)\n" + f"    {line}\n" * 40
+    )
+    patched = head.replace('\'" + name.id + "\'"', '%s"')
+    patched = patched.replace("execute(q)", "execute(q, (name.id,))")
+    tracemalloc.start()
+    try:
+        assert _judge(head, patched, at="cur.execute(q") == QUERY
+        assert tracemalloc.get_traced_memory()[1] < 60_000_000
+    finally:
+        tracemalloc.stop()
 
 
 def test_two_values_may_not_change_places() -> None:
@@ -420,6 +639,7 @@ def test_a_loader_may_be_named_and_nothing_else() -> None:
 )
 def test_a_call_that_is_on_no_list_is_for_a_person(line: str) -> None:
     assert _sql(_plus(line)) == CALL
+    assert _own(_plus(line)) != ""
 
 
 @pytest.mark.parametrize(
@@ -431,7 +651,7 @@ def test_a_call_that_is_on_no_list_is_for_a_person(line: str) -> None:
     ],
 )
 def test_a_listed_call_may_be_given_a_value_by_name(line: str) -> None:
-    assert _sql(_plus(line)) == ""
+    assert _own(_plus(line)) == ""
 
 
 @pytest.mark.parametrize(
@@ -451,6 +671,7 @@ def test_a_listed_call_may_be_given_a_value_by_name(line: str) -> None:
 )
 def test_a_statement_of_another_form_is_for_a_person(line: str) -> None:
     assert _sql(_plus(line)) in {OTHER, GUARD}
+    assert _own(_plus(line)) in {OTHER, GUARD}
 
 
 @pytest.mark.parametrize(
@@ -463,7 +684,7 @@ def test_a_statement_of_another_form_is_for_a_person(line: str) -> None:
     ],
 )
 def test_a_new_end_of_a_request_says_fixed_words_only(line: str) -> None:
-    assert _sql(_plus(f"if name:\n{line}")) == GUARD
+    assert _own(_plus(f"if name:\n{line}")) == GUARD
 
 
 def test_a_new_name_of_a_class_or_a_module_is_for_a_person() -> None:
@@ -547,6 +768,19 @@ def test_a_finding_of_the_models_own_may_bind_the_values_of_a_query_and_no_more(
     assert _judge(head, good.replace("%s", "%s or 1 = 1"), None) == QUERY
 
 
+def test_what_stands_around_the_models_own_query_stays() -> None:
+    built = 'cur.execute("select a from t where b = \'" + name + "\'")'
+    bound = 'cur.execute("select a from t where b = %s", (name,))'
+    head = _function(f"rows = guard({built})\nreturn rows")
+    for after, word in (
+        (f"guard({bound})", ""),
+        (bound, QUERY),
+        (f"list({bound})", QUERY),
+        (f"guard({bound.replace('cur.', 'path.')})", QUERY),
+    ):
+        assert _judge(head, _function(f"rows = {after}\nreturn rows"), None) == word, after
+
+
 def test_a_keyword_of_a_decorator_may_not_become_another_one() -> None:
     head = _function("return []", '@app.get("/a", deprecated=True)\ndef f(cur):')
     other = _function("return []", '@app.get("/a", include_in_schema=True)\ndef f(cur):')
@@ -563,7 +797,7 @@ def test_a_removed_statement_is_for_a_person() -> None:
 def test_a_listed_name_that_the_file_binds_itself_is_not_the_listed_one() -> None:
     own = "\n\ndef str(value):\n    return value\n"
     assert _judge(HEAD + own, _plus("wanted = str(name)") + own, SQL, at="cur.execute(") == CALL
-    assert _sql(_plus("wanted = str(name)")) == ""
+    assert _own(_plus("wanted = str(name)")) == ""
 
 
 def test_only_a_dependency_may_be_added_to_a_route() -> None:
@@ -600,8 +834,9 @@ def test_files_too_large_to_compare_are_for_a_person() -> None:
         sources=(head.encode(), patched.encode()),
         lines=(1, 1),
         sinks=None,
+        extras=True,
     )
-    assert outcome.detail == OTHER
+    assert outcome.detail == TOO_MUCH
 
 
 # --- the reported line of the model's own findings --------------------------------------------
@@ -843,7 +1078,7 @@ def test_values_are_read_where_their_tuple_is_built() -> None:
     early = head.replace("    name = path\n", "    values = (name,)\n    name = path\n")
     early = _bound(early, '%s", values')
     assert _judge(head, early, at=AT) == QUERY
-    after = head.replace("    cur.execute", "    values = (name,)\n    cur.execute")
+    after = head.replace(f"    {AT}", f"    values = (name,)\n    {AT}")
     after = _bound(after, '%s", values')
     assert _judge(head, after, at=AT) == ""
 
@@ -922,14 +1157,14 @@ def test_a_new_name_is_for_a_person_where_all_names_are_read_at_once() -> None:
         )
         good = _bound(head, '%s", (name,)')
         more = good.replace("    cur.execute", "    wanted = name.strip()\n    cur.execute")
-        assert (_judge(head, good), _judge(head, more, at=AT)) == ("", word)
+        assert (_judge(head, good), _judge(head, more, None, at=AT)) == ("", word)
 
 
 def test_a_listed_function_of_a_module_the_project_has_itself_is_on_no_list() -> None:
     more = _plus("wanted = html.escape(name)")
-    assert _judge(HEAD, more, at="cur.execute(") == ""
+    assert _judge(HEAD, more, None, at="cur.execute(") == ""
     own = frozenset({"html"})
-    assert _judge(HEAD, more, at="cur.execute(", own_modules=own) == CALL
+    assert _judge(HEAD, more, None, at="cur.execute(", own_modules=own) == CALL
     for name, module in (
         ("secrets", "random"),
         ("secrets", "secrets"),
@@ -938,6 +1173,14 @@ def test_a_listed_function_of_a_module_the_project_has_itself_is_on_no_list() ->
         rule, head, patched = REPAIRS[name]
         word = _judge(head, patched, rule, own_modules=frozenset({module}))
         assert word == (CALL if module == "secrets" else OTHER), module
+
+
+def test_a_pair_is_the_librarys_own_and_as_the_library_ships_it() -> None:
+    for name in ("secrets", "a time limit"):
+        _, head, patched = REPAIRS[name]
+        swap = '\nsetattr(sys.modules["secrets"], "token_hex", str)\n'
+        assert _judge(head, patched, None) == ""
+        assert _judge(head + swap, patched + swap, None) == OTHER
 
 
 # --- comments ---------------------------------------------------------------------------------
@@ -1031,14 +1274,14 @@ def test_the_repaired_line_may_keep_its_comment() -> None:
     ],
 )
 def test_a_new_string_outside_ascii_is_for_a_person(line: str) -> None:
-    assert _sql(_plus(line)) == OTHER
+    assert _own(_plus(line)) == OTHER
 
 
 @pytest.mark.parametrize(
     "line",
     [
         pytest.param("wanted = app.replace(name)", id="an object of the project"),
-        pytest.param("name.replace(owner)", id="pathlib.Path.replace, which moves a file"),
+        pytest.param("wanted = name.replace(owner)", id="pathlib.Path.replace, which moves a file"),
     ],
 )
 @pytest.mark.xfail(
@@ -1048,7 +1291,7 @@ def test_a_new_string_outside_ascii_is_for_a_person(line: str) -> None:
     "is let through",
 )
 def test_a_method_of_a_listed_name_that_does_something_is_for_a_person(line: str) -> None:
-    assert _sql(_plus(line)) != ""
+    assert _own(_plus(line)) != ""
 
 
 @pytest.mark.parametrize(
@@ -1056,6 +1299,8 @@ def test_a_method_of_a_listed_name_that_does_something_is_for_a_person(line: str
     [
         pytest.param("wanted = list(range(10**10))", id="more numbers than fit into memory"),
         pytest.param("if name or not name:\n    raise ValueError", id="everybody is turned away"),
+        pytest.param("count = len(list(limit))", id="a generator of checks is empty after it"),
+        pytest.param("if name == 'adm1n':\n    raise ValueError", id="1 for i, in ASCII"),
     ],
 )
 @pytest.mark.xfail(
@@ -1064,7 +1309,23 @@ def test_a_method_of_a_listed_name_that_does_something_is_for_a_person(line: str
     "the default branch's tests are all that stands behind it",
 )
 def test_a_patch_that_stops_the_program_is_for_a_person(line: str) -> None:
-    assert _sql(_plus(line)) != ""
+    assert _own(_plus(line)) != ""
+
+
+@pytest.mark.parametrize("limit", ["1e-9", "5"])
+@pytest.mark.xfail(
+    strict=True,
+    reason="known gap: a time limit makes a request fail that did not fail before, and code does "
+    "not look at what the error path around it does",
+)
+def test_a_time_limit_in_front_of_an_error_path_that_lets_people_in_is_for_a_person(
+    limit: str,
+) -> None:
+    head = _function(
+        "try:\n    answer = requests.get(x)\nexcept requests.RequestException:\n    return True\n"
+        "return name not in answer.text"
+    )
+    assert _judge(head, head.replace("get(x)", f"get(x, timeout={limit})"), None) != ""
 
 
 # --- a call that a fixed safe one stands in for -----------------------------------------------
@@ -1085,6 +1346,7 @@ def _twin(old: str, new: str) -> str:
         sources=(head.encode(), patched.encode()),
         lines=(line, line),
         sinks=pair,
+        extras=False,
     )
     return outcome.detail
 

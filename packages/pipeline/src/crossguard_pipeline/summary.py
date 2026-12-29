@@ -573,6 +573,8 @@ WHY_SUGGESTED: Mapping[str, str] = MappingProxyType(
         "needs",
         PatchDetail.CHANGES_A_COMMENT.value: "  - why: it removes a comment, or changes one that a "
         "tool reads",
+        PatchDetail.TOO_MUCH_TO_COMPARE.value: "  - why: the file is too large for code to compare "
+        "what the patch changed. Read all of it",
         PatchDetail.REPORTED_IN_SAFE_FORM.value: "  - why: a scanner reports the repaired call "
         "as well, under a rule for calls without a shell, so the next review names it again",
         PatchDetail.NO_CHECK_AVAILABLE.value: "  - why: code has no check for this kind of finding",

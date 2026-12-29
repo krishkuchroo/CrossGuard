@@ -1764,6 +1764,13 @@ def test_a_suggestion_without_a_check_says_what_else_it_changes(tmp_path: Path) 
         assert sandbox.requests == []
 
 
+def test_a_new_check_is_the_repair_only_for_a_finding_of_the_models_own(tmp_path: Path) -> None:
+    check = "    if not name:\n        raise ValueError\n"
+    patch = _besides(tmp_path, REPAIRED.replace(BOUND, check + BOUND))
+    assert _lines(patch)[-1] == ("patch.protection", False, "changes-other-code")
+    assert patch.unverified_suggestion is True
+
+
 def test_a_module_of_the_project_under_a_listed_name_takes_the_list_away(tmp_path: Path) -> None:
     """Without it the same patch is accepted (``_net_new_run`` in the tests above)."""
     own, sandbox = _net_new_run(tmp_path, HOLDS, extra_head={"app/secrets.py": "X = 1\n"})
