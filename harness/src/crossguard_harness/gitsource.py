@@ -12,12 +12,13 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from crossguard_contracts import Manifest
 
 from .base import HarnessError
+from .own_git import ALWAYS_OFF, GitRefused, as_options, base_environment, prepare
 from .paths import find_executable
 
 MANIFEST_FILENAME = "security-arch.yaml"
@@ -80,19 +81,43 @@ def _git_executable(workspace: str, environ: Mapping[str, str]) -> str:
     return found
 
 
-def _git(
-    workspace: str, *args: str, environ: Mapping[str, str]
+def _start(
+    executable: str, workspace: str, arguments: Sequence[str], env: Mapping[str, str]
 ) -> subprocess.CompletedProcess[bytes]:
-    executable = _git_executable(workspace, environ)
-    env = {key: environ[key] for key in ("PATH", "HOME") if key in environ}
-    env.update({"LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
-    argv = [executable, "-c", "core.fsmonitor=false", "-C", workspace, *args]
     try:
-        return subprocess.run(argv, capture_output=True, check=False, env=env)
+        return subprocess.run(
+            [executable, "-C", workspace, *arguments],
+            capture_output=True,
+            check=False,
+            env=dict(env),
+            stdin=subprocess.DEVNULL,
+        )
     except OSError as exc:
         raise HarnessError(
             f"cannot run git: {exc}", remedy="install git and put it on PATH"
         ) from exc
+
+
+def _git(
+    workspace: str, *args: str, environ: Mapping[str, str]
+) -> subprocess.CompletedProcess[bytes]:
+    """Run git in the workspace; it starts nothing of the project (``own_git``)."""
+    executable = _git_executable(workspace, environ)
+    env = {key: environ[key] for key in ("PATH", "HOME") if key in environ}
+
+    def run(arguments: Sequence[str], given: Mapping[str, str]) -> bytes | None:
+        done = _start(executable, workspace, arguments, given)
+        return done.stdout if done.returncode == 0 else None
+
+    try:
+        prepared = prepare(run, workspace, env)
+    except GitRefused as refused:
+        raise HarnessError(
+            f"git is not run in {workspace!r}: {refused.text}",
+            remedy="look at `git config --list --show-origin` and take out what leads into the "
+            "project; a session could change it",
+        ) from refused
+    return _start(executable, workspace, [*prepared.options, *args], prepared.environ)
 
 
 def _first_line(raw: bytes) -> str:
@@ -108,7 +133,14 @@ def _checked(workspace: str, *args: str, environ: Mapping[str, str], what: str) 
 
 
 def _require_work_tree(workspace: str, environ: Mapping[str, str]) -> None:
-    done = _git(workspace, "rev-parse", "--is-inside-work-tree", environ=environ)
+    # Asked before the settings are looked at: elsewhere there are none, and this reads no more
+    # than where the repository is.
+    executable = _git_executable(workspace, environ)
+    env = base_environment(
+        {key: environ[key] for key in ("PATH", "HOME") if key in environ}, workspace
+    )
+    options = as_options(ALWAYS_OFF)
+    done = _start(executable, workspace, [*options, "rev-parse", "--is-inside-work-tree"], env)
     if done.returncode != 0 or done.stdout.strip() != b"true":
         raise HarnessError(
             f"{workspace!r} is not inside a git work tree, and {_WHY}",
