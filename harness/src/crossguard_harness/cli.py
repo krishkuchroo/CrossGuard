@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -29,7 +30,7 @@ from crossguard_contracts import PolicyMode
 from . import decisions, why
 from .base import HarnessError
 from .claude import ClaudeBinary, check_version_floor, locate_claude
-from .environment import new_root_session
+from .environment import new_root_session, timezone_is_lost
 from .gitsource import LoadedManifest, load_manifest, resolve_git_dirs
 from .install import (
     InstallRecord,
@@ -71,6 +72,7 @@ from .policy_session import (
 from .probe_session import PLANT_DIRS, HttpsReachability, ScriptedProbeRunner, planted_file
 from .probe_stream import collect_stream
 from .probes import (
+    READ_DENY_OUTSIDE_PROBE,
     HostReachability,
     ProbeLaunch,
     ProbeOutcome,
@@ -106,8 +108,14 @@ from .sandbox_exec import DEFAULT_TIMEOUT_S, ExecResult, exec_command, run_in_sa
 from .scripted_model import ScriptedModel
 from .session_report import SessionFacts, build_report, check_report_path, write_report
 from .settings import compute_digests, write_session_files
-from .system_reads import agent_temp_reads, closed_path_entries, discover_system_reads
+from .system_reads import (
+    agent_temp_reads,
+    closed_path_entries,
+    closed_programs,
+    discover_system_reads,
+)
 from .upstream import hash_tool_json
+from .user_settings import opened_by_user, user_settings_path
 
 EXIT_OK = 0
 EXIT_PROBES_FAILED = 1
@@ -120,6 +128,14 @@ USER_SETTINGS_NOTICE = (
     "user-level settings: ~/.claude/settings.json still merges into harness sessions "
     "(--setting-sources user); lists there can widen the sandbox, and only probed rules show it"
 )
+LOST_TIMEZONE_NOTICE = (
+    "time zone: /etc/localtime is no zone of /usr/share/zoneinfo and commands cannot read it, so "
+    "they use UTC; set TZ to have another one"
+)
+CLOSED_PROGRAMS_NOTICE = (
+    "programs on PATH lead to a closed place, so a session does not find them; to open them:"
+)
+NAMED_PROGRAMS = 3
 CLOSED_PATH_NOTICE = (
     "on PATH, but closed to commands: {}; a session does not find the programs there unless "
     "--toolchain-dir names the directory they are installed in"
@@ -353,7 +369,10 @@ def _generate(
             system_reads=discover_system_reads(
                 platform=platform,
                 path_env=deps.environ.get("PATH", ""),
-                private=[path for path in (where.user_home, account, where.home) if path],
+                private=[
+                    path for path in (where.user_home, account, where.home) if path and path != "/"
+                ],
+                workspace=where.workspace,
                 view=deps.fs,
                 agent=claude.path,
             ),
@@ -432,6 +451,7 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
         results = evaluate(plan, observations, reachable=reachable)
     finally:
         shutil.rmtree(session.path, ignore_errors=True)
+    by_user = _opened_by_user(deps, where, platform, profile)
     _print_report(
         deps.stdout,
         workspace=where.workspace,
@@ -441,7 +461,8 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
         profile=profile,
         plan=plan,
         results=results,
-        closed=closed_path_entries(deps.environ.get("PATH", ""), opened=opened, view=deps.fs),
+        notices=_closed_notices(deps, opened=opened, agent=claude.path),
+        opened_by_user=by_user,
     )
     if all_passed(results) and not observations.session_issues:
         record = InstallRecord(
@@ -463,11 +484,45 @@ def _init(args: argparse.Namespace, deps: HarnessDeps) -> int:
         )
         print(f"install record: {write_install_record(where.home, record)}", file=deps.stdout)
         return EXIT_OK
-    _report_failures(results, observations.session_issues, deps.stderr)
+    _report_failures(results, observations.session_issues, deps.stderr, opened_by_user=by_user)
     if platform == "linux" and deps.sandbox_advice is not None:
         for line in deps.sandbox_advice(deps.environ, where.workspace):
             print(line, file=deps.stderr)
     return EXIT_PROBES_FAILED
+
+
+def _closed_notices(deps: HarnessDeps, *, opened: Sequence[str], agent: str) -> list[str]:
+    """What a person may miss in a session, with the option that opens it."""
+    path_env = deps.environ.get("PATH", "")
+    lines: list[str] = []
+    closed = closed_path_entries(path_env, opened=opened, view=deps.fs)
+    if closed:
+        lines.append(CLOSED_PATH_NOTICE.format(", ".join(closed)))
+    programs = closed_programs(path_env, opened=opened, view=deps.fs, agent=agent)
+    if programs:
+        lines.append(f"{sum(map(len, programs.values()))} {CLOSED_PROGRAMS_NOTICE}")
+    for directory, names in programs.items():
+        shown = ", ".join(names[:NAMED_PROGRAMS])
+        more = f" and {len(names) - NAMED_PROGRAMS} more" if len(names) > NAMED_PROGRAMS else ""
+        lines.append(f"  --toolchain-dir {shlex.quote(directory)} opens {shown}{more}")
+    if timezone_is_lost(deps.environ):
+        lines.append(LOST_TIMEZONE_NOTICE)
+    return lines
+
+
+def _opened_by_user(
+    deps: HarnessDeps, where: _Locations, platform: Platform, profile: SandboxProfile
+) -> str | None:
+    """Which entries of the person's own settings open a place that the profile closes."""
+    found = opened_by_user(
+        platform=platform,
+        environ=deps.environ,
+        user_home=where.user_home,
+        opened=opened_directories(profile),
+    )
+    if not found:
+        return None
+    return f"{user_settings_path(deps.environ, where.user_home)} opens {', '.join(found)}"
 
 
 def _print_report(
@@ -480,7 +535,8 @@ def _print_report(
     profile: SandboxProfile,
     plan: ProbePlan,
     results: Sequence[ProbeResult],
-    closed: Sequence[str],
+    notices: Sequence[str],
+    opened_by_user: str | None,
 ) -> None:
     """What was anchored on, what is not enforced or not probed, and what each probe saw."""
     source = loaded.source
@@ -497,8 +553,8 @@ def _print_report(
     notice = read_only_notice(select_profile(loaded.manifest, profile_name), profile_name)
     if notice is not None:
         print(notice, file=stream)
-    if closed:
-        print(CLOSED_PATH_NOTICE.format(", ".join(closed)), file=stream)
+    for line in notices:
+        print(line, file=stream)
     limits = profile.expansion.unenforced_for_new_files
     if not limits:
         print("unenforced_for_new_files: none", file=stream)
@@ -511,15 +567,31 @@ def _print_report(
         print(f"not probed: {entry}", file=stream)
     for result in results:
         if result.outcome is ProbeOutcome.PASS:
-            print(f"probe {result.probe_id}: observed {result.expected.value}", file=stream)
+            also = _by_user(result, opened_by_user)
+            print(f"probe {result.probe_id}: observed {result.expected.value}{also}", file=stream)
+
+
+def _by_user(result: ProbeResult, opened_by_user: str | None) -> str:
+    """The end of the line about the closed places when the person's own settings open one."""
+    if opened_by_user is None or result.probe_id != READ_DENY_OUTSIDE_PROBE:
+        return ""
+    return f", but {opened_by_user}"
 
 
 def _report_failures(
-    results: Sequence[ProbeResult], session_issues: Sequence[str], stream: TextIO
+    results: Sequence[ProbeResult],
+    session_issues: Sequence[str],
+    stream: TextIO,
+    *,
+    opened_by_user: str | None,
 ) -> None:
     for result in results:
         if result.outcome is not ProbeOutcome.PASS:
-            print(f"probe {result.probe_id}: {result.outcome.value} - {result.detail}", file=stream)
+            also = _by_user(result, opened_by_user)
+            print(
+                f"probe {result.probe_id}: {result.outcome.value} - {result.detail}{also}",
+                file=stream,
+            )
     for issue in session_issues:
         print(f"session: {issue}", file=stream)
     print("no install record written", file=stream)
@@ -567,6 +639,9 @@ def _installed(
     )
     if refusals:
         raise HarnessError("; ".join(refusals), remedy=f"run `{init_command}` again")
+    opened = _opened_by_user(deps, where, _platform(deps), profile)
+    if opened is not None:
+        print(f"closed by the profile, but {opened}", file=deps.stderr)
     return _Installed(claude=claude, loaded=loaded, profile=profile)
 
 
@@ -847,7 +922,7 @@ def run(args: argparse.Namespace, deps: HarnessDeps | None = None) -> int:
         )
         print(
             "  would change it: use a workspace, harness home, home directory and TMPDIR whose "
-            "paths hold no glob characters",
+            "paths hold no glob characters and no link",
             file=active.stderr,
         )
         return EXIT_REFUSED

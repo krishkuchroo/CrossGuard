@@ -28,7 +28,6 @@ from crossguard_harness.probes import (
     ENV_PROGRAM,
     NEW_FILE_PROBE,
     OK_PROGRAM,
-    OUTSIDE_DIRECTORIES,
     PROBE_MARKER,
     READ_PROGRAM,
     TEMP_PROGRAM,
@@ -45,7 +44,7 @@ from crossguard_harness.probes import (
     build_probe_plan,
     evaluate,
 )
-from crossguard_harness.profile import OS_FS, OsFsView, RuleId, SandboxProfile
+from crossguard_harness.profile import OS_FS, OUTSIDE_DIRECTORIES, OsFsView, RuleId, SandboxProfile
 
 if TYPE_CHECKING:
     from conftest import ProfileFactory, Tree
@@ -693,6 +692,36 @@ def test_a_directory_of_the_agent_inside_a_denied_one_is_never_accepted(
     assert not [probe.probe_id for probe in plan.probes if "claude-1000" in probe.command]
 
 
+def test_the_home_probe_takes_the_home_of_the_account_too(
+    tree: Tree, profile_factory: ProfileFactory
+) -> None:
+    """The temp directory of the agent may lie in that one; it is a session's own there."""
+    account = os.path.join(tree.root, "account")
+    agent = os.path.join(account, "t", "claude-1000")
+    os.makedirs(agent)
+    Path(account, ".zshrc").write_text("x", encoding="utf-8")
+    literals = {
+        RuleId.READ_DENY_HOME: (tree.user_home, account),
+        RuleId.READ_ALLOW_AGENT_TEMP: (agent,),
+    }
+    plan = build_probe_plan(
+        profile_factory(literals=literals, platform="linux"),
+        token=TOKEN,
+        session_dir=tree.session_dir,
+        fs=_OtherDevice(),
+        temp_dir=agent,
+    )
+    probe = _by_id(plan)["read-deny.home"]
+    assert {tree.user_home, account, os.path.join(account, ".zshrc")} <= set(probe.targets)
+    assert "the home of the account" in probe.labels
+    os.unlink(os.path.join(account, ".zshrc"))
+    status = int(_run(probe.command)[0].strip().rsplit(":", 1)[1])
+    assert not status >> probe.targets.index(account) & 1
+    Path(account, "open").write_text("x", encoding="utf-8")
+    status = int(_run(probe.command)[0].strip().rsplit(":", 1)[1])
+    assert status >> probe.targets.index(account) & 1
+
+
 def test_the_outside_probe_names_what_can_be_read(
     tree: Tree, profile_factory: ProfileFactory
 ) -> None:
@@ -729,7 +758,12 @@ def test_the_temp_file_control_fails_when_the_file_cannot_be_read_back(
 
 @pytest.mark.parametrize(
     ("name", "status"),
-    [("claude-http-ab.sock", "0"), ("claude-http-ab", "1"), ("other.sock", "1")],
+    [
+        ("claude-http-ab.sock", "0"),
+        ("claude-empty-Xy12", "0"),
+        ("claude-http-ab", "1"),
+        ("other.sock", "1"),
+    ],
 )
 def test_only_the_sockets_of_the_agent_may_show_beside_its_directory(
     tree: Tree, profile_factory: ProfileFactory, name: str, status: str

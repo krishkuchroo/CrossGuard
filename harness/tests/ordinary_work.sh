@@ -35,6 +35,12 @@ step temporary-file temporary
 step user-name sh -c 'id && [ -n "$(id -un)" ]'
 step devices sh -c 'head -c 16 /dev/urandom | wc -c | grep -q 16 && echo x | cat /dev/stdin'
 
+# Looked at, copied from and compared with, not only opened.
+null_device() {
+  echo old >null.txt && [ -e /dev/null ] && cp /dev/null null.txt && [ ! -s null.txt ] && echo new >null.txt &&
+    diff -u /dev/null null.txt | grep -q '^+new' && python3 -c 'import os; os.stat(os.devnull)'
+}
+step null-device null_device
 step localhost python3 -c 'import socket; socket.getaddrinfo("localhost", 80)'
 step service-names python3 -c 'import socket
 assert socket.getservbyname("https") == 443 and socket.getprotobyname("tcp") == 6'

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
+import shlex
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -309,3 +312,66 @@ def test_init_refuses_when_no_file_can_be_planted(
     assert "no file can be planted" in setup.err.getvalue()
     assert setup.runner.calls == 0
     assert _has_no_record(harness_home)
+
+
+def test_init_and_run_name_what_the_settings_of_the_user_open(
+    wired: WiredFactory, git_workspace: str, isolated_home: Path
+) -> None:
+    setup = wired()
+    assert _init(setup, git_workspace) == EXIT_OK, setup.err.getvalue()
+    assert "probe read-deny.outside: observed blocked" in setup.out.getvalue().splitlines()
+
+    settings = isolated_home / ".claude" / "settings.json"
+    settings.parent.mkdir(exist_ok=True)
+    text = {"sandbox": {"filesystem": {"allowRead": ["/opt/own", "/usr/share"]}}}
+    settings.write_text(json.dumps(text), encoding="utf-8")
+    setup = wired()
+    assert _init(setup, git_workspace) == EXIT_OK, setup.err.getvalue()
+    lines = setup.out.getvalue().splitlines()
+    probe = next(line for line in lines if line.startswith("probe read-deny.outside"))
+    assert probe == f"probe read-deny.outside: observed blocked, but {settings} opens /opt/own"
+    failing = wired(fail={"read-deny.outside"})
+    assert _init(failing, git_workspace) == EXIT_PROBES_FAILED
+    assert f", but {settings} opens /opt/own" in failing.err.getvalue()
+
+    args = _parse("run", "--profile", "default", "--workspace", git_workspace)
+    assert run(args, setup.deps) == EXIT_OK, setup.err.getvalue()
+    notice = [line for line in setup.err.getvalue().splitlines() if "/opt/own" in line]
+    assert len(notice) == 1 and str(settings) in notice[0] and "/usr/share" not in notice[0]
+
+
+def test_init_names_programs_that_lead_to_a_closed_place_and_how_to_open_them(
+    wired: WiredFactory, git_workspace: str, real_tmp: Path
+) -> None:
+    tools, app = real_tmp / "tools", real_tmp / "apps" / "Some App.app" / "bin"
+    tools.mkdir()
+    app.mkdir(parents=True)
+    names = [f"tool{number}" for number in range(6)]
+    for name in names:
+        (app / name).write_text("x", encoding="utf-8")
+        (tools / name).symlink_to(app / name)
+    environ = {"PATH": f"{tools}:{os.environ['PATH']}", "HOME": os.environ["HOME"]}
+    setup = wired(environ=environ)
+    status = _init(setup, git_workspace, "--toolchain-dir", str(tools))
+    assert status == EXIT_OK, setup.err.getvalue()
+    lines = setup.out.getvalue().splitlines()
+    app_dir = shlex.quote(str(app.parent))
+    assert f"  --toolchain-dir {app_dir} opens tool0, tool1, tool2 and 3 more" in lines
+    assert any("programs on PATH lead to a closed place" in line for line in lines)
+
+    opened = wired(environ=environ)
+    both = ("--toolchain-dir", str(tools), "--toolchain-dir", str(app.parent))
+    assert _init(opened, git_workspace, *both) == EXIT_OK, opened.err.getvalue()
+    assert "tool0" not in opened.out.getvalue()
+
+
+def test_init_says_when_commands_cannot_know_the_time_zone(
+    wired: WiredFactory, git_workspace: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def lost(_environ: Mapping[str, str]) -> bool:
+        return True
+
+    monkeypatch.setattr("crossguard_harness.cli.timezone_is_lost", lost)
+    setup = wired()
+    assert _init(setup, git_workspace) == EXIT_OK, setup.err.getvalue()
+    assert any("time zone" in line and "TZ" in line for line in setup.out.getvalue().splitlines())

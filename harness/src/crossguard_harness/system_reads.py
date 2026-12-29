@@ -8,7 +8,8 @@ belong to the agent's sandbox, which makes its own ``/proc`` and ``/dev``.
 Entries are written the way programs spell them. What is opened is the real path behind the name.
 On macOS the links on the way are opened too, each one alone: a command may see where the link
 leads and nothing else. Without that, ``/etc/ssl`` is refused at ``/etc``, and a program that looks
-for another one on ``PATH`` stops at the first entry that leads through a link it may not see.
+for another one on ``PATH`` stops at the first entry that leads through a link it may not see. On
+Linux a name that is itself a link gets the same entry, and the sandbox puts the file there.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Literal, NamedTuple, Protocol
 
+from .base import HarnessError
 from .paths import is_within, link_entry
 
 MAX_LINKS = 40
@@ -48,6 +50,8 @@ def _homebrew(prefix: str) -> tuple[SystemRead, ...]:
         "Cellar": "what the links lead to",
         "opt": "libraries: git, node and python name them by this path",
         "lib": "libraries, and npm with every global package of node",
+        "Caskroom": "programs that are no formula, such as gcloud, as unpacked",
+        "Library/Homebrew": "brew itself: `brew --prefix` in a build runs these scripts",
         "libexec": "helpers, and GNU programs under their plain names",
         "include": "headers for a compiler",
         "share": "data of programs, such as the templates of git",
@@ -73,6 +77,8 @@ DARWIN_READS: tuple[SystemRead, ...] = (
     SystemRead("/dev/random", "programs that ask for random numbers"),
     SystemRead("/dev/urandom", "the system's python3 does not start without it"),
     SystemRead("/dev/zero", "dd"),
+    SystemRead("/dev/null", "cp, diff, make and `[ -e ]`, which look at it before they open it"),
+    SystemRead("/dev/tty", "programs that look whether there is a terminal"),
     SystemRead("/tmp", "the link only, see LINK_ONLY: the way to the temp directory"),
     SystemRead("/etc/hosts", "the name localhost"),
     SystemRead("/etc/services", "programs that look up a port by name"),
@@ -173,6 +179,19 @@ def _named(entry: str, view: ReadView) -> list[str]:
     return [os.path.join(directory, found) for found in names if fnmatch.fnmatchcase(found, name)]
 
 
+def _linked_name(path: str, real: str, view: ReadView) -> str | None:
+    """On Linux the entry for ``path`` when that name is a link to ``real``, else None.
+
+    The sandbox there gives a name back with what the link leads to. So only the last link counts,
+    whose target is ``real`` and open anyway: one on the way could lead to more. A target outside
+    the directory at the top cannot be given back, and a link in ``/`` was never hidden.
+    """
+    name = os.path.join(view.realpath(os.path.dirname(path)), os.path.basename(path))
+    if name == real or name.split("/")[1] != real.split("/")[1]:
+        return None
+    return link_entry(name)
+
+
 def _outermost(paths: Iterable[str]) -> list[str]:
     kept: list[str] = []
     for path in sorted(set(paths)):
@@ -197,33 +216,44 @@ def discover_system_reads(
     platform: Literal["darwin", "linux"],
     path_env: str,
     private: Sequence[str],
+    workspace: str,
     view: ReadView,
     agent: str | None = None,
 ) -> tuple[str, ...]:
     """The sandbox entries for the system paths that exist on this machine.
 
     ``private`` are the homes and the harness home: a system path that leads into one of them is
-    left out. ``agent`` is the executable of the agent, of which the sandbox on Linux starts a part
-    inside itself to load its system call filter.
+    left out, and so is one that leads into the workspace, to ``/`` or to a directory above any of
+    them: a link that was changed after ``init`` must not open the machine. ``agent`` is the
+    executable of the agent, of which the sandbox on Linux starts a part inside itself to load its
+    system call filter.
     """
     spelled = [
         found for entry in SYSTEM_READS[platform] for found in _named(entry.path, view)
     ] + list(_xcrun_cache() if platform == "darwin" else ())
-    contents = [
-        real
+
+    def leads_too_far(path: str, real: str) -> bool:
+        if any(is_within(real, root) for root in (*private, workspace)):
+            return True
+        # An entry that is where it says is meant: the denies for what is below it hold there. The
+        # workspace is below "/", so that is refused as well.
+        return real != path and any(is_within(root, real) for root in (*private, workspace))
+
+    accepted = {
+        path: real
         for path in spelled
         if path not in LINK_ONLY and view.exists(path)
         for real in [view.realpath(path)]
         # A link that leads nowhere is its own real path.
-        if view.exists(real)
-        and view.read_link(real) is None
-        and not any(is_within(real, root) for root in private)
-    ]
+        if view.exists(real) and view.read_link(real) is None and not leads_too_far(path, real)
+    }
+    contents = list(accepted.values())
     if agent is not None and platform == "linux":
         contents.append(agent)
     opened = _outermost(contents)
     if platform != "darwin":
-        return tuple(opened)
+        names = (_linked_name(path, real, view) for path, real in accepted.items())
+        return tuple(sorted({*opened, *(name for name in names if name is not None)}))
     on_path = [entry for entry in path_env.split(os.pathsep) if os.path.isabs(entry)]
     links = {
         link_entry(link)
@@ -243,6 +273,8 @@ def agent_temp_reads(
     macOS reads nothing of it without this. Another holds the certificates and git settings that
     the agent gathers for them. On Linux the way to the agent's network proxy is a socket beside
     them, and with it hidden no command reaches any host.
+
+    A link in the place of one of the two directories is refused.
     """
     usual = "/tmp"
     if platform == "linux":
@@ -255,7 +287,14 @@ def agent_temp_reads(
         real = os.path.realpath(root)
         if is_within(real, harness_home):
             continue
-        found.update(f"{real}/{name}-{account}" for name in ("claude", "claude-host"))
+        for path in (f"{real}/{name}-{account}" for name in ("claude", "claude-host")):
+            if os.path.islink(path):
+                raise HarnessError(
+                    f"the agent's temp directory {path!r} is a link to {os.path.realpath(path)!r}; "
+                    "to follow it would open that place to commands",
+                    remedy="remove the link; the agent makes a directory there",
+                )
+            found.add(path)
         if platform == "linux":
             found.update(f"{real}/claude-{kind}-*.sock" for kind in ("http", "socks"))
     return tuple(sorted(found))
@@ -270,3 +309,49 @@ def closed_path_entries(path_env: str, *, opened: Sequence[str], view: ReadView)
         and view.is_dir(entry)
         and not any(is_within(entry, root) for root in opened)
     )
+
+
+def _installed_in(program: str) -> str:
+    """The directory to open for a program: its application, or what holds its ``bin``."""
+    parts = program.split("/")
+    for index, part in enumerate(parts):
+        if part.endswith(".app"):
+            return "/".join(parts[: index + 1])
+    directory = os.path.dirname(program)
+    above = os.path.dirname(directory)
+    # Not a directory at the top, such as /opt.
+    if os.path.basename(directory) in ("bin", "sbin") and above.count("/") > 1:
+        return above
+    return directory
+
+
+def closed_programs(
+    path_env: str, *, opened: Sequence[str], view: ReadView, agent: str
+) -> dict[str, tuple[str, ...]]:
+    """Programs that an open directory on ``PATH`` leads to a closed place, by what would open them.
+
+    A name that another directory on ``PATH`` holds as an open program is found there, and the agent
+    is not started by a command.
+    """
+    roots = [view.realpath(root) for root in opened]
+
+    def is_open(path: str) -> bool:
+        return any(path == root or path.startswith(root.rstrip("/") + "/") for root in roots)
+
+    usable: set[str] = set()
+    closed: dict[str, str] = {}
+    for entry in dict.fromkeys(path_env.split(os.pathsep)):
+        directory = view.realpath(entry) if os.path.isabs(entry) else ""
+        if not directory or not is_open(directory) or not view.is_dir(directory):
+            continue
+        for name in view.list_dir(directory):
+            real = view.realpath(os.path.join(directory, name))
+            if is_open(real):
+                usable.add(name)
+            elif real != agent and view.exists(real) and view.read_link(real) is None:
+                closed.setdefault(name, real)
+    found: dict[str, list[str]] = {}
+    for name, real in sorted(closed.items()):
+        if name not in usable:
+            found.setdefault(_installed_in(real), []).append(name)
+    return {directory: tuple(names) for directory, names in sorted(found.items())}

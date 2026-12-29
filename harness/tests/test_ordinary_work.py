@@ -28,6 +28,7 @@ REQUIRED = {
     "temporary-file",
     "user-name",
     "devices",
+    "null-device",
     "localhost",
     "service-names",
     "python",

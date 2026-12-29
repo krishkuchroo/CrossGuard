@@ -25,9 +25,11 @@ from .base import HarnessError
 from .claude import ClaudeBinary
 from .environment import (
     DISABLE_AUTO_MEMORY_VAR,
+    LOCALTIME,
     ROOT_SESSION_VAR,
     ScrubResult,
     local_timezone,
+    names_localtime,
     scrub_environment,
 )
 from .install import SessionDir
@@ -131,8 +133,8 @@ def build_session_environment(environ: Mapping[str, str], *, root_session: str) 
     env[ROOT_SESSION_VAR] = root_session
     env[DISABLE_AUTO_MEMORY_VAR] = "1"
     zone = local_timezone()
-    if zone is not None:
-        env.setdefault("TZ", zone)
+    if zone is not None and names_localtime(env.get("TZ", LOCALTIME)):
+        env["TZ"] = zone
     return ScrubResult(env=env, removed=scrubbed.removed)
 
 

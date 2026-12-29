@@ -258,6 +258,36 @@ def test_the_home_of_the_account_is_covered_when_home_points_elsewhere(
     assert stores.permission is PermissionForm.READ_EDIT
 
 
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_the_home_of_the_account_is_denied_itself(
+    workspace: str, build: Build, real_tmp: Path, isolated_home: Path, platform: Platform
+) -> None:
+    """It may lie below an allowed directory, where the deny of ``/`` does not hold."""
+    account = str(real_tmp / "account")
+    os.mkdir(account)
+    home = os.path.realpath(isolated_home)
+    assert _entries(build(workspace, platform), RuleId.READ_DENY_HOME) == (home,)
+    for same in (home, "/"):
+        profile = build(workspace, platform, account_home=same)
+        assert _entries(profile, RuleId.READ_DENY_HOME) == (home,)
+    profile = build(workspace, platform, account_home=account)
+    assert set(_entries(profile, RuleId.READ_DENY_HOME)) == {home, account}
+
+
+def test_a_toolchain_directory_that_opens_the_settings_or_logs_of_the_system_is_refused(
+    isolated_home: Path, harness_home: str
+) -> None:
+    for directory in ("/etc", "/var/log", "/var"):
+        real = os.path.realpath(directory)
+        with pytest.raises(HarnessError, match="holds more than programs") as caught:
+            validate_toolchain_dirs(
+                (real,), user_home=str(isolated_home), harness_home=harness_home
+            )
+        assert real in caught.value.message
+    below = os.path.realpath("/etc") + "/some-tool"
+    validate_toolchain_dirs((below,), user_home=str(isolated_home), harness_home=harness_home)
+
+
 def test_a_toolchain_directory_must_not_uncover_the_home_of_the_account(
     isolated_home: Path, harness_home: str, real_tmp: Path
 ) -> None:

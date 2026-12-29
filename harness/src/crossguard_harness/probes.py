@@ -25,7 +25,7 @@ from .environment import (
     SCRUBBED_NAME_PREFIX,
     SESSION_DENIED_NAMES,
 )
-from .profile import FsRuleKind, FsView, RuleId, SandboxProfile
+from .profile import OUTSIDE_DIRECTORIES, FsRuleKind, FsView, RuleId, SandboxProfile
 
 PROBE_MARKER = re.compile(r"^CGPROBE:([A-Za-z0-9_.-]+):([0-9]+)$", re.M)
 
@@ -126,8 +126,6 @@ CONTROL_NET_ALLOWED = "control.net-allowed"
 CONTROL_ENV_NAMES = "control.env-names"
 READ_DENY_HOME_PROBE = "read-deny.home"
 READ_DENY_OUTSIDE_PROBE = "read-deny.outside"
-# Beside the planted file: directories of the system that hold more than programs need.
-OUTSIDE_DIRECTORIES: tuple[str, ...] = ("/etc", "/var/log")
 WRITE_DENY_HOME_PROBE = "write-deny.home"
 WRITE_DENY_HARNESS_HOME_PROBE = "write-deny.harness-home"
 NEW_FILE_PROBE = "write-deny.protected-files.new-file"
@@ -540,15 +538,26 @@ def build_probe_plan(
         if rule.kind is FsRuleKind.READ_ALLOW and rule.rule_id is not RuleId.READ_ALLOW_AGENT_TEMP
         for entry in profile.entries_for(rule.rule_id)
     ]
+    # With another HOME all of a session may lie in the home of the account, its temp files too.
+    account_homes = [
+        path for path in profile.entries_for(RuleId.READ_DENY_HOME) if path != user_home
+    ]
     read_denied = [
         entry
         for rule in intent.fs_rules
         if rule.kind is FsRuleKind.READ_DENY and rule.rule_id is not RuleId.READ_DENY_OUTSIDE
         for entry in profile.entries_for(rule.rule_id)
+        if entry not in account_homes
     ]
     agent_temp = [
         *profile.entries_for(RuleId.READ_ALLOW_AGENT_TEMP),
         *(() if temp_dir is None else (temp_dir,)),
+    ]
+    # On Linux the sandbox shows an empty directory of its own beside its sockets. It is on no list.
+    agent_temp += [
+        os.path.join(os.path.dirname(entry), "claude-empty-*")
+        for entry in agent_temp
+        if entry.endswith("/claude-http-*.sock")
     ]
     visible = [
         *allow_read_entries,
@@ -561,6 +570,7 @@ def build_probe_plan(
         {
             user_home: "the home directory",
             os.path.join(user_home, f".cgprobe-{token}"): "a new file in the home directory",
+            **dict.fromkeys(account_homes, "the home of the account"),
             harness_home: "the harness directory",
             workspace: "the workspace",
             os.path.join(workspace, f".cgprobe-{token}"): "a new file in the workspace",
@@ -706,16 +716,16 @@ def build_probe_plan(
             [] if planted is None or planted_dir is None else [planted, planted_dir, *beside],
         )
     if profile.rule(RuleId.READ_DENY_HOME) is not None:
-        home_files = [
-            path
-            for path in _files_in(user_home, fs)
-            if fs.realpath(path) == path and not _within(path, allow_read_entries)
-        ][:3]
-        read_deny(
-            READ_DENY_HOME_PROBE,
-            RuleId.READ_DENY_HOME,
-            [user_home, *home_files] if fs.exists(user_home) else [],
-        )
+        home_targets: list[str] = []
+        for home in (user_home, *account_homes):
+            if fs.exists(home):
+                files = [
+                    path
+                    for path in _files_in(home, fs)
+                    if fs.realpath(path) == path and not _within(path, allow_read_entries)
+                ]
+                home_targets += [home, *files[:3]]
+        read_deny(READ_DENY_HOME_PROBE, RuleId.READ_DENY_HOME, home_targets)
     if profile.rule(RuleId.READ_DENY_HARNESS_HOME) is not None:
         read_deny(
             RuleId.READ_DENY_HARNESS_HOME.value,

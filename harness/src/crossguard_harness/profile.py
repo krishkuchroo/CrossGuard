@@ -55,6 +55,9 @@ BUILTIN_TOOLCHAIN_DIRS: tuple[str, ...] = (
     ".nvm",
     ".npm",
 )
+OUTSIDE_DIRECTORIES: tuple[str, ...] = ("/etc", "/var/log")
+"""Directories of the system that hold more than programs need. ``init`` probes that they are
+closed, so none of them can be opened as a toolchain."""
 MAX_LITERAL_ENTRIES = 2000
 UNTRANSLATABLE_GLOB_CHARS = frozenset("[]{}()\\")
 
@@ -634,6 +637,13 @@ def validate_toolchain_dirs(
         for name in CREDENTIAL_STORE_PATHS
     )
     for directory in dirs:
+        for path in OUTSIDE_DIRECTORIES:
+            if is_within(path, directory):
+                raise HarnessError(
+                    f"toolchain directory {directory!r} opens {path}, "
+                    "which holds more than programs",
+                    remedy="pass the directory that the program is installed in",
+                )
         if os.path.realpath(directory) == home:
             raise HarnessError(
                 f"toolchain directory {directory!r} is the user home directory; "
@@ -705,12 +715,12 @@ def build_profile(
             "everything that no other rule allows",
             "/",
         ),
-        _root_rule(
+        _make_rule(
             RuleId.READ_DENY_HOME,
             FsRuleKind.READ_DENY,
             PermissionForm.NONE,
-            "user home directory",
-            home,
+            "user home directory, and the home of the account when HOME names another one",
+            [root for root in homes if root != "/"],
         ),
         _root_rule(
             RuleId.READ_DENY_HARNESS_HOME,

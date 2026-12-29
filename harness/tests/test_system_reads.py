@@ -11,7 +11,7 @@ import pytest
 
 from crossguard_harness import system_reads
 from crossguard_harness.base import HarnessError
-from crossguard_harness.environment import local_timezone
+from crossguard_harness.environment import local_timezone, timezone_is_lost
 from crossguard_harness.launch import build_session_environment
 from crossguard_harness.paths import check_sandbox_entry, link_entry
 from crossguard_harness.probe_session import planted_file
@@ -21,6 +21,7 @@ from crossguard_harness.system_reads import (
     SystemRead,
     agent_temp_reads,
     closed_path_entries,
+    closed_programs,
     discover_system_reads,
 )
 
@@ -65,13 +66,22 @@ def discover(real_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> Discover:
     """``discover(platform, *paths)``: the entries for a list of those paths below ``real_tmp``."""
 
     def make(
-        platform: Platform, *paths: str, path_env: str = "", private: tuple[str, ...] = ()
+        platform: Platform,
+        *paths: str,
+        path_env: str = "",
+        private: tuple[str, ...] = (),
+        workspace: str = "/none",
     ) -> tuple[str, ...]:
         rows = tuple(SystemRead(str(real_tmp / path), "test") for path in paths)
         monkeypatch.setattr(system_reads, "SYSTEM_READS", {platform: rows})
         monkeypatch.setattr(system_reads, "_xcrun_cache", lambda: ())
         return discover_system_reads(
-            platform=platform, path_env=path_env, private=private, view=OS_FS, agent="/x/agent"
+            platform=platform,
+            path_env=path_env,
+            private=private,
+            workspace=workspace,
+            view=OS_FS,
+            agent="/x/agent",
         )
 
     return make
@@ -103,7 +113,9 @@ def test_every_entry_says_what_needs_it_and_none_opens_a_place_of_the_machine(
 def test_no_place_of_the_machine_is_opened_on_this_one() -> None:
     """The same for the real paths behind the names, on the machine that runs the test."""
     platform: Platform = "darwin" if sys.platform == "darwin" else "linux"
-    entries = discover_system_reads(platform=platform, path_env="", private=(), view=OS_FS)
+    entries = discover_system_reads(
+        platform=platform, path_env="", private=(), workspace="/none", view=OS_FS
+    )
     assert "/usr" in entries
     for path in NEVER:
         real = os.path.realpath(path)
@@ -264,3 +276,170 @@ def test_the_reference_names_every_path_that_is_opened(platform: Platform) -> No
     for row in SYSTEM_READS[platform]:
         name = row.path.replace("/opt/homebrew/", "").replace("/home/linuxbrew/.linuxbrew/", "")
         assert f"`{name}`" in text, row.path
+
+
+@pytest.mark.parametrize("target", ["/", "over", "over/a", "over/b", "over/a/home", "over/b/ws"])
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_an_entry_that_leads_over_a_home_or_the_workspace_is_dropped(
+    real_tmp: Path, discover: Discover, platform: Platform, target: str
+) -> None:
+    """A link can be changed after ``init``; the entries are made anew at each start."""
+    for name in ("over/a/home/x", "over/b/ws/x", "etc/other"):
+        _file(real_tmp / name)
+    (real_tmp / "etc/entry").symlink_to(target if target == "/" else real_tmp / target)
+    found = discover(
+        platform,
+        "etc/entry",
+        "etc/other",
+        private=(str(real_tmp / "over/a/home"),),
+        workspace=str(real_tmp / "over/b"),
+    )
+    opened = {entry for entry in found if "[" not in entry} - {"/x/agent"}
+    assert opened == {str(real_tmp / "etc/other")}
+    if platform == "linux":
+        assert not [entry for entry in found if "[" in entry]
+
+
+def test_an_entry_that_is_no_link_stays_when_the_workspace_is_below_it(
+    real_tmp: Path, discover: Discover
+) -> None:
+    _file(real_tmp / "usr/src/ws/x")
+    found = discover("linux", "usr", workspace=str(real_tmp / "usr/src/ws"))
+    assert str(real_tmp / "usr") in found
+
+
+def test_on_linux_a_name_that_is_a_link_is_opened_with_its_target(
+    real_tmp: Path, discover: Discover
+) -> None:
+    """Fedora and Alpine: the name is what programs ask for. A link on the way to it, or one that
+    leads out of its top directory, is not opened: the first would open more than the entry."""
+    for name in ("etc/pki/bundle.pem", "etc/real/conf", "etc/real/private"):
+        _file(real_tmp / name)
+    (real_tmp / "etc/cert.pem").symlink_to("pki/bundle.pem")
+    (real_tmp / "etc/ssl").symlink_to("real")
+    found = set(discover("linux", "etc/cert.pem", "etc/ssl/conf"))
+    assert found == {
+        "/x/agent",
+        f"{real_tmp}/etc/pki/bundle.pem",
+        f"{real_tmp}/etc/cert.pe[m]",
+        f"{real_tmp}/etc/real/conf",
+    }
+
+
+def test_on_linux_a_link_that_the_sandbox_cannot_give_back_gets_no_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A link in ``/`` was never hidden, and one that leads out of its top directory stays gone."""
+    # No name of a real machine: on macOS `/etc` itself is a link.
+    links = {"/cg-lib": "/cg-usr/lib", "/cg-etc/a": "/cg-usr/a", "/cg-etc/b": "/cg-etc/real/b"}
+
+    class Machine(OsFsView):
+        def exists(self, path: str) -> bool:
+            return True
+
+        def realpath(self, path: str) -> str:
+            return links.get(path, path)
+
+        def read_link(self, path: str) -> str | None:
+            return links.get(path)
+
+    rows = tuple(SystemRead(path, "test") for path in links)
+    monkeypatch.setattr(system_reads, "SYSTEM_READS", {"linux": rows})
+    found = discover_system_reads(
+        platform="linux", path_env="", private=(), workspace="/none", view=Machine()
+    )
+    assert found == ("/cg-etc/[b]", "/cg-etc/real/b", "/cg-usr/a", "/cg-usr/lib")
+
+
+def test_programs_that_a_path_directory_leads_to_a_closed_place(real_tmp: Path) -> None:
+    for name in ("open/bin/plain", "open/lib/x", "apps/Dock One.app/res/bin/dock", "opt/z/bin/zed"):
+        _file(real_tmp / name)
+    for name in (
+        "opt/z/bin/zee",
+        "opt/flat/tool",
+        "agent/claude",
+        "open/two/both",
+        "opt/z/bin/both",
+    ):
+        _file(real_tmp / name)
+    links = {
+        "dock": "apps/Dock One.app/res/bin/dock",
+        "zed": "opt/z/bin/zed",
+        "zee": "opt/z/bin/zee",
+        "tool": "opt/flat/tool",
+        "claude": "agent/claude",
+        "inside": "open/lib/x",
+        "gone": "missing",
+        "both": "opt/z/bin/both",
+    }
+    for name, target in links.items():
+        (real_tmp / "open/bin" / name).symlink_to(real_tmp / target)
+    path_env = f"{real_tmp}/open/bin:{real_tmp}/open/two:{real_tmp}/closed:relative"
+    found = closed_programs(
+        path_env,
+        opened=[str(real_tmp / "open")],
+        view=OS_FS,
+        agent=str(real_tmp / "agent/claude"),
+    )
+    assert found == {
+        str(real_tmp / "apps/Dock One.app"): ("dock",),
+        str(real_tmp / "opt/flat"): ("tool",),
+        str(real_tmp / "opt/z"): ("zed", "zee"),
+    }
+
+
+def test_a_temp_directory_of_the_agent_that_is_a_link_is_refused_by_name(real_tmp: Path) -> None:
+    link = real_tmp / f"claude-{os.getuid()}"
+    link.symlink_to(real_tmp)
+    for platform in ("darwin", "linux"):
+        with pytest.raises(HarnessError, match="is a link") as caught:
+            agent_temp_reads(
+                platform=platform,
+                environ={"CLAUDE_CODE_TMPDIR": str(real_tmp)},
+                harness_home="/none",
+            )
+        assert str(link) in caught.value.message
+        assert caught.value.remedy is not None and "remove the link" in caught.value.remedy
+
+
+@pytest.fixture
+def zones(real_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    monkeypatch.setattr(sys, "platform", "linux")
+    for name in ("America/New_York", "Europe/Berlin"):
+        _file(real_tmp / "zoneinfo" / name).write_text(name, encoding="utf-8")
+    (real_tmp / "copy").write_text("Europe/Berlin", encoding="utf-8")
+    (real_tmp / "own").write_text("made by hand", encoding="utf-8")
+    return {"zoneinfo": str(real_tmp / "zoneinfo"), "named": str(real_tmp / "timezone")}
+
+
+def test_the_time_zone_is_found_when_localtime_is_a_copy(
+    real_tmp: Path, zones: dict[str, str]
+) -> None:
+    """By its content; the name in ``/etc/timezone`` counts only when the content agrees."""
+    copy = str(real_tmp / "copy")
+    assert local_timezone(copy, **zones) == "Europe/Berlin"
+    Path(zones["named"]).write_text("America/New_York\n", encoding="utf-8")
+    assert local_timezone(copy, **zones) == "Europe/Berlin"
+    assert local_timezone(str(real_tmp / "own"), **zones) is None
+    assert local_timezone(str(real_tmp / "missing"), **zones) is None
+
+
+def test_a_time_zone_that_commands_cannot_know_is_said(
+    real_tmp: Path, zones: dict[str, str]
+) -> None:
+    own = str(real_tmp / "own")
+    assert timezone_is_lost({}, own, **zones)
+    assert timezone_is_lost({"TZ": ":/etc/localtime"}, own, **zones)
+    assert not timezone_is_lost({"TZ": "UTC"}, own, **zones)
+    assert not timezone_is_lost({}, str(real_tmp / "copy"), **zones)
+    assert not timezone_is_lost({}, str(real_tmp / "missing"), **zones)
+
+
+def test_a_tz_that_names_the_closed_file_is_replaced(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("crossguard_harness.launch.local_timezone", lambda: "Europe/Berlin")
+    for value in (":/etc/localtime", "/etc/localtime"):
+        env = build_session_environment({"TZ": value}, root_session="0" * 32).env
+        assert env["TZ"] == "Europe/Berlin"
+    monkeypatch.setattr("crossguard_harness.launch.local_timezone", lambda: None)
+    env = build_session_environment({"TZ": ":/etc/localtime"}, root_session="0" * 32).env
+    assert env["TZ"] == ":/etc/localtime"

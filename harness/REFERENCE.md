@@ -35,8 +35,8 @@ The commands are `init`, `run`, `exec`, `replay`, `decisions`, `why` and `mcp-ha
    probe that did not pass (`not_run` and `inconclusive` are named as such) and writes nothing.
    There is no option to skip probes or accept part of the result.
 
-It prints the manifest anchor (ref, commit, digest), the claude path and version, the directories on
-`PATH` that commands cannot read, the limits below and one line per probe saying what was observed ("observed blocked" or "observed allowed").
+It prints the manifest anchor (ref, commit, digest), the claude path and version, what on `PATH`
+commands cannot read, the limits below and one line per probe saying what was observed ("observed blocked" or "observed allowed").
 
 ### `run --profile NAME [--workspace DIR] [--audit-only] [--unattended] [--report FILE] [-- CLAUDE_ARGS...]`
 
@@ -468,7 +468,7 @@ Until then the check had never passed, for two reasons it found:
 `~/.ssh`, `~/.netrc`, `~/.gnupg`, the files of `gh` and `git` and the directory `~/.config/crossguard`,
 where a person may also keep the agent's token, cannot be read by a command or by the `Read` tool.
 This holds in the home that `HOME` names and in the home of the account, so a run with a throwaway
-`HOME` does not open the real one. Other files in the home of the account are closed to commands too.
+`HOME` does not open the real one. The home of the account is closed as a whole too, by its own entry.
 On Linux a file that is made after the session started is not covered, only listed by `init`.
 
 ### What counts as blocked on Linux
@@ -584,6 +584,7 @@ tried, because nothing here uses them: `/etc/gitconfig`, `/Library/Perl`, `/Libr
 | `/var/select` | `sh` |
 | `/dev/fd`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` | bash (`<(command)`) and scripts that name them |
 | `/dev/random`, `/dev/urandom`, `/dev/zero` | the system's python3, `dd` |
+| `/dev/null`, `/dev/tty` | `cp`, `diff`, `make` and `[ -e ]`, which look at the device before they open it |
 | `/tmp` | the link alone, as the way to the agent's temp directory |
 | `/etc/hosts`, `/etc/services`, `/etc/protocols` | the name `localhost`, ports and protocols by name |
 | `/etc/ssl/cert.pem`, `/etc/ssl/openssl.cnf` | the system's curl and python3, for HTTPS |
@@ -613,9 +614,10 @@ tried, because nothing here uses them: `/etc/gitconfig`, `/Library/Perl`, `/Libr
 | the agent's executable | the sandbox starts a part of it inside itself |
 
 Of Homebrew (`/opt/homebrew`, on Linux `/home/linuxbrew/.linuxbrew`) commands read `bin`, `sbin`,
-`Cellar`, `opt`, `lib`, `libexec`, `include`, `share` and `Frameworks`, and of its settings
-`etc/gitconfig`, `etc/openssl@*` and `etc/ca-certificates`. Its `var`, with databases and logs of
-services, and the rest of `etc` stay closed.
+`Cellar`, `Caskroom`, `opt`, `lib`, `libexec`, `include`, `share`, `Frameworks` and `Library/Homebrew`
+(brew's own scripts, which `brew --prefix` in a build runs), and of its settings `etc/gitconfig`,
+`etc/openssl@*` and `etc/ca-certificates`. Its `var`, with databases and logs of services, the rest of
+`etc` and `Library/Taps` stay closed, so `brew` does not know formulas of other taps.
 
 So `/etc/shadow`, `/etc/ssh`, `/var`, `/opt`, `/srv`, `/mnt`, `/media`, `/Volumes`, other homes and the
 files of others in `/tmp` are closed, on macOS also `/etc/passwd` and `/etc/group`, which nothing there
@@ -624,17 +626,30 @@ processor includes the `var` and `etc` of Homebrew in `/usr/local`; the other pa
 `/` and, on macOS, whether a directory exists; on Linux `/sys` and the sandbox's own `/proc`.
 
 **A program that is somewhere else** is not found by a command. `init` prints the directories on `PATH`
-for which that holds. `--toolchain-dir DIR` opens the directory a program is installed in. A new
-directory at the top of the file system is closed too, because the rule is for `/`. A listed path that
-is installed later is opened at the next start.
+for which that holds, and the programs in open directories that are links to a closed place, such as
+`docker` in `/usr/local/bin`, with the `--toolchain-dir` that opens them. `/Applications` itself is on
+no list. `--toolchain-dir` refuses a directory that holds `/etc` or `/var/log`. A new directory at the
+top of the file system is closed too, because the rule is for `/`. A listed path that is installed
+later is opened at the next start.
+
+**Your own settings go before the list.** An `allowRead` in `~/.claude/settings.json` opens what it
+names, on Linux also `allowWrite` and `additionalDirectories`. `init` and `run` print each such entry
+that opens a closed place, and the line of the probe says so. The same entries in the settings of the
+project have no effect.
 
 **Links.** The sandbox compares real paths. On macOS a command must also be allowed to see each link on
 the way, so `/etc`, `/tmp`, `/var` and the links that `PATH` leads through are opened as links: where
 they lead can be seen, what is there cannot. An entry such as `/et[c]` in the settings is one of these;
-the plain `/etc` would open the whole directory. On Linux a link that leads out of a closed directory
-is gone. That holds for `/etc/localtime`, so the launcher sets `TZ` when it is not set, and for
-`/etc/os-release` (use `/usr/lib/os-release`) and `/etc/resolv.conf`, which nothing needs: names are
-looked up by the sandbox's proxy.
+the plain `/etc` would open the whole directory. On Linux a listed name that is itself a link, such as
+`/etc/pki/tls/cert.pem` on Fedora, gets the same kind of entry beside its target. That was tried only as
+a function: Fedora, Arch and Alpine have not been tried at all. A link out of a closed directory at the
+top is gone there: `/etc/os-release` (use `/usr/lib/os-release`), `/etc/resolv.conf`, which nothing needs
+because the sandbox's proxy looks names up, and `/etc/localtime`. So the launcher sets `TZ`, unless it
+names a zone already. When `/etc/localtime` is a copy, the zone with the same content is taken, and
+`init` says so when there is none.
+
+At every start the links behind the list are followed anew. An entry that leads into a home, the
+harness home or the workspace, to `/`, or to a directory above one of them is dropped.
 
 **Temp files.** The agent gives each command `claude-<user id>` below `/tmp` as `TMPDIR` (on Linux below
 the launcher's `TMPDIR`, if set). It is one directory for the account, so a command also reads what other
@@ -663,7 +678,11 @@ commands the agent runs. `init` probes this. Hooks and the proxy start outside t
 
 ## Limits `init` prints
 
-- The directories on `PATH` that commands cannot read.
+- What on `PATH` commands cannot read, and a time zone that they cannot know.
+- Not printed: a workspace below a home that is itself below an allowed directory (such as
+  `/opt/homebrew/share`) stays closed, and `init` fails at `control.workspace-read`.
+- Not printed: on macOS `bash -l` cannot read `/etc/paths`, so a login shell that is started with a
+  short `PATH` does not get `/usr/local/bin` added.
 - `~/.claude/settings.json` still merges into harness sessions (`--setting-sources user`); lists
   there can widen the sandbox, and only probed rules show it.
 - Project settings are not loaded; project `CLAUDE.md` and rules may not load either.
