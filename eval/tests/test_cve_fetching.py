@@ -18,6 +18,7 @@ from crossguard_eval.cli import main
 from crossguard_eval.cve import fetching
 from crossguard_eval.cve.fetching import recount
 from crossguard_eval.cve.lock import CveLock, load_lock, write_lock
+from crossguard_eval.cve.names import require_distinct_names
 from crossguard_eval.errors import DataError, Mismatch, VerificationError
 from crossguard_eval.export import ExportLimits, Listing, check_sizes, list_export
 from crossguard_eval.fetching import EvalContext
@@ -329,12 +330,12 @@ def test_names_that_a_file_system_takes_for_one_are_refused(
     paths: tuple[str, ...], names: str
 ) -> None:
     with pytest.raises(DataError, match=f"^{re.escape(names)} are one name"):
-        fetching.require_distinct_names(listing_of(*paths))
+        require_distinct_names(listing_of(*paths))
 
 
 def test_the_same_name_in_two_folders_is_accepted() -> None:
-    fetching.require_distinct_names(listing_of("a/name.txt", "b/Name.txt", "a/b/name.txt", "ab"))
-    fetching.require_distinct_names(listing_of())
+    require_distinct_names(listing_of("a/name.txt", "b/Name.txt", "a/b/name.txt", "ab"))
+    require_distinct_names(listing_of())
 
 
 # --- a lock that disagrees with the download -----------------------------------------------------

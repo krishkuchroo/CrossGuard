@@ -37,16 +37,20 @@ class CacheLayout:
     def record_path(self, suite: str, commit: str) -> Path:
         return self.source_dir(suite, commit) / "fetch-record.json"
 
-    def cve_advisories(self, commit: str) -> Path:
-        return self.root / "cve" / "advisories" / commit
+    def cve_advisories(self, commit: str, suite: str = "cve") -> Path:
+        return self.root / suite / "advisories" / commit
+
+    def cve_repos_of(self, suite: str) -> Path:
+        # Apart for each suite, because a fetch puts all of them in place at once.
+        return self.root / suite / "repos"
 
     @property
     def cve_repos(self) -> Path:
-        return self.root / "cve" / "repos"
+        return self.cve_repos_of("cve")
 
-    def cve_repo(self, repo: str) -> Path:
+    def cve_repo(self, repo: str, suite: str = "cve") -> Path:
         owner, name = split_repo(repo)
-        return self.cve_repos / f"{owner}__{name}.git"
+        return self.cve_repos_of(suite) / f"{owner}__{name}.git"
 
     def cases_dir(self, suite: str, commit: str) -> Path:
         return self.root / "cases" / suite / commit

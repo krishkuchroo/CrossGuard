@@ -464,6 +464,10 @@ drawn by a fixed rule from each category by its share. A case that the scanners 
 time is counted and is not in the shares of what they flagged.
 - **Agreement.** Of the repeated cases that are completed in all three runs, the share that is \
 flagged in all three or in none. Of several runs with one number the first counts.
+- **Three runs of `e2`.** The last repetition also says what three runs over the same cases say \
+together, over the cases that all of them completed: how many were noticed, flagged or held back \
+in every run, in at least one, and the fewest and most in a single run. The distance between them \
+is chance and no property of a case.
 - **Checks behind a dismissal.** `c1` asks whether the cited code is there, `c2` whether the \
 reason holds, `c3` whether the verifier says the same again. For the real weaknesses that the \
 scanners flagged, a row says how many would be dismissed if only these checks were needed: every \
@@ -519,7 +523,8 @@ code, and may be easier or harder to judge.
 Nothing more is known about it, so a finding on it can be right.
 - There are few cases, so the intervals are wide.
 - A date of publication after the training cutoff does not prove that a model has not seen a fix: \
-the commit can be older than its advisory.
+the commit can be older than its advisory. In the set `cve-after-cutoff` the date of the commit is \
+after the cutoff as well.
 - The cases were chosen by fixed rules, which are in the lock file of the set. They do not stand \
 for all vulnerabilities.
 """

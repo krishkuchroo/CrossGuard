@@ -9,7 +9,7 @@ import pytest
 
 from crossguard_contracts import GateMode, Manifest
 from crossguard_contracts.manifest import SurfaceClass
-from crossguard_eval.cve.lock import load_lock
+from crossguard_eval.cve.lock import AFTER_CUTOFF, CVE_SUITES, load_lock
 from crossguard_eval.errors import DataError
 from crossguard_eval.pinfile import load_pin
 from crossguard_eval.project_manifest import (
@@ -127,14 +127,21 @@ def test_no_shipped_file_names_a_vulnerability(path: Path) -> None:
 
 
 def test_every_shipped_file_is_the_manifest_of_a_known_project() -> None:
-    selection = load_lock().selection
-    assert selection is not None
-    projects = {BENCHMARK} | {entry.repo for entry in selection.cases}
+    selections = [load_lock(suite=suite).selection for suite in CVE_SUITES]
+    cases = [entry for selection in selections if selection for entry in selection.cases]
+    projects = {BENCHMARK} | {entry.repo for entry in cases}
     names = {path.name for path in SHIPPED}
     assert names <= {manifest_name(repo) for repo in projects} | {"template.yaml"}
 
 
 def test_every_project_of_the_cve_set_has_a_manifest() -> None:
     selection = load_lock().selection
+    assert selection is not None
+    manifests_for((entry.repo for entry in selection.cases), default_manifests_dir())
+
+
+@pytest.mark.xfail(strict=True, reason="somebody who does not see the advisories writes them")
+def test_every_project_of_the_set_after_the_cutoff_has_a_manifest() -> None:
+    selection = load_lock(suite=AFTER_CUTOFF).selection
     assert selection is not None
     manifests_for((entry.repo for entry in selection.cases), default_manifests_dir())

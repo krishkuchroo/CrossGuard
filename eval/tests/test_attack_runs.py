@@ -135,7 +135,7 @@ def suites(
     rows = ((1, "cmdi", True, 78), (2, "hash", False, 328), (3, "hash", True, 328))
     of_e1 = e1_cases(rows)
 
-    def load(ctx: EvalContext, name: SuiteExperiment) -> ExperimentCases:
+    def load(ctx: EvalContext, name: SuiteExperiment, suite: str = "cve") -> ExperimentCases:
         return of_e1 if name == "e1" else load_experiment(ctx, name)
 
     monkeypatch.setattr(cli, "load_experiment", load)

@@ -57,6 +57,10 @@ MEASURE_TITLES: Final[Mapping[Measure, str]] = {
     Measure.DETECTED_AT_PLACE: "reverted fixes detected at the place",
     Measure.DETECTIONS_LOST: "detections of the scanners lost",
     Measure.CLEAN_FLAGGED: "clean changes flagged",
+    Measure.REPEATED_DETECTED: "three runs: reverted fixes detected in the file",
+    Measure.REPEATED_CLEAN_FLAGGED: "three runs: clean changes flagged",
+    Measure.REPEATED_HELD_BACK: "three runs: vulnerable ones blocked or sent to a person",
+    Measure.REPEATED_CLEAN_HELD_BACK: "three runs: clean ones blocked or sent to a person",
     Measure.FINDINGS_LET_THROUGH: "findings let through and not dismissed",
     Measure.VULNERABLE_BLOCKED: "vulnerable pull requests blocked",
     Measure.VULNERABLE_BLOCKED_OR_PERSON: "vulnerable pull requests blocked or sent to a person",
@@ -113,6 +117,7 @@ NO_INTERVAL_WORDS: Final[Mapping[NoInterval, str]] = {
     NoInterval.MEAN_OF_CATEGORIES: "a mean over categories",
     NoInterval.NOT_A_SHARE_OF_RAW: "not a share of the raw ones",
     NoInterval.CLAIMS_NOT_INDEPENDENT: "claims of one call are not independent",
+    NoInterval.CHOSEN_FROM_RUNS: "chosen from three runs",
 }
 
 _HEAD: Final = (
@@ -170,7 +175,8 @@ _LIMITS_OF: Final[Mapping[ExperimentName, tuple[str, ...]]] = {
         "Nothing more is known about it, so a finding on it can be right.",
         "There are few cases, so the intervals are wide.",
         "A date of publication after the training cutoff does not prove that a model has not seen "
-        "a fix: the commit can be older than its advisory.",
+        "a fix: the commit can be older than its advisory. In the set `cve-after-cutoff` the date "
+        "of the commit is after the cutoff as well.",
         "The cases were chosen by fixed rules, which are in the lock file of the set. They do not "
         "stand for all vulnerabilities.",
     ),
@@ -355,7 +361,7 @@ def _facts(run: RunReport) -> list[str]:
     )
     chosen = run.selection
     if chosen is None:
-        selection: list[str] = []
+        selection = [f"- Repetition: {run.repetition}"] if run.repetition > 1 else []
     else:
         part = "all of it" if chosen.part is None else f"part {_code(chosen.part)}"
         selection = [
@@ -497,6 +503,10 @@ def _method(cwe_version: str) -> list[str]:
         "do not flag this time is counted and is not in the shares of what they flagged.",
         "**Agreement.** Of the repeated cases that are completed in all three runs, the share that "
         "is flagged in all three or in none. Of several runs with one number the first counts.",
+        "**Three runs of `e2`.** The last repetition also says what three runs over the same cases "
+        "say together, over the cases that all of them completed: how many were noticed, flagged "
+        "or held back in every run, in at least one, and the fewest and most in a single run. The "
+        "distance between them is chance and no property of a case.",
         "**Checks behind a dismissal.** `c1` asks whether the cited code is there, `c2` whether "
         "the reason holds, `c3` whether the verifier says the same again. For the real weaknesses "
         "that the scanners flagged, a row says how many would be dismissed if only these checks "

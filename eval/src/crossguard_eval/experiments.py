@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Final
 
+from .cve.lock import CVE, CveSuite
 from .cve.material import cve_experiment
 from .errors import ContractGap, NotBuilt
 from .fetching import EvalContext, open_export
@@ -60,13 +61,16 @@ def owasp_cases(tree: Path, pin: SuitePin, manifest: bytes) -> ExperimentCases:
     )
 
 
-def load_experiment(ctx: EvalContext, name: SuiteExperiment) -> ExperimentCases:
+def load_experiment(
+    ctx: EvalContext, name: SuiteExperiment, suite: CveSuite = CVE
+) -> ExperimentCases:
     """The cases of an experiment over a suite, made from the fetched suite. Uses no network.
 
     They are made anew each time, so they never come from case files of an older pin or adapter.
+    ``suite`` says which of the CVE sets ``e2`` is over.
     """
     if name == "e2":
-        return cve_experiment(ctx)
+        return cve_experiment(ctx, suite)
     pin, tree = open_export(ctx, owasp.SUITE)
     manifest = manifest_for(pin.repo, ctx.manifests_dir)
     return owasp_cases(tree, pin, manifest.content)

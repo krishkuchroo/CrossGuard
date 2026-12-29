@@ -17,7 +17,8 @@ from ..system import ChangedFile, ChangeStatus
 from ..untrusted import shown
 from .cases import CveCase, golden_cases
 from .changes import FetchedFix, FileChange
-from .fetching import SUITE, naming
+from .fetching import naming
+from .lock import CVE, CveSuite
 
 # The mode that git gives for the side on which there is no file.
 _ABSENT: Final = "000000"
@@ -83,10 +84,10 @@ def _planned(each: CveCase, number: int, manifest: bytes) -> PlannedCase:
     )
 
 
-def cve_experiment(ctx: EvalContext) -> ExperimentCases:
+def cve_experiment(ctx: EvalContext, suite: CveSuite = CVE) -> ExperimentCases:
     """One pull request per case of the fetched set. Uses no network."""
     try:
-        database_commit, made = golden_cases(ctx)
+        database_commit, made = golden_cases(ctx, suite)
         for each in made:
             # Every fix has exactly one such case.
             if each.reverted:
@@ -94,14 +95,14 @@ def cve_experiment(ctx: EvalContext) -> ExperimentCases:
     except ObjectMissing as error:
         # A fetch of an earlier version stored the changed files only.
         raise CacheError(
-            f"{error}; to store the whole projects: crossguard-eval fetch {SUITE}"
+            f"{error}; to store the whole projects: crossguard-eval fetch {suite}"
         ) from None
     made.sort(key=lambda each: each.adapted.case.case_id)
     numbers = pull_request_numbers(each.adapted.case.case_id for each in made)
     manifests = manifests_for((each.fix.entry.repo for each in made), ctx.manifests_dir)
     return ExperimentCases(
         experiment="e2",
-        suite=SUITE,
+        suite=suite,
         benchmark_version=database_commit,
         cases=tuple(
             _planned(each, numbers[each.adapted.case.case_id], manifests[each.fix.entry.repo])

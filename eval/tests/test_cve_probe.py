@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -11,7 +11,7 @@ import pytest
 from crossguard_eval import git as git_module
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cve.advisories import Candidate
-from crossguard_eval.cve.lock import CRITERIA, RejectionReason, SelectionCriteria
+from crossguard_eval.cve.lock import CRITERIA, LATE_CRITERIA, RejectionReason, SelectionCriteria
 from crossguard_eval.cve.probe import (
     Accepted,
     CandidateProbe,
@@ -384,3 +384,56 @@ def test_an_id_that_is_no_commit_stops_the_probe(
     tree = fixture_git(remotes / REPO, "rev-parse", f"{commit}^{{tree}}").decode().strip()
     with pytest.raises(SelectionStopped, match=f"^{GHSA}: commit does not match"):
         probe(tree)
+
+
+# --- the set after the cutoff --------------------------------------------------------------------
+
+DAY_BEFORE = LATE_CRITERIA.model_copy(update={"public_after": date(2026, 1, 1)})
+# A tree that can be stored as a whole. In BASE a submodule and a link are left out.
+WHOLE: Files = {"src/m0.py": b"old\n", "README.md": b"old\n"}
+
+
+def test_a_fix_that_was_public_up_to_the_cutoff_is_left_out(
+    make_remote: MakeRemote, probe: Probe
+) -> None:
+    """The fixture commits are of 2026-01-02. The advisory may be as new as it wants."""
+    commit = make_remote(REPO, [WHOLE, FIX])[1]
+    same_day = LATE_CRITERIA.model_copy(update={"public_after": date(2026, 1, 2)})
+    assert probe(commit, criteria=same_day) is RejectionReason.FIXED_UP_TO_CUTOFF
+    assert isinstance(probe(commit, criteria=DAY_BEFORE), Accepted)
+    assert isinstance(probe(commit), Accepted)
+
+
+def test_the_earlier_of_the_two_dates_of_a_commit_counts(
+    make_remote: MakeRemote, fixture_git: FixtureGit, remotes: Path, probe: Probe
+) -> None:
+    """A fix that was written long ago and put on the branch anew was public in the meantime."""
+    commit = make_remote(REPO, [WHOLE, FIX])[1]
+    content = fixture_git(remotes / REPO, "cat-file", "commit", commit)
+    committed = content.replace(b"committer Fixture <fixture@example.invalid> 1767", b"X", 1)
+    assert committed != content
+    head, _, rest = committed.partition(b"X")
+    later = head + b"committer Fixture <fixture@example.invalid> 1797" + rest
+    out = fixture_git(remotes / REPO, "hash-object", "-t", "commit", "-w", "--stdin", stdin=later)
+    again = out.decode().strip()
+    fixture_git(remotes / REPO, "update-ref", "refs/heads/again", again)
+    between = LATE_CRITERIA.model_copy(update={"public_after": date(2026, 6, 1)})
+    assert probe(again, criteria=between) is RejectionReason.FIXED_UP_TO_CUTOFF
+    assert isinstance(probe(again, criteria=DAY_BEFORE), Accepted)
+
+
+@pytest.mark.parametrize(
+    ("base", "fix"),
+    [
+        pytest.param(WHOLE | {"a/x": b"1", "A/x": b"2"}, FIX, id="two names that are one"),
+        pytest.param(
+            WHOLE | {"src/l.py": ("120000", b"m0.py")}, FIX | {"src/l.py": None}, id="link"
+        ),
+    ],
+)
+def test_a_project_that_cannot_be_laid_out_is_left_out(
+    base: Files, fix: Files, make_remote: MakeRemote, probe: Probe
+) -> None:
+    commit = make_remote(REPO, [base, fix])[1]
+    assert probe(commit, criteria=DAY_BEFORE) is RejectionReason.TREE_NOT_STORED
+    assert isinstance(probe(commit), Accepted)

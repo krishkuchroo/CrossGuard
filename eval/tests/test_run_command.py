@@ -26,7 +26,8 @@ from crossguard_contracts import (
 from crossguard_eval import cli
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cli import main
-from crossguard_eval.cve.lock import CveEntry, load_lock
+from crossguard_eval.cve.fetching import fetch_cve
+from crossguard_eval.cve.lock import AFTER_CUTOFF, CveEntry, CveLock, load_lock
 from crossguard_eval.export import list_export
 from crossguard_eval.fetching import EvalContext
 from crossguard_eval.git import GitClient
@@ -102,7 +103,7 @@ def three_cases(e1_cases: MakeE1Cases, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def use_cases(monkeypatch: pytest.MonkeyPatch, cases: ExperimentCases) -> None:
-    def load(ctx: EvalContext, name: str) -> ExperimentCases:
+    def load(ctx: EvalContext, name: str, suite: str) -> ExperimentCases:
         return cases
 
     monkeypatch.setattr(cli, "load_experiment", load)
@@ -236,6 +237,25 @@ def test_what_cannot_be_run_is_refused_in_one_line(
     assert captured.err.count("\n") == 1
     assert named in captured.err
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_set_after_the_cutoff_is_run_three_times_and_apart_from_the_other(
+    e2_context: EvalContext, make_lock: Callable[..., CveLock], run: Run, results: Path
+) -> None:
+    make_lock([], AFTER_CUTOFF)
+    fetch_cve(e2_context, AFTER_CUTOFF)
+    late = ("e2", "--suite", AFTER_CUTOFF, "--system", "silent-control")
+    assert run("e2", "--system", "silent-control") == 0
+    for repetition in ("1", "2", "3"):
+        assert run(*late, "--repetition", repetition) == 0
+    runs = read_report(results).runs
+    asked = [(each.suite, each.repetition) for each in runs]
+    assert asked == [("cve", 1), *((AFTER_CUTOFF, number) for number in (1, 2, 3))]
+    repeated = {each.name: {row.measure for row in each.rows} for each in runs}
+    has_spread = [name for name, found in repeated.items() if Measure.REPEATED_DETECTED in found]
+    assert has_spread == ["e2-silent-control-4"]
+    text = (results / DAY / "report.md").read_text("utf-8")
+    assert text.count("- Repetition: ") == 2
 
 
 def test_a_run_of_e2_uses_no_network_and_stands_in_the_report_after_e1(
@@ -979,6 +999,10 @@ def test_a_run_is_over_exactly_the_sample(
         ["e2", "--selection", "x.json"],
         ["e1", "--part", "repeat"],
         ["e1", "--repetition", "2"],
+        ["e1", "--suite", "cve-after-cutoff"],
+        ["e2", "--suite", "nonsense"],
+        ["e2", "--case", "cve-2026-1-fix", "--repetition", "2"],
+        ["e5", "--suite", "cve-after-cutoff"],
         ["e1", "--selection", "x.json", "--repetition", "2"],
         ["e1", "--selection", "x.json", "--part", "cheaper", "--repetition", "2"],
         ["e1", "--selection", "x.json", "--part", "repeat", "--repetition", "4"],

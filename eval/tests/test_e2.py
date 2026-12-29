@@ -7,7 +7,7 @@ hand from the tables below. No number here is a result.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
@@ -15,9 +15,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from crossguard_contracts import (
+    AnalysisNotObtainedReason,
     CaseSource,
+    Conclusion,
     Disposition,
     Expected,
     ExpectedFinding,
@@ -44,7 +47,13 @@ from crossguard_eval.scoring.cutoffs import read_cutoffs
 from crossguard_eval.scoring.e2 import E2Case, e2_case
 from crossguard_eval.scoring.measures import check_labels, run_rows
 from crossguard_eval.scoring.rows import Level, Match, Measure, Missing, NoInterval, Row, Unit
-from crossguard_eval.store import StoredCase, StoredRun, create_run, describe_run
+from crossguard_eval.store import (
+    StoredCase,
+    StoredRun,
+    create_run,
+    describe_run,
+    repetitions_of,
+)
 from crossguard_eval.system import (
     ChangedFile,
     ChangeStatus,
@@ -532,3 +541,119 @@ def test_without_a_stated_cutoff_nothing_is_guessed(by_date: Callable[..., list[
 def test_a_case_without_a_date_cannot_be_split(by_date: Callable[..., list[Row]]) -> None:
     with pytest.raises(DataError, match="when its advisory was published"):
         by_date([None], "2026-01")
+
+
+# --- three repetitions ---------------------------------------------------------------------------
+
+
+type Repeat = Callable[..., StoredRun]
+SPREAD = {
+    Measure.REPEATED_DETECTED: DISPOSITION,
+    Measure.REPEATED_HELD_BACK: GATE,
+    Measure.REPEATED_CLEAN_FLAGGED: DISPOSITION,
+    Measure.REPEATED_CLEAN_HELD_BACK: GATE,
+}
+
+
+@pytest.fixture
+def repeat(
+    tmp_path: Path, make_finding: MakeFinding, make_record: MakeRecord, make_scripted: MakeScripted
+) -> Repeat:
+    """Three reverted fixes and two clean ones, once. ``found`` has the numbers with a finding.
+
+    Every pull request with a finding is blocked. Of 'incomplete' the analysis is missing.
+    """
+
+    def run(
+        repetition: int,
+        found: Collection[int],
+        *,
+        incomplete: Collection[int] = (),
+        places: Sequence[Place] = ONE_PLACE,
+        **identity: Any,
+    ) -> StoredRun:
+        def review(pull_request: PullRequestMaterial) -> Review:
+            lines = LineRange(start=11, end=11)
+            number = pull_request.number
+            one_finding = make_finding("a", cwe="CWE-89", file="a.py", lines=lines, **KEPT)
+            reason = AnalysisNotObtainedReason.NOT_CALLED_FOR
+            if number in incomplete:
+                reason = AnalysisNotObtainedReason.PROVIDER_FAILED
+            return Review(
+                make_record(
+                    pull_request,
+                    findings=[one_finding] if number in found else [],
+                    conclusion=Conclusion.FAILURE if number in found else Conclusion.SUCCESS,
+                    reason=reason,
+                )
+            )
+
+        cases = e2_cases([places, ONE_PLACE, ONE_PLACE, (), ()])
+        system = make_scripted(review, **{"model": MODEL, **identity})
+        description = describe_run(cases, cases.cases, system.identity, DAY, repetition=repetition)
+        stored = create_run(tmp_path, description)
+        run_cases(stored, cases, system, lambda line: None)
+        return stored
+
+    return run
+
+
+def spread(run: StoredRun) -> dict[tuple[Measure, str | None], Row]:
+    rows = run_rows(run, repetitions_of(run.directory.parents[1], run))
+    return {
+        (row.measure, row.category): row
+        for row in rows
+        if row.measure in SPREAD and row.match is not Match.EXACT
+    }
+
+
+def test_three_runs_say_how_much_is_chance(repeat: Repeat) -> None:
+    repeat(1, {1, 2, 4})
+    repeat(2, {1, 3})
+    last = repeat(3, {1, 2, 3})
+    rows = spread(last)
+    names = ("in-every-run", "in-any-run", "fewest-in-a-run", "most-in-a-run")
+    counts = {
+        measure: [(rows[measure, name].k, rows[measure, name].n) for name in names]
+        for measure in SPREAD
+    }
+    noticed, clean = [(1, 3), (3, 3), (2, 3), (3, 3)], [(0, 2), (1, 2), (0, 2), (1, 2)]
+    assert counts == {
+        Measure.REPEATED_DETECTED: noticed,
+        Measure.REPEATED_HELD_BACK: noticed,
+        Measure.REPEATED_CLEAN_FLAGGED: clean,
+        Measure.REPEATED_CLEAN_HELD_BACK: clean,
+    }
+    assert {row.level for (measure, _), row in rows.items() if SPREAD[measure] is GATE} == {GATE}
+    # The lowest of three is chosen by its result, so an interval for one run would be wrong.
+    without = {name for (_, name), row in rows.items() if row.interval is None}
+    assert without == {"fewest-in-a-run", "most-in-a-run"}
+
+
+def test_only_what_all_three_runs_completed_is_compared(repeat: Repeat) -> None:
+    repeat(1, {1, 2})
+    repeat(2, {1, 2}, incomplete={2})
+    rows = spread(repeat(3, {1}))
+    row = rows[Measure.REPEATED_DETECTED, "in-any-run"]
+    assert (row.k, row.n) == (1, 2)
+
+
+def test_a_spread_needs_three_runs_of_the_same(repeat: Repeat) -> None:
+    repeat(1, {1})
+    # Another system, and other labels.
+    repeat(2, {1}, version="0.0.2")
+    repeat(2, {1}, places=TWO_PAIRS)
+    last = repeat(3, {1})
+    assert {row.missing for row in spread(last).values()} == {Missing.NO_REPEATED_RUN}
+    second = repeat(2, {1})
+    assert {row.missing for row in spread(last).values()} == {None}
+    # The rows stand in the report of the last one alone.
+    assert spread(second) == {}
+
+
+def test_some_cases_of_the_set_are_no_repetition(repeat: Repeat) -> None:
+    whole = repeat(1, {1}).description
+    assert whole.repetition == 1
+    cases = e2_cases([ONE_PLACE, ()])
+    with pytest.raises(ValidationError, match="run more than once"):
+        describe_run(cases, cases.cases[:1], whole.system, DAY, repetition=2)

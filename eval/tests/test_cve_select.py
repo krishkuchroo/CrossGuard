@@ -18,7 +18,13 @@ from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cli import main
 from crossguard_eval.cve import select as select_module
 from crossguard_eval.cve.advisories import Candidate
-from crossguard_eval.cve.lock import CRITERIA, RejectionReason, load_lock, write_lock
+from crossguard_eval.cve.lock import (
+    CRITERIA,
+    LATE_CRITERIA,
+    RejectionReason,
+    load_lock,
+    write_lock,
+)
 from crossguard_eval.cve.probe import Accepted, SelectionStopped
 from crossguard_eval.cve.select import SelectionOutcome, select_cases
 from crossguard_eval.git import BareRepository, GitClient
@@ -144,6 +150,19 @@ def test_a_rejected_candidate_takes_no_place() -> None:
     outcome = select_cases([candidate(number, **same) for number in range(5)], probe, CRITERIA)
     assert [entry.ghsa_id for entry in outcome.entries] == [ghsa_id(4)]
     assert reasons(outcome) == {RejectionReason.TOO_MANY_FILES: 4}
+
+
+def test_an_advisory_up_to_the_cutoff_is_counted_and_not_probed() -> None:
+    """The day itself belongs to the training data."""
+    probe = FakeProbe()
+    days = [datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 10, 31, 23, 59, tzinfo=UTC)]
+    candidates = [candidate(number, published=day) for number, day in enumerate(days)]
+    outcome = select_cases(candidates, probe, LATE_CRITERIA)
+    assert [entry.published for entry in outcome.entries] == [date(2026, 11, 1)]
+    assert probe.asked == [ghsa_id(0)]
+    assert reasons(outcome) == {RejectionReason.PUBLISHED_UP_TO_CUTOFF: 1}
+    # Without the day of the other set nothing changes.
+    assert len(select_cases(candidates, FakeProbe(), CRITERIA).entries) == 2
 
 
 def test_every_considered_candidate_is_counted_once() -> None:

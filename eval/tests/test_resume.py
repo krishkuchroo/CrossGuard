@@ -94,7 +94,7 @@ def start(
     """Start or continue the run of four cases, always with the same command."""
     cases = e1_cases(ROWS)
 
-    def load(ctx: EvalContext, name: str) -> ExperimentCases:
+    def load(ctx: EvalContext, name: str, suite: str) -> ExperimentCases:
         return cases
 
     monkeypatch.setattr(cli, "load_experiment", load)

@@ -166,7 +166,16 @@ class LateCriteria(SelectionCriteria):
 
 
 # The last day of the training data of claude-sonnet-5-6, as in data/model-cutoffs.json.
-LATE_CRITERIA: Final = LateCriteria(public_after=date(2026, 10, 31))
+# Every package, because the two narrower lists gave 0 and 1 cases; the README has the counts.
+LATE_CRITERIA: Final = LateCriteria(
+    public_after=date(2026, 10, 31),
+    packages=(),
+    package_prefixes=("",),
+    package_rule=(
+        "every package: the empty prefix fits each name; names normalised as in PEP 503; the first "
+        "name in sorted order"
+    ),
+)
 
 
 def criteria_of(suite: CveSuite) -> SelectionCriteria:

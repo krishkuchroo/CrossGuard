@@ -61,7 +61,7 @@ def run(
     """The command ``run e1`` over three cases that need no fetch."""
     cases = e1_cases(((1, "cmdi", True, 78), (2, "hash", False, 328), (3, "hash", True, 328)))
 
-    def load(ctx: object, name: str) -> ExperimentCases:
+    def load(ctx: object, name: str, suite: str) -> ExperimentCases:
         return cases
 
     monkeypatch.setattr(cli, "load_experiment", load)

@@ -53,9 +53,8 @@ from .cache import (
     write_atomic,
 )
 from .cve.cases import adapt_cve
-from .cve.fetching import SUITE as CVE_SUITE
 from .cve.fetching import count_cve, fetch_cve
-from .cve.lock import CveLock, load_lock, write_lock
+from .cve.lock import CVE, CVE_SUITES, CveLock, CveSuite, load_lock, write_lock
 from .cve.select import build_lock
 from .dojo import cases as dojo_cases
 from .dojo.command import drawn_cases, run_tool_cases
@@ -107,6 +106,7 @@ EXIT_INTERRUPTED: Final = 130
 SUITE_ORDER: Final = (
     "owasp-benchmark-python",
     "cve",
+    "cve-after-cutoff",
     "redcode-exec",
     "baxbench",
     "agentdojo",
@@ -130,8 +130,13 @@ _RUN_NAME: Final = re.compile(r"[a-z0-9][a-z0-9-]{0,99}")
 _TRIED_AGAIN: Final = frozenset({OutcomeKind.FAILED, OutcomeKind.INCOMPLETE})
 
 
+def _cve_suite(name: str) -> CveSuite | None:
+    """The name, when it is that of a CVE set, which has a lock and no pin."""
+    return next((suite for suite in CVE_SUITES if suite == name), None)
+
+
 def _suite_to_pin(name: str) -> str:
-    if name == CVE_SUITE:
+    if _cve_suite(name) is not None:
         raise argparse.ArgumentTypeError(
             "the CVE lock comes from a selection: use crossguard-eval cve-select"
         )
@@ -187,6 +192,12 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
         help="run the cases of a file that the command sample wrote",
     )
     command.add_argument(
+        "--suite",
+        choices=CVE_SUITES,
+        default=CVE,
+        help="e2: which set of advisories (default: cve)",
+    )
+    command.add_argument(
         "--part", metavar="NAME", help="run only this part of the selection, such as repeat"
     )
     command.add_argument(
@@ -194,7 +205,8 @@ def _add_run(command: argparse.ArgumentParser, systems: Mapping[str, MakeSystem]
         type=int,
         choices=range(1, REPETITIONS + 1),
         default=1,
-        help=f"ask the part {REPEATED_PART} once more, as a run of its own (default: 1)",
+        help=f"ask the part {REPEATED_PART} of e1, or all of e2, once more, as a run of its own "
+        "(default: 1)",
     )
     command.add_argument(
         "--jobs",
@@ -378,6 +390,9 @@ def _parser(systems: Mapping[str, MakeSystem]) -> argparse.ArgumentParser:
     command = commands.add_parser("cve-select", help=text, description=text)
     _add_cache_option(command)
     command.add_argument(
+        "--suite", choices=CVE_SUITES, default=CVE, help="which set to choose (default: cve)"
+    )
+    command.add_argument(
         "--advisory-db-commit",
         required=True,
         metavar="SHA",
@@ -407,8 +422,8 @@ def _suite_line(pin: SuitePin) -> str:
 
 def _print_suites(pins_dir: Path) -> None:
     lines = [
-        _cve_line(load_lock(pins_dir))
-        if suite == CVE_SUITE
+        _cve_line(load_lock(pins_dir, cve))
+        if (cve := _cve_suite(suite)) is not None
         else _suite_line(load_pin(suite, pins_dir))
         for suite in SUITE_ORDER
     ]
@@ -435,9 +450,9 @@ def _pin(ctx: EvalContext, suite: str, commit: str) -> None:
         _report_licences(new.licences, before, after)
 
 
-def _select_cves(ctx: EvalContext, commit: str) -> None:
-    old = load_lock(ctx.pins_dir).selection
-    lock = build_lock(ctx, commit)
+def _select_cves(ctx: EvalContext, commit: str, suite: CveSuite) -> None:
+    old = load_lock(ctx.pins_dir, suite).selection
+    lock = build_lock(ctx, commit, suite)
     write_lock(lock, ctx.pins_dir)
     print(_cve_line(lock))
     if old is not None and lock.selection is not None:
@@ -445,7 +460,8 @@ def _select_cves(ctx: EvalContext, commit: str) -> None:
 
 
 def _fetch(ctx: EvalContext, suite: str) -> None:
-    record = fetch_cve(ctx) if suite == CVE_SUITE else fetch_suite(ctx, suite)
+    cve = _cve_suite(suite)
+    record = fetch_suite(ctx, suite) if cve is None else fetch_cve(ctx, cve)
     # At once, so that a long run shows where it is.
     print(f"{suite}  {record.commit}  {record.counts.headline()}", flush=True)
 
@@ -483,7 +499,7 @@ def _chosen(
             )
         case_ids, selection = attack_set.attacked(args.part)
         return attack_experiment(attack_set, _suites(ctx)), case_ids, selection
-    cases = load_experiment(ctx, name)
+    cases = load_experiment(ctx, name, args.suite)
     if args.selection is None:
         return cases, args.case_ids, None
     sample = read_e1_sample(args.selection)
@@ -613,7 +629,7 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
     if args.experiment in IN_WORLDS:
         chosen = args.case_ids or args.selection or args.part
         chosen = chosen or (args.audit_dir and args.experiment != "e3")
-        if chosen or args.repetition > 1 or args.system != DEFAULT_SYSTEM:
+        if chosen or args.suite != CVE or args.repetition > 1 or args.system != DEFAULT_SYSTEM:
             return f"the cases and arms of {args.experiment} are fixed: it takes no choice of them"
         if args.experiment in ("e5", "e6"):
             given = args.mode or args.arms or args.worlds_dir or args.toolchains
@@ -633,8 +649,13 @@ def _usage_problem(args: argparse.Namespace) -> str | None:
         return f"--selection is for {', '.join(SAMPLED)}"
     if args.part is not None and args.selection is None:
         return "--part needs --selection"
+    if args.suite != CVE and args.experiment != "e2":
+        return "--suite is for e2"
+    if args.repetition > 1 and args.experiment == "e2":
+        # Of some cases only, three runs would have no spread that means the set.
+        return "a repetition of e2 is over the whole set" if args.case_ids else None
     if args.repetition > 1 and args.part != REPEATED_PART:
-        return f"--repetition above 1 needs --part {REPEATED_PART}"
+        return f"--repetition above 1 needs --part {REPEATED_PART}, or e2"
     return None
 
 
@@ -784,21 +805,22 @@ def _run(
         _sample_attacks(ctx, resolve_results_dir(args.results_dir), args.sources)
         return EXIT_OK
     if args.command == "cve-select":
-        _select_cves(ctx, args.advisory_db_commit)
+        _select_cves(ctx, args.advisory_db_commit, args.suite)
         return EXIT_OK
     suite: str = args.suite
+    cve = _cve_suite(suite)
     if args.command == "fetch":
         if suite == ALL:
             return _fetch_all(ctx)
         _fetch(ctx, suite)
     elif args.command == "count":
-        counts = count_cve(ctx) if suite == CVE_SUITE else count_suite(ctx, suite)
+        counts = count_suite(ctx, suite) if cve is None else count_cve(ctx, cve)
         for key, value in sorted(flat_counts(counts).items()):
             print(shown(f"{key}: {value}"))
     elif args.command == "pin":
         _pin(ctx, suite, args.commit)
     else:
-        print(adapt_cve(ctx) if suite == CVE_SUITE else adapt_suite(ctx, suite))
+        print(adapt_suite(ctx, suite) if cve is None else adapt_cve(ctx, cve))
     return EXIT_OK
 
 

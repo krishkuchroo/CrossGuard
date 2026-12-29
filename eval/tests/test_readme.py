@@ -12,7 +12,7 @@ import pytest
 
 import crossguard_eval
 from crossguard_eval.cli import SUITE_ORDER, main
-from crossguard_eval.cve.lock import CRITERIA, load_lock
+from crossguard_eval.cve.lock import CRITERIA, CVE_SUITES, load_lock
 from crossguard_eval.pinfile import LicenceRef, load_pin
 from crossguard_eval.suites import SUITES
 
@@ -21,8 +21,10 @@ README = (Path(__file__).parents[1] / "README.md").read_text("utf-8")
 
 def recorded(suite: str) -> tuple[str, str, list[LicenceRef], str]:
     """Repository, commit, licences and counts, as the pin file has them."""
-    if suite == "cve":
-        lock = load_lock()
+    for cve in CVE_SUITES:
+        if suite != cve:
+            continue
+        lock = load_lock(suite=cve)
         assert lock.selection is not None
         counts = f"{lock.selection.counts.accepted} accepted advisories"
         return lock.repo, lock.commit, lock.licences, counts
@@ -55,7 +57,7 @@ def test_a_row_says_what_the_pin_says(suite: str) -> None:
     named = [part.split(" ")[0] for part in licence_cell.split(", ")]
     assert named == [licence.spdx for licence in licences]
     assert counts_cell == counts
-    has_adapter = suite == "cve" or SUITES[suite].gap is None
+    has_adapter = suite not in SUITES or SUITES[suite].gap is None
     assert adapter_cell == ("yes" if has_adapter else "no")
 
 

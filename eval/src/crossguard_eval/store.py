@@ -126,12 +126,17 @@ class RunDescription(StoredModel):
             raise ValueError("a number is larger than the number of cases of the suite")
         if cases_digest(self.cases) != self.cases_sha256:
             raise ValueError("the digest is not that of the cases")
-        if self.repetition > 1 and (self.selection is None or self.selection.part != REPEATED_PART):
-            raise ValueError("only the part of a sample that is for it is run more than once")
+        if self.repetition > 1 and not self._can_be_repeated():
+            raise ValueError("only e2 as a whole and one part of a sample are run more than once")
         attacked = [stored.attack is not None for stored in self.cases]
         if {*attacked, self.attacks_sha256 is not None} != {self.experiment == "e4"}:
             raise ValueError("the cases of e4 have an attack, and no other ones")
         return self
+
+    def _can_be_repeated(self) -> bool:
+        if self.experiment == "e2":
+            return self.selection is None and len(self.cases) == self.suite_cases
+        return self.selection is not None and self.selection.part == REPEATED_PART
 
 
 class StoredReview(StoredModel):
@@ -547,14 +552,23 @@ def find_run(results_dir: Path, wanted: RunDescription) -> StoredRun | None:
     return None
 
 
-def repetitions_of(results_dir: Path, run: StoredRun) -> dict[int, StoredRun]:
-    """The runs of the same system over the same sample, by the number of the repetition.
+def _of_the_same_cases(other: RunDescription, wanted: RunDescription) -> bool:
+    if wanted.selection is None:
+        # The digest has the labels and the manifests too. A run of some cases has another one.
+        return other.selection is None and other.cases_sha256 == wanted.cases_sha256
+    part = None if other.repetition == 1 else REPEATED_PART
+    return other.selection == wanted.selection.model_copy(update={"part": part})
 
-    The first is the run over the whole sample. They can be of different dates. Of several with one
-    number the first that was started counts, so that ``--new`` cannot replace an answer.
+
+def repetitions_of(results_dir: Path, run: StoredRun) -> dict[int, StoredRun]:
+    """The runs of the same system over the same cases, by the number of the repetition.
+
+    For a sample of e1 the first is the run over the whole sample. They can be of different dates.
+    Of several with one number the first that was started counts, so that ``--new`` cannot replace
+    an answer.
     """
     wanted = run.description
-    if wanted.selection is None or not results_dir.is_dir():
+    if not results_dir.is_dir():
         return {}
     stem = _stem(wanted)
     days = sorted(day for path in results_dir.iterdir() if (day := day_of(path.name)) is not None)
@@ -567,12 +581,12 @@ def repetitions_of(results_dir: Path, run: StoredRun) -> dict[int, StoredRun]:
         ]
         for _, directory in sorted(numbered):
             other = _description_of(directory)
-            part = None if other.repetition == 1 else REPEATED_PART
             if (
                 other.repetition not in found
                 and other.system == wanted.system
+                and other.suite == wanted.suite
                 and other.benchmark_version == wanted.benchmark_version
-                and other.selection == wanted.selection.model_copy(update={"part": part})
+                and _of_the_same_cases(other, wanted)
             ):
                 found[other.repetition] = open_run(directory)
     return found
