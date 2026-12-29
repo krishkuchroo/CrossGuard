@@ -698,6 +698,28 @@ the selection was run. Nobody picks or removes a case by hand. In short:
 The selection stopped at its limit of 30 accepted advisories. The same file has the number of
 advisories that were looked at and, for each reason, how many were rejected.
 
+### The set after the training cutoff
+
+27 of the 28 fixes that a run of `e2` could take back were public before the training data of Claude
+Sonnet 5.6 ended, on 2026-10-31 at the latest. So `cve-after-cutoff` is a second set with a lock of its
+own, and `cve` and its numbers stay as they are. This rule was written before anybody looked at an
+advisory for it:
+
+- the same rules as above, on a newer commit of the advisory database;
+- **both dates count.** The advisory was published after that day, and the earlier of the two dates of
+  the fix commit (author and committer) is after it too. A fix that was public before can be in the
+  training data;
+- both commits can be stored as a whole, because a review gets the whole project;
+- the lock counts how many candidates fell out, and for which reason.
+
+It is counted before it is chosen. When the rule gives fewer than 10 cases, it is counted again with
+wider lists of packages, in this order: more projects around the web, then every Python package. A weakness
+of any CWE counts in each of them, and an advisory without one in none, because nothing could be compared
+with it. The dates are never loosened. What each step gave stands here with the decision.
+
+A commit says its own dates. A fix that lay open in a pull request before the cutoff and was merged as a
+new commit afterwards is not seen.
+
 ## Golden cases
 
 `adapt` writes `cases/<suite>/<commit>/cases.jsonl` and one diff per case below the cache

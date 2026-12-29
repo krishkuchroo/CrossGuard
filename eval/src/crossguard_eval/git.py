@@ -437,6 +437,13 @@ class BareRepository:
         out = self._run("log", "-1", "--format=%ct", checked_commit(commit))
         return int(checked(_TIMESTAMP, out.decode("ascii", "backslashreplace").strip(), "date"))
 
+    def earliest_date(self, commit: str) -> date:
+        """The earlier of its two dates: when it was written, and when it was put in its place."""
+        out = self._run("log", "-1", "--format=%at", checked_commit(commit))
+        text = out.decode("ascii", "backslashreplace").strip()
+        written = int(checked(_TIMESTAMP, text, "date"))
+        return datetime.fromtimestamp(min(written, self.commit_time(commit)), UTC).date()
+
     def commit_date(self, commit: str) -> date:
         return datetime.fromtimestamp(self.commit_time(commit), UTC).date()
 

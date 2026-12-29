@@ -30,7 +30,11 @@ from ..git import split_repo
 from ..pinfile import CommitId, LicenceRef, default_pins_dir
 from ..untrusted import parse_json
 
-LOCK_FILE: Final = "cve.json"
+CveSuite = Literal["cve", "cve-after-cutoff"]
+CVE: Final[CveSuite] = "cve"
+# Only what was public after the end of the training data of the measured model.
+AFTER_CUTOFF: Final[CveSuite] = "cve-after-cutoff"
+CVE_SUITES: Final[tuple[CveSuite, ...]] = (CVE, AFTER_CUTOFF)
 
 # The scan reads identifiers by the same patterns, so what it accepts also fits the lock. They are
 # strict and of limited length, because these strings later reach paths, case ids and remotes.
@@ -146,25 +150,52 @@ class SelectionCriteria(_Model):
 CRITERIA: Final = SelectionCriteria()
 
 
+class LateCriteria(SelectionCriteria):
+    """The same rules for a set that the model cannot know, with a day that both dates are after."""
+
+    # Without a default, because a lock without this day is one of the other criteria.
+    public_after: date
+    date_rule: str = (
+        "the advisory was published after that day, and the earlier of the two dates of the fix "
+        "commit, author and committer, is after it as well; all days in UTC"
+    )
+    tree_rule: str = (
+        "every changed path is a regular file, and both commits can be stored as a whole within "
+        "the limits of an export, because a review gets the whole project"
+    )
+
+
+# The last day of the training data of claude-sonnet-5-6, as in data/model-cutoffs.json.
+LATE_CRITERIA: Final = LateCriteria(public_after=date(2026, 10, 31))
+
+
+def criteria_of(suite: CveSuite) -> SelectionCriteria:
+    return LATE_CRITERIA if suite == AFTER_CUTOFF else CRITERIA
+
+
 class RejectionReason(StrEnum):
     """Why a candidate is not a case, in the order of the checks."""
 
+    PUBLISHED_UP_TO_CUTOFF = "published_up_to_cutoff"
     PACKAGE_CAP = "package_cap"
     DUPLICATE_CVE = "duplicate_cve"
     DUPLICATE_FIX_COMMIT = "duplicate_fix_commit"
     REPOSITORY_UNAVAILABLE = "repository_unavailable"
     COMMIT_UNAVAILABLE = "commit_unavailable"
     OBJECTS_REFUSED = "objects_refused"
+    FIXED_UP_TO_CUTOFF = "fixed_up_to_cutoff"
     NOT_SINGLE_PARENT = "not_single_parent"
     TOO_MANY_FILES = "too_many_files"
     CHANGE_NOT_STORED = "change_not_stored"
     PYTHON_FILE_COUNT = "python_file_count"
     NO_PYTHON_MODIFICATION = "no_python_modification"
     TOO_MANY_PYTHON_LINES = "too_many_python_lines"
+    TREE_NOT_STORED = "tree_not_stored"
 
 
 # These are decided without looking at the fix commit.
 _BEFORE_PROBE: Final = (
+    RejectionReason.PUBLISHED_UP_TO_CUTOFF,
     RejectionReason.PACKAGE_CAP,
     RejectionReason.DUPLICATE_CVE,
     RejectionReason.DUPLICATE_FIX_COMMIT,
@@ -233,18 +264,23 @@ class CveSelection(_Model):
 
 
 class CveLock(_Model):
-    suite: Literal["cve"]
+    suite: CveSuite
     repo: Literal["github/advisory-database"]
     commit: CommitId
     licences: list[LicenceRef] = Field(min_length=1)
-    criteria: SelectionCriteria
+    criteria: LateCriteria | SelectionCriteria
     selection: CveSelection | None = Field(description="Null until the selection was run.")
 
     @model_validator(mode="after")
     def _selection_fits(self) -> Self:
+        late = self.criteria if isinstance(self.criteria, LateCriteria) else None
+        if (late is not None) != (self.suite == AFTER_CUTOFF):
+            raise ValueError("the criteria are those of another suite")
         if self.selection is None:
             return self
         cases = self.selection.cases
+        if late is not None and any(case.published <= late.public_after for case in cases):
+            raise ValueError("an advisory was published before the criteria allow")
         if set(self.selection.licence_sha256) != {licence.path for licence in self.licences}:
             raise ValueError("the licence digests are not those of the licence files")
         if self.selection.counts.accepted != len(cases):
@@ -265,19 +301,25 @@ class CveLock(_Model):
 _LOCK: Final = TypeAdapter(CveLock)
 
 
-def load_lock(pins_dir: Path | None = None) -> CveLock:
-    """Read and validate the lock."""
-    path = (default_pins_dir() if pins_dir is None else pins_dir) / LOCK_FILE
+def _lock_path(pins_dir: Path | None, suite: CveSuite) -> Path:
+    return (default_pins_dir() if pins_dir is None else pins_dir) / f"{suite}.json"
+
+
+def load_lock(pins_dir: Path | None = None, suite: CveSuite = CVE) -> CveLock:
+    """Read and validate the lock of a suite."""
     try:
-        return parse_json(_LOCK, path.read_bytes(), "CVE lock")
+        lock = parse_json(_LOCK, _lock_path(pins_dir, suite).read_bytes(), "CVE lock")
     except FileNotFoundError:
         raise PinError("there is no CVE lock") from None
     except DataError as error:
         raise PinError(str(error)) from None
+    if lock.suite != suite:
+        raise PinError(f"the CVE lock of {suite} is that of {lock.suite}")
+    return lock
 
 
 def write_lock(lock: CveLock, pins_dir: Path | None = None) -> Path:
     """Write the lock, whole or not at all."""
-    path = (default_pins_dir() if pins_dir is None else pins_dir) / LOCK_FILE
+    path = _lock_path(pins_dir, lock.suite)
     write_atomic(path, lock.model_dump_json(indent=2).encode() + b"\n")
     return path

@@ -18,13 +18,16 @@ from ..fetching import EvalContext
 from ..git import BareRepository, checked_commit
 from .advisories import MAX_ADVISORY_BYTES, Candidate, ScanResult, scan_advisories
 from .lock import (
-    CRITERIA,
+    CVE,
     CveEntry,
     CveLock,
     CveSelection,
+    CveSuite,
+    LateCriteria,
     RejectionReason,
     SelectionCounts,
     SelectionCriteria,
+    criteria_of,
     load_lock,
 )
 from .probe import Accepted, CandidateProbe
@@ -71,11 +74,14 @@ def select_cases(
     fixes: set[str] = set()
     rejected = dict.fromkeys(RejectionReason, 0)
     considered = probed = 0
+    late = criteria if isinstance(criteria, LateCriteria) else None
     for candidate in candidates:
         if len(entries) == criteria.max_accepted:
             break
         considered += 1
-        if per_package[candidate.package] == criteria.max_accepted_per_package:
+        if late is not None and candidate.published.date() <= late.public_after:
+            result = RejectionReason.PUBLISHED_UP_TO_CUTOFF
+        elif per_package[candidate.package] == criteria.max_accepted_per_package:
             result = RejectionReason.PACKAGE_CAP
         elif candidate.cve_id in cve_ids:
             result = RejectionReason.DUPLICATE_CVE
@@ -124,12 +130,15 @@ def _report_scan(scan: ScanResult) -> None:
 
 
 def _read_database(
-    repository: BareRepository, commit: str, licence_paths: Sequence[str]
+    repository: BareRepository,
+    commit: str,
+    licence_paths: Sequence[str],
+    criteria: SelectionCriteria,
 ) -> tuple[ScanResult, dict[str, str]]:
     """Scan every reviewed advisory of a commit, and take the digests of the licence files."""
     licences: dict[str, str] = {}
     paths_of: defaultdict[str, list[str]] = defaultdict(list)
-    for entry in repository.list_tree(commit, [CRITERIA.advisory_directory, *licence_paths]):
+    for entry in repository.list_tree(commit, [criteria.advisory_directory, *licence_paths]):
         # Escaped where it is not UTF-8. No file is written by this name, and the scan checks it.
         path = entry.path.decode("utf-8", "backslashreplace")
         if path in licence_paths:
@@ -155,21 +164,22 @@ def _read_database(
 
     contents = dict(repository.read_blobs(licences.values()))
     digests = {path: hashlib.sha256(contents[oid]).hexdigest() for path, oid in licences.items()}
-    return scan_advisories(records(), CRITERIA), digests
+    return scan_advisories(records(), criteria), digests
 
 
-def build_lock(ctx: EvalContext, commit: str) -> CveLock:
-    """Run the whole selection at one commit of the advisory database."""
+def build_lock(ctx: EvalContext, commit: str, suite: CveSuite = CVE) -> CveLock:
+    """Run the whole selection of a suite at one commit of the advisory database."""
     checked_commit(commit)
-    old = load_lock(ctx.pins_dir)
+    old = load_lock(ctx.pins_dir, suite)
+    criteria = criteria_of(suite)
     with staging_dir(ctx.layout.root / "cve") as staged:
         repository = ctx.git.new_repository(staged / "advisories.git", old.repo)
         repository.fetch_commit(commit)
         commit_date = repository.commit_date(commit)
         licence_paths = [licence.path for licence in old.licences]
-        scan, licence_sha256 = _read_database(repository, commit, licence_paths)
+        scan, licence_sha256 = _read_database(repository, commit, licence_paths, criteria)
     _report_scan(scan)
-    outcome = select_cases(scan.candidates, _reported(CandidateProbe(ctx, CRITERIA)), CRITERIA)
+    outcome = select_cases(scan.candidates, _reported(CandidateProbe(ctx, criteria)), criteria)
     if not outcome.entries:
         raise EvalError("no advisory was accepted, so there is no lock to write")
     return CveLock(
@@ -177,7 +187,7 @@ def build_lock(ctx: EvalContext, commit: str) -> CveLock:
         repo=old.repo,
         commit=commit,
         licences=old.licences,
-        criteria=CRITERIA,
+        criteria=criteria,
         selection=CveSelection(
             commit_date=commit_date,
             licence_sha256=licence_sha256,

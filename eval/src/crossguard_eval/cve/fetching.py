@@ -10,9 +10,8 @@ import hashlib
 from collections import Counter, defaultdict
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Final, Literal
-from unicodedata import normalize
 
 from ..cache import CacheLayout, remove_dir, replace_dir, staging_dir
 from ..errors import DataError, EvalError, Mismatch, PinNotMeasured, VerificationError
@@ -38,6 +37,7 @@ from .changes import (
     fixes_with_a_later_one,
 )
 from .lock import CveEntry, CveLock, CveSelection, load_lock
+from .names import require_distinct_names
 
 SUITE: Final[Literal["cve"]] = "cve"
 
@@ -103,23 +103,6 @@ def _changes(repository: BareRepository, entry: CveEntry) -> list[FileChange]:
 
 def _require_change(repository: BareRepository, entry: CveEntry, changes: list[FileChange]) -> None:
     require(Mismatch.CHANGE, entry.change_sha256, change_digest(repository, changes))
-
-
-def require_distinct_names(listing: Listing) -> None:
-    """Refuse a tree that a file system which ignores letter case or Unicode form cannot hold.
-
-    A run would stop in the middle at such a tree, and on some machines only.
-    """
-    files = [path for same in listing.paths_of.values() for path in same]
-    folders = {str(folder) for path in files for folder in PurePosixPath(path).parents}
-    seen: dict[str, str] = {}
-    for name in sorted([*files, *folders]):
-        # macOS also takes a letter with an accent for the letter and the accent.
-        key = normalize("NFC", normalize("NFC", name).casefold())
-        other = seen.get(key)
-        if other is not None:
-            raise DataError(f"{shown(other)} and {shown(name)} are one name to some file systems")
-        seen[key] = name
 
 
 def _fetch_trees(repository: BareRepository, entries: Sequence[CveEntry]) -> None:
