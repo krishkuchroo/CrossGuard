@@ -365,6 +365,20 @@
       "title": "Routes",
       "type": "object"
     },
+    "SinkKind": {
+      "description": "What a value is put into. A sanitizer makes a value safe for some of these, not for all.",
+      "enum": [
+        "sql",
+        "process",
+        "deserialisation",
+        "yaml",
+        "code_eval",
+        "path",
+        "url"
+      ],
+      "title": "SinkKind",
+      "type": "string"
+    },
     "SizeLimits": {
       "additionalProperties": false,
       "description": "Builder-tunable caps (spec 10). The defaults are starting values, not measured ones.",
@@ -480,6 +494,17 @@
           },
           "title": "Auth Dependencies",
           "type": "array"
+        },
+        "sanitizer_kinds": {
+          "additionalProperties": {
+            "items": {
+              "$ref": "#/$defs/SinkKind"
+            },
+            "type": "array"
+          },
+          "description": "For a name in trusted_sanitizers, what its result is safe for. A sanitizer without an entry confirms nothing.",
+          "title": "Sanitizer Kinds",
+          "type": "object"
         },
         "trusted_sanitizers": {
           "items": {

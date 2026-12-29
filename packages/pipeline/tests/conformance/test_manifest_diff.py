@@ -43,6 +43,8 @@ from crossguard_testkit.fixtures import EXAMPLE_MANIFEST, FIXTURE_DIR, load_webh
 T = ManifestDirection.TIGHTENED
 L = ManifestDirection.LOOSENED
 
+SANITIZER = "app.security.sanitize.clean_identifier"
+
 Doc = dict[str, Any]
 
 
@@ -167,6 +169,11 @@ CASES: list[tuple[str, Callable[[Doc], None], list[tuple[str, ManifestDirection,
         "remove trusted sanitizer",
         lambda d: d["trust_anchors"].update(trusted_sanitizers=[]),
         [("trust_anchors.trusted_sanitizers", T, "")],
+    ),
+    (
+        "say what a sanitizer is for",
+        lambda d: d["trust_anchors"].update(sanitizer_kinds={SANITIZER: ["path"]}),
+        [("trust_anchors.sanitizer_kinds", L, "")],
     ),
     (
         "remove auth dependency",
@@ -461,3 +468,25 @@ def test_the_bounded_reader_gives_what_the_contract_reader_gives() -> None:
     with pytest.raises(ValueError):
         load_manifest(b"")
     assert parse_manifest(b"") is None
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "direction"),
+    [
+        ("path sql", "path", T),
+        ("path", "path sql", L),
+        ("path", "sql", L),
+        ("path sql", "sql path", None),
+    ],
+)
+def test_a_sanitizer_that_is_for_more_is_loosening(
+    base: str, head: str, direction: ManifestDirection | None
+) -> None:
+    def kinds(text: str) -> bytes:
+        return _variant(
+            lambda d: d["trust_anchors"].update(sanitizer_kinds={SANITIZER: text.split()})
+        )
+
+    found = compare_manifest_sources(kinds(base), kinds(head))
+    expected = [] if direction is None else [("trust_anchors.sanitizer_kinds", direction)]
+    assert [(c.field_path, c.direction) for c in found] == expected
