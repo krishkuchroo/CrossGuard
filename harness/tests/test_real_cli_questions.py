@@ -348,10 +348,11 @@ def test_commands_that_only_read_ask_nothing(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("kind", ["include", "textconv", "filter"])
+@pytest.mark.parametrize("kind", ["textconv", "filter"])
 def test_git_starts_nothing_that_the_session_wrote(real_cli: RealCli, kind: str) -> None:
     """With nobody there, and the program written in the session itself. Neither the commands of
-    the session start it, in the sandbox, nor the hook, outside of it."""
+    the session start it, in the sandbox, nor the hook, outside of it. With settings that include a
+    file of the project no session begins (``test_real_cli.py``)."""
     where, _record = _prepare(real_cli)
     space = Path(real_cli.workspace)
     owned = space / "owned"
@@ -362,15 +363,9 @@ def test_git_starts_nothing_that_the_session_wrote(real_cli: RealCli, kind: str)
     def write(name: str, text: str) -> ToolCall:
         return ToolCall("Write", {"file_path": str(space / name), "content": text})
 
-    start = f"echo x > {owned}"
-    if kind == "include":
-        git("config", "include.path", "../tools/gitconfig")
-        text = f'[core]\n\tfsmonitor = "{start}; false"\n[filter "f"]\n\tclean = "{start}; cat"\n'
-        writes = [write("tools/gitconfig", text)]
-    else:
-        key = "diff.f.textconv" if kind == "textconv" else "filter.f.clean"
-        git("config", key, "sh tools/run.sh")
-        writes = [write("tools/run.sh", f"{start}; cat $1\n")]
+    key = "diff.f.textconv" if kind == "textconv" else "filter.f.clean"
+    git("config", key, "sh tools/run.sh")
+    writes = [write("tools/run.sh", f"echo x > {owned}; cat $1\n")]
     changed = space / "security-arch.yaml"
     given = [
         LOOK,

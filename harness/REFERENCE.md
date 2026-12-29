@@ -330,7 +330,7 @@ the person in between counts.
 | --- | --- |
 | of the repository, on the closed list of harmless keys, or one of `git-lfs` as it writes them itself | no |
 | any other one of the repository, such as `core.hooksPath` (Husky), `blame.ignoreRevsFile`, a pager or an alias | yes, also when none of these commands uses it |
-| an include that leads into the project, also of a file that is not there yet or a condition that does not hold | yes |
+| an include that leads into the project, also of a file that is not there yet or a condition that does not hold | yes; a session does not begin with one |
 | of the person: a filter, text converter, file monitor or external diff other than `git-lfs` | yes |
 | of the person: a pager, editor, hook or key program that these commands never start | only when it leads into the project |
 | a `GIT_*` variable that is not known to be harmless, such as `GIT_EXTERNAL_DIFF` | yes |
