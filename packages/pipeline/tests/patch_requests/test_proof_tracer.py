@@ -491,7 +491,7 @@ def test_equal_arguments_and_equally_scripted_fakes_give_equal_results(tmp_path:
 
 def test_the_two_prompts_are_constants_with_version_names_of_their_own() -> None:
     assert PROOF_PROMPT_VERSION == "proof-1"
-    assert PATCH_PROMPT_VERSION == "patch-1"
+    assert PATCH_PROMPT_VERSION == "patch-2"
     proof, patch = prompts.PROOF_SYSTEM_PROMPT, prompts.PATCH_SYSTEM_PROMPT
     assert isinstance(proof, str) and isinstance(patch, str)
     assert proof and patch

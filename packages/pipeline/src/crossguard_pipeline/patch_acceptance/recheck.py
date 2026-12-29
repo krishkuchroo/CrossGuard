@@ -38,7 +38,9 @@ from ..scanning.findings import digest_text, fingerprint
 from ..scanning.fs import read_regular
 from ..types import ReviewContext
 from .outcome import Outcome, PatchDetail
+from .pairs import ships_as_documented, twin_of
 from .place import map_lines
+from .statements import digests
 from .tree import PatchedTree
 
 CONFIRMING_REASONS: Final = (
@@ -80,16 +82,19 @@ def _same_callee(head: Sink, patched: Sink) -> bool:
     return ast.dump(head.call.func) == ast.dump(patched.call.func)
 
 
-def _calls(module: ast.Module, checked: Sink) -> dict[str, list[ast.Call]]:
+def _calls(module: ast.Module, checked: Sink | None) -> dict[bytes, list[ast.Call]]:
     """Every call in the file, by how it is written, but for the checked one."""
-    own = checked.call
-    place = (own.lineno, own.col_offset, own.end_lineno, own.end_col_offset)
-    found: dict[str, list[ast.Call]] = {}
+    written = digests(module)
+    place: tuple[int | None, ...] = ()
+    if checked is not None:
+        own = checked.call
+        place = (own.lineno, own.col_offset, own.end_lineno, own.end_col_offset)
+    found: dict[bytes, list[ast.Call]] = {}
     for node in ast.walk(module):
         if isinstance(node, ast.Call) and place != (
             *(node.lineno, node.col_offset, node.end_lineno, node.end_col_offset),
         ):
-            found.setdefault(ast.dump(node), []).append(node)
+            found.setdefault(written[node], []).append(node)
     return found
 
 
@@ -116,13 +121,22 @@ def _is_number(value: object) -> bool:
     return isinstance(value, int | float)
 
 
-def _adds_a_risky_call(
-    head_module: ast.Module, head: Sink, patched_module: ast.Module, patched: Sink
+def adds_a_risky_call(
+    head_module: ast.Module,
+    head: Sink | None,
+    patched_module: ast.Module,
+    patched: Sink | None,
+    own: tuple[int, int] | None = None,
 ) -> bool:
     """Whether the patch adds or changes a call besides the checked one, on any
     line of the file, that starts with ``execute`` or is given a string built
     from something that is no literal, directly or under a name. The re-check
     looks at one call, so such a one would go in unseen.
+
+    ``None`` for the two sinks is a finding with no reported call: a route
+    finding, or one of the model's own. ``own`` are the lines of the patched
+    file such a finding is about, which a repair has to change; a call that
+    touches them is left to ``check_protection``.
 
     Gap, with a strict expected-fail test: a value reaches a statement in more
     forms than can be listed (a plain name, ``replace``, ``join``, a string
@@ -137,6 +151,10 @@ def _adds_a_risky_call(
         if len(calls) <= len(before.get(written, ())):
             continue
         call = calls[0]
+        if own is not None and all(
+            c.lineno <= own[1] and (c.end_lineno or c.lineno) >= own[0] for c in calls
+        ):
+            continue
         func = call.func
         name = func.attr if isinstance(func, ast.Attribute) else ""
         if isinstance(func, ast.Name):
@@ -150,24 +168,47 @@ def _adds_a_risky_call(
     return False
 
 
+def reported_calls(
+    path: str, modules: tuple[ast.Module, ast.Module], finding: Finding, mapped: tuple[int, int]
+) -> tuple[Sink, Sink] | None:
+    """The reported call of a scanner finding in the head file and in the
+    patched one, as nodes of ``modules``, found as the re-check finds them;
+    ``None`` when one is not. ``mapped`` is where its lines went."""
+    row, lines = row_for(finding), finding.lines
+    if row is None or lines is None:
+        return None
+    before = find_sink(modules[0], path, (lines.start, lines.end), row)
+    after = find_sink(modules[1], path, mapped, row)
+    if isinstance(before, ReasonDetail):
+        return None
+    if isinstance(after, ReasonDetail):
+        twin = twin_of(before, modules[1], path, mapped)
+        return None if twin is None else (before, twin)
+    return before, after
+
+
 def recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTree) -> Outcome:
     """Whether the sink of a scanner finding is still there after the patch,
     in a form code confirms. A pass means: the same call is still in the
     patched file and one of the checkers of ``CONFIRMING_REASONS`` confirmed
-    its whole sink argument; it does not mean that the rule stopped matching.
+    its whole sink argument, or its safe twin stands in its place; it does
+    not mean that the rule stopped matching.
 
     No row of the sink table for the finding is ``no-check-available``. The
     sink is found by code (``find_sink``) at the finding's own lines in the
     head file; not exactly one is ``sink-not-found-at-head``. The lines are
     mapped to the patched file by what was applied (``map_lines``), and the
     sink is looked for there: none or more than one, and a patched file that
-    does not parse, is ``sink-gone``; another callee, or for a method another
+    does not parse, is ``sink-gone``, unless the call's safe twin stands there
+    with the same argument (``pairs.twin_of``); another callee, or for a method another
     receiver, is ``callee-changed``; a further call that starts with
     ``execute`` or is given a string put together from something that is no
     literal, new or changed on any line, is ``cannot-confirm``. Then, on the patched file:
 
     * the sink under a branch that never runs (``unreachable_branch``) is
       ``excluded-form``, whatever else holds;
+    * the safe twin passes as ``safe_api_variant`` when its library is the
+      one that ships (``pairs.ships_as_documented``), else ``cannot-confirm``;
     * the first of ``CONFIRMING_REASONS`` whose checker confirms passes, with
       that code's value as detail;
     * otherwise an argument built from literals alone (``constant_input``)
@@ -221,11 +262,14 @@ def _recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: Patched
     if mapped is None or patched_module is None:
         return _refused(PatchDetail.SINK_GONE)
     patched_sink = find_sink(patched_module, path, mapped, row)
+    twin = None
     if isinstance(patched_sink, ReasonDetail):
+        twin = patched_sink = twin_of(head_sink, patched_module, path, mapped)
+    if patched_sink is None:
         return _refused(PatchDetail.SINK_GONE)
-    if not _same_callee(head_sink, patched_sink):
+    if twin is None and not _same_callee(head_sink, patched_sink):
         return _refused(PatchDetail.CALLEE_CHANGED)
-    if _adds_a_risky_call(head_module, head_sink, patched_module, patched_sink):
+    if adds_a_risky_call(head_module, head_sink, patched_module, patched_sink):
         return _refused(PatchDetail.CANNOT_CONFIRM)
     moved = finding.model_copy(update={"lines": LineRange(start=mapped[0], end=mapped[1])})
     reference = reference_root(ctx)
@@ -242,6 +286,11 @@ def _recheck_scanner_finding(ctx: ReviewContext, finding: Finding, tree: Patched
 
     if unreachable_branch(patched_sink):
         return _refused(PatchDetail.EXCLUDED_FORM)
+    if twin is not None:
+        if trees.head is None or not ships_as_documented(twin, trees.head):
+            # Also a file that may change the library, as for every other confirmation.
+            return _refused(PatchDetail.CANNOT_CONFIRM)
+        return Outcome(True, ReasonCode.SAFE_API_VARIANT.value)
     for reason in CONFIRMING_REASONS:
         if confirmed(reason):
             return Outcome(True, reason.value)
@@ -267,7 +316,7 @@ def _route_key(route: Route) -> _RouteKey:
 
 
 @dataclass(frozen=True)
-class _RouteReading:
+class RouteReading:
     """What the route check reads from one tree: its route table
     (``extract_route_table``) and the definitions that satisfy the manifest's
     rules there (``route_requirements``). The same three calls as
@@ -472,8 +521,8 @@ def _recheck_route_finding(ctx: ReviewContext, finding: Finding, tree: PatchedTr
     reference = None if root is None else PythonTree.load(root, max_bytes=limit)
     head_tree = PythonTree.load(ctx.head_dir, max_bytes=limit)
     patched_tree = PythonTree.load(tree.root, max_bytes=limit)
-    head = _RouteReading.of(head_tree, manifest, reference)
-    patched = _RouteReading.of(patched_tree, manifest, reference)
+    head = RouteReading.of(head_tree, manifest, reference)
+    patched = RouteReading.of(patched_tree, manifest, reference)
     before, after = head.fingerprints(), patched.fingerprints()
     target = finding.fingerprint
     if before[target] == 0:

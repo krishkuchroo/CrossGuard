@@ -20,10 +20,14 @@ from crossguard_contracts import (
     Finding,
     FindingClass,
     FindingKind,
+    Manifest,
     Novelty,
     PatchProposal,
     ProofTest,
 )
+
+from ..analysis.pysource import parse_module
+from ..conformance.pytree import PythonTree
 
 # The module, not the function: ``proof_rules`` reads its start-up names from
 # this package's tables, so one of the two packages is still being imported
@@ -34,19 +38,41 @@ from ..ports import PatchSandboxPort, PatchSandboxRequest
 from ..scanning.fs import read_regular
 from ..types import DroppedCount, PatchVerification, ReviewContext
 from .added import check_added_lines
+from .keeps import LISTED_MODULES, check_protection
+from .manifest import check_manifest
 from .outcome import Outcome, PatchCheck, PatchDetail
-from .place import check_place
-from .recheck import recheck_route_finding, recheck_scanner_finding
+from .place import check_place, map_lines
+from .recheck import (
+    adds_a_risky_call,
+    recheck_route_finding,
+    recheck_scanner_finding,
+    reported_calls,
+)
 from .rescan import rescan
 from .shape import check_shape
 from .tree import PatchedTree, apply_patch
 
 CHECK_ORDER: Final = tuple(check.value for check in PatchCheck)
-"""The names of the eight checks. A proposal is accepted only with all of them."""
+"""The names of the ten checks. A proposal is accepted only with all of them."""
 
 NO_FAILED_CHECK: Final = "no-failed-check"
 """The key ``patch_counts`` files a refused result under when none of its
 checks says not passed (a result this module did not make)."""
+
+NO_KNOWN_CHECK: Final = "no-known-check"
+NO_KNOWN_DETAIL: Final = "no-known-detail"
+"""What ``patch_counts`` writes in the place of a check's name or detail that
+is no word of ``PatchCheck`` or ``PatchDetail``."""
+
+_KNOWN_CHECKS: Final = frozenset({*CHECK_ORDER, NO_FAILED_CHECK})
+_KNOWN_DETAILS: Final = frozenset(detail.value for detail in PatchDetail)
+
+_MAY_SUGGEST: Final = (
+    PatchCheck.RESCAN,
+    PatchCheck.ORIGINAL_FINDING,
+    PatchCheck.PROTECTION,
+)
+"""The checks whose answer can make a patch a suggestion for a person."""
 
 _PASSED = Outcome(True)
 
@@ -77,7 +103,7 @@ class _Trail:
     def passed(self, name: PatchCheck, outcome: Outcome) -> bool:
         """Write ``outcome`` down as the check ``name``; whether it passed."""
         self.checks.append(outcome.check(name))
-        if name is PatchCheck.ORIGINAL_FINDING and outcome.suggestion_only:
+        if name in _MAY_SUGGEST and outcome.suggestion_only:
             self.no_confirming_check = True
         return outcome.passed is True
 
@@ -133,6 +159,78 @@ def _target(proposal: PatchProposal, findings: Sequence[Finding]) -> tuple[Outco
     return _PASSED, finding
 
 
+def _finding_checks(ctx: ReviewContext, finding: Finding, tree: PatchedTree, trail: _Trail) -> bool:
+    """The re-check of a scanner or a route finding, and what else the patch
+    changed. A finding of the model's own has its re-check in the sandbox."""
+    path, lines, head_dir = finding.file, finding.lines, ctx.head_dir
+    if path is None or lines is None or head_dir is None:
+        return False
+    head, patched = read_regular(head_dir, path), read_regular(tree.root, path)
+    scanner = finding.kind is FindingKind.SCANNER_FINDING
+    trail.step = PatchCheck.ORIGINAL_FINDING
+    answer = _PASSED
+    if scanner:
+        answer = recheck_scanner_finding(ctx, finding, tree)
+    elif _risky(head, patched, finding):
+        answer = _refused(PatchDetail.ADDS_RISKY_CALL)
+    elif finding.kind is FindingKind.ROUTE_AUTH_VIOLATION:
+        answer = recheck_route_finding(ctx, finding, tree)
+    if answer.passed and finding.kind is FindingKind.LLM_NET_NEW:
+        confirmed = True
+    else:
+        confirmed = trail.passed(PatchCheck.ORIGINAL_FINDING, answer)
+        if not confirmed and not answer.suggestion_only:
+            return False
+    modules = parse_module(head), parse_module(patched)
+    trail.step = PatchCheck.PROTECTION
+    if modules[0] is None or modules[1] is None:
+        raise ValueError("a file that the check of the added lines parsed")
+    both = modules[0], modules[1]
+    calls = None
+    if scanner and confirmed:
+        mapped = map_lines(head, patched, (lines.start, lines.end))
+        calls = None if mapped is None else reported_calls(path, both, finding, mapped)
+        if calls is None:
+            raise ValueError("the re-check found the reported call in both files")
+    kept = check_protection(
+        path,
+        *both,
+        sources=(head, patched),
+        lines=(lines.start, lines.end),
+        sinks=calls,
+        dependencies=_dependencies(ctx),
+        own_modules=_own_modules(ctx, tree),
+        extras=not scanner,
+    )
+    # Written also for a patch that is a suggestion already, so that the person is
+    # told what else it changes.
+    return trail.passed(PatchCheck.PROTECTION, kept) and confirmed
+
+
+def _risky(head: bytes, patched: bytes, finding: Finding) -> bool:
+    modules = parse_module(head), parse_module(patched)
+    if modules[0] is None or modules[1] is None or finding.lines is None:
+        return True
+    own = None
+    if finding.kind is FindingKind.LLM_NET_NEW:
+        own = map_lines(head, patched, (finding.lines.start, finding.lines.end))
+    return adds_a_risky_call(modules[0], None, modules[1], None, own)
+
+
+def _own_modules(ctx: ReviewContext, tree: PatchedTree) -> frozenset[str]:
+    """The modules of ``LISTED_MODULES`` that the project has itself."""
+    manifest = ctx.manifest if ctx.manifest is not None else Manifest()
+    files = PythonTree.load(tree.root, max_bytes=manifest.gate.limits.max_file_bytes)
+    return frozenset(name for name in LISTED_MODULES if files.modules_for((name,)))
+
+
+def _dependencies(ctx: ReviewContext) -> frozenset[str]:
+    """The last names of the dependencies the manifest names."""
+    manifest = ctx.manifest if ctx.manifest is not None else Manifest()
+    named = manifest.effective_trust_anchors().auth_dependencies
+    return frozenset(name.rpartition(".")[2] for name in named)
+
+
 def _tree_checks(
     ctx: ReviewContext,
     findings: Sequence[Finding],
@@ -141,8 +239,8 @@ def _tree_checks(
     options: PatchOptions,
     trail: _Trail,
 ) -> bool:
-    """The checks from ``patch.shape`` to the re-check of a scanner or route
-    finding; whether all of them passed.
+    """The checks from ``patch.shape`` to ``patch.protection``; whether all of
+    them passed.
 
     The private workspace exists only inside this function: it is removed in
     a ``finally`` on every path, an exception included, so it is gone before
@@ -170,20 +268,16 @@ def _tree_checks(
         added = check_added_lines(path, read_regular(head_dir, path), read_regular(tree.root, path))
         if not trail.passed(PatchCheck.ADDED_LINES, added):
             return False
+        trail.step = PatchCheck.MANIFEST
+        if not trail.passed(PatchCheck.MANIFEST, check_manifest(ctx, path, tree)):
+            return False
         trail.step = PatchCheck.RESCAN
         scanned = rescan(ctx, findings, tree, finding, config=options.scan)
-        if not trail.passed(PatchCheck.RESCAN, scanned):
+        if not trail.passed(PatchCheck.RESCAN, scanned) and not scanned.suggestion_only:
             return False
-        trail.step = PatchCheck.ORIGINAL_FINDING
-        if finding.kind is FindingKind.SCANNER_FINDING:
-            return trail.passed(
-                PatchCheck.ORIGINAL_FINDING, recheck_scanner_finding(ctx, finding, tree)
-            )
-        if finding.kind is FindingKind.ROUTE_AUTH_VIOLATION:
-            return trail.passed(
-                PatchCheck.ORIGINAL_FINDING, recheck_route_finding(ctx, finding, tree)
-            )
-        return True
+        # The later checks are made for a patch that is at most a suggestion too:
+        # they can still refuse it, and the person is told what they say.
+        return _finding_checks(ctx, finding, tree, trail) and scanned.passed
     finally:
         if tree is not None:
             tree.close()
@@ -287,22 +381,25 @@ def _verify_one(
 def _built(proposal: PatchProposal, trail: _Trail) -> PatchVerification:
     """The one place a ``PatchVerification`` of this stage is made.
 
-    ``accepted``: each of the eight checks is on the list once and passed.
-    ``unverified_suggestion``: not accepted, the last check is
-    ``patch.original-finding`` with a detail that says no check could confirm
-    the patch, and every check before it passed. ``proof_holds``: ``None``
+    ``accepted``: each of the ten checks is on the list once and passed.
+    ``unverified_suggestion``: not accepted, and every check that did not pass
+    is ``patch.rescan``, ``patch.original-finding`` or ``patch.protection`` with
+    a detail that is no refusal, and the sandbox was not asked. ``proof_holds``: ``None``
     when no proof was sent, else whether the proposal is accepted.
     """
     checks = tuple(trail.checks)
     names = [check.name for check in checks]
     accepted = sorted(names) == sorted(CHECK_ORDER) and all(c.passed is True for c in checks)
+    failed = [check for check in checks if check.passed is not True]
     suggestion = (
         not accepted
         and trail.no_confirming_check
-        and bool(checks)
-        and checks[-1].name == PatchCheck.ORIGINAL_FINDING.value
+        and bool(failed)
+        and all(
+            check.name in _MAY_SUGGEST and Outcome(False, check.detail).suggestion_only
+            for check in failed
+        )
         and PatchCheck.SANDBOX.value not in names
-        and all(check.passed is True for check in checks[:-1])
     )
     return PatchVerification(
         proposal=proposal,
@@ -366,19 +463,28 @@ def verify_proposals(
     4. ``patch.place``: what changed, and where (``check_place``).
     5. ``patch.added-lines``: what the file now holds that it did not
        (``check_added_lines``).
-    6. ``patch.rescan``: Gitleaks, Semgrep and Bandit on the patched tree
-       (``rescan``), with ``options.scan``.
-    7. ``patch.original-finding``: the re-check of the original finding,
+    6. ``patch.manifest``: the rules the manifest checks hold a pull request to
+       (``check_manifest``), for a finding of every kind.
+    7. ``patch.rescan``: Gitleaks, Semgrep and Bandit on the patched tree
+       (``rescan``), with ``options.scan``. When they report nothing new but the
+       repaired call under another rule (``reported-in-safe-form``), the patch
+       is at most a suggestion, and the next two checks are still made.
+    8. ``patch.original-finding``: the re-check of the original finding,
        chosen by the finding's kind: ``recheck_scanner_finding`` or
-       ``recheck_route_finding``.
-    8. ``patch.sandbox``: one run of the sandbox port with the proposal and
+       ``recheck_route_finding``. For a finding without a reported call it is
+       ``adds-risky-call`` when the patch adds a call that runs a statement or
+       is given a string put together from values.
+    9. ``patch.protection``: whether everything else the patch changed is on a
+       short list (``check_protection``). It refuses nothing: a patch that does
+       not pass it is an unverified suggestion.
+    10. ``patch.sandbox``: one run of the sandbox port with the proposal and
        its target finding. ``not-applied`` and ``tests-not-passed`` are read
        from the two booleans of the result; ``exit_code`` and ``log_ref`` are
        read by nothing.
 
     A finding of the model's own has no re-check by code: its check is its
-    proof in the sandbox. So for such a finding the two last checks change
-    places. After ``patch.rescan`` the proof is picked: the first of
+    proof in the sandbox. So for such a finding ``patch.original-finding`` comes
+    last. After ``patch.protection`` the proof is picked: the first of
     ``proofs``, in input order, that names the finding and that
     ``proof_refusal`` does not refuse now. Without one the proposal ends
     with ``patch.original-finding`` not passed, ``no-check-available``, and
@@ -398,12 +504,14 @@ def verify_proposals(
     A re-check's outcome is read in three ways. Passed: on to the sandbox.
     Not passed because no check could confirm the patch
     (``Outcome.suggestion_only``: ``no-check-available``, ``excluded-form``,
-    ``route-gone``): never accepted, no sandbox run, and handed on with
-    ``unverified_suggestion=True``, which the gate shows to people only;
-    every earlier check has passed when this point is reached. Anything else
+    ``route-gone``, and every detail of ``patch.protection``): never accepted,
+    no sandbox run, and handed on with ``unverified_suggestion=True``, which the
+    gate shows to people only; every earlier check has passed when this point
+    is reached. When the re-check could not confirm a patch that also changes a
+    guard, both checks are on the list, so that the person is told. Anything else
     is a refusal: neither accepted nor a suggestion.
 
-    ``accepted`` is true exactly when each of the eight checks is on the list
+    ``accepted`` is true exactly when each of the ten checks is on the list
     and passed. A check that was not made is not on the list, so every path
     that leaves one out (a missing tool, an error inside a check, the cap, an
     ineligible run) ends not accepted.
@@ -472,6 +580,12 @@ class PatchCounts:
     refused: tuple[DroppedCount, ...] = ()
     """The results that are neither, by the name of their first check that
     is not passed, sorted by that name."""
+    refused_details: tuple[DroppedCount, ...] = ()
+    """The same results by that check and its detail, as ``name:detail``
+    (``patch.shape:too-many-lines``), sorted."""
+    unconfirmed_details: tuple[DroppedCount, ...] = ()
+    """The suggestions by the detail that says why no check could confirm
+    them (``no-check-available``), sorted."""
     sandbox_runs: int = 0
     """Calls of the sandbox port, the ones that raised included: the results
     with a ``patch.sandbox`` check that is neither ``left-out-by-cap`` nor
@@ -493,6 +607,24 @@ def _sandbox_detail(patch: PatchVerification) -> str | None:
     return None
 
 
+def _first_failed(patch: PatchVerification) -> tuple[str, str]:
+    """The name and the detail of a result's first check that is not passed,
+    for a refused one the first that refuses it. Of the detail only a word of
+    ``PatchDetail`` is handed on."""
+    failed = [check for check in patch.checks if check.passed is not True]
+    if not patch.unverified_suggestion:
+        refusing = [c for c in failed if not Outcome(False, c.detail).suggestion_only]
+        failed = refusing or failed
+    if not failed:
+        return NO_FAILED_CHECK, NO_KNOWN_DETAIL
+    first = failed[0]
+    return first.name, first.detail if first.detail in _KNOWN_DETAILS else NO_KNOWN_DETAIL
+
+
+def _counted(counts: Counter[str]) -> tuple[DroppedCount, ...]:
+    return tuple(DroppedCount(reason, count) for reason, count in sorted(counts.items()))
+
+
 def patch_counts(patches: Sequence[PatchVerification]) -> PatchCounts:
     """The counts of what ``verify_proposals`` returned.
 
@@ -500,19 +632,25 @@ def patch_counts(patches: Sequence[PatchVerification]) -> PatchCounts:
     tuple, as the worker does, can compute them from what it stored. Read are
     ``accepted``, ``unverified_suggestion``, ``proof``, ``proof_holds`` and
     the names, results and details of the checks: all written by code, none
-    of them text of a diff, a proof or a tool. A result that is both a
+    of them text of a diff, a proof or a tool. A name or a detail that
+    is not of the closed lists is replaced. A result that is both a
     suggestion and accepted counts as a suggestion, as the gate reads it.
     """
     refused: Counter[str] = Counter()
+    refused_details: Counter[str] = Counter()
+    unconfirmed: Counter[str] = Counter()
     accepted = suggestions = 0
     for patch in patches:
+        failed, detail = _first_failed(patch)
         if patch.unverified_suggestion:
             suggestions += 1
+            unconfirmed[detail] += 1
         elif patch.accepted is True:
             accepted += 1
         else:
-            failed = next((c.name for c in patch.checks if c.passed is not True), NO_FAILED_CHECK)
-            refused[failed] += 1
+            name = failed if failed in _KNOWN_CHECKS else NO_KNOWN_CHECK
+            refused[name] += 1
+            refused_details[f"{name}:{detail}"] += 1
     details = [_sandbox_detail(patch) for patch in patches]
     capped = PatchDetail.LEFT_OUT_BY_CAP.value
     not_called = (None, capped, PatchDetail.CHECK_ERROR.value)
@@ -520,7 +658,9 @@ def patch_counts(patches: Sequence[PatchVerification]) -> PatchCounts:
         proposals=len(patches),
         accepted=accepted,
         suggestions=suggestions,
-        refused=tuple(DroppedCount(name, count) for name, count in sorted(refused.items())),
+        refused=_counted(refused),
+        refused_details=_counted(refused_details),
+        unconfirmed_details=_counted(unconfirmed),
         sandbox_runs=sum(1 for detail in details if detail not in not_called),
         sandbox_errors=sum(1 for d in details if d == PatchDetail.SANDBOX_ERROR.value),
         left_out_by_cap=sum(1 for detail in details if detail == capped),

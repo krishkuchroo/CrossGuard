@@ -18,8 +18,8 @@ they name none; and after a provider error no further request is made.
 of a proof: neither has a parameter for it, and the two share no state.
 
 Counts are tuples sorted by reason, so equal input gives an equal result.
-Every reason is a word of a closed list (``NotAsked``, ``ProofDrop``); no
-text of a finding, a file or an answer is in any of them.
+Every reason is a word of a closed list (``NotAsked``, ``ProofDrop``,
+``AnswerRefusal``); no text of a finding, a file or an answer is in any of them.
 """
 
 from __future__ import annotations
@@ -35,8 +35,10 @@ from ..ports import LLMProvider
 from ..types import CorroborationResult, DroppedCount, ReviewContext
 from ..verifier.material import CONTEXT_LINES
 from ..verifier.options import VerifyOptions
+from ..verifier.prompt import InputParts
 from .call import ask, request_limit
-from .material import NotAsked, finding_input, patch_slice, proof_paths, proof_slice
+from .edits import AnswerRefusal, PatchAnswer
+from .material import NotAsked, finding_input, head_file, patch_slice, proof_paths, proof_slice
 from .options import (
     DEFAULT_PATCH_BUDGET_S,
     DEFAULT_PROOF_BUDGET_S,
@@ -47,7 +49,7 @@ from .options import (
 from .prompts import PATCH_SYSTEM_PROMPT, PROOF_SYSTEM_PROMPT
 from .proof_rules import proof_refusal
 from .select import patch_candidates, proof_candidates
-from .validate import parse_patch, parse_proof
+from .validate import MAX_DIFF_BYTES, parse_patch, parse_proof
 
 PATCH_WINDOW_MARGIN: Final = 3
 """Lines shown to the patch call beyond the manifest's patch window on each
@@ -84,9 +86,12 @@ class _Call[T]:
     purpose: Literal["proof", "patch"]
     system_prompt: str
     schema: dict[str, object]
-    parse: Callable[[str, str], T | None]
-    """The reader of an answer: the raw text and the id of the asked finding."""
+    reader: Callable[[str, InputParts], Callable[[str], T | None] | NotAsked]
+    """For the id of the asked finding and its input: the reader of a raw
+    answer, or why no answer could be read, in which case none is asked for."""
     slice_for: Callable[[Finding], str]
+    tell_window: bool
+    """Whether the input says which lines may be changed."""
     context_lines: int
     cap: int
     budget_s: float
@@ -117,8 +122,9 @@ def _ask_each[T](
     put to a model it is counted as ``cap``; once the stage has stopped (a
     provider error ended an earlier request, or the clock is at or past the
     deadline) it is counted as ``not-attempted``; a candidate whose input
-    cannot be built is counted under that refusal and uses up no call of the
-    cap; otherwise one call of ``call.ask`` is made. The cap counts findings:
+    cannot be built, or for which ``call.reader`` has no reader, is counted
+    under that refusal and uses up no call of the cap; otherwise one call of
+    ``call.ask`` is made. The cap counts findings:
     an answer that is asked for again is not another finding.
 
     The deadline is the options' own, or the clock's reading at the start
@@ -145,15 +151,16 @@ def _ask_each[T](
             finding,
             slice_line=call.slice_for(finding),
             context_lines=call.context_lines,
+            tell_window=call.tell_window,
         )
         if isinstance(parts, NotAsked):
             gathered.not_asked[parts.value] += 1
             continue
+        parser = call.reader(finding.finding_id, parts)
+        if isinstance(parser, NotAsked):
+            gathered.not_asked[parser.value] += 1
+            continue
         calls += 1
-
-        def parser(raw: str, finding_id: str = finding.finding_id) -> T | None:
-            return call.parse(raw, finding_id)
-
         answer = ask(
             llm,
             parts,
@@ -243,8 +250,9 @@ def request_proofs(
         purpose="proof",
         system_prompt=PROOF_SYSTEM_PROMPT,
         schema=ProofTest.model_json_schema(),
-        parse=parse_proof,
+        reader=lambda finding_id, _parts: lambda raw: parse_proof(raw, finding_id),
         slice_for=lambda _finding: slice_line,
+        tell_window=False,
         context_lines=CONTEXT_LINES,
         cap=_cap(MAX_PROOF_CALLS, opts.max_proof_calls),
         budget_s=DEFAULT_PROOF_BUDGET_S,
@@ -283,6 +291,9 @@ class PatchRequests:
     """Findings that were put to a model."""
     not_asked: tuple[ReasonCount, ...] = ()
     """Candidates without a parsed answer, by ``NotAsked`` value."""
+    refused_answers: tuple[ReasonCount, ...] = ()
+    """Every answer the reader refused, by ``AnswerRefusal`` value: the ones
+    that were asked for again and the last ones."""
     schema_retries: int = 0
     """Answers that were refused by the reader and asked for again."""
     error_retries: int = 0
@@ -306,14 +317,19 @@ def propose_patches(
     manifest (``material.finding_input``, ``material.patch_slice``). The lines
     reach from ``max(CONTEXT_LINES, patch_window_lines + PATCH_WINDOW_MARGIN)``
     before the finding's first line to as many after its last, with
-    ``patch_window_lines`` the manifest's. A candidate in a file that holds a
+    ``patch_window_lines`` the manifest's. The call is also told which of them
+    a patch may change (``change_window``); a change elsewhere is not refused
+    here but by the check of the place. A candidate in a file that holds a
     secret finding, or on a secret path, is counted and never sent. No call
     is given a proof.
 
-    An answer is read by ``parse_patch`` and by nothing else: a proposal that
-    is handed on names the one asked finding and carries the answer's diff
-    unchanged. Whether that diff is a diff, what it touches and whether it is
-    accepted is not decided here.
+    An answer gives line numbers and new lines, and is read by ``parse_patch``
+    and by nothing else: a proposal that is handed on names the one asked
+    finding and carries a diff code built from the head file. A file from
+    which no diff could be built (``material.head_file``) is counted as
+    ``unreadable-file`` and not asked about, and one whose lines around the
+    finding are too long for any diff as ``lines-too-long``. What the diff does and whether it
+    is accepted is not decided here.
 
     Anchors: the candidates come from findings, enum values and checks code
     wrote; the input from the head checkout and the default branch's
@@ -328,12 +344,34 @@ def propose_patches(
     verify = opts.verify if opts.verify is not None else VerifyOptions()
     manifest = ctx.manifest
     window = (manifest or Manifest()).gate.limits.patch_window_lines
+    refused: Counter[str] = Counter()
+
+    def reader(
+        finding_id: str, parts: InputParts
+    ) -> Callable[[str], PatchProposal | None] | NotAsked:
+        head = head_file(ctx, parts)
+        if head is None:
+            return NotAsked.UNREADABLE_FILE
+        (asked,) = parts.findings
+        if not head.can_change(asked.start, asked.end, MAX_DIFF_BYTES):
+            return NotAsked.LINES_TOO_LONG
+
+        def read(raw: str) -> PatchProposal | None:
+            answer = parse_patch(raw, finding_id, head)
+            if isinstance(answer, AnswerRefusal):
+                refused[answer.value] += 1
+                return None
+            return answer
+
+        return read
+
     call = _Call[PatchProposal](
         purpose="patch",
         system_prompt=PATCH_SYSTEM_PROMPT,
-        schema=PatchProposal.model_json_schema(),
-        parse=parse_patch,
+        schema=PatchAnswer.model_json_schema(),
+        reader=reader,
         slice_for=lambda finding: patch_slice(manifest, finding),
+        tell_window=True,
         context_lines=max(CONTEXT_LINES, window + PATCH_WINDOW_MARGIN),
         cap=_cap(MAX_PATCH_CALLS, opts.max_patch_calls),
         budget_s=DEFAULT_PATCH_BUDGET_S,
@@ -343,6 +381,7 @@ def propose_patches(
         proposals=tuple(gathered.values),
         asked=gathered.asked,
         not_asked=_counted(gathered.not_asked),
+        refused_answers=_counted(refused),
         schema_retries=gathered.schema_retries,
         error_retries=gathered.waits,
     )

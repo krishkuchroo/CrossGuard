@@ -37,17 +37,23 @@ from crossguard_contracts import (
 )
 
 from ..analysis.pysource import is_python_file, split_lines
+from ..change_window import change_window
 from ..conformance import MANIFEST_PATH
 from ..scanning.fs import read_regular
 from ..types import ChangedFile, ReviewContext
 from ..verifier.material import manifest_slice, usable_path
 from ..verifier.prompt import FileLines, FindingEntry, FixedParts, InputParts, json_line
+from .edits import HeadFile
 
 _SNIFF_BYTES: Final = 256
 
 REQUIRES_KEY: Final = "finding_requires"
 """The key of the patch call's slice under which a route finding's rule names
 the dependency the route has to declare."""
+
+CHANGE_KEY: Final = "lines_to_change"
+"""The key of the patch call's slice under which stand, as ``first_line`` and
+``last_line``, the lines of the file a patch may change."""
 
 
 class NotAsked(StrEnum):
@@ -65,7 +71,11 @@ class NotAsked(StrEnum):
     UNREADABLE_FILE = "unreadable-file"
     """No text could be read: an invalid path, a symlink, a missing file, a
     file over the size limit or one that is not UTF-8 text, or a first line
-    the file does not have."""
+    the file does not have. For a patch also a file with a carriage return
+    inside a line, whose lines ``git`` counts otherwise."""
+    LINES_TOO_LONG = "lines-too-long"
+    """The lines around the finding are so long that no diff that changes a line
+    of the finding is under the size cap. Only for a patch."""
     NO_LOCATION = "no-location"
     """The finding names no file or no lines."""
     NO_TEST_SURFACE = "no-test-surface"
@@ -107,12 +117,10 @@ def _on_secret_path(manifest: Manifest, changed_files: Sequence[ChangedFile], pa
     return any(match_any(manifest.secret_paths, name) for name in names)
 
 
-def _head_lines(root: Path | None, path: str, max_bytes: int) -> tuple[str, ...] | None:
-    """The head file's lines as the verify stage counts them, or ``None``.
-
-    ``None`` for no checkout, anything but a regular file reached without a
-    symlink, a file over ``max_bytes``, a NUL byte and bytes that are not UTF-8.
-    """
+def _file_bytes(root: Path | None, path: str, max_bytes: int) -> bytes | None:
+    """A file of a checkout, or ``None`` for no checkout, anything but a regular file
+    reached without a symlink, a file over ``max_bytes``, a NUL byte and bytes
+    that are not UTF-8."""
     if root is None:
         return None
     try:
@@ -125,6 +133,11 @@ def _head_lines(root: Path | None, path: str, max_bytes: int) -> tuple[str, ...]
         data.decode("utf-8")
     except UnicodeDecodeError:
         return None
+    return data
+
+
+def _lines_of(path: str, data: bytes) -> tuple[str, ...]:
+    """The lines of a head file as the verify stage counts them."""
     python = is_python_file(path, data[:_SNIFF_BYTES])
     return tuple(line.decode("utf-8") for line in split_lines(data, python=python))
 
@@ -136,6 +149,7 @@ def finding_input(
     *,
     slice_line: str,
     context_lines: int,
+    tell_window: bool = False,
 ) -> InputParts | NotAsked:
     """The input for a call about ``finding``, or why there is none.
 
@@ -143,6 +157,8 @@ def finding_input(
     id, rule id, severity, CWE, file and lines), one file with the head lines
     from ``context_lines`` before the finding's first line to ``context_lines``
     after its last, and ``slice_line`` as the manifest slice. No author text.
+    With ``tell_window`` the slice also holds ``CHANGE_KEY``: the lines of
+    ``change_window``, which the check of the place uses, inside the file.
 
     Refused, in this order: a secret finding (``secret-file``); a finding
     without a file or lines (``no-location``); a path a record cannot hold
@@ -171,11 +187,16 @@ def finding_input(
     manifest = ctx.manifest or Manifest()
     if _on_secret_path(manifest, ctx.changed_files, file):
         return NotAsked.SECRET_PATH
-    text = _head_lines(ctx.head_dir, file, manifest.gate.limits.max_file_bytes)
-    if text is None or lines.start > len(text):
+    data = _file_bytes(ctx.head_dir, file, manifest.gate.limits.max_file_bytes)
+    text = () if data is None else _lines_of(file, data)
+    if lines.start > len(text):
         return NotAsked.UNREADABLE_FILE
     around = max(0, context_lines)
     first, last = max(1, lines.start - around), min(len(text), lines.end + around)
+    if tell_window:
+        low, high = change_window(lines, ctx.manifest)
+        told = {"first_line": max(1, low), "last_line": min(len(text), high)}
+        slice_line = json_line({**json.loads(slice_line), CHANGE_KEY: told})
     return InputParts(
         fixed=FixedParts(manifest_slice=slice_line),
         findings=(
@@ -191,6 +212,30 @@ def finding_input(
         ),
         files=(FileLines(path=file, ranges=((first, last),), texts=text[first - 1 : last]),),
     )
+
+
+def head_file(ctx: ReviewContext, parts: InputParts) -> HeadFile | None:
+    """The whole head file of a patch call, for the diff that is built from the
+    answer, with the lines ``parts`` shows of it.
+
+    ``None`` when the file cannot be read, when the lines at those numbers are
+    not the ones ``parts`` holds, and for a file ``HeadFile.of`` refuses. With
+    it goes the same file at the merge base, under its old name after a rename,
+    for the names a new line may use.
+
+    Anchors: the path and the numbers are the ones code put into ``parts``;
+    the bytes are the head checkout's, read as ``finding_input`` reads them.
+    The merge base is a commit the pull request cannot write.
+    """
+    (shown,) = parts.files
+    ((first, last),) = shown.ranges
+    limit = (ctx.manifest or Manifest()).gate.limits.max_file_bytes
+    data = _file_bytes(ctx.head_dir, shown.path, limit)
+    if data is None or _lines_of(shown.path, data)[first - 1 : last] != shown.texts:
+        return None
+    old = next(iter(_renamed_from(ctx.changed_files, shown.path)), shown.path)
+    base = None if old is None else _file_bytes(ctx.merge_base_dir, old, limit)
+    return HeadFile.of(shown.path, data, (first, last), base)
 
 
 def proof_paths(manifest: Manifest | None) -> tuple[str, ...]:

@@ -62,6 +62,7 @@ class Hit:
     start: int
     end: int
     cwe: str | None = None
+    rating: str = "HIGH"
 
 
 @dataclass
@@ -122,7 +123,7 @@ class Scripted:
                         }
                     }
                 ],
-                "properties": {"issue_severity": "HIGH", "issue_confidence": "HIGH"},
+                "properties": {"issue_severity": hit.rating, "issue_confidence": "HIGH"},
             }
             for hit in hits
             if tool != "semgrep"
@@ -238,11 +239,12 @@ def _rescan(
     *,
     enforce_pins: bool = True,
     ctx: ReviewContext | None = None,
+    target: Finding | None = None,
 ) -> Outcome:
     tree = _applied(head, after)
     config = ScanConfig(runner=runner, semgrep_rule_dirs=(), enforce_pins=enforce_pins)
     try:
-        return rescan(ctx or head.ctx, head.findings, tree, head.target, config=config)
+        return rescan(ctx or head.ctx, head.findings, tree, target or head.target, config=config)
     finally:
         tree.close()
 
@@ -281,6 +283,54 @@ def test_a_new_finding_in_another_file_of_the_tree_refuses_the_patch(head: Head)
     extra = Hit("bandit", "B307", OTHER_PATH, 2, 2, "CWE-78")
     runner = Scripted(hits=(*head.without(SHELL_LINE), extra))
     assert _rescan(head, _fixed(head), runner) == _refused("new-finding")
+
+
+def _listed(rule: str, line: int = SHELL_LINE, **update: object) -> Hit:
+    """What Bandit says of a call of ``subprocess`` without a shell."""
+    hit = Hit("bandit", rule, PATH, line, line, "CWE-78", "LOW")
+    return dataclasses.replace(hit, **update)  # type: ignore[arg-type]
+
+
+SAFE_FORM = _refused("reported-in-safe-form")
+
+
+@pytest.mark.parametrize("rules", [("B603",), ("B607",), ("B603", "B607")])
+def test_the_repaired_call_under_the_rule_for_its_safe_form_is_no_pass_and_no_refusal(
+    head: Head, rules: tuple[str, ...]
+) -> None:
+    hits = (*head.without(SHELL_LINE), *(_listed(rule) for rule in rules))
+    outcome = _rescan(head, _fixed(head), Scripted(hits))
+    assert outcome == SAFE_FORM
+    assert outcome.suggestion_only and not outcome.passed
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        (_listed("B603"), _listed("B603")),
+        (_listed("B603", rating="MEDIUM"),),
+        (_listed("B603", rating="HIGH"),),
+        (_listed("B604"),),
+        (_listed("B603", tool="semgrep"),),
+        (_listed("B603", line=SHELL_LINE - 1),),
+        (_listed("B603", line=LAST_LINE),),
+        (_listed("B603", end=SHELL_LINE + 1),),
+        (_listed("B603", path=OTHER_PATH, start=1, end=1),),
+        (_listed("B603"), _listed("B301", line=LAST_LINE)),
+        (_listed("B603"), Hit("semgrep", "r9", OTHER_PATH, 1, 1, "CWE-78")),
+    ],
+)
+def test_anything_else_that_is_new_refuses_as_before(head: Head, more: tuple[Hit, ...]) -> None:
+    hits = (*head.without(SHELL_LINE), *more)
+    assert _rescan(head, _fixed(head), Scripted(hits)) == _refused("new-finding")
+
+
+def test_the_pair_holds_for_a_finding_about_a_shell_only(head: Head) -> None:
+    hits = (*head.without(SHELL_LINE), _listed("B603"))
+    for rule, outcome in (("B602", SAFE_FORM), ("B605", None), ("B608", None), ("B603", None)):
+        target = head.target.model_copy(update={"tool": "bandit", "rule_id": rule})
+        got = _rescan(head, _fixed(head), Scripted(hits), target=target)
+        assert got == (outcome or _refused("new-finding")), rule
 
 
 def test_a_second_occurrence_of_a_fingerprint_the_head_has_once_is_a_new_finding(

@@ -312,6 +312,9 @@ BARE_NAMES = {
     "exit": "adds-exit-or-test-hook",
     "quit": "adds-exit-or-test-hook",
     "breakpoint": "adds-exit-or-test-hook",
+    "SystemExit": "adds-exit-or-test-hook",
+    "KeyboardInterrupt": "adds-exit-or-test-hook",
+    "BaseException": "adds-exit-or-test-hook",
 }
 CALL_ROOT_NAMES = """
 subprocess socket ssl urllib urllib3 http ftplib smtplib poplib imaplib telnetlib xmlrpc
@@ -343,6 +346,14 @@ hardlink_to touch truncate copyfile copytree open
 IO_CALLS = IO_CALL_NAMES.split()
 CALL_NAMES = {
     "import_module": "adds-import",
+    "from_pyfile": "adds-code-execution",
+    "from_object": "adds-code-execution",
+    "from_envvar": "adds-code-execution",
+    "from_string": "adds-code-execution",
+    "exec_module": "adds-code-execution",
+    "load_module": "adds-code-execution",
+    "run_path": "adds-code-execution",
+    "run_module": "adds-code-execution",
     "kill": "adds-exit-or-test-hook",
     "killpg": "adds-exit-or-test-hook",
     "abort": "adds-exit-or-test-hook",
@@ -406,6 +417,34 @@ def test_what_lies_under_os_path_is_not_under_the_os_root() -> None:
     assert _added("value = os.path.basename(p)") == Outcome(True)
     assert _added("value = os.pathsep") == _refused("adds-io-call")
     assert _added("value = os.fspathx(p)") == _refused("adds-io-call")
+
+
+@pytest.mark.parametrize("name", ["__loader__", "__spec__", "__file__", "__builtins__"])
+def test_a_new_name_with_two_underscores_at_both_ends_is_refused(name: str) -> None:
+    assert _added(f"value = {name}", imports="") == _refused("adds-dynamic-access")
+    assert _added(f"{name}.get_data(p)", imports="") == _refused("adds-dynamic-access")
+
+
+@pytest.mark.parametrize(
+    ("line", "detail"),
+    [
+        ("logging.os.remove(p)", "adds-io-call"),
+        ("logging.sys.exit(0)", "adds-exit-or-test-hook"),
+        ("value = logging.os", "adds-io-call"),
+        ("o.inner().os.remove(p)", "adds-io-call"),
+        ("o[0].sys.path", "adds-exit-or-test-hook"),
+        ("logging.handlers.socket.thing(p)", "adds-io-call"),
+        ("error = SystemExit(0)", "adds-exit-or-test-hook"),
+        ("raise SystemExit(0) if p else None", "adds-exit-or-test-hook"),
+        ("raise (KeyboardInterrupt)", "adds-exit-or-test-hook"),
+    ],
+)
+def test_a_module_or_an_exit_reached_in_another_way_is_refused(line: str, detail: str) -> None:
+    assert _added(line, imports="import logging\n") == _refused(detail)
+
+
+def test_a_path_function_reached_through_another_module_is_still_arithmetic() -> None:
+    assert _added("value = logging.os.path.basename(p)", imports="import logging\n").passed
 
 
 # The two gaps D-14 names. Each test states what the check should do.

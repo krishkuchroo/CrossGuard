@@ -10,10 +10,11 @@ from __future__ import annotations
 import re
 from typing import Final
 
-_PLACEHOLDER: Final = r"%s|%\(\w+\)s|\?|(?<![:\w]):[A-Za-z_]\w*"
-_ANY: Final = re.compile(_PLACEHOLDER)
+_MARK: Final = r"%s|%\(\w+\)s|\?|(?<![:\w]):[A-Za-z_]\w*"
+PLACEHOLDER: Final = re.compile(_MARK)
+"""Where a driver puts a value."""
 _TOKEN: Final = re.compile(
-    rf"(?P<place>{_PLACEHOLDER})|(?P<word>[A-Za-z_][\w.]*)"
+    rf"(?P<place>{_MARK})|(?P<word>[A-Za-z_][\w.]*)"
     r"|(?P<number>\d+(?:\.\d+)?)|(?P<other>\S)"
 )
 _REFUSED: Final = re.compile(r"[^\x20-\x7e\s]|[$@\[\]{}\\`#]|--|/\*")
@@ -62,7 +63,7 @@ def placeholders(text: str) -> int | None:
     without a semicolon (``_ONCE``), no comment,
     and no ``%`` that is not a placeholder, which another formatting would read.
     """
-    if _REFUSED.search(text) or any(_ANY.search(part) for part in _QUOTED.findall(text)):
+    if _REFUSED.search(text) or any(PLACEHOLDER.search(part) for part in _QUOTED.findall(text)):
         return None
     plain = _QUOTED.sub(" '' ", text).strip().removesuffix(";").replace("%%", " ")
     if plain.replace("''", "").count("'") or '"' in plain:
@@ -70,7 +71,7 @@ def placeholders(text: str) -> int | None:
     tokens = [(match.lastgroup, match.group().lower()) for match in _TOKEN.finditer(plain)]
     if not tokens or tokens[0][1] not in _VERBS:
         return None
-    if re.search(rf"(?:{_ANY.pattern})[\w']", plain):
+    if re.search(rf"(?:{PLACEHOLDER.pattern})[\w']", plain):
         return None
     count, opened = 0, list[str]()
     for index, (kind, token) in enumerate(tokens):

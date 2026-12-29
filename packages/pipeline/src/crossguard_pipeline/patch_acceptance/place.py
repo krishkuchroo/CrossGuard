@@ -13,10 +13,11 @@ import os
 from collections import Counter
 from pathlib import Path
 
-from crossguard_contracts import Finding, Manifest
+from crossguard_contracts import Finding
 
 from ..analysis.linediff import DEFAULT_MAX_LINES, DEFAULT_MAX_PAIRS, line_changes
 from ..analysis.pysource import is_python_file, split_lines
+from ..change_window import change_window
 from ..scanning.fs import digest_regular, read_regular
 from ..types import ReviewContext
 from .outcome import Outcome, PatchDetail
@@ -109,10 +110,7 @@ def _check_place(ctx: ReviewContext, tree: PatchedTree, finding: Finding) -> Out
     changes = line_changes(patched, head, python=is_python_file(path, head[:256]))
     if changes.whole_file:
         return _refused(PatchDetail.NOT_COMPARABLE)
-    rules = ctx.manifest if ctx.manifest is not None else Manifest()
-    window = rules.gate.limits.patch_window_lines
-    first = finding.lines.start - window
-    last = finding.lines.end + window
+    first, last = change_window(finding.lines, ctx.manifest)
     if any(not first <= line <= last for line in changes.changed | changes.deletions):
         return _refused(PatchDetail.OUTSIDE_WINDOW)
     return _PASSED

@@ -130,9 +130,9 @@ def ask[T](
     argument, so a completer that does no waiting of its own is bounded too.
 
     Anchors: ``parts`` is built by code (``material.finding_input``);
-    ``system_prompt`` is a constant of ``prompts`` and ``schema`` a contract's
-    schema; ``max_bytes`` comes from ``request_limit``. An exception that is
-    not ``LLMError`` is not caught.
+    ``system_prompt`` is a constant of ``prompts`` and ``schema`` that of a
+    class code wrote (``ProofTest``, ``PatchAnswer``); ``max_bytes`` comes
+    from ``request_limit``. An exception that is not ``LLMError`` is not caught.
     """
     if rendered_bytes(parts) > max_bytes:
         return Asked(reason=NotAsked.OVER_SIZE)

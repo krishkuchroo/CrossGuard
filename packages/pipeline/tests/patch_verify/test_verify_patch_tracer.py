@@ -72,8 +72,10 @@ ORDER = [
     "patch.applies",
     "patch.place",
     "patch.added-lines",
+    "patch.manifest",
     "patch.rescan",
     "patch.original-finding",
+    "patch.protection",
     "patch.sandbox",
 ]
 
@@ -291,7 +293,7 @@ def test_the_stage_keeps_its_six_positional_parameters_and_gets_one_keyword() ->
     assert list(inspect.signature(verify_proposals).parameters) == list(parameters)
 
 
-def test_the_tracer_proposal_is_accepted_after_eight_passed_checks_in_order(
+def test_the_tracer_proposal_is_accepted_after_ten_passed_checks_in_order(
     tmp_path: Path,
 ) -> None:
     ctx = _ctx(tmp_path)
@@ -309,7 +311,7 @@ def test_the_tracer_proposal_is_accepted_after_eight_passed_checks_in_order(
     assert [check.name for check in patch.checks] == ORDER
     assert [name.value for name in PatchCheck] == ORDER
     assert all(check.passed for check in patch.checks)
-    assert _lines(patch)[6] == ("patch.original-finding", True, "parameterized_query")
+    assert _lines(patch)[7] == ("patch.original-finding", True, "parameterized_query")
 
 
 def test_the_sandbox_gets_one_request_with_the_checkouts_the_proposal_and_the_finding(
@@ -341,7 +343,7 @@ def test_a_patch_the_sandbox_did_not_apply_is_not_accepted(tmp_path: Path) -> No
     assert patch.accepted is False
     assert patch.unverified_suggestion is False
     assert [check.name for check in patch.checks] == ORDER
-    assert [check.passed for check in patch.checks] == [True] * 7 + [False]
+    assert [check.passed for check in patch.checks] == [True] * 9 + [False]
     assert _lines(patch)[-1] == ("patch.sandbox", False, "not-applied")
     assert len(sandbox.requests) == 1
 
@@ -356,7 +358,7 @@ def test_a_patch_whose_tests_did_not_pass_in_the_sandbox_is_not_accepted(tmp_pat
 
     assert patch.accepted is False
     assert patch.unverified_suggestion is False
-    assert [check.passed for check in patch.checks] == [True] * 7 + [False]
+    assert [check.passed for check in patch.checks] == [True] * 9 + [False]
     assert _lines(patch)[-1] == ("patch.sandbox", False, "tests-not-passed")
 
 
@@ -370,8 +372,8 @@ def test_a_patch_that_removes_the_call_never_reaches_the_sandbox(tmp_path: Path)
 
     assert patch.accepted is False
     assert patch.unverified_suggestion is False
-    assert [check.name for check in patch.checks] == ORDER[:7]
-    assert [check.passed for check in patch.checks] == [True] * 6 + [False]
+    assert [check.name for check in patch.checks] == ORDER[:8]
+    assert [check.passed for check in patch.checks] == [True] * 7 + [False]
     assert _lines(patch)[-1] == ("patch.original-finding", False, "sink-gone")
     assert sandbox.requests == []
 

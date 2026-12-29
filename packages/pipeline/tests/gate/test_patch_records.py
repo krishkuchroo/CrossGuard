@@ -63,11 +63,9 @@ DISABLED = HEAD.replace(BUILT, "    if False:\n    " + BUILT)
 BASE = {"app/__init__.py": ""}
 
 LEDGER = "app/ledger.py"
-UNPICKLED = "    record = pickle.loads(blob)\n"
-LEDGER_HEAD = (
-    f"import json\nimport pickle\n\n\ndef read_entry(blob):\n{UNPICKLED}    return record\n"
-)
-LEDGER_FIXED = LEDGER_HEAD.replace(UNPICKLED, "    record = json.loads(blob)\n")
+DRAWN = "    record = str(random.random())\n"
+LEDGER_HEAD = f"import random\nimport secrets\n\n\ndef new_entry(blob):\n{DRAWN}    return record\n"
+LEDGER_FIXED = LEDGER_HEAD.replace(DRAWN, "    record = secrets.token_hex(32)\n")
 NET_NEW_ID = "nn1:0"
 PROOF = ProofTest(
     target_finding_id=NET_NEW_ID,
@@ -204,8 +202,8 @@ def _net_new() -> Finding:
             "source": FindingSource.LLM,
             "kind": FindingKind.LLM_NET_NEW,
             "tool": "crossguard-llm",
-            "rule_id": "CWE-502",
-            "cwe": "CWE-502",
+            "rule_id": "CWE-330",
+            "cwe": "CWE-330",
             "file": LEDGER,
             "lines": LineRange(start=6, end=6),
             "enclosing_function": "read_entry",
