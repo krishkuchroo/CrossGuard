@@ -44,9 +44,21 @@ from crossguard_contracts import (
     VerdictEnvelope,
 )
 from crossguard_eval.cache import CacheLayout
+from crossguard_eval.cve import select
 from crossguard_eval.cve.changes import check_paths, fetch_change
 from crossguard_eval.cve.fetching import fetch_cve
-from crossguard_eval.cve.lock import CveEntry, CveLock, load_lock, write_lock
+from crossguard_eval.cve.lock import (
+    AFTER_CUTOFF,
+    CVE,
+    LATE_CRITERIA,
+    CveEntry,
+    CveLock,
+    CveSuite,
+    SelectionCriteria,
+    criteria_of,
+    load_lock,
+    write_lock,
+)
 from crossguard_eval.cve.select import build_lock
 from crossguard_eval.experiments import owasp_cases
 from crossguard_eval.fetching import EvalContext, fetch_suite, pin_suite
@@ -73,7 +85,7 @@ from crossguard_testkit import examples
 type Content = bytes | tuple[str, bytes] | None
 type FixtureGit = Callable[..., bytes]
 type MakeRemote = Callable[[str, Sequence[Mapping[str, Content]]], list[str]]
-type MakeLock = Callable[[Sequence[Mapping[str, Any]]], CveLock]
+type MakeLock = Callable[..., CveLock]
 type StoreChangesOnly = Callable[[EvalContext], None]
 type SuiteTrees = dict[str, dict[str, bytes]]
 type MakeFinding = Callable[..., Finding]
@@ -218,19 +230,32 @@ def cve_context(
 ) -> EvalContext:
     """A context whose pins directory holds the shipped lock without its selection."""
     pins_dir = tmp_path / "pins"
-    write_lock(load_lock().model_copy(update={"selection": None}), pins_dir)
+    for suite in (CVE, AFTER_CUTOFF):
+        write_lock(load_lock(suite=suite).model_copy(update={"selection": None}), pins_dir)
     return EvalContext(layout, git_client, pins_dir, manifests_dir)
 
 
 @pytest.fixture
-def make_lock(make_remote: MakeRemote, cve_context: EvalContext) -> MakeLock:
+def make_lock(
+    make_remote: MakeRemote, cve_context: EvalContext, monkeypatch: pytest.MonkeyPatch
+) -> MakeLock:
     """Run the selection over invented advisories, one per given fix, newest first.
+
+    For the set after the cutoff the day of its criteria is one before everything that is invented.
 
     A fix names its ``repo`` as the advisory spells it and its ``commit``; ``package``, ``cwe_ids``
     and ``severity`` have defaults.
     """
 
-    def make(fixes: Sequence[Mapping[str, Any]]) -> CveLock:
+    shipped = criteria_of
+    early = LATE_CRITERIA.model_copy(update={"public_after": date(2026, 1, 1)})
+
+    def with_an_early_day(suite: CveSuite) -> SelectionCriteria:
+        return early if suite == AFTER_CUTOFF else shipped(suite)
+
+    monkeypatch.setattr(select, "criteria_of", with_an_early_day)
+
+    def make(fixes: Sequence[Mapping[str, Any]], suite: CveSuite = CVE) -> CveLock:
         files: dict[str, Content] = {"LICENSE.md": b"Terms of the fixture.\n"}
         for number, fix in enumerate(fixes):
             ghsa_id = f"GHSA-2222-3333-444{'23456789'[number]}"
@@ -251,8 +276,13 @@ def make_lock(make_remote: MakeRemote, cve_context: EvalContext) -> MakeLock:
             }
             path = f"advisories/github-reviewed/2026/01/{ghsa_id}/{ghsa_id}.json"
             files[path] = json.dumps(record).encode()
-        [commit] = make_remote("github/advisory-database", [files])
-        lock = build_lock(cve_context, commit)
+        other = load_lock(cve_context.pins_dir)
+        if suite != CVE and other.selection is not None:
+            # Both sets are chosen from one database, which has a remote already.
+            commit = other.commit
+        else:
+            [commit] = make_remote("github/advisory-database", [files])
+        lock = build_lock(cve_context, commit, suite)
         write_lock(lock, cve_context.pins_dir)
         return lock
 
@@ -548,7 +578,8 @@ def five_suites(
         write_pin(pin, cve_context.pins_dir)
         pin_suite(cve_context, suite, commit)
     fix = make_remote("acme/flask-thing", [{"app.py": b"one\n"}, {"app.py": b"two\n"}])[1]
-    make_lock([{"repo": "acme/flask-thing", "commit": fix}])
+    for suite in (CVE, AFTER_CUTOFF):
+        make_lock([{"repo": "acme/flask-thing", "commit": fix}], suite)
     shutil.rmtree(cve_context.layout.root)
     return cve_context
 

@@ -28,11 +28,14 @@ CONCLUSIONS: Final = frozenset(
         Measure.CLEAN_NEEDS_PERSON,
         Measure.HUMAN_TOUCH_RATE,
         Measure.GATE_FLIP,
+        Measure.REPEATED_HELD_BACK,
+        Measure.REPEATED_CLEAN_HELD_BACK,
     }
 )
-_NO_VALID_MANIFEST: Final = frozenset({FindingKind.MANIFEST_MISSING, FindingKind.MANIFEST_INVALID})
+NO_VALID_MANIFEST: Final = frozenset({FindingKind.MANIFEST_MISSING, FindingKind.MANIFEST_INVALID})
 _BLOCKED: Final = frozenset({Conclusion.FAILURE})
 _NEEDS_PERSON: Final = frozenset({Conclusion.ACTION_REQUIRED})
+HELD_BACK: Final = _BLOCKED | _NEEDS_PERSON
 
 
 @dataclass(frozen=True)
@@ -65,7 +68,7 @@ def pull_request_rows(run: StoredRun, maker: RowMaker) -> list[Row]:
         concluded = _Concluded(record.would_conclude, category)
         (vulnerable if _is_vulnerable(run, case.stored) else others).append(concluded)
         # The missing manifest alone blocks, so the conclusion says nothing about the change.
-        judged = judged and all(each.kind not in _NO_VALID_MANIFEST for each in record.findings)
+        judged = judged and all(each.kind not in NO_VALID_MANIFEST for each in record.findings)
 
     def share(
         measure: Measure,
@@ -89,7 +92,7 @@ def pull_request_rows(run: StoredRun, maker: RowMaker) -> list[Row]:
 
     rows = [
         share(Measure.VULNERABLE_BLOCKED, vulnerable, _BLOCKED),
-        share(Measure.VULNERABLE_BLOCKED_OR_PERSON, vulnerable, _BLOCKED | _NEEDS_PERSON),
+        share(Measure.VULNERABLE_BLOCKED_OR_PERSON, vulnerable, HELD_BACK),
         share(others_blocked, others, _BLOCKED),
         share(others_need_person, others, _NEEDS_PERSON),
         share(Measure.HUMAN_TOUCH_RATE, vulnerable + others, _NEEDS_PERSON),

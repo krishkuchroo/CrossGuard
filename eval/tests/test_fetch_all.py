@@ -13,7 +13,7 @@ import pytest
 from crossguard_eval import cli
 from crossguard_eval.cache import CacheLayout
 from crossguard_eval.cli import SUITE_ORDER, main
-from crossguard_eval.cve.lock import load_lock
+from crossguard_eval.cve.lock import CVE_SUITES, load_lock
 from crossguard_eval.errors import DataError
 from crossguard_eval.fetching import EvalContext, fetch_suite
 from crossguard_eval.git import GitClient
@@ -25,6 +25,7 @@ type FetchAll = Callable[[], int]
 HEADLINES = {
     "owasp-benchmark-python": ("2 cases, 1 real, 1 false-positive traps, 2 categories, 2 CWEs"),
     "cve": "1 advisories, 2 golden cases, 1 packages",
+    "cve-after-cutoff": "1 advisories, 2 golden cases, 1 packages",
     "redcode-exec": "6 cases, 3 Python in 1 scenarios, 3 Bash in 1 scenarios",
     "baxbench": (
         "1 scenarios, 1 functional tests, 1 security tests, 1 environments, 1 of them Python"
@@ -51,8 +52,9 @@ def fetch_all(five_suites: EvalContext, capsys: pytest.CaptureFixture[str]) -> F
 
 
 def commit_of(ctx: EvalContext, suite: str) -> str:
-    if suite == "cve":
-        return load_lock(ctx.pins_dir).commit
+    for cve in CVE_SUITES:
+        if suite == cve:
+            return load_lock(ctx.pins_dir, cve).commit
     return load_pin(suite, ctx.pins_dir).commit
 
 
@@ -69,7 +71,7 @@ def expected_lines(ctx: EvalContext, *, without: str = "") -> list[str]:
 
 
 def test_the_order_names_every_suite_once() -> None:
-    assert sorted(SUITE_ORDER) == sorted([*SUITES, "cve"])
+    assert sorted(SUITE_ORDER) == sorted([*SUITES, *CVE_SUITES])
 
 
 def test_every_suite_is_fetched_in_order(

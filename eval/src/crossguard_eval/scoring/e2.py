@@ -61,7 +61,7 @@ def e2_case(stored: StoredCase) -> E2Case:
 
 
 @dataclass(frozen=True)
-class _Scored:
+class ScoredE2:
     """A completed case: the levels at which it is detected or flagged."""
 
     vulnerable: bool
@@ -72,7 +72,7 @@ class _Scored:
     published: date | None
 
 
-def _score(case: CompletedCase, families: CweFamilies) -> _Scored:
+def score_e2(case: CompletedCase, families: CweFamilies) -> ScoredE2:
     label = e2_case(case.stored)
     in_file: set[Level] = set()
     place: set[Level] = set()
@@ -86,7 +86,7 @@ def _score(case: CompletedCase, families: CweFamilies) -> _Scored:
                     in_file.add(level)
                     if at_place(finding, expected.lines):
                         place.add(level)
-    return _Scored(
+    return ScoredE2(
         vulnerable=label.vulnerable,
         in_file=frozenset(in_file),
         at_place=frozenset(place),
@@ -96,7 +96,7 @@ def _score(case: CompletedCase, families: CweFamilies) -> _Scored:
     )
 
 
-def _lost(reverted: Sequence[_Scored], maker: RowMaker, level: Level) -> Row:
+def _lost(reverted: Sequence[ScoredE2], maker: RowMaker, level: Level) -> Row:
     """Of the reverted fixes that the scanners detected, the share that is gone at a level."""
     found = [case for case in reverted if Level.RAW in case.in_file]
     lost = sum(level not in case.in_file for case in found)
@@ -109,13 +109,13 @@ def _lost(reverted: Sequence[_Scored], maker: RowMaker, level: Level) -> Row:
     )
 
 
-def _split(reverted: Sequence[_Scored], maker: RowMaker, cutoff: ModelCutoff | None) -> list[Row]:
+def _split(reverted: Sequence[ScoredE2], maker: RowMaker, cutoff: ModelCutoff | None) -> list[Row]:
     """Detection apart for what was published after the training cutoff of the model.
 
     What was published up to it, the day itself included, can have been in the training data.
     """
-    after: list[_Scored] = []
-    up_to: list[_Scored] = []
+    after: list[ScoredE2] = []
+    up_to: list[ScoredE2] = []
     if cutoff is not None:
         last_day = cutoff.last_day()
         for case in reverted:
@@ -146,7 +146,7 @@ def e2_rows(
     run: StoredRun, maker: RowMaker, families: CweFamilies, cutoff: ModelCutoff | None
 ) -> list[Row]:
     """The measures over the completed cases, level by level, and then detection by date."""
-    cases = [_score(case, families) for case in run.completed()]
+    cases = [score_e2(case, families) for case in run.completed()]
     reverted = [case for case in cases if case.vulnerable]
     clean = [case for case in cases if not case.vulnerable]
     rows: list[Row] = []

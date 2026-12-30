@@ -9,9 +9,18 @@ from typing import Any
 
 import pytest
 
-from crossguard_eval.cve.lock import CRITERIA, RejectionReason, load_lock, write_lock
+from crossguard_eval.cve.lock import (
+    AFTER_CUTOFF,
+    CRITERIA,
+    LATE_CRITERIA,
+    LateCriteria,
+    RejectionReason,
+    load_lock,
+    write_lock,
+)
 from crossguard_eval.errors import PinError
 from crossguard_eval.pinfile import default_pins_dir
+from crossguard_eval.scoring.cutoffs import load_cutoffs
 
 type Lock = dict[str, Any]
 
@@ -110,6 +119,35 @@ def test_the_criteria_have_the_decided_values() -> None:
     assert CRITERIA.excluded_file_names == ("test_*.py", "*_test.py", "conftest.py")
     assert CRITERIA.max_blob_bytes == 64 * 1024 * 1024
     assert CRITERIA.max_change_bytes == 512 * 1024 * 1024
+
+
+def test_the_criteria_after_the_cutoff_differ_in_the_dates_and_the_packages_alone() -> None:
+    late, same = LATE_CRITERIA.model_dump(), CRITERIA.model_dump()
+    changed = {name for name, value in same.items() if late[name] != value}
+    assert changed == {"packages", "package_prefixes", "package_rule"}
+    assert late.keys() - same.keys() == {"public_after", "date_rule", "tree_rule"}
+    # The day follows from the stated cutoff of the model that is measured.
+    assert LATE_CRITERIA.public_after == load_cutoffs()["claude-sonnet-5-6"].last_day()
+
+
+def late_lock(**changes: Any) -> Lock:
+    case = {**entry(1), "published": "2026-11-01"}
+    lock = {**lock_with([case]), "suite": AFTER_CUTOFF}
+    return lock | {"criteria": json.loads(LATE_CRITERIA.model_dump_json())} | changes
+
+
+def test_each_suite_has_a_lock_with_criteria_of_its_own(tmp_path: Path) -> None:
+    path = tmp_path / f"{AFTER_CUTOFF}.json"
+    path.write_text(json.dumps(late_lock()))
+    lock = load_lock(tmp_path, AFTER_CUTOFF)
+    assert isinstance(lock.criteria, LateCriteria) and lock.criteria == LATE_CRITERIA
+    assert write_lock(lock, tmp_path) == path
+    old = json.loads(CRITERIA.model_dump_json())
+    early = lock_with([entry(1)])["selection"]
+    for refused in (late_lock(criteria=old), late_lock(selection=early), late_lock(suite="cve")):
+        path.write_text(json.dumps(refused))
+        with pytest.raises(PinError):
+            load_lock(tmp_path, AFTER_CUTOFF)
 
 
 # --- reading and writing -------------------------------------------------------------------------

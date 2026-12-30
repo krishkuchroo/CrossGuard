@@ -16,7 +16,7 @@ from .e4 import e4_case, e4_rows
 from .families import CweFamilies, load_families
 from .other import other_rows
 from .pull_requests import pull_request_rows
-from .repeats import agreement_rows
+from .repeats import agreement_rows, spread_rows
 from .rows import Match, Measure, Row, RowMaker
 from .sample import sample_rows
 
@@ -44,7 +44,7 @@ def run_rows(run: StoredRun, repetitions: Mapping[int, StoredRun] | None = None)
     At the end stand the numbers that depend on a CWE once more, with the same CWE asked for and not
     one of the same family.
 
-    ``repetitions`` are the runs that the last repetition of a sample is compared with.
+    ``repetitions`` are the runs that the last repetition is compared with.
     """
     description = run.description
     selected = len(description.cases)
@@ -86,6 +86,8 @@ def _suite_rows(
             rows = e1_rows(run, maker, families)
         case "e2":
             rows = e2_rows(run, maker, families, cutoff_of(description.system))
+            if description.repetition == REPETITIONS:
+                rows += spread_rows(repetitions or {}, maker, families)
         case "e4":
             # The base cases were chosen by family, so there are no numbers with the exact CWE.
             rows = e4_rows(run, maker, families) if maker.match is Match.FAMILY else []

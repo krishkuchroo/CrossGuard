@@ -277,7 +277,9 @@ def test_a_run_json_of_an_earlier_version_can_be_read(run: StoredRun) -> None:
     assert open_run(run.directory).description == run.description
 
 
-def test_only_the_repeated_part_of_a_sample_has_repetitions(description: RunDescription) -> None:
+def test_of_e1_only_the_repeated_part_of_a_sample_has_repetitions(
+    description: RunDescription,
+) -> None:
     def described(selection: RunSelection | None, repetition: int) -> RunDescription:
         changes = {"selection": selection, "repetition": repetition}
         return RunDescription.model_validate(dict(description) | changes)

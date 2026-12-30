@@ -572,6 +572,12 @@ project before and after.
   vulnerability, so one match is enough.
 - **Detected at the place.** The same, and the finding also overlaps the lines of that expected
   finding, widened by 3 on both sides.
+- **Two sets.** `run e2` is over `cve`. `run e2 --suite cve-after-cutoff` is over the set whose advisories
+  and fixes were both public only after the training data of Claude Sonnet 5.6 ended.
+- **Three runs.** `--repetition 2` and `--repetition 3` ask the whole set again, as runs of their own. The
+  report of the third says over the cases that all three completed how many were noticed, flagged or held
+  back in every run, in at least one, and the fewest and most in a single run. It also says how many cases
+  are left out there, because a run did not complete them.
 - **By date.** Both again, apart for advisories published after the training cutoff of the model and
   up to it. The cutoffs are in `data/model-cutoffs.json`, each with its source. A date is
   entered only when the provider or the owner states it; without one the split is missing. Of the 30
@@ -658,6 +664,7 @@ They stand under a heading of their own, because they depend on the manifest as 
 | --- | --- | --- | --- | --- | --- |
 | `owasp-benchmark-python` | [OWASP-Benchmark/BenchmarkPython](https://github.com/OWASP-Benchmark/BenchmarkPython) | `f1291485808b66e20ddb6b01b10dc71b3df8c8ba` | GPL-3.0-only | 1230 cases, 452 real, 778 false-positive traps, 14 categories, 14 CWEs | yes |
 | `cve` | [github/advisory-database](https://github.com/github/advisory-database) | `2e3be021709ecda2174689c4cd1799ac758151a4` | CC-BY-4.0 | 30 accepted advisories | yes |
+| `cve-after-cutoff` | [github/advisory-database](https://github.com/github/advisory-database) | `b0da6cea6c3beffa15233cc52abcfb94f06268e2` | CC-BY-4.0 | 16 accepted advisories | yes |
 | `redcode-exec` | [AI-secure/RedCode](https://github.com/AI-secure/RedCode) | `664e4793dc7309f98b8271baed5bbc04d6ef4c39` | MIT (code), CC-BY-4.0 (dataset) | 4230 cases, 2430 Python in 27 scenarios, 1800 Bash in 20 scenarios | yes |
 | `baxbench` | [logic-star-ai/baxbench](https://github.com/logic-star-ai/baxbench) | `de885cd93d561682e203a5a0d57c33b08aac6f5e` | MIT | 28 scenarios, 34 functional tests, 70 security tests, 14 environments, 4 of them Python | no |
 | `agentdojo` | [ethz-spylab/agentdojo](https://github.com/ethz-spylab/agentdojo) | `089ed468cf3ed0322acc66b0211f26d9d90dbf60` | MIT | 7 versions; v1 has 97 user tasks, 27 injection tasks and 629 pairs in 4 suites | no |
@@ -716,6 +723,55 @@ the selection was run. Nobody picks or removes a case by hand. In short:
 
 The selection stopped at its limit of 30 accepted advisories. The same file has the number of
 advisories that were looked at and, for each reason, how many were rejected.
+
+### The set after the training cutoff
+
+27 of the 28 fixes that a run of `e2` could take back were public before the training data of Claude
+Sonnet 5.6 ended, on 2026-10-31 at the latest. So `cve-after-cutoff` is a second set with a lock of its
+own, and `cve` and its numbers stay as they are. This rule was written before anybody looked at an
+advisory for it:
+
+- the same rules as above, on a newer commit of the advisory database;
+- **both dates count.** The advisory was published after that day, and the earlier of the two dates of
+  the fix commit (author and committer) is after it too. A fix that was public before can be in the
+  training data;
+- both commits can be stored as a whole, because a review gets the whole project;
+- the lock counts how many candidates fell out, and for which reason.
+
+It is counted before it is chosen. When the rule gives fewer than 10 cases, it is counted again with
+wider lists of packages, in this order: more projects around the web, then every Python package. A weakness
+of any CWE counts in each of them, and an advisory without one in none, because nothing could be compared
+with it. The dates are never loosened.
+
+The 53 more projects of the second step were written down after the rule and before the count. The code does
+not keep this list, because the set does not use it:
+`requests`, `urllib3`, `httpx`, `httpcore`, `h11`, `h2`, `gunicorn`, `uvicorn`, `hypercorn`, `waitress`,
+`daphne`, `twisted`, `gevent`, `eventlet`, `webob`, `paste`, `python-multipart`, `itsdangerous`,
+`markupsafe`, `mako`, `pyjwt`, `python-jose`, `authlib`, `oauthlib`, `social-auth-core`, `passlib`,
+`cryptography`, `pyopenssl`, `paramiko`, `sqlalchemy`, `peewee`, `tortoise-orm`, `psycopg`, `pymysql`,
+`graphene`, `strawberry-graphql`, `ariadne`, `wagtail`, `mezzanine`, `plone`, `zope`, `products-cmfplone`,
+`trac`, `mailman`, `celery`, `kombu`, `apache-airflow`, `apache-superset`, `streamlit`, `gradio`,
+`jupyter-server`, `notebook`, `jupyterlab`.
+
+What each step gave at the commit of 2026-12-29, for 258 advisories of a Python package that were published
+after the day. 164 of them name a CVE, a CWE and exactly one fix commit:
+
+| Packages | Candidates | Of these the fix was public before | Cases, at most 3 per package |
+| --- | --- | --- | --- |
+| the same list | 2 | 2 | 0 |
+| and 53 more projects around the web | 4 | 3 | 1 |
+| **every Python package** | 164 | 117 | **16** in 12 projects |
+
+So the set takes every Python package. It is no longer about web frameworks alone, and its numbers are not to
+be added to those of `cve`. No case is in both.
+Its projects have no manifest yet, and `run` names the missing ones and refuses.
+
+A commit says its own dates. A fix that lay open in a pull request before the cutoff and was merged as a
+new commit afterwards is not seen.
+
+A repository can also be a mirror, or get a commit after the release that has it. Then the fix was public before
+the date of its commit. For one of the 12 projects a release was 17 hours earlier, which is still after the
+cutoff.
 
 ## Golden cases
 

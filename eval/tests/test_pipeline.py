@@ -154,7 +154,7 @@ def cases(e1_cases: MakeE1Cases, monkeypatch: pytest.MonkeyPatch) -> ExperimentC
     """A real weakness of high severity and a trap of medium severity."""
     made = e1_cases([(1, "cmdi", True, 78), (2, "tmp", False, 377)])
 
-    def load(ctx: object, name: str) -> ExperimentCases:
+    def load(ctx: object, name: str, suite: str) -> ExperimentCases:
         return made
 
     monkeypatch.setattr(cli, "load_experiment", load)

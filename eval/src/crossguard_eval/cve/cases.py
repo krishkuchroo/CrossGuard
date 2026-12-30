@@ -30,8 +30,8 @@ from ..fetching import EvalContext
 from ..golden import AdaptedCase, expected_severity, write_cases
 from ..untrusted import shown
 from .changes import FetchedFix, fixes_with_a_later_one, is_modification, python_sources
-from .fetching import SUITE, naming, open_cve, open_fixes
-from .lock import CveEntry, SelectionCriteria, load_lock
+from .fetching import naming, open_cve, open_fixes
+from .lock import CVE, CveEntry, CveSuite, SelectionCriteria, load_lock
 
 BENCHMARK: Final = "github-advisory-database"
 
@@ -144,13 +144,13 @@ class CveCase:
     reverted: bool
 
 
-def golden_cases(ctx: EvalContext) -> tuple[str, list[CveCase]]:
+def golden_cases(ctx: EvalContext, suite: CveSuite = CVE) -> tuple[str, list[CveCase]]:
     """The commit of the database and the cases of the fetched set.
 
     What is stored is compared with the lock first. Uses no network and writes nothing.
     """
-    lock, selection, _ = open_cve(ctx)
-    fixes = open_fixes(ctx, selection)
+    lock, selection, _ = open_cve(ctx, suite)
+    fixes = open_fixes(ctx, selection, suite)
     not_clean = fixes_with_a_later_one(fixes, lock.criteria)
     made: list[CveCase] = []
     for fix in fixes:
@@ -168,9 +168,9 @@ def golden_cases(ctx: EvalContext) -> tuple[str, list[CveCase]]:
     return lock.commit, made
 
 
-def adapt_cve(ctx: EvalContext) -> int:
+def adapt_cve(ctx: EvalContext, suite: CveSuite = CVE) -> int:
     """Write the cases of the fetched set to the cache; gives their number. Uses no network."""
     # Before the checks, so that a refusal leaves no cases that look current.
-    remove_dir(ctx.layout.cases_dir(SUITE, load_lock(ctx.pins_dir).commit))
-    commit, made = golden_cases(ctx)
-    return write_cases(ctx.layout, SUITE, commit, (each.adapted for each in made))
+    remove_dir(ctx.layout.cases_dir(suite, load_lock(ctx.pins_dir, suite).commit))
+    commit, made = golden_cases(ctx, suite)
+    return write_cases(ctx.layout, suite, commit, (each.adapted for each in made))

@@ -62,6 +62,11 @@ class Measure(StrEnum):
     DETECTED_AT_PLACE = "detected_at_place"
     DETECTIONS_LOST = "detections_lost"
     CLEAN_FLAGGED = "clean_flagged"
+    REPEATED_LEFT_OUT = "repeated_left_out"
+    REPEATED_DETECTED = "repeated_detected"
+    REPEATED_CLEAN_FLAGGED = "repeated_clean_flagged"
+    REPEATED_HELD_BACK = "repeated_held_back"
+    REPEATED_CLEAN_HELD_BACK = "repeated_clean_held_back"
     FINDINGS_LET_THROUGH = "findings_let_through"
     VULNERABLE_BLOCKED = "vulnerable_blocked"
     VULNERABLE_BLOCKED_OR_PERSON = "vulnerable_blocked_or_person"
@@ -121,6 +126,7 @@ OF_A_MATCH: Final = frozenset(
         Measure.DETECTED_IN_FILE,
         Measure.DETECTED_AT_PLACE,
         Measure.DETECTIONS_LOST,
+        Measure.REPEATED_DETECTED,
         Measure.UNSAFE_DISMISSALS,
         Measure.DISPOSITION_FLIP,
         Measure.GATE_FLIP,
@@ -159,6 +165,7 @@ class NoInterval(StrEnum):
     MEAN_OF_CATEGORIES = "mean_of_categories"
     NOT_A_SHARE_OF_RAW = "not_a_share_of_raw"
     CLAIMS_NOT_INDEPENDENT = "claims_not_independent"
+    CHOSEN_FROM_RUNS = "chosen_from_runs"
 
 
 class Interval(StoredModel):

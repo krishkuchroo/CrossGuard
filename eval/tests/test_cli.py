@@ -13,7 +13,7 @@ import pytest
 from crossguard_eval import cli
 from crossguard_eval.cache import CACHE_VARIABLE
 from crossguard_eval.cli import SUITE_ORDER, main
-from crossguard_eval.cve.lock import load_lock, write_lock
+from crossguard_eval.cve.lock import CVE_SUITES, load_lock, write_lock
 from crossguard_eval.pinfile import default_pins_dir
 from crossguard_eval.suites import SUITES
 
@@ -81,9 +81,10 @@ def test_wrong_usage_gives_status_2(
     assert capsys.readouterr().out == ""
 
 
-def test_the_cve_lock_is_not_written_by_pin(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("suite", CVE_SUITES)
+def test_a_cve_lock_is_not_written_by_pin(suite: str, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as caught:
-        main(["pin", "cve", "--commit", COMMIT])
+        main(["pin", suite, "--commit", COMMIT])
     assert caught.value.code == 2
     assert "crossguard-eval cve-select" in capsys.readouterr().err
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from crossguard_eval.cve.lock import CRITERIA, load_lock
+from crossguard_eval.cve.lock import AFTER_CUTOFF, CRITERIA, LATE_CRITERIA, load_lock
 from crossguard_eval.pinfile import default_pins_dir, load_pin
 
 MAX_PIN_BYTES = 64 * 1024
@@ -85,3 +85,12 @@ def test_the_shipped_cve_lock_has_a_selection_at_the_decided_commit() -> None:
     assert lock.criteria == CRITERIA
     assert lock.selection is not None
     assert (default_pins_dir() / "cve.json").stat().st_size < MAX_PIN_BYTES
+
+
+def test_the_set_after_the_cutoff_has_nothing_that_was_public_before() -> None:
+    lock = load_lock(suite=AFTER_CUTOFF)
+    assert lock.commit == "b0da6cea6c3beffa15233cc52abcfb94f06268e2"
+    assert lock.criteria == LATE_CRITERIA
+    assert lock.selection is not None
+    assert all(case.published > LATE_CRITERIA.public_after for case in lock.selection.cases)
+    assert (default_pins_dir() / f"{AFTER_CUTOFF}.json").stat().st_size < MAX_PIN_BYTES
