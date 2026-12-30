@@ -42,6 +42,8 @@ class HookConfig(HarnessModel):
     protected_files: tuple[str, ...] = ()
     egress_allowlist: tuple[str, ...] = ()
     git_path: str | None = None
+    git_is_closed: bool = False
+    """The settings of this session keep commands from writing the git directories."""
     git_place: GitPlace | None = None
     """The repository, as the launcher found it. Without it the hook runs no git."""
 

@@ -29,7 +29,10 @@ flowchart TD
 
 - Commands read the project, the toolchains and a [short list](REFERENCE.md#what-commands-may-read) of
   system paths. Everything else is closed. For Linux this was tried on Ubuntu 24.04 only.
-- "Ask" becomes a deny for proxy tools and when nobody is at the keyboard (`-p`).
+- Once the session has read something from outside (a web page, an issue, an answer of an MCP server),
+  you are asked before a command that does more than look, and before an MCP tool that the manifest
+  names in `asks_first`. See [Questions after outside content](REFERENCE.md#questions-after-outside-content).
+- "Ask" becomes a deny when nobody is at the keyboard (`-p`), and for a push of protected files.
 - If the decision point cannot be reached, the call is blocked. The one exception is reading an
   ordinary file in the project.
 
@@ -61,8 +64,8 @@ Everything is in `src/crossguard_harness/`. The rules are in [`policy/`](../poli
 | --- | --- |
 | 1. Build and test the sandbox | `profile.py`, `system_reads.py`, `settings.py`, `probes.py` |
 | 2. Start the session | `cli.py`, `launch.py`, `environment.py` |
-| 3. Catch each tool call | `hook.py`, `hook_input.py`, `labels.py` |
-| 4. Decide | `pdp.py`, `policy_engine.py`, `taint_store.py` |
+| 3. Catch each tool call | `hook.py`, `hook_input.py`, `labels.py`, `outside.py`, `harmless.py`, `git_settings.py`, `hook_after.py` |
+| 4. Decide | `pdp.py`, `policy_engine.py`, `taint_store.py`, `questions.py` |
 | Git of the harness itself | `own_git.py` |
 | 6. Proxy, git and outside tools | `proxy.py`, `git_tools.py`, `upstream.py` |
 | Record and explain | `audit_sink.py`, `why.py`, `decisions.py`, `session_report.py` |

@@ -178,8 +178,9 @@ Exit codes: 0 the session ran, 2 refused or usage error.
 
 Prints one JSON object per recorded decision: `session`, `log` (`decision_point` or `proxy`),
 `number` (from 0 within the log), `source`, `tool`, `decision`, `effective_decision`, `rule_id`,
-`cause` (`policy` or `harness_error`), `asked` (whether a person was asked; the answer is not
-recorded) and `mode`. Arguments, paths, hosts, reasons and digests are not printed. A call for which
+`cause` (`policy` or `harness_error`), `asked` (whether a person was asked), `answer`, `outside_before`
+(the kinds of outside content the session had read before the call) and `mode`. `answer` is `yes` when
+the call ran after the question. Otherwise it is `none`: a no and an interrupted call look the same. Arguments, paths, hosts, reasons and digests are not printed. A call for which
 the hook got no decision has no such record; it is a row with `log` `hook`, `cause`, `rule_id` and
 `session` only. The rule id `hook.no_answer` in such a row stands for a hook that was stopped before
 its answer was out, for example by the time limit; the agent blocked that call, and there may be a
@@ -263,9 +264,134 @@ What the code does today:
   each decision to a hash-chained `audit.jsonl`. Other files it keeps in the session directory:
   `seq/` (hook sequence counters), `policy-bundle/` (a private copy of `policy/` taken at start)
   and `pdp.log` (its output, mode 0600).
+- **Hook after a call** (`python -I -m crossguard_harness.hook_after`): registered for `PostToolUse`
+  and `PostToolUseFailure` on every tool. It tells the decision point the id of a call that ran, which is
+  how a yes is known; a failure counts only when a command gave its exit code. Starting it takes about
+  20 ms. When it fails, the person is asked again.
 - **Policy pack** (`policy/`, Rego, evaluated by `opa eval`): see `policy/README.md`. `opa` 1.x
   must be on `PATH`; `run` finds it only on entries outside the workspace.
 
+## Questions after outside content
+
+Text from outside can hold instructions meant for the agent. So once the session has read some, a person
+is asked before the agent runs a shell command that does more than look, and before it uses an MCP tool
+that the manifest names in `mcp_servers[].asks_first`. The question names what was read. Before that,
+nothing is asked. `init` prints which tools of a server ask nobody.
+
+**What counts as outside content**
+
+| Call | Counts |
+| --- | --- |
+| `WebFetch`, `WebSearch`, `view_issue`, a tool of an MCP server | when it is let through. Whether an answer came, or was read, is not known at that moment, so a call that fails counts too |
+| `git_fetch` | the same: other people wrote the commits |
+| a call that was denied | no, nothing came in |
+| `git_push`, `open_pull_request`, `get_decision` | no, the harness writes their answers |
+| a command, a file of the project | no, see the gaps below |
+| a resumed conversation (`--continue`, `--resume`, `--from-pr`, `--teleport`, or `/resume` in the middle of a session) | what it read before, by the records of the earlier sessions in the same harness home. Without a record, one that the arguments asked for counts from the start |
+| a record of the session that is missing or damaged | from then on |
+
+**Commands that need no question** (`harmless.py`). The whole command is judged. It has to consist of
+plain words, words in quotes, `|`, `&&`, `;`, `2>&1` and `2>/dev/null`. With a variable, a wildcard outside
+quotes, another redirection, a substitution or a second line it asks. It may begin with `cd DIR &&` or
+`cd DIR;` when `DIR` is a directory of the workspace that no link leads to; the rest is judged from there.
+Then every part has to be on this list, with these options:
+
+| Program | Asks with |
+| --- | --- |
+| `ls`, `pwd`, `echo`, `true` | nothing |
+| `cat`, `head`, `tail`, `wc`, `cut`, `tr` | an option that is not on the list, such as `tail -f`; a device or a pipe |
+| `grep` | `-f`, `-z` and other options that are not on the list |
+| `rg` | `--pre`, `--hostname-bin` and `-z`, which start programs; `-f` |
+| `sed` | anything but line numbers to print, such as `sed -n '1,40p;$p' FILE` |
+| `find` | `-exec`, `-delete`, `-fprint` and all that is not `-name`, `-path`, `-type`, `-maxdepth`, `-mindepth`, `-print`, `-prune`, `-not`, `-a`, `-o` |
+| `sort` | `-o`, `--compress-program`, `-T` |
+| `uniq` | a file name; it works behind a pipe only, because a second name is the file it writes |
+| `git status`, `diff`, `log`, `show`, `blame`, `branch`, `merge-base`, `rev-parse` | an option that writes, deletes or runs something; a `--format` with a placeholder that is not on the list, such as `%G?` or `%(describe)` |
+| `git add`, `git commit -m` | an option that loads or runs something, or starts an editor; always, when commands may write `.git` |
+
+- Commands read only what the [sandbox](#what-commands-may-read) lets them, with or without a question.
+- `awk`, `less`, `xargs`, `tee` and `env` ask: they run programs or write. So do tests and linters, which run
+  code and settings that the session can write.
+- `git add` and `git commit` need no question because the sandbox refuses both in the workspace's own
+  repository: the profile closes `.git` to commands. `run` reads that from the settings of the session, so the
+  question comes back when the profile opens `.git`. The refusal was seen on macOS; on Linux it follows from
+  the same rule and was not tried. The message, the word after `-m`, may come as `"$(cat <<'EOF'`, text, `EOF`,
+  `)"` at the end of the command, when the text has no quotes, brackets, backslashes, `$` or `<<`. Anywhere
+  else this form asks, because the text could be an option.
+- The git commands ask where git, in the directory of the command, takes another repository than that of the
+  workspace, where the workspace is not the top of its repository, and in a project with submodules.
+
+**Git and its settings** (`git_settings.py`). A setting can name a program: a filter, a text converter, a
+file monitor. The session cannot write `.git`, but it can write a script or a file of the project that a
+setting names. So before a git command passes without a question, the hook reads the settings git would use at
+that moment, those of included files too. That happens for each command, not once at the start, so a change by
+the person in between counts.
+
+Every setting has to be known here by its name. What is not known asks, so a setting that a later git adds asks
+until somebody has looked at it.
+
+| Setting | The git commands ask |
+| --- | --- |
+| on the list of harmless ones, or one of `git-lfs` as it writes them itself | no |
+| a pager, an alias, `blame.ignoreRevsFile` | no: without a terminal no pager starts, git takes no alias for a command of its own, and of the file it reads commit ids |
+| `core.hooksPath`, also of the project, as Husky sets it, and hooks in `.git/hooks` | no, while the settings of the session close `.git`: then git writes no index, and no hook runs. Otherwise yes |
+| any other one of the repository, such as a filter, a text converter, `core.sshCommand` or `status.submoduleSummary` | yes, also when none of these commands uses it |
+| an include that leads into the project, also of a file that is not there yet or a condition that does not hold | yes; a session does not begin with one |
+| of the person: a filter, text converter, file monitor or external diff other than `git-lfs` | yes |
+| of the person: an editor, ssh command or helper that these commands never start | only when it leads into the project |
+| a `GIT_*` variable that is not known to be harmless, such as `GIT_EXTERNAL_DIFF` | yes |
+
+The harness's own git runs outside the sandbox and is dealt with in [another way](#the-harnesss-own-git).
+
+- A program from the list asks when `PATH` leads to one inside the workspace, which the session can overwrite.
+- What a command defines (a function, an alias, `PATH`) is gone for the next one, because each has its own
+  shell. A test tries that.
+
+**The same command** is not asked again when the person said yes, until new outside content comes in. It
+has to be the same text and options, in the same directory, and the files it names must have the same
+content: `sh run.sh` asks again when `run.sh` changed. **What a yes does not cover:** files that the
+command loads without naming them. After a yes to `pytest`, changed tests run without a question.
+
+**A marked MCP tool** asks each time. The hook asks, and the proxy lets through only the call with the same
+id, tool and arguments, once, within 10 minutes of the question. A no leaves nothing that another call could
+use.
+
+**Who can fake a yes:** questions and approvals are in the memory of the decision point, and after a restart
+none holds. It learns of a yes from the hook, over a socket that commands cannot reach. A test tries that.
+
+**With nobody there** (`-p`) the call is refused, and the reason tells the agent to go on without it and to
+say what is left. No option allows it.
+
+In Claude Code 2.1.353 the question also comes when the session was switched to auto mode, in which the
+agent otherwise answers for the person.
+
+**How many questions:** ten ordinary sessions that we wrote down give 14 (1.4 for each), and six that a
+reviewer wrote down, as agents usually write commands, give 16 (2.7 for each). Both are pinned in
+`test_questions_per_session.py`. Most are for tests, linters and builds; the others for a wildcard outside
+quotes and for programs that are not on the list (`tree`, `which`, `xargs`). When the command
+is longer than 15 lines or 1,000 characters, the question says how long it is, because the agent's screen may
+leave a part out.
+
+What stays open:
+
+- What a command fetches (`curl`, `git pull`) does not count, nor does a file it brought. Test:
+  `harness/tests/scenarios/test_ask_first.py::test_content_that_a_command_fetched_counts`.
+- After a yes, files that the command does not name can change. Test:
+  `…/test_ask_first.py::test_a_changed_test_file_asks_again`.
+- **`git_push`, `open_pull_request` and `WebFetch` to an allowed host ask nothing.** They send text out, the
+  manifest cannot mark them, and `init` does not name them. They have rules of their own instead: a push goes
+  only to a remote and a branch of the profile, after a scan for secrets, and asks when it touches protected
+  files; a pull request only to a repository of the profile; a fetch only to an allowed host. What the text
+  says is not looked at.
+- Edits of ordinary files are not asked about, and what is written can run later, in a test for example.
+- A script behind a wildcard (`sh r?n.sh`), a variable or a `cd`, or in the text of another shell
+  (`bash -c 'sh run.sh'`), is not seen as a file that is named. Test:
+  `…/test_ask_first.py::test_a_changed_script_that_is_named_indirectly_asks_again`.
+- Text that the person pastes, and a conversation held outside the harness and opened with `/resume`.
+- An MCP tool that acts and is not in `asks_first`. Only the manifest knows which act.
+- `grep -r` over a directory in which a command made a pipe waits until the time limit.
+- The hook looks at files that a command names, outside the sandbox: whether they are ordinary files, and
+  their content for the digest that recognises the same command. Only the digest leaves the hook.
 ## The harness's own git
 
 The harness runs git in the workspace itself, outside the sandbox and with the rights of the person:
@@ -378,7 +504,8 @@ Known gaps:
 
 - Upstream servers with an `egress` list are not started, because the container egress proxy is not
   built.
-- The proxy cannot ask the user: a `require_approval` answer for a proxy tool is a refusal. An
+- The proxy cannot ask the user: a `require_approval` answer for a proxy tool is a refusal, except for
+  a tool in `asks_first`, about which the hook asks. An
   expected-fail test records this.
 - Proxy tools are not usable in a headless (`-p`) session without `--unattended`: no allow rule is
   generated for them, so the permission layer refuses them there.
@@ -388,7 +515,8 @@ Known gaps:
   fact; the proxy refuses under `proxy.pr_head_not_pushed` before the decision point.
 - `git` reads the repository's own `.git/config`; the harness relies on the sandbox keeping that
   file from the session.
-- Install records from before this change are refused until `init` is run again.
+- Install records from before this change, and from before the hook after a call, are refused until
+  `init` is run again.
 
 ## What was run
 
@@ -481,6 +609,9 @@ integration were written and not run.
 | a secret with a zero-width character inside it passes the push scan | `…/test_scan_known_bypasses.py::test_a_secret_with_a_zero_width_character_is_refused` |
 | a secret as the commit author name is not in the scanned text (nor is the branch name) | `…/test_scan_known_bypasses.py::test_a_secret_as_the_commit_author_name_is_refused` |
 | a mount source that contains a system directory (`/var`) is accepted | `…/test_scan_known_bypasses.py::test_a_mount_source_containing_a_system_directory_is_refused` |
+| what a command brings in from outside is not seen | `harness/tests/scenarios/test_ask_first.py::test_content_that_a_command_fetched_counts` |
+| a changed script that a command names by a wildcard or in the text of another shell | `harness/tests/scenarios/test_ask_first.py::test_a_changed_script_that_is_named_indirectly_asks_again` |
+| a yes covers files that the command loads without naming them | `…/test_ask_first.py::test_a_changed_test_file_asks_again` |
 | a `require_approval` answer for a proxy tool is a refusal | `harness/tests/gittools/test_push_fetch.py::test_an_interactive_tainted_session_can_approve_a_protected_diff_push` |
 
 Known residuals with no test: whether a sandboxed session can read the environment of the proxy or
@@ -503,6 +634,8 @@ a venv, `uv run pytest`, git, a compiler, node and npm, HTTPS, the time zone) go
 a file on no list is closed to commands and to the `Read` tool. Both modules are marked `integration`
 and run with `CROSSGUARD_REAL_CLI=1`. They pass on macOS with Claude Code 2.1.353 and on Ubuntu 24.04
 (x86-64) with 2.1.354; what that run shows and what it does not is under "What commands may read".
+`harness/tests/test_real_cli_questions.py` runs the same way and plays the person too: in a pseudo
+terminal it answers the questions with yes and no. It passes on macOS and has not run on Linux.
 
 Until then the check had never passed, for two reasons it found:
 

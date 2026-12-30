@@ -11,16 +11,19 @@ import socket
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
 from crossguard_contracts import Manifest, PolicyMode
+from crossguard_harness import hook_after
 from crossguard_harness.claude import ClaudeBinary
 from crossguard_harness.cli import EXIT_OK, EXIT_REFUSED, add_arguments, run
 from crossguard_harness.hook_config import read_hook_config
 from crossguard_harness.install import (
     PROBE_SETTINGS_NAME,
+    SOCKET_NAME,
     InstallRecord,
     install_refusals,
     read_install_record,
@@ -29,8 +32,10 @@ from crossguard_harness.launch import LaunchPlan
 from crossguard_harness.pdp_config import read_pdp_config
 from crossguard_harness.policy_bundle import bundle_version, default_policy_dir
 from crossguard_harness.policy_session import hook_registration
+from crossguard_harness.profile import SandboxProfile
 from crossguard_harness.proxy_config import read_proxy_config
 from crossguard_harness.proxy_session import proxy_registration
+from crossguard_harness.settings import ClaudeSettings, closed_to_commands, render_settings
 from crossguard_harness.upstream import descriptor_hash
 
 if TYPE_CHECKING:
@@ -750,3 +755,137 @@ def test_init_and_run_say_when_no_file_can_be_changed(
     assert run(_parse("run", *where), setup.deps) == EXIT_OK, setup.err.getvalue()
     for stream in (setup.out, setup.err):
         assert ("profile 'default' names no writable_paths" in stream.getvalue()) == said
+
+
+@pytest.mark.parametrize(
+    ("asks_first", "named"), [([], "click, look"), (["click"], "look"), (["click", "look"], None)]
+)
+def test_init_names_the_tools_that_ask_nobody(
+    wired: WiredFactory,
+    git_workspace: str,
+    git: GitRunner,
+    asks_first: list[str],
+    named: str | None,
+) -> None:
+    path = Path(git_workspace, "security-arch.yaml")
+    manifest = Manifest.from_yaml(path.read_text(encoding="utf-8")).model_dump(mode="json")
+    server = {
+        "name": "browser",
+        "image": "example/browser",
+        "image_digest": "sha256:" + "0" * 64,
+        "tools": {"look": "1" * 64, "click": "2" * 64},
+        "asks_first": asks_first,
+    }
+    manifest["agent"]["profiles"]["default"]["mcp_servers"] = [server]
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    git(git_workspace, "commit", "-q", "-am", "manifest")
+    git(git_workspace, "update-ref", "refs/remotes/origin/main", "HEAD")
+    setup = wired()
+    where = ("--profile", "default", "--workspace", git_workspace)
+    assert run(_parse("init", *where), setup.deps) == EXIT_OK, setup.err.getvalue()
+    lines = [line for line in setup.out.getvalue().splitlines() if "nobody is asked" in line]
+    assert len(lines) == (0 if named is None else 1)
+    if named is not None:
+        assert lines[0].startswith(f"MCP server 'browser': nobody is asked before {named}, also")
+    assert run(_run_args(git_workspace), setup.deps) == EXIT_OK
+    facts = read_pdp_config(_kept_session(setup)).profile_facts
+    assert facts.mcp_asks_first == {"browser": tuple(sorted(asks_first))}
+
+
+@pytest.mark.parametrize(
+    ("arguments", "resumed"),
+    [
+        ([], False),
+        (["-p", "go on"], False),
+        (["--model", "x", "say -c"], False),
+        (["--continue"], True),
+        (["-c"], True),
+        (["-pc"], True),
+        (["--resume", "x"], True),
+        (["--resume=x"], True),
+        (["-r"], True),
+        (["-rx"], True),
+        (["--from-pr=7"], True),
+        (["--teleport"], True),
+        (["--fork-session"], True),
+    ],
+)
+def test_a_session_that_may_go_on_with_an_earlier_conversation_is_marked(
+    wired: WiredFactory, git_workspace: str, arguments: list[str], resumed: bool
+) -> None:
+    setup = wired(child_status=CHILD_STATUS)
+    _init(setup, git_workspace)
+    assert run(_run_args(git_workspace, "--", *arguments), setup.deps) == CHILD_STATUS
+    assert read_pdp_config(_kept_session(setup)).resumed is resumed
+
+
+def test_the_hook_after_a_call_is_there_for_every_tool() -> None:
+    hooks = hook_registration("python", "/s")
+    assert hooks["PostToolUse"] == hooks["PostToolUseFailure"]
+    entry = json.loads(json.dumps(hooks["PostToolUse"]))[0]
+    assert entry["matcher"] == "*"
+    # A failure of this hook stops nothing: the person is asked again.
+    assert "onFailure" not in entry["hooks"][0]
+    assert hook_after.SOCKET_NAME == SOCKET_NAME
+
+
+@pytest.mark.parametrize("opened", [None, 0, 1], ids=["as-generated", "directory", "content"])
+def test_the_hook_is_told_that_git_is_closed_by_the_settings_that_close_it(
+    wired: WiredFactory, git_workspace: str, monkeypatch: pytest.MonkeyPatch, opened: int | None
+) -> None:
+    """When one of the two rules for ``.git`` is gone, the hook no longer counts on it."""
+    setup = wired(child_status=CHILD_STATUS)
+    _init(setup, git_workspace)
+    if opened is not None:
+        rule = (f"Edit(/{git_workspace}/.git)", f"Edit(/{git_workspace}/.git/**)")[opened]
+
+        def without(profile: SandboxProfile) -> ClaudeSettings:
+            settings = render_settings(profile)
+            deny = settings.permissions.deny
+            assert rule in deny
+            kept = tuple(entry for entry in deny if entry != rule)
+            permissions = settings.permissions.model_copy(update={"deny": kept})
+            return settings.model_copy(update={"permissions": permissions})
+
+        monkeypatch.setattr("crossguard_harness.cli.render_settings", without)
+    assert run(_run_args(git_workspace), setup.deps) == CHILD_STATUS
+    assert read_hook_config(_kept_session(setup)).git_is_closed is (opened is None)
+
+
+def test_in_a_linked_worktree_both_git_directories_have_to_be_closed() -> None:
+    closed = SimpleNamespace(
+        permissions=SimpleNamespace(deny=("Edit(//r/.git)", "Edit(//r/.git/**)"))
+    )
+    settings = cast("ClaudeSettings", closed)
+    assert closed_to_commands(settings, "/r/.git")
+    assert not closed_to_commands(settings, "/r/.git/worktrees/w")
+
+
+def test_two_servers_of_one_name_are_refused_at_the_start(
+    wired: WiredFactory, git_workspace: str, git: GitRunner
+) -> None:
+    """The proxy would start the first one, and the marks of the last would count."""
+    path = Path(git_workspace, "security-arch.yaml")
+    manifest = Manifest.from_yaml(path.read_text(encoding="utf-8")).model_dump(mode="json")
+    server: dict[str, object] = {
+        "image": "example/browser",
+        "image_digest": "sha256:" + "0" * 64,
+        "tools": {"act": "1" * 64},
+    }
+    servers = [
+        {**server, "name": "browser", "asks_first": ["act"]},
+        {**server, "name": "other"},
+        {**server, "name": "browser"},
+    ]
+    setup = wired()
+    _init(setup, git_workspace)
+    manifest["agent"]["profiles"]["default"]["mcp_servers"] = servers
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    git(git_workspace, "commit", "-q", "-am", "manifest")
+    git(git_workspace, "update-ref", "refs/remotes/origin/main", "HEAD")
+    for command in ("init", "run"):
+        args = _parse(command, "--profile", "default", "--workspace", git_workspace)
+        assert run(args, setup.deps) == EXIT_REFUSED
+    said = setup.err.getvalue()
+    assert said.count("more than one MCP server of the same name: 'browser'") == 2
+    assert setup.spawned == []

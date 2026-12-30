@@ -193,7 +193,8 @@ def find_place(run: RunGit, workspace: str, environ: Mapping[str, str]) -> GitPl
     )
 
 
-def _repository(place: GitPlace, workspace: str) -> Repository:
+def repository_of(place: GitPlace, workspace: str) -> Repository:
+    """Refused when it is not the one of the start any more."""
     if not place.is_unchanged():
         raise GitRefused("the git directory is not the one of the start of the session")
     git_dirs = tuple(dict.fromkeys((place.git_dir, place.common_dir)))
@@ -367,7 +368,7 @@ def prepare(
 
     if place is None:
         raise GitRefused("the git directory was not found at the start of the session")
-    repository = _repository(place, workspace)
+    repository = repository_of(place, workspace)
     env |= place.variables()
     named = place.options()
 

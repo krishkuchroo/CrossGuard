@@ -181,7 +181,7 @@ def test_a_deleted_store_taints_and_is_written_again(
     built.taint_path.unlink()
     built.pdp.decide(make_request(seq=1))
     assert STORE_MISSING in _document_labels(built.engine.documents[-1])
-    assert _lines(built.taint_path) == {STORE_MISSING, "web_fetch"}
+    assert _lines(built.taint_path) == {STORE_MISSING, "web_fetch", "outside.web_fetch"}
 
 
 def test_a_store_with_a_bad_line_taints_and_keeps_the_valid_labels(
@@ -242,8 +242,8 @@ def test_each_stored_line_names_the_label_the_root_session_and_a_time(
     assert os.stat(path).st_mode & 0o777 == 0o600
 
 
-def test_the_only_operation_is_decide() -> None:
-    assert frozenset({"decide"}) == ACCEPTED_OPERATIONS
+def test_the_only_operations_are_decide_and_ran() -> None:
+    assert frozenset({"decide", "ran"}) == ACCEPTED_OPERATIONS
 
 
 @pytest.mark.parametrize(

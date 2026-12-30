@@ -108,7 +108,7 @@ def test_a_request_is_tainted_decided_audited_and_answered(tracer_dir: str, real
         json.loads(line)["label"]
         for line in Path(tracer_dir, TAINT_STORE_NAME).read_text(encoding="utf-8").splitlines()
     ]
-    assert stored == ["web_fetch"]
+    assert stored == ["web_fetch", "outside.web_fetch"]
     session = engine.documents[0]["session"]
     assert isinstance(session, dict)
     assert session["tainted"] is True

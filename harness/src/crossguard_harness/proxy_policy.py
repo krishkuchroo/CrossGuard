@@ -4,7 +4,7 @@
 sequence counter, so its calls are not gaps in the hook's sequence. A tool acts only when the
 answer's ``effective_decision`` is allow; every other answer, and every failure to get one,
 becomes a refusal text written by code. The proxy cannot ask the person, so a decision that
-needs approval is a refusal here.
+needs approval is a refusal here, unless the hook has asked about this very call.
 
 ``ProxyAudit`` writes the proxy's own hash chain, ``proxy-audit.jsonl``. The chain is
 separate from the policy decision point's chain so two processes never append to one file; an
@@ -32,7 +32,6 @@ from crossguard_contracts import (
     Identifier,
     NormalisedArgs,
     PolicyDecision,
-    PolicyInput,
     PolicyOutcome,
     PolicySource,
     Subject,
@@ -45,7 +44,7 @@ from .audit_sink import AuditSink, SessionAuditSink
 from .hook import reason_line
 from .hook_input import args_digest
 from .install import workspace_id
-from .pdp_client import PdpClient, PdpUnreachable
+from .pdp_client import CallNote, NotedInput, PdpClient, PdpUnreachable
 from .proxy_calls import BY_DECISION_POINT, NOT_SENT, REFUSED, UNKNOWN, CallFact
 
 PROXY_AGENT_ID = "crossguard-proxy"
@@ -122,13 +121,18 @@ class ProxyPolicyClient:
         *,
         labels: Iterable[ArgLabel] = (),
         raw_arguments: dict[str, JsonValue],
+        call_id: str | None = None,
     ) -> Gate:
-        """Ask once. Only an effective allow is ``allowed``; nothing here raises."""
+        """Ask once. Only an effective allow is ``allowed``; nothing here raises.
+
+        With ``call_id`` the decision point finds what the hook decided about the same call, and
+        whether a person said yes to it.
+        """
         try:
             with self._lock:
                 seq = self._next_seq
                 self._next_seq += 1
-                request = PolicyInput(
+                request = NotedInput(
                     source=PolicySource.PROXY,
                     session_id=self.session_id,
                     root_session=self._root_session,
@@ -140,6 +144,7 @@ class ProxyPolicyClient:
                     arg_labels=sorted(set(labels)),
                     profile=self._profile,
                     manifest_digest=self._manifest_digest,
+                    note=CallNote(tool_use_id=call_id),
                 )
                 decision = self._client.decide(request)
         except Exception as error:

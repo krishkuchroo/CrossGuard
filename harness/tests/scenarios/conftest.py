@@ -421,6 +421,7 @@ def make_scenario(
             git_path=git_path,
             git_place=find_git_place(str(scenario_repos.work), environ=os.environ),
             python=sys.executable,
+            git_is_closed=True,
         )
         rig = ScenarioRig(
             repos=scenario_repos,

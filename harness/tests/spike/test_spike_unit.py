@@ -166,7 +166,8 @@ def test_item4_the_hook_matches_every_tool_including_mcp(
     shaped = hook_entry(
         sys.executable, ["-I", "-m", HOOK_MODULE, "--session-dir", unit.session_dir]
     )
-    assert shaped == hook_registration(sys.executable, unit.session_dir)
+    registered = hook_registration(sys.executable, unit.session_dir)
+    assert shaped == {"PreToolUse": registered["PreToolUse"]}
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)

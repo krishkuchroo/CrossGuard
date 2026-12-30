@@ -1,8 +1,10 @@
-"""The policy decision point: one unix socket, one operation, taint before every decision.
+"""The policy decision point: one unix socket, two operations, taint before every decision.
 
 ``python -I -m crossguard_harness.pdp --session-dir <abs>`` serves ``<session dir>/pdp.sock``.
 A connection carries one JSON line ``{"op": "decide", "input": <PolicyInput>}`` and gets one
-JSON line back: a ``PolicyDecision`` or ``{"error": <code>}``. The model never decides
+JSON line back: a ``PolicyDecision`` or ``{"error": <code>}``. ``{"op": "ran", "tool_use_id": ...}``
+says that a call ran, which after a question means that the person said yes; it changes
+nothing for a call that nobody was asked about. The model never decides
 anything here: labels are added, the policy engine answers, and the mode and headless flag
 shape the effective outcome. Every decision is written to the session audit log first, and
 the decision names that event.
@@ -19,7 +21,7 @@ import socket
 import socketserver
 import stat
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from types import FrameType
 from typing import cast
@@ -37,6 +39,7 @@ from crossguard_contracts import (
     PolicyInput,
     PolicyMode,
     PolicyOutcome,
+    PolicySource,
     Subject,
     SubjectKind,
     Surface,
@@ -45,9 +48,18 @@ from crossguard_contracts import (
 
 from .audit_sink import AUDIT_LOG_NAME, AuditSink, SessionAuditSink
 from .base import HarnessError
+from .hook_after import OP_RAN
+from .hook_seq import SEQ_DIR_NAME, counter_name
 from .install import SOCKET_NAME, workspace_id
 from .labels import TAINT_LABELS, derive_labels
-from .pdp_client import MAX_LINE_BYTES, OP_DECIDE, read_line
+from .outside import (
+    OUTSIDE_RESUMED,
+    OWN_TOOL_PREFIX,
+    outside_labels,
+    outside_of_earlier,
+    outside_read,
+)
+from .pdp_client import MAX_LINE_BYTES, OP_DECIDE, CallNote, NotedInput, note_of, read_line
 from .pdp_config import PdpConfig, read_pdp_config
 from .policy_bundle import (
     SNAPSHOT_DIR_NAME,
@@ -58,18 +70,28 @@ from .policy_bundle import (
 )
 from .policy_engine import (
     ENGINE_UNAVAILABLE_RULE,
+    CallFacts,
     EngineVerdict,
     OpaEngine,
     PolicyEngine,
     build_policy_document,
     engine_unavailable,
 )
-from .taint_store import FOREIGN_ROOT_SESSION, NO_ROOT_SESSION, SEQ_GAP, TaintStore
+from .proxy_calls import valid_call_id
+from .questions import NOT_SETTLED, SETTLED_BEFORE, SETTLED_BY_PERSON, Questions
+from .taint_store import (
+    FOREIGN_ROOT_SESSION,
+    NO_ROOT_SESSION,
+    SEQ_GAP,
+    TaintStore,
+    recorded_labels,
+)
 
-ACCEPTED_OPERATIONS: frozenset[str] = frozenset({OP_DECIDE})
+ACCEPTED_OPERATIONS: frozenset[str] = frozenset({OP_DECIDE, OP_RAN})
 CONNECTION_TIMEOUT_SECONDS = 5.0
 COMPONENT = "harness.pdp"
 SESSION_MISMATCH_RULE = "pdp.session_mismatch"
+ANSWER_KIND = "question_answered"
 
 ERROR_LINE_TOO_LONG = "line_too_long"
 ERROR_INVALID_JSON = "invalid_json"
@@ -146,6 +168,44 @@ class PolicyDecisionPoint:
         self._sink = sink
         self._clock = clock
         self._last_seq: dict[str, int] = {}
+        self._questions = Questions()
+        self._conversations: set[str] = set()
+
+    def _read_earlier(self, session_id: str) -> frozenset[str]:
+        """What the conversation had read from outside before this session, on its first call here.
+
+        The agent can go on with an old conversation, also in the middle of a session. What that
+        one had read is in its text. Earlier sessions of this harness home that had calls of it left
+        a record. Without one, only the first conversation of a resumed session is taken for old.
+        """
+        if session_id in self._conversations:
+            return frozenset()
+        own = os.path.basename(self._config.session_dir)
+        sessions = os.path.dirname(self._config.session_dir)
+        name = counter_name(session_id)
+        earlier = [
+            recorded_labels(os.path.join(sessions, entry))
+            for entry in os.listdir(sessions)
+            if entry != own and os.path.lexists(os.path.join(sessions, entry, SEQ_DIR_NAME, name))
+        ]
+        # Only now: when the look failed, the call is refused and the next one looks again.
+        first = not self._conversations
+        self._conversations.add(session_id)
+        if not earlier:
+            return frozenset({OUTSIDE_RESUMED} if self._config.resumed and first else ())
+        return frozenset[str]().union(*(outside_of_earlier(labels) for labels in earlier))
+
+    def _settled(self, request: PolicyInput, note: CallNote) -> tuple[str, UUID | None]:
+        """Whether this call needs no question any more, and the question that a yes answered."""
+        if request.source is PolicySource.HOOK:
+            approved = self._questions.is_approved(note.fingerprint)
+            return (SETTLED_BY_PERSON if approved else NOT_SETTLED), None
+        found = self._questions.take(
+            note.tool_use_id, tool=request.tool, args_digest=request.args_digest
+        )
+        if found is None:
+            return NOT_SETTLED, None
+        return (SETTLED_BEFORE if found.question is None else SETTLED_BY_PERSON), found.question
 
     def decide(self, request: PolicyInput) -> PolicyDecision:
         config = self._config
@@ -160,6 +220,9 @@ class PolicyDecisionPoint:
             egress_allowlist=facts.egress_allowlist,
         )
         effective = set(request.arg_labels) | set(derived)
+        note = note_of(request)
+        if request.source is PolicySource.HOOK:
+            self._bring_in(self._read_earlier(request.session_id))
         root_matches = request.root_session == config.root_session
         expected_seq = self._last_seq.get(request.session_id, -1) + 1
         seq_in_order = request.seq == expected_seq
@@ -175,17 +238,22 @@ class PolicyDecisionPoint:
             to_record.add(SEQ_GAP)
         self._taint.add(to_record)
         session_labels = self._taint.labels()
+        outside_before = outside_read(session_labels)
+        settled, question = self._settled(request, note)
         ordered = sorted(effective)
+        labelled = request.model_copy(update={"arg_labels": ordered})
         mismatch = _session_mismatch(request, config)
         engine_ok = mismatch is None
         if mismatch is not None:
             verdict = mismatch
         else:
             document = build_policy_document(
-                request.model_copy(update={"arg_labels": ordered}),
+                labelled,
                 session_labels=session_labels,
                 profile=facts,
                 headless=config.headless,
+                outside_before=outside_before,
+                call=CallFacts(harmless=note.harmless, settled=settled),
             )
             try:
                 verdict = self._engine.evaluate(document)
@@ -195,6 +263,8 @@ class PolicyDecisionPoint:
         effective_decision = effective_outcome(
             verdict.decision, mode=config.mode, headless=config.headless
         )
+        if effective_decision is not PolicyOutcome.DENY:
+            self._bring_in(outside_labels(labelled))
         subject = Subject(
             kind=SubjectKind.TOOL_CALL, id=subject_id(request.session_id, request.seq)
         )
@@ -212,7 +282,7 @@ class PolicyDecisionPoint:
                 detail="" if mismatch is None else "the engine was not asked",
             ),
         ]
-        return self._emit(
+        decision = self._emit(
             request,
             verdict=verdict,
             effective_decision=effective_decision,
@@ -220,6 +290,70 @@ class PolicyDecisionPoint:
             checks=checks,
             arg_labels=ordered,
             session_labels=session_labels,
+            outside_before=outside_before,
+            settled=settled,
+        )
+        if question is not None and effective_decision is PolicyOutcome.ALLOW:
+            self._record_yes(question, request.tool)
+        self._remember(request, note, decision)
+        return decision
+
+    def _bring_in(self, labels: Collection[str]) -> None:
+        """Outside content is about to come in: on disk before the call gets its answer."""
+        if labels:
+            self._taint.add(labels)
+            self._questions.outside_came_in()
+
+    def _remember(self, request: PolicyInput, note: CallNote, decision: PolicyDecision) -> None:
+        """Keep what a later message about this call needs: the proxy's request, or that it ran."""
+        outcome = decision.effective_decision
+        if (
+            request.source is not PolicySource.HOOK
+            or note.tool_use_id is None
+            or outcome is PolicyOutcome.DENY
+        ):
+            return
+        asked = outcome is PolicyOutcome.REQUIRE_APPROVAL
+        if request.tool.startswith(OWN_TOOL_PREFIX):
+            self._questions.hand_over(
+                note.tool_use_id,
+                tool=request.tool.removeprefix(OWN_TOOL_PREFIX),
+                args_digest=request.args_digest,
+                question=decision.audit_event_id if asked else None,
+            )
+        elif asked:
+            self._questions.ask(
+                note.tool_use_id,
+                event_id=decision.audit_event_id,
+                tool=request.tool,
+                fingerprint=note.fingerprint,
+            )
+
+    def ran(self, tool_use_id: str) -> None:
+        question = self._questions.ran(tool_use_id)
+        if question is not None:
+            self._record_yes(question.event_id, question.tool)
+
+    def _record_yes(self, question: UUID, tool: str) -> None:
+        """The person's yes, in the same chain as the question it names."""
+        chain_id = f"harness:{self._config.root_session}"
+        self._sink.emit(
+            AuditEventDraft(
+                ts=self._clock(),
+                surface=Surface.OPERATIONAL,
+                trace_id=chain_id,
+                span_id=f"answer:{question}",
+                run_id=chain_id,
+                repo=f"workspace:{workspace_id(self._config.workspace_root)}",
+                component=COMPONENT,
+                body={
+                    "kind": ANSWER_KIND,
+                    "answer": "yes",
+                    "question": str(question),
+                    "tool": tool,
+                },
+                chain_id=chain_id,
+            )
         )
 
     def _emit(
@@ -232,6 +366,8 @@ class PolicyDecisionPoint:
         checks: list[Check],
         arg_labels: list[ArgLabel],
         session_labels: frozenset[str],
+        outside_before: Sequence[str],
+        settled: str,
     ) -> PolicyDecision:
         config = self._config
 
@@ -262,6 +398,8 @@ class PolicyDecisionPoint:
                 "request": _request_copy(request, arg_labels),
                 "session_labels": list[JsonValue](sorted(session_labels)),
                 "tainted": bool(session_labels),
+                "outside_before": list[JsonValue](outside_before),
+                "settled": settled,
                 "reason": verdict.reason,
                 "effective_decision": effective_decision.value,
                 "mode": config.mode.value,
@@ -295,10 +433,14 @@ class PolicyDecisionPoint:
         operation = message.get("op")
         if not isinstance(operation, str) or operation not in ACCEPTED_OPERATIONS:
             return _error_line(ERROR_UNKNOWN_OP)
-        if set(message) != {"op", "input"}:
+        if operation == OP_RAN:
+            return self._handle_ran(message)
+        if not {"op", "input"} <= set(message) <= {"op", "input", "note"}:
             return _error_line(ERROR_INVALID_INPUT)
         try:
-            request = PolicyInput.model_validate(message["input"])
+            plain = PolicyInput.model_validate(message["input"])
+            note = CallNote.model_validate(message.get("note", {}))
+            request = NotedInput(**dict(plain), note=note)
         except ValidationError:
             return _error_line(ERROR_INVALID_INPUT)
         try:
@@ -306,6 +448,16 @@ class PolicyDecisionPoint:
         except Exception:
             return _error_line(ERROR_INTERNAL)
         return decision.model_dump_json().encode("utf-8") + b"\n"
+
+    def _handle_ran(self, message: Mapping[str, object]) -> bytes:
+        call_id = valid_call_id(message.get("tool_use_id"))
+        if set(message) != {"op", "tool_use_id"} or call_id is None:
+            return _error_line(ERROR_INVALID_INPUT)
+        try:
+            self.ran(call_id)
+        except Exception:
+            return _error_line(ERROR_INTERNAL)
+        return b"{}\n"
 
 
 def _request_copy(request: PolicyInput, arg_labels: list[ArgLabel]) -> dict[str, JsonValue]:

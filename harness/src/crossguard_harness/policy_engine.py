@@ -19,6 +19,7 @@ from crossguard_contracts import AgentProfile, Identifier, PolicyInput, PolicyOu
 
 from .base import HarnessModel
 from .paths import find_executable
+from .questions import NOT_SETTLED
 
 POLICY_QUERY = "data.crossguard.decision"
 ENGINE_UNAVAILABLE_RULE = "pdp.engine_unavailable"
@@ -58,6 +59,7 @@ class ProfileFacts(HarnessModel):
     pr_base_repositories: tuple[str, ...] = ()
     egress_allowlist: tuple[str, ...] = ()
     mcp_servers: dict[str, tuple[str, ...]] = Field(default_factory=dict[str, tuple[str, ...]])
+    mcp_asks_first: dict[str, tuple[str, ...]] = Field(default_factory=dict[str, tuple[str, ...]])
 
     @classmethod
     def from_agent_profile(cls, profile: AgentProfile) -> Self:
@@ -69,7 +71,17 @@ class ProfileFacts(HarnessModel):
             mcp_servers={
                 server.name: tuple(sorted(server.tools)) for server in profile.mcp_servers
             },
+            mcp_asks_first={
+                server.name: tuple(sorted(server.asks_first)) for server in profile.mcp_servers
+            },
         )
+
+
+class CallFacts(HarnessModel):
+    """What the decision point knows of this call beyond the ``PolicyInput``."""
+
+    harmless: bool = False
+    settled: str = NOT_SETTLED
 
 
 def build_policy_document(
@@ -78,12 +90,23 @@ def build_policy_document(
     session_labels: Iterable[str],
     profile: ProfileFacts,
     headless: bool,
+    outside_before: Iterable[str] = (),
+    call: CallFacts | None = None,
 ) -> dict[str, object]:
-    """The document handed to the rules (D-13)."""
+    """The document handed to the rules (D-13).
+
+    ``outside_before`` is what the session had read from outside before this call, unlike the
+    labels, which hold those of the call itself.
+    """
     labels = sorted(set(session_labels))
     return {
-        "request": request.model_dump(mode="json"),
-        "session": {"labels": labels, "tainted": bool(labels)},
+        "request": request.model_dump(mode="json", exclude={"note"}),
+        "session": {
+            "labels": labels,
+            "tainted": bool(labels),
+            "outside_before": sorted(set(outside_before)),
+        },
+        "call": (call or CallFacts()).model_dump(mode="json"),
         "profile": profile.model_dump(mode="json"),
         "headless": headless,
     }

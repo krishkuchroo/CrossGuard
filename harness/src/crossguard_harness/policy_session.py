@@ -34,8 +34,10 @@ from .policy_engine import ProfileFacts
 from .profile import select_profile
 
 HOOK_MODULE = "crossguard_harness.hook"
+HOOK_AFTER_MODULE = "crossguard_harness.hook_after"
 PDP_MODULE = "crossguard_harness.pdp"
 HOOK_TIMEOUT_SECONDS = 10
+HOOK_AFTER_TIMEOUT_SECONDS = 5
 PDP_START_TIMEOUT_SECONDS = 5.0
 PDP_STOP_TIMEOUT_SECONDS = 3.0
 PDP_LOG_NAME = "pdp.log"
@@ -47,10 +49,27 @@ _SHORT_FLAGS = re.compile(r"^-[A-Za-z]+$")
 def hook_registration(python: str, session_dir: str) -> dict[str, object]:
     """The ``hooks`` entry of the session settings: every tool call goes through the hook.
 
+    After a call a second one says that it ran, which is how a person's yes is known.
+
     ``-I`` keeps the workspace off ``sys.path``: the hook runs with the workspace as its
     working directory.
     """
+    after = [
+        {
+            "matcher": "*",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": python,
+                    "args": ["-I", "-m", HOOK_AFTER_MODULE, "--session-dir", session_dir],
+                    "timeout": HOOK_AFTER_TIMEOUT_SECONDS,
+                }
+            ],
+        }
+    ]
     return {
+        "PostToolUse": after,
+        "PostToolUseFailure": after,
         "PreToolUse": [
             {
                 "matcher": "*",
@@ -64,7 +83,7 @@ def hook_registration(python: str, session_dir: str) -> dict[str, object]:
                     }
                 ],
             }
-        ]
+        ],
     }
 
 
@@ -82,6 +101,23 @@ def is_headless(passthrough: Sequence[str]) -> bool:
         if token == "--print" or token.startswith("--print="):
             return True
         if _SHORT_FLAGS.fullmatch(token) is not None and "p" in token:
+            return True
+    return False
+
+
+_RESUME_FLAGS = ("--continue", "--resume", "--from-pr", "--teleport", "--fork-session")
+
+
+def resumes_conversation(passthrough: Sequence[str]) -> bool:
+    """True when the arguments may ask for an earlier conversation.
+
+    Conservative as well: a wrong yes only means that a person is asked earlier.
+    """
+    for token in passthrough:
+        if token.startswith("--"):
+            if token.partition("=")[0] in _RESUME_FLAGS:
+                return True
+        elif token.startswith("-") and {"c", "r"} & set(token):
             return True
     return False
 
@@ -128,6 +164,8 @@ def prepare_policy_session(
     git_path: str | None,
     python: str,
     git_place: GitPlace | None,
+    resumed: bool = False,
+    git_is_closed: bool = False,
 ) -> PolicySession:
     """Write ``hook.json`` and ``pdp.json`` and return the hook registration."""
     agent = select_profile(manifest, profile_name)
@@ -147,6 +185,7 @@ def prepare_policy_session(
         protected_files=protected_files,
         egress_allowlist=tuple(agent.egress_allowlist),
         git_path=git_path,
+        git_is_closed=git_is_closed,
         git_place=git_place,
     )
     pdp_config = PdpConfig(
@@ -164,6 +203,7 @@ def prepare_policy_session(
         secret_paths=secret_paths,
         protected_files=protected_files,
         profile_facts=ProfileFacts.from_agent_profile(agent),
+        resumed=resumed,
     )
     write_hook_config(hook_config)
     write_pdp_config(pdp_config)

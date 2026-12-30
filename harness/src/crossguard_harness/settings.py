@@ -211,6 +211,16 @@ def render_settings(
     )
 
 
+def closed_to_commands(settings: ClaudeSettings, directory: str) -> bool:
+    """Whether these settings keep commands from writing in ``directory``.
+
+    The agent puts the paths of its ``Edit`` deny rules on the sandbox's write-deny list too, and a
+    deny goes before every allow.
+    """
+    rule = permission_path(directory)
+    return {f"Edit({rule})", f"Edit({rule}/**)"} <= set(settings.permissions.deny)
+
+
 def _dump(settings: ClaudeSettings) -> object:
     return settings.model_dump(mode="json", by_alias=True, exclude_none=True)
 
@@ -303,6 +313,7 @@ __all__ = [
     "SandboxNetwork",
     "SandboxSettings",
     "check_settings_size",
+    "closed_to_commands",
     "compute_digests",
     "permission_path",
     "render_settings",

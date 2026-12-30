@@ -174,7 +174,9 @@ class _Raising:
     def tools(self) -> Sequence[dict[str, JsonValue]]:
         return [ECHO_TOOL]
 
-    def call(self, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
+    def call(
+        self, name: str, arguments: dict[str, JsonValue], *, call_id: str | None = None
+    ) -> ToolResult:
         raise RuntimeError("SECRET-EXCEPTION-TEXT " + name)
 
 
@@ -199,7 +201,9 @@ class _Changing:
     def tools(self) -> Sequence[dict[str, JsonValue]]:
         return self.listed
 
-    def call(self, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
+    def call(
+        self, name: str, arguments: dict[str, JsonValue], *, call_id: str | None = None
+    ) -> ToolResult:
         return ToolResult.text("ok")
 
 

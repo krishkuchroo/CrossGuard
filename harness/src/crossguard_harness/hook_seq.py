@@ -24,6 +24,10 @@ class SeqUnavailable(Exception):
     """The counter could not be locked or read."""
 
 
+def counter_name(session_id: str) -> str:
+    return hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
+
+
 class SequenceCounter:
     def __init__(self, session_dir: str) -> None:
         self.session_dir = session_dir
@@ -41,8 +45,7 @@ class SequenceCounter:
     @contextmanager
     def reserve(self, session_id: str, *, wait_seconds: float = SEQ_WAIT_SECONDS) -> Generator[int]:
         """Lock the counter, take the next number, and hold the lock until the block ends."""
-        name = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:32]
-        path = os.path.join(self._directory(), name)
+        path = os.path.join(self._directory(), counter_name(session_id))
         try:
             fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         except OSError as error:

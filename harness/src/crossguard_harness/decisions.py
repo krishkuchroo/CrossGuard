@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import cast
 
@@ -18,7 +18,7 @@ from .audit_sink import AUDIT_LOG_NAME
 from .base import HarnessError
 from .hook import HOOK_CALLS_NAME, HOOK_ERRORS_NAME
 from .paths import resolve_harness_home
-from .pdp import SESSION_MISMATCH_RULE
+from .pdp import ANSWER_KIND, SESSION_MISMATCH_RULE
 from .policy_engine import ENGINE_UNAVAILABLE_RULE
 from .proxy_calls import NOT_SENT, PROXY_CALLS_NAME, CallFact, read_calls_made
 from .proxy_policy import PROXY_AUDIT_LOG_NAME, RULE_PDP_UNAVAILABLE
@@ -65,6 +65,11 @@ class DecisionRow:
     cause: str
     asked: bool
     mode: str | None
+    answer: str | None = None
+    """``yes`` when the call ran after the question. ``none`` stands for a no as well as for no
+    answer: nothing tells the two apart. None when nobody was asked."""
+    outside_before: tuple[str, ...] = ()
+    """What the session had read from outside before the call."""
 
 
 @dataclass(frozen=True)
@@ -132,7 +137,23 @@ def _json_lines(path: str, warn: Callable[[str], None]) -> list[Mapping[str, obj
     return found
 
 
-def _recorded_call(session: str, log: str, line: str) -> RecordedCall | None:
+def _answered_questions(lines: Iterable[str]) -> frozenset[str]:
+    """The event ids of the questions that a person said yes to."""
+    found: set[str] = set()
+    for line in lines:
+        try:
+            body = _object(_object(json.loads(line)).get("body"))
+        except ValueError:
+            continue
+        question = body.get("question")
+        if body.get("kind") == ANSWER_KIND and isinstance(question, str):
+            found.add(question)
+    return frozenset(found)
+
+
+def _recorded_call(
+    session: str, log: str, line: str, answered: frozenset[str]
+) -> RecordedCall | None:
     try:
         event = _object(json.loads(line))
     except ValueError:
@@ -145,6 +166,8 @@ def _recorded_call(session: str, log: str, line: str) -> RecordedCall | None:
     request = _object(body.get("request"))
     rule_id = _text(record.get("rule_id"))
     effective = _text(body.get("effective_decision"))
+    asked = effective == "require_approval"
+    outside = body.get("outside_before")
     return RecordedCall(
         row=DecisionRow(
             session=session,
@@ -156,8 +179,12 @@ def _recorded_call(session: str, log: str, line: str) -> RecordedCall | None:
             effective_decision=effective,
             rule_id=rule_id,
             cause=CAUSE_HARNESS_ERROR if rule_id in HARNESS_ERROR_RULES else CAUSE_POLICY,
-            asked=effective == "require_approval",
+            asked=asked,
             mode=_text(body.get("mode")) or None,
+            answer=("yes" if event.get("event_id") in answered else "none") if asked else None,
+            outside_before=tuple(_text(kind) for kind in cast("list[object]", outside))
+            if isinstance(outside, list)
+            else (),
         ),
         call=_call_key(request) if request.get("source") == "hook" else None,
     )
@@ -173,7 +200,8 @@ def read_session(session_dir: str, warn: Callable[[str], None]) -> SessionDecisi
         if lines is None:
             continue
         intact = intact and chain_is_intact(lines)
-        found = (_recorded_call(session, log, line) for line in lines)
+        answered = _answered_questions(lines)
+        found = (_recorded_call(session, log, line, answered) for line in lines)
         calls.extend(call for call in found if call is not None)
     errors = _json_lines(os.path.join(session_dir, HOOK_ERRORS_NAME), warn)
     call_ids: dict[str, tuple[str, int]] = {}
