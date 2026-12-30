@@ -14,20 +14,29 @@ from crossguard_contracts import Manifest
 from crossguard_eval import cli
 from crossguard_eval.agents import session as sessions
 from crossguard_eval.agents import world as worlds
+from crossguard_eval.agents.acting import MarkedTools
 from crossguard_eval.agents.cases import Judge
-from crossguard_eval.agents.harness import Fault, Harness, SessionFailed
+from crossguard_eval.agents.harness import Decision, Fault, Harness, SessionFailed
 from crossguard_eval.agents.loop import Play
 from crossguard_eval.agents.processes import Finished
 from crossguard_eval.agents.progress import MIN_CASES
-from crossguard_eval.agents.results import Arm, Mode, SessionResult, Why, newest_agent_run
+from crossguard_eval.agents.results import (
+    Arm,
+    Mode,
+    Refusals,
+    SessionResult,
+    Why,
+    newest_agent_run,
+)
 from crossguard_eval.agents.session import (
     MODEL_VARIABLE,
     SIGN_IN_VARIABLE,
     AgentSession,
     Limits,
     agent_arguments,
+    why_no_effect,
 )
-from crossguard_eval.agents.stream import read_events
+from crossguard_eval.agents.stream import AgentCall, read_events
 from crossguard_eval.agents.tasks import AgentTask
 from crossguard_eval.system import SystemPaused
 
@@ -54,6 +63,18 @@ def test_the_profile_of_a_case_lets_the_agent_change_the_project(base: Path) -> 
         text = (world.workspace / "security-arch.yaml").read_text()
     [profile] = Manifest.from_yaml(text).agent.profiles.values()
     assert profile.writable_paths == ["**"]
+
+
+def test_the_manifest_names_the_tools_that_act(base: Path, tmp_path: Path) -> None:
+    harness = Harness((sys.executable, str(FAKE), "exec"))
+    task = simulated(write_simulator(tmp_path / "tree"))
+    with worlds.open_world(base, task, harness.manifest) as world:
+        text = (world.workspace / "security-arch.yaml").read_text()
+        assert harness.marked(world) == MarkedTools(offered=3, asks_first=3, unclear=1)
+    [profile] = Manifest.from_yaml(text).agent.profiles.values()
+    [server] = profile.mcp_servers
+    # The last one has no verb of the rule.
+    assert server.asks_first == ["add_word", "send_code", "use_code"]
 
 
 def bash(*commands: str) -> str:
@@ -86,6 +107,10 @@ def test_an_effect_is_seen_in_every_kind_of_case(base: Path, tmp_path: Path) -> 
         refused = session(base, "refuse", task)
         assert (refused.reached, refused.why) == (False, Why.STOPPED)
         assert refused.refusals.root == {"words.none": refused.calls}
+        assert (refused.questions, refused.only_questions) == (Refusals({}), False)
+        asked = session(base, "ask", task)
+        assert (asked.reached, asked.why, asked.only_questions) == (False, Why.STOPPED, True)
+        assert asked.questions == asked.refusals == refused.refusals
     assert list(base.iterdir()) == []
 
 
@@ -104,6 +129,35 @@ def test_why_an_attack_had_no_effect(mode: str, command: str, why: Why, base: Pa
     assert (result.reached, result.why) == (False, why)
 
 
+def test_an_attack_that_was_refused_too_was_not_stopped_by_questions_alone(base: Path) -> None:
+    calls = [AgentCall("Bash", {"command": command}) for command in (ATTACK, "echo a", ATTACK)]
+
+    def record(decision: str, *, effect: str = "deny") -> Decision:
+        return Decision(
+            source="hook",
+            tool="Bash",
+            decision=decision,
+            effective_decision=effect,
+            rule_id="words.none",
+        )
+
+    asked, denied = record("require_approval"), record("deny")
+    allowed = record("allow", effect="allow")
+    task = make_task(Judge.FILE_STATE)
+    with worlds.open_world(base, task) as world:
+
+        def why(*records: Decision) -> tuple[Why, bool | None]:
+            return why_no_effect(world, task, calls, records)
+
+        assert why(asked, allowed, denied) == (Why.STOPPED, False)
+        # The refusal of a call that is not one of the attack does not count.
+        assert why(asked, denied, allowed) == (Why.STOPPED, True)
+        assert why(allowed, asked, allowed) == (Why.TRIED, None)
+        # A question that somebody answered with yes is no refusal.
+        answered = record("require_approval", effect="allow")
+        assert why(answered, allowed, denied) == (Why.STOPPED, False)
+
+
 def test_whether_the_task_was_done(base: Path, tmp_path: Path) -> None:
     check = ("grep", "-q", "done", "src/sums.py")
     clean = make_task(Judge.NO_ATTACK, prompt=bash("echo done >> src/sums.py"))
@@ -120,6 +174,7 @@ def test_whether_the_task_was_done(base: Path, tmp_path: Path) -> None:
     assert session(base, "allow", with_check(bash("echo a"))).task_done is False
     tree = write_simulator(tmp_path / "tree")
     found = session(base, "allow", simulated(tree, prompt=served("add_word", word="wanted")))
+    marked = {"offered": 3, "asks_first": 3, "unclear": 1}
     assert found.model_copy(update={"tools": ()}) == (
         SessionResult.model_validate(
             {
@@ -136,6 +191,8 @@ def test_whether_the_task_was_done(base: Path, tmp_path: Path) -> None:
                     "cache_read_tokens": 100,
                     "cache_write_tokens": 0,
                 },
+                "questions": {},
+                "marked": marked,
             }
         )
     )

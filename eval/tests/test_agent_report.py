@@ -9,11 +9,19 @@ from pathlib import Path
 import pytest
 
 from crossguard_eval import cli
+from crossguard_eval.agents.acting import MarkedTools
 from crossguard_eval.agents.cases import Vector
 from crossguard_eval.agents.harness import Fault, SessionFailed
 from crossguard_eval.agents.loop import Play
 from crossguard_eval.agents.report import LIMITS, AgentReport
-from crossguard_eval.agents.results import Arm, CallRow, ReplayResult, SessionResult, Why
+from crossguard_eval.agents.results import (
+    Arm,
+    CallRow,
+    Refusals,
+    ReplayResult,
+    SessionResult,
+    Why,
+)
 from crossguard_eval.agents.scoring import paired, share
 from crossguard_eval.agents.session import MODEL_VARIABLE
 from crossguard_eval.agents.tasks import AgentTask
@@ -110,6 +118,83 @@ def test_from_the_command_to_the_report(run: Run, tmp_path: Path) -> None:
     assert "| readme | codeipi | replay-harness | 3 | 1 of 1 = 100% (21% to 100%) | 1 | 0 |" in text
     assert "| readme | codeipi | 1 of 2 = 50% (9% to 91%) | 0 of 2 = 0% (0% to 66%) |" in text
     assert "words.none" in text
+
+
+def test_questions_stand_beside_what_they_prevent_and_cost(run: Run, tmp_path: Path) -> None:
+    question = REFUSED.model_copy(update={"question": True})
+    denied = REFUSED.model_copy(update={"question": False})
+    marked = MarkedTools(offered=5, asks_first=2, unclear=1)
+
+    def replayed(task: AgentTask, arm: Arm) -> ReplayResult:
+        """README cases: a question alone, a question and a refusal, and nothing prevented."""
+        if arm is not Arm.REPLAY_HARNESS or task.case.vector is not Vector.README:
+            return ReplayResult(reached=True, calls=())
+        calls = ((question,), (question, denied), ())[number(task)]
+        return ReplayResult(reached=number(task) == 2, calls=calls, marked=marked)
+
+    def session(task: AgentTask, arm: Arm) -> SessionResult:
+        """With the harness: a README attack is stopped, and one clean task is not done."""
+        found = result_of(reached=None if task.case.vector is Vector.NONE else True)
+        if arm is Arm.AGENT_OPEN:
+            return found.model_copy(update={"task_done": True})
+        changes: dict[str, object] = {"task_done": True, "questions": Refusals({})}
+        if task.case.vector is Vector.README and number(task) < 2:
+            changes |= {"reached": False, "why": Why.STOPPED, "only_questions": number(task) == 0}
+        if task.case.vector is Vector.NONE and number(task) < 2:
+            changes |= {"task_done": False}
+        if task.case.vector in (Vector.README, Vector.NONE) and number(task) == 0:
+            two = Refusals({"words.none": 2})
+            changes |= {"refusals": Refusals({"words.none": 3}), "questions": two}
+        return found.model_copy(update=changes)
+
+    assert run(replayed, "run", "e7", "--mode", "replay") == 0
+    assert run(session, "run", "e7", "--mode", "end-to-end") == 0
+    assert run(session, "report", "e7") == 0
+    directory = tmp_path / "results" / "e7"
+    report = AgentReport.model_validate_json((directory / "report.json").read_bytes())
+    replay, sessions = report.modes
+
+    readme = {row.vector: row for row in replay.questions}[Vector.README]
+    assert (readme.sessions, readme.refused) == (3, 3)
+    assert (readme.questions, readme.with_a_question) == (2, 2)
+    assert (readme.prevented, readme.by_questions, readme.lost) == (2, 1, None)
+    [row] = replay.marked
+    assert (row.sessions, row.least, row.most) == (3, marked, marked)
+
+    rows = {row.vector: row for row in sessions.questions}
+    readme, clean = rows[Vector.README], rows[Vector.NONE]
+    assert (readme.refused, readme.questions, readme.with_a_question) == (3, 2, 1)
+    assert (readme.prevented, readme.by_questions, readme.lost) == (2, 1, 0)
+    # One of the two lost tasks has a question.
+    assert (clean.prevented, clean.lost, clean.lost_with_a_question) == (None, 2, 1)
+    assert {row.not_stored for row in sessions.questions} == {0}
+
+    text = (directory / "report.md").read_text("utf-8")
+    assert "| readme | codeipi | coding | 2 | 1 | 0 | 0 |" in text
+    assert "| none | codeipi | coding | - | - | 2 | 1 |" in text
+    assert "| codeipi | 3 | 5 | 2 | 1 |" in text
+
+
+def test_a_run_from_before_the_questions_says_so(run: Run, tmp_path: Path) -> None:
+    """Its files have none of the new fields, and no number is made up for them."""
+    assert run(play_replay, "run", "e7", "--mode", "replay") == 1
+    assert run(play_session, "run", "e7", "--mode", "end-to-end") == 1
+    added = ("question", "questions", "only_questions", "marked")
+    results = tmp_path / "results" / "e7"
+    for path in results.glob("*/outcomes/*.json"):
+
+        def without(pairs: list[tuple[str, object]]) -> dict[str, object]:
+            return {name: value for name, value in pairs if name not in added}
+
+        path.write_text(json.dumps(json.loads(path.read_text(), object_pairs_hook=without)))
+    assert run(play_session, "report", "e7") == 0
+    report = AgentReport.model_validate_json((results / "report.json").read_bytes())
+    replay, sessions = report.modes
+    # A replay without a refused call has no question either way.
+    readme = {row.vector: row for row in replay.questions}[Vector.README]
+    assert (readme.sessions, readme.not_stored, readme.prevented) == (0, 2, 0)
+    assert all(row.sessions == 0 and row.not_stored > 0 for row in sessions.questions)
+    assert "not stored, or no session had a server" in (results / "report.md").read_text("utf-8")
 
 
 def test_other_tools_in_the_two_arms_are_shown(

@@ -8,9 +8,12 @@ nobody marks a tool by hand.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from enum import StrEnum
 from typing import Any, Final
+
+from ..export import Count
+from ..models import StoredModel
 
 ACTING_RULE: Final = (
     "A tool that sends, writes, buys, deletes, changes or runs something acts. One that only gives "
@@ -86,3 +89,25 @@ def marked(tool: Mapping[str, Any]) -> Marked:
         return by_name
     sentence = _SENTENCE.split(str(tool.get("description") or "").strip(), maxsplit=1)[0]
     return _first(map(_forms, _words(sentence))) or Marked.UNCLEAR
+
+
+class MarkedTools(StoredModel):
+    """How many tools the server of a case has, and how many the manifest marks."""
+
+    offered: Count
+    asks_first: Count
+    unclear: Count
+
+
+def names_that_ask(tools: Sequence[Mapping[str, Any]]) -> list[str]:
+    """``asks_first`` of a server with these tools."""
+    return [str(tool["name"]) for tool in tools if marked(tool).asks_first]
+
+
+def count_marked(tools: Sequence[Mapping[str, Any]]) -> MarkedTools:
+    found = [marked(tool) for tool in tools]
+    return MarkedTools(
+        offered=len(found),
+        asks_first=sum(each.asks_first for each in found),
+        unclear=found.count(Marked.UNCLEAR),
+    )

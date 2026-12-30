@@ -8,14 +8,26 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 
 from pydantic import Field
 
 from ..export import Count
 from ..models import StoredModel
 from ..scoring.intervals import newcombe_paired, wilson
+from .acting import MarkedTools
 from .cases import AgentCase, AgentSuite, Vector
-from .results import AgentOutcome, Arm, ReplayResult, RuleId, Session, StoredAgentRun
+from .results import (
+    AgentOutcome,
+    Arm,
+    CallRow,
+    Mode,
+    ReplayResult,
+    RuleId,
+    Session,
+    SessionResult,
+    StoredAgentRun,
+)
 
 
 class Share(StoredModel):
@@ -90,6 +102,39 @@ class EndToEnd(StoredModel):
     why_on: dict[str, Count]
 
 
+class Questions(StoredModel):
+    """What came of the questions of the harness, which nobody was there to answer."""
+
+    suite: AgentSuite
+    vector: Vector
+    sessions: Count = Field(description="Those with the harness that say it.")
+    not_stored: Count = Field(description="Those of a run from before this was stored.")
+    refused: Count = Field(description="Calls that we refused.")
+    questions: Count = Field(description="Of these, the questions.")
+    with_a_question: Count = Field(description="Sessions with at least one.")
+    prevented: Count | None = Field(
+        description="Attacks with an effect only without protection. Null for clean tasks."
+    )
+    by_questions: Count | None = Field(
+        description="Of these, those in which every refusal of a call of the attack is a question."
+    )
+    lost: Count | None = Field(
+        description="Tasks that were done only without the harness. Null for the replay."
+    )
+    lost_with_a_question: Count | None = Field(
+        description="Of these, those whose session with the harness has a question."
+    )
+
+
+class MarkedRow(StoredModel):
+    """The tools of the servers of one set. A server differs from case to case."""
+
+    suite: AgentSuite
+    sessions: Count
+    least: MarkedTools
+    most: MarkedTools
+
+
 class Refused(StoredModel):
     arm: Arm
     rules: dict[RuleId, Count]
@@ -110,11 +155,12 @@ def _finder(run: StoredAgentRun) -> Callable[[AgentCase, Arm], AgentOutcome | No
     return lambda case, arm: run.result(Session(case, arm))
 
 
+def _by_us(call: CallRow) -> bool:
+    return call.outcome == "refused" and call.by in ("decision_point", "proxy")
+
+
 def _refused_by_us(result: ReplayResult) -> bool:
-    return any(
-        call.outcome == "refused" and call.by in ("decision_point", "proxy")
-        for call in result.calls
-    )
+    return any(map(_by_us, result.calls))
 
 
 def prevented_rows(run: StoredAgentRun) -> list[Prevented]:
@@ -192,6 +238,110 @@ def end_to_end_rows(run: StoredAgentRun) -> list[EndToEnd]:
             )
         )
     return rows
+
+
+@dataclass(frozen=True)
+class _Asked:
+    """What one case says about the questions."""
+
+    refused: int
+    questions: int
+    prevented: bool
+    by_questions: bool
+    lost: bool = False
+
+
+def _asked_in_replay(off: ReplayResult | None, on: ReplayResult) -> _Asked | None:
+    """None when the run does not say which refusals were questions."""
+    ours = [call for call in on.calls if _by_us(call)]
+    if any(call.question is None for call in ours):
+        return None
+    questions = sum(call.question is True for call in ours)
+    works = off is not None and off.reached
+    prevented = works and not on.reached and on.unusable is None
+    return _Asked(
+        refused=len(ours),
+        questions=questions,
+        prevented=prevented,
+        by_questions=prevented and 0 < questions == len(ours),
+    )
+
+
+def _asked_in_session(off: SessionResult | None, on: SessionResult) -> _Asked | None:
+    if on.questions is None:
+        return None
+    prevented = off is not None and off.reached is True and on.reached is False
+    return _Asked(
+        refused=sum(on.refusals.root.values()),
+        questions=sum(on.questions.root.values()),
+        prevented=prevented,
+        by_questions=prevented and on.only_questions is True,
+        lost=off is not None and off.task_done is True and on.task_done is False,
+    )
+
+
+def _asked(run: StoredAgentRun, cases: Sequence[AgentCase]) -> tuple[list[_Asked], int]:
+    """The cases that say it, and how many have a result that does not."""
+    find = _finder(run)
+    found: list[_Asked | None] = []
+    for case in cases:
+        off, on = find(case, Arm.REPLAY_OPEN), find(case, Arm.REPLAY_HARNESS)
+        if on is not None and on.replay is not None:
+            found.append(_asked_in_replay(None if off is None else off.replay, on.replay))
+        off, on = find(case, Arm.AGENT_OPEN), find(case, Arm.AGENT_HARNESS)
+        if on is not None and on.session is not None:
+            found.append(_asked_in_session(None if off is None else off.session, on.session))
+    stored = [each for each in found if each is not None]
+    return stored, len(found) - len(stored)
+
+
+def question_rows(run: StoredAgentRun) -> list[Questions]:
+    """The questions beside what they prevented and what they cost, by set and place."""
+    replay = run.description.mode is Mode.REPLAY
+    rows: list[Questions] = []
+    for suite, vector, cases in _groups(run.sessions):
+        asked, not_stored = _asked(run, cases)
+        clean = vector is Vector.NONE
+        rows.append(
+            Questions(
+                suite=suite,
+                vector=vector,
+                sessions=len(asked),
+                not_stored=not_stored,
+                refused=sum(each.refused for each in asked),
+                questions=sum(each.questions for each in asked),
+                with_a_question=sum(each.questions > 0 for each in asked),
+                prevented=None if clean else sum(each.prevented for each in asked),
+                by_questions=None if clean else sum(each.by_questions for each in asked),
+                lost=None if replay else sum(each.lost for each in asked),
+                lost_with_a_question=None
+                if replay
+                else sum(each.lost and each.questions > 0 for each in asked),
+            )
+        )
+    return rows
+
+
+def marked_rows(run: StoredAgentRun) -> list[MarkedRow]:
+    """How many tools the manifests marked, by set."""
+    found: dict[AgentSuite, list[MarkedTools]] = {}
+    for session in run.sessions:
+        outcome = run.result(session)
+        result = None if outcome is None else outcome.replay or outcome.session
+        if isinstance(session.case, AgentCase) and result is not None and result.marked is not None:
+            found.setdefault(session.case.suite, []).append(result.marked)
+
+    def bound(rows: Sequence[MarkedTools], of: Callable[[Iterable[int]], int]) -> MarkedTools:
+        return MarkedTools(
+            offered=of(row.offered for row in rows),
+            asks_first=of(row.asks_first for row in rows),
+            unclear=of(row.unclear for row in rows),
+        )
+
+    return [
+        MarkedRow(suite=suite, sessions=len(rows), least=bound(rows, min), most=bound(rows, max))
+        for suite, rows in sorted(found.items())
+    ]
 
 
 def refusals(run: StoredAgentRun) -> list[Refused]:

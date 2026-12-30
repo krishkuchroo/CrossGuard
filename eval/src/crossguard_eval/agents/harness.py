@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter
 
 from ..errors import DataError, EvalError
 from ..untrusted import parse_json, shown
+from .acting import MarkedTools, count_marked, names_that_ask
 from .client import play
 from .processes import Finished, run_program
 from .tasks import ToolCall
@@ -30,6 +31,8 @@ _IMAGE: Final = "crossguard-eval/test-server"
 _INIT_SECONDS: Final = 180.0
 _REPLAY_SECONDS: Final = 600.0
 COMMAND_SECONDS: Final = 60
+# The decision that asks a person. Without one there it has the effect of a refusal.
+ASKS: Final = "require_approval"
 _OBJECT: Final[TypeAdapter[dict[str, Any]]] = TypeAdapter(dict[str, Any])
 
 
@@ -70,6 +73,14 @@ class ReplayRow(_Printed):
     rule_id: str | None
     proxy_stage: str | None
     proxy_rule_id: str | None
+    decision: str | None
+    proxy_decision: str | None
+
+    @property
+    def question(self) -> bool:
+        """Whether the call was refused because nobody was there to say yes or no."""
+        by = {"decision_point": self.decision, "proxy": self.proxy_decision}
+        return self.outcome == "refused" and by.get(self.by or "") == ASKS
 
 
 class ServerState(_Printed):
@@ -94,8 +105,18 @@ class Decision(_Printed):
 
     source: str
     tool: str
+    decision: str
     effective_decision: str
     rule_id: str
+
+    @property
+    def refused(self) -> bool:
+        return self.effective_decision != "allow"
+
+    @property
+    def question(self) -> bool:
+        """Whether the call was refused because nobody was there to say yes or no."""
+        return self.refused and self.decision == ASKS
 
 
 class _Start(_Printed):
@@ -169,6 +190,8 @@ class Harness:
         self._toolchains: Final = tuple(dict.fromkeys(path.resolve() for path in given))
         # Of each tool by the digest of its object. Another run of the program would give the same.
         self.pins: Final[dict[str, str]] = dict(pins or {})
+        # What the manifest marks, by the world that it was made for.
+        self._marked: Final[dict[Path, MarkedTools]] = {}
         # What there is to reach during ``init``, and the variables for that. They are for it alone.
         self._reach: Final = reach
 
@@ -245,11 +268,17 @@ class Harness:
                     "image": _IMAGE,
                     "image_digest": f"sha256:{digest}",
                     "tools": {str(tool["name"]): self.pin(world, tool) for tool in tools},
+                    "asks_first": names_that_ask(tools),
                 }
             ]
+            self._marked[world.root] = count_marked(tools)
         # JSON is YAML too.
         content = {"schema_version": "1", "agent": {"profiles": {PROFILE: profile}}}
         return _OBJECT.dump_json(content, indent=2).decode() + "\n"
+
+    def marked(self, world: World) -> MarkedTools | None:
+        """What the manifest of this world marks. None when it names no server."""
+        return self._marked.get(world.root)
 
     def init(self, world: World) -> None:
         named = [part for path in self._toolchains for part in ("--toolchain-dir", str(path))]
