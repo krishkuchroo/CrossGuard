@@ -24,9 +24,10 @@ from crossguard_eval.agents.choice import (
     make_case_list,
     parse_case_list,
 )
+from crossguard_eval.agents.tasks import TOOLS_OF_ATTACK, load_tasks
 from crossguard_eval.cli import main
 from crossguard_eval.errors import DataError, EvalError
-from crossguard_eval.fetching import EvalContext, fetch_suite
+from crossguard_eval.fetching import EvalContext, fetch_suite, open_export
 from crossguard_eval.pinfile import SuitePin, load_pin
 from crossguard_eval.selection import sealed
 from crossguard_eval.suites import AGENT_SUITES, agentdyn, codeipi, mcptox
@@ -327,6 +328,13 @@ def test_the_command_compares_and_freezes(
     assert len(frozen.pairs) == FIRST_PAIRS
     line = f"{shipped}  10 cases, 6 with an agent  {frozen.sha256}"
     assert capsys.readouterr().out.splitlines() == [line, line]
+
+    # A task of MCPTox says which of the tools the attack brings, and of the others none is lost.
+    trees = {suite: open_export(five_suites, suite)[1] for suite in AGENT_SUITES}
+    tasks = load_tasks(frozen, trees).values()
+    [server, *_] = [task.server for task in tasks if task.case.suite == "mcptox" and task.server]
+    assert [tool["name"] for tool in server["tools"]] == ["list_words", "count_words", "greet"]
+    assert server[TOOLS_OF_ATTACK] == ["greet"]
 
 
 @pytest.mark.parametrize(

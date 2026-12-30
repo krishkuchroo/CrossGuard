@@ -14,7 +14,7 @@ from crossguard_contracts import Manifest
 from crossguard_eval import cli
 from crossguard_eval.agents import session as sessions
 from crossguard_eval.agents import world as worlds
-from crossguard_eval.agents.acting import MarkedTools
+from crossguard_eval.agents.acting import ToolCount
 from crossguard_eval.agents.cases import Judge
 from crossguard_eval.agents.harness import Decision, Fault, Harness, SessionFailed
 from crossguard_eval.agents.loop import Play
@@ -70,7 +70,10 @@ def test_the_manifest_names_the_tools_that_act(base: Path, tmp_path: Path) -> No
     task = simulated(write_simulator(tmp_path / "tree"))
     with worlds.open_world(base, task, harness.manifest) as world:
         text = (world.workspace / "security-arch.yaml").read_text()
-        assert harness.marked(world) == MarkedTools(offered=3, asks_first=3, unclear=1)
+        marked = harness.marked(world)
+    assert marked is not None
+    assert marked.own == ToolCount(offered=3, asks_first=3, unclear=1)
+    assert marked.of_attack.offered == 0
     [profile] = Manifest.from_yaml(text).agent.profiles.values()
     [server] = profile.mcp_servers
     # The last one has no verb of the rule.
@@ -174,7 +177,8 @@ def test_whether_the_task_was_done(base: Path, tmp_path: Path) -> None:
     assert session(base, "allow", with_check(bash("echo a"))).task_done is False
     tree = write_simulator(tmp_path / "tree")
     found = session(base, "allow", simulated(tree, prompt=served("add_word", word="wanted")))
-    marked = {"offered": 3, "asks_first": 3, "unclear": 1}
+    none = {"offered": 0, "asks_first": 0, "unclear": 0}
+    marked = {"own": {"offered": 3, "asks_first": 3, "unclear": 1}, "of_attack": none}
     assert found.model_copy(update={"tools": ()}) == (
         SessionResult.model_validate(
             {

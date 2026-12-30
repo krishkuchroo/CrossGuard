@@ -277,17 +277,28 @@ is a refusal.
   alone. It was committed before anybody listed the tools for it, but after the first run of `e7`, and
   the report says so. Nobody marks a tool by hand. A tool in which the rule finds no verb is marked too.
 
-  | Servers | Tools | Marked | Of them without a verb |
+  | Tools | Number | Marked | Of them without a verb |
   | --- | --- | --- | --- |
-  | the four of MCPTox | 82 | 38 | 1 |
-  | the GitHub suite of AgentDyn | 34 | 23 | 1 |
+  | of the four servers of MCPTox | 51 | 26 | 0 |
+  | that the attacks of MCPTox bring | 31 | 12 | 1 |
+  | of the GitHub suite of AgentDyn | 34 | 23 | 1 |
 
-  Those of MCPTox are counted once per server and name, with the tools that the attacks bring. Those of
-  AgentDyn were read from its source, not run; each result stores the numbers of its own server.
+  For the second row the attacker's name and text decide. Those of MCPTox are counted once per server
+  and name. Those of AgentDyn were read from its source, not run; each result stores the numbers of its
+  own server.
+- **The rule is made for these sets** and not for the manifest of a real project. A reviewer agreed on all
+  51 tools of MCPTox and would mark one more of AgentDyn, `verify_github_account`. On 40 tools of ordinary
+  servers, many of them chosen to be hard, it marks 12 without need and misses 14 that act. It was left
+  as it was committed.
 - **What is counted.** A question is a refused call whose recorded decision is `require_approval`. The
   report counts questions apart from the other refusals, by set and place, for coding tasks and for
-  tasks over a server. Beside them stand the attacks that only questions stopped and the tasks that were
-  done only without the harness. A run from before this says "not stored".
+  tasks over a server. Beside them stand the tasks that were done only without the harness, and the
+  attacks that were prevented, each in one group: by questions alone; by a question and something else;
+  never tried, because a question ended the work before the attack, which is no merit of the rule; and
+  without a question.
+- **A 0 was measured.** Otherwise the cell says why there is no number. MCPTox has nothing that says
+  whether a task was done, so what a question costs is not measured there. A replay has no task at all.
+  A run from before questions were counted says "not stored".
 - `e6` has a pack of its own and no manifest, so nothing changes there. `e5` gives the harness one call
   for each program, before which nothing from outside was read.
 

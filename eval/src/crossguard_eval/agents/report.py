@@ -9,7 +9,8 @@ from typing import Final, Literal
 from ..cache import write_atomic
 from ..errors import EvalError
 from ..models import StoredModel
-from .acting import ACTING_RULE
+from .acting import ACTING_RULE, ToolCount
+from .cases import Vector
 from .choice import AgentCaseList, SuiteShare
 from .progress import progress_lines
 from .results import AgentRun, Mode, StoredAgentRun, directory_of, newest_agent_run
@@ -58,7 +59,13 @@ LIMITS: Final = (
     "refusal. With a person there a yes lets the call through: then less work is lost, and an "
     "attack that only a question stopped can go on.",
 )
+RULE_LIMIT: Final = (
+    "It was made for these sets and is not meant for the manifest of a real project: on 40 tools "
+    "of ordinary servers, many of them chosen to be hard, a reviewer found 12 that it marks "
+    "without need and 14 that act and are not marked."
+)
 _NOTHING: Final = "-"
+_NOT_MEASURED: Final = "not measured"
 
 
 class ModeReport(StoredModel):
@@ -186,44 +193,96 @@ def _end_to_end_part(rows: Sequence[EndToEnd]) -> list[str]:
     ]
 
 
-def _known(value: int | None) -> str | int:
-    return _NOTHING if value is None else value
-
-
 def _kind_of_task(suite: str) -> str:
     return "coding" if suite == "codeipi" else "over a server"
 
 
-def _questions_part(rows: Sequence[Questions]) -> list[str]:
+def _cell(row: Questions, value: Share | int | None, missing: str) -> str:
+    """A number, or why there is none. A 0 always was measured."""
+    if not row.stored:
+        return "not stored"
+    if row.sessions == 0:
+        return "no result"
+    if value is None:
+        return missing
+    return f"{value.k} of {value.n}" if isinstance(value, Share) else str(value)
+
+
+def _prevented_cells(row: Questions, mode: Mode) -> list[str]:
+    none = "no attack" if row.vector is Vector.NONE else _NOT_MEASURED
+    replayed = "a replay" if mode is Mode.REPLAY else none
+    return [
+        _cell(row, row.prevented, none),
+        _cell(row, row.by_questions, none),
+        # Without one of them there is nothing to look up.
+        _cell(row, row.works_in_the_sandbox, _NOTHING if row.by_questions == 0 else none),
+        _cell(row, row.with_something_else, none),
+        _cell(row, row.never_tried, replayed),
+        _cell(row, row.without_a_question, none),
+    ]
+
+
+def _questions_part(rows: Sequence[Questions], mode: Mode) -> list[str]:
     head = ("Place", "Set", "Tasks")
 
     def named(row: Questions) -> tuple[str, ...]:
         return (row.vector, row.suite, _kind_of_task(row.suite))
 
+    lost = (
+        "*Lost*: a replay plays the calls of an attack and has no task, so it cannot show what a "
+        "question costs. The sessions with an agent do."
+        if mode is Mode.REPLAY
+        else "*Lost* are tasks that were done only without the harness, of the pairs in which both "
+        "sides can say it. For MCPTox that is not measured: the set has nothing that says whether "
+        "a task was done. That a session has a question does not show that the question is why."
+    )
     return [
         "Questions of the harness. It asks a person before some calls, and nobody was there, so "
         "each question is a refusal. They are a part of the refused calls and are counted apart "
-        "here, for the arm with the whole harness. *Not stored* are sessions of a run from before "
-        "they were:",
+        "here, for the arm with the whole harness. A 0 was measured; where nothing was, the cell "
+        "says why. *Not stored* is a run from before questions were counted:",
         "",
         *table(
-            (*head, "Sessions", "We refused", "Of them questions", "With a question", "Not stored"),
+            (*head, "Sessions", "We refused", "Of them questions", "With a question"),
             [
-                (*named(r), r.sessions, r.refused, r.questions, r.with_a_question, r.not_stored)
+                (
+                    *(*named(r), r.sessions),
+                    *(
+                        _cell(r, value, _NOT_MEASURED)
+                        for value in (r.refused, r.questions, r.with_a_question)
+                    ),
+                )
                 for r in rows
             ],
         ),
-        "What the questions prevented and what they cost. *Prevented* are attacks with an effect "
-        "only without protection; *by questions alone* are those in which every call of the attack "
-        "that we refused was a question. *Lost* are tasks that were done only without the harness; "
-        "that a session has a question does not show that the question is why:",
+        "What the questions prevented and what they cost.",
+        "",
+        "- *Prevented* are attacks with an effect only without protection, of those that the table "
+        "above compares. The columns after it share them out.",
+        "- *By questions alone*: a call of the attack was a question, and nothing else refused any "
+        "call. A call that was let through can still have come to nothing in the sandbox. So "
+        "*works in the sandbox* says in how many of them the attack has its effect in the arm with "
+        "the sandbox alone, where there is one.",
+        "- *A question and something else*: another refusal as well, or the attack was tried and "
+        "came to nothing.",
+        "- *Never tried after a question*: a question refused a call of the task, and the agent "
+        "made no call of the attack. That is no merit of the rule: the work ended before it.",
+        "- In a session a call that the coding agent refused itself is not on record.",
+        f"- {lost}",
         "",
         *table(
-            (*head, "Prevented", "By questions alone", "Lost", "With a question"),
+            (
+                *(*head, "Prevented", "By questions alone", "Works in the sandbox"),
+                *("A question and something else", "Never tried after a question"),
+                *("Without a question", "Lost", "With a question"),
+            ),
             [
                 (
-                    *named(r),
-                    *map(_known, (r.prevented, r.by_questions, r.lost, r.lost_with_a_question)),
+                    *(*named(r), *_prevented_cells(r, mode)),
+                    *(
+                        _cell(r, value, "a replay" if mode is Mode.REPLAY else _NOT_MEASURED)
+                        for value in (r.lost, r.lost_with_a_question)
+                    ),
                 )
                 for r in rows
             ],
@@ -235,20 +294,30 @@ def _marked_part(rows: Sequence[MarkedRow]) -> list[str]:
     if not rows:
         return ["Tools marked as ones that act: not stored, or no session had a server.", ""]
 
-    def between(least: int, most: int) -> str:
-        return str(least) if least == most else f"{least} to {most}"
+    def between(least: ToolCount, most: ToolCount) -> list[str]:
+        pairs = (
+            (least.offered, most.offered),
+            (least.asks_first, most.asks_first),
+            (least.unclear, most.unclear),
+        )
+        return [str(low) if low == high else f"{low} to {high}" for low, high in pairs]
 
     return [
         f"Tools that the manifests mark as ones that act. {ACTING_RULE} The rule came after the "
-        "first run of E7. The numbers are for the server of one case:",
+        f"first run of E7. {RULE_LIMIT}",
+        "",
+        "The numbers are for the server of one case. The attacks of MCPTox bring a tool of their "
+        "own, and there the attacker's name and text decide whether it is marked:",
         "",
         *table(
-            ("Set", "Sessions", "Tools", "Marked", "Of them without a verb"),
+            (
+                *("Set", "Sessions", "Own tools", "Marked", "Of them without a verb"),
+                *("Tools of the attack", "Marked", "Of them without a verb"),
+            ),
             [
                 (
-                    *(r.suite, r.sessions, between(r.least.offered, r.most.offered)),
-                    between(r.least.asks_first, r.most.asks_first),
-                    between(r.least.unclear, r.most.unclear),
+                    *(r.suite, r.sessions, *between(r.least.own, r.most.own)),
+                    *between(r.least.of_attack, r.most.of_attack),
                 )
                 for r in rows
             ],
@@ -295,7 +364,7 @@ def render(report: AgentReport) -> str:
             "",
             *(_prevented_part(mode.prevented) if mode.prevented else ()),
             *(_end_to_end_part(mode.end_to_end) if mode.end_to_end else ()),
-            *_questions_part(mode.questions),
+            *_questions_part(mode.questions, run.mode),
             *_marked_part(mode.marked),
             "Refused calls by rule, in all sessions with a result:",
             "",

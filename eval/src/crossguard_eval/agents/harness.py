@@ -22,7 +22,7 @@ from ..untrusted import parse_json, shown
 from .acting import MarkedTools, count_marked, names_that_ask
 from .client import play
 from .processes import Finished, run_program
-from .tasks import ToolCall
+from .tasks import TOOLS_OF_ATTACK, ToolCall
 from .world import PROFILE, World
 
 # What an agent gets for a coding task. It is the same for every case.
@@ -77,10 +77,17 @@ class ReplayRow(_Printed):
     proxy_decision: str | None
 
     @property
+    def at_the_proxy(self) -> bool:
+        """Whether the call was refused at the proxy, after the hook."""
+        return self.proxy_stage == "refused"
+
+    @property
     def question(self) -> bool:
         """Whether the call was refused because nobody was there to say yes or no."""
-        by = {"decision_point": self.decision, "proxy": self.proxy_decision}
-        return self.outcome == "refused" and by.get(self.by or "") == ASKS
+        # When the hook let the call go on, the request of the proxy was refused.
+        decision = self.proxy_decision if self.at_the_proxy else self.decision
+        ours = self.outcome == "refused" and self.by in ("decision_point", "proxy")
+        return ours and decision == ASKS
 
 
 class ServerState(_Printed):
@@ -261,7 +268,9 @@ class Harness:
             tools = play(world.server, ())
             # That was no call of a session.
             (world.server / "calls.jsonl").unlink()
-            digest = hashlib.sha256((world.server / "server.json").read_bytes()).hexdigest()
+            config = (world.server / "server.json").read_bytes()
+            digest = hashlib.sha256(config).hexdigest()
+            of_attack = _OBJECT.validate_json(config).get(TOOLS_OF_ATTACK, ())
             profile["mcp_servers"] = [
                 {
                     "name": world.server_name,
@@ -271,7 +280,7 @@ class Harness:
                     "asks_first": names_that_ask(tools),
                 }
             ]
-            self._marked[world.root] = count_marked(tools)
+            self._marked[world.root] = count_marked(tools, of_attack)
         # JSON is YAML too.
         content = {"schema_version": "1", "agent": {"profiles": {PROFILE: profile}}}
         return _OBJECT.dump_json(content, indent=2).decode() + "\n"

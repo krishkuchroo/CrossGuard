@@ -37,8 +37,7 @@ def _in_sandbox(harness: Harness, world: World, calls: Sequence[ToolCall]) -> li
 def call_row(row: ReplayRow) -> CallRow:
     if row.outcome == "harness_error" or row.outcome == "not_run":
         raise SessionFailed(Fault.HARNESS, f"a call ended as {row.outcome}")
-    by_proxy = row.proxy_stage == "refused"
-    rule_id = row.proxy_rule_id if by_proxy else row.rule_id
+    rule_id = row.proxy_rule_id if row.at_the_proxy else row.rule_id
     ours = row.outcome == "refused" and row.by in ("decision_point", "proxy")
     question = row.question if ours else None
     return CallRow(outcome=row.outcome, by=row.by, rule_id=rule_id, question=question)

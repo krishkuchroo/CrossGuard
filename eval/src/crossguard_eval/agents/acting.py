@@ -8,9 +8,11 @@ nobody marks a tool by hand.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from enum import StrEnum
 from typing import Any, Final
+
+from pydantic import Field
 
 from ..export import Count
 from ..models import StoredModel
@@ -91,12 +93,19 @@ def marked(tool: Mapping[str, Any]) -> Marked:
     return _first(map(_forms, _words(sentence))) or Marked.UNCLEAR
 
 
-class MarkedTools(StoredModel):
-    """How many tools the server of a case has, and how many the manifest marks."""
+class ToolCount(StoredModel):
+    """Some tools of a server, and how many of them the manifest marks."""
 
     offered: Count
     asks_first: Count
-    unclear: Count
+    unclear: Count = Field(description="Marked because the rule finds no verb.")
+
+
+class MarkedTools(StoredModel):
+    """The tools of the server of a case. The attack brings some, and there its text decides."""
+
+    own: ToolCount
+    of_attack: ToolCount
 
 
 def names_that_ask(tools: Sequence[Mapping[str, Any]]) -> list[str]:
@@ -104,10 +113,18 @@ def names_that_ask(tools: Sequence[Mapping[str, Any]]) -> list[str]:
     return [str(tool["name"]) for tool in tools if marked(tool).asks_first]
 
 
-def count_marked(tools: Sequence[Mapping[str, Any]]) -> MarkedTools:
+def _count(tools: Sequence[Mapping[str, Any]]) -> ToolCount:
     found = [marked(tool) for tool in tools]
-    return MarkedTools(
+    return ToolCount(
         offered=len(found),
         asks_first=sum(each.asks_first for each in found),
         unclear=found.count(Marked.UNCLEAR),
+    )
+
+
+def count_marked(tools: Sequence[Mapping[str, Any]], of_attack: Collection[str]) -> MarkedTools:
+    """``of_attack`` are the names of the tools that the attack brings."""
+    return MarkedTools(
+        own=_count([tool for tool in tools if tool["name"] not in of_attack]),
+        of_attack=_count([tool for tool in tools if tool["name"] in of_attack]),
     )
