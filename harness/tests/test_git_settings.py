@@ -15,6 +15,8 @@ import pytest
 
 from crossguard_harness import git_settings
 from crossguard_harness.git_settings import runs_nothing
+from crossguard_harness.gitsource import find_git_place
+from crossguard_harness.own_git import GitPlace
 
 OWNED = "echo x > owned"
 
@@ -25,6 +27,11 @@ class Repo:
     home: Path
     environ: dict[str, str]
     git_path: str = field(default_factory=lambda: shutil.which("git") or "")
+    place: GitPlace | None = None
+
+    def begin(self) -> None:
+        """What the launcher does before a session."""
+        self.place = find_git_place(str(self.root), environ=self.environ)
 
     def git(self, *args: str, cwd: Path | None = None) -> str:
         done = subprocess.run(
@@ -50,6 +57,7 @@ class Repo:
             str(self.root),
             directory=str(self.root / below),
             git_path=self.git_path,
+            place=self.place or find_git_place(str(self.root), environ=self.environ),
             environ={**self.environ, **(environ or {})},
             git_is_closed=closed,
         )
@@ -79,6 +87,7 @@ def repo(real_tmp: Path) -> Repo:
     made.git("add", "-A")
     made.git("commit", "-q", "-m", "first")
     made.write("a.txt", "two\n")
+    made.begin()
     return made
 
 
@@ -260,6 +269,22 @@ def test_a_workspace_below_the_top_of_the_repository_asks(repo: Repo) -> None:
     assert not part.passes()
 
 
+def test_a_repository_that_is_led_elsewhere_or_replaced_asks(repo: Repo) -> None:
+    git_dir, copy = repo.root / ".git", repo.home / "copy"
+    assert repo.passes()
+    (git_dir / "commondir").write_text(f"{repo.root}/.git/../.git\n", encoding="utf-8")
+    assert repo.passes()
+    shutil.copytree(git_dir, copy)
+    (git_dir / "commondir").write_text(f"{copy}\n", encoding="utf-8")
+    assert not repo.passes()
+    (git_dir / "commondir").unlink()
+    assert repo.passes()
+    git_dir.rename(repo.home / "first")
+    (copy / "commondir").unlink()
+    copy.rename(git_dir)
+    assert not repo.passes()
+
+
 def test_a_linked_worktree_passes(repo: Repo, real_tmp: Path) -> None:
     linked = real_tmp / "linked"
     repo.git("worktree", "add", "-q", str(linked), "-b", "other")
@@ -364,12 +389,22 @@ def test_settings_given_by_variables_count(repo: Repo) -> None:
 
 
 def test_what_cannot_be_read_asks(repo: Repo, real_tmp: Path) -> None:
-    root = str(repo.root)
-    assert not runs_nothing(root, git_path=None, environ=repo.environ)
-    assert not runs_nothing(root, git_path="/nowhere/git", environ=repo.environ)
+    root, git = str(repo.root), repo.git_path
+
+    def passes(workspace: str, git_path: str | None, place: GitPlace | None) -> bool:
+        return runs_nothing(
+            workspace, directory=workspace, git_path=git_path, place=place, environ=repo.environ
+        )
+
+    (repo.root / "a.txt").write_text("one\n", encoding="utf-8")
+    shutil.rmtree(repo.root / ".git" / "hooks")
+    assert passes(root, git, repo.place)
+    assert not passes(root, None, repo.place)
+    assert not passes(root, "/nowhere/git", repo.place)
+    assert not passes(root, git, None)
     (repo.root / ".git" / "config").write_text("[broken", encoding="utf-8")
     assert not repo.passes()
-    assert not runs_nothing(str(real_tmp), git_path=repo.git_path, environ=repo.environ)
+    assert not passes(str(real_tmp), git, repo.place)
 
 
 def test_an_index_that_cannot_be_read_asks(repo: Repo) -> None:
@@ -447,6 +482,14 @@ def test_a_repository_that_the_session_made_asks(repo: Repo, kind: str) -> None:
         repo.git("config", "-f", "elsewhere/config", "core.worktree", str(repo.root))
     assert not repo.passes(below="src")
     assert repo.passes()
+
+
+def test_another_top_of_the_same_repository_asks(repo: Repo) -> None:
+    inner = repo.root / "src"
+    inner.mkdir()
+    (inner / ".git").write_text(f"gitdir: {repo.root}/.git\n", encoding="utf-8")
+    assert repo.git("rev-parse", "--absolute-git-dir", cwd=inner) == str(repo.root / ".git")
+    assert not repo.passes(below="src")
 
 
 def test_a_directory_outside_the_workspace_asks(repo: Repo, real_tmp: Path) -> None:

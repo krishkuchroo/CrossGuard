@@ -15,17 +15,18 @@ import os
 import re
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from functools import partial
 
 from .harmless import FORMAT
 from .own_git import (
+    GitPlace,
     GitRefused,
     Repository,
     Setting,
     program_leads_into_project,
-    read_repository,
     read_settings,
+    repository_of,
 )
 
 READ_TIMEOUT_SECONDS = 2.0
@@ -253,23 +254,25 @@ _KNOWN_VARIABLES = re.compile(
 def runs_nothing(
     workspace: str,
     *,
-    directory: str | None = None,
+    directory: str,
     git_path: str | None,
+    place: GitPlace | None,
     environ: Mapping[str, str],
     git_is_closed: bool = False,
 ) -> bool:
     """Whether the git commands that need no question start no program but git and git-lfs.
 
-    In ``directory`` git has to take the repository whose top is the workspace: the session can make
-    another one below it. ``git_is_closed``: commands cannot write the git directories. Every
-    setting has to be known. One of the person may also name a program that these commands never
-    start, if it does not lead into the project. The index may hold files and links only.
+    These commands let git search. In ``directory`` it has to find ``place``, the repository of
+    the start, with its top at the workspace: the session can make another one.
+    ``git_is_closed``: commands cannot write the git directories. Every setting has to be known. One
+    of the person may also name a program that these commands never start, if it does not lead into
+    the project. The index may hold files and links only.
     """
     if any(
         name.startswith("GIT_") and _KNOWN_VARIABLES.fullmatch(name) is None for name in environ
     ):
         return False
-    if git_path is None:
+    if git_path is None or place is None:
         return False
     deadline = time.monotonic() + READ_TIMEOUT_SECONDS
 
@@ -287,19 +290,13 @@ def runs_nothing(
             return None
         return done.stdout if done.returncode == 0 else None
 
-    git = partial(git_in, workspace)
+    git = partial(git_in, workspace, *place.options())
     try:
-        repository = read_repository(git, workspace)
-        if directory is not None:
-            here = read_repository(partial(git_in, directory), workspace)
-            if here != repository:
-                return False
+        repository = repository_of(place, workspace)
+        if repository.top != repository.root or not _finds(git_in, directory, place):
+            return False
         settings = read_settings(git, repository)
     except GitRefused:
-        return False
-    # With a `.git` of its own at the top, the workspace itself is never taken for a repository
-    # without one, which the session could make there.
-    if repository.top != repository.root or not os.path.lexists(os.path.join(workspace, ".git")):
         return False
     if not all(_starts_nothing(one, repository, git_is_closed) for one in settings):
         return False
@@ -309,6 +306,14 @@ def runs_nothing(
     return index is not None and all(
         entry.startswith(_FILES_AND_LINKS) for entry in index.split(b"\0") if entry
     )
+
+
+def _finds(git_in: Callable[..., bytes | None], directory: str, place: GitPlace) -> bool:
+    """Whether a git that searches from this directory finds this repository."""
+    names = ("--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+    found = git_in(directory, "rev-parse", "--path-format=absolute", *names)
+    lines = [] if found is None else [os.path.realpath(os.fsdecode(x)) for x in found.splitlines()]
+    return lines == [place.top, place.git_dir, place.common_dir]
 
 
 def _has_no_hook(repository: Repository) -> bool:

@@ -17,6 +17,7 @@ from crossguard_contracts import AgentDecisionRecord
 from crossguard_harness.git_ops import SCAN_CLEAN, GitRunner, ScanOutcome, SecretScanner
 from crossguard_harness.git_tools import GitTools, GitToolsSettings
 from crossguard_harness.github_api import GitHubApiError, IssueText, PullRequestRef
+from crossguard_harness.gitsource import find_git_place
 from crossguard_harness.proxy_policy import (
     PROXY_AUDIT_LOG_NAME,
     ProxyAudit,
@@ -156,7 +157,12 @@ def make_rig(repos: Repos, isolated_home: Path) -> RigFactory:
         git_path = shutil.which("git")
         assert git_path is not None
         environ = {"PATH": os.environ["PATH"], "HOME": str(isolated_home)}
-        runner = GitRunner(git_path, str(repos.work), environ=environ)
+        runner = GitRunner(
+            git_path,
+            str(repos.work),
+            place=find_git_place(str(repos.work), environ=environ),
+            environ=environ,
+        )
         pdp = FakePDP(list(rules))
         policy = ProxyPolicyClient(
             pdp, root_session=ROOT_SESSION, profile="default", manifest_digest=MANIFEST_DIGEST

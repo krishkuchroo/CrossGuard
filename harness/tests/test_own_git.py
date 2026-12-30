@@ -15,7 +15,9 @@ import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import pairwise
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -31,9 +33,10 @@ from crossguard_harness.git_ops import (
     push,
     remote_repository,
 )
-from crossguard_harness.gitsource import load_manifest, resolve_git_dirs
+from crossguard_harness.gitsource import find_git_place, load_manifest, resolve_git_dirs
 from crossguard_harness.hook_config import HookConfig
 from crossguard_harness.hook_input import git_status_labels
+from crossguard_harness.own_git import GitPlace
 from crossguard_testkit.fixtures import EXAMPLE_MANIFEST
 
 GIT = shutil.which("git") or "git"
@@ -48,6 +51,16 @@ class Project:
     home: Path
     origin: Path
     environ: dict[str, str] = field(default_factory=dict[str, str])
+    place: GitPlace | None = None
+    """What the launcher finds at the start of a session, for the calls that are made in it."""
+
+    def begin(self) -> None:
+        self.place = find_git_place(str(self.root), environ=self.environ)
+
+    @property
+    def git_place(self) -> GitPlace:
+        """Found now, as if the session began now, unless one has begun."""
+        return self.place or find_git_place(str(self.root), environ=self.environ)
 
     @property
     def ran(self) -> bool:
@@ -81,7 +94,9 @@ class Project:
         self.write("tools/run.sh", f"echo x >> {self.home}/ran\n{then}\n")
 
     def runner(self, **environ: str) -> GitRunner:
-        return GitRunner(GIT, str(self.root), environ={**self.environ, **environ})
+        return GitRunner(
+            GIT, str(self.root), place=self.git_place, environ={**self.environ, **environ}
+        )
 
     def labels(self, name: str = "a.txt") -> frozenset[ArgLabel]:
         config = HookConfig(
@@ -93,6 +108,7 @@ class Project:
             socket_path="/unused",
             headless=False,
             git_path=GIT,
+            git_place=self.git_place,
         )
         return git_status_labels([str(self.root / name)], config)
 
@@ -692,7 +708,8 @@ def _prepared(project: Project) -> own_git.Prepared:
         )
         return done.stdout if done.returncode == 0 else None
 
-    return own_git.prepare(run, str(project.root), {"PATH": os.defpath, "HOME": str(project.home)})
+    environ = {"PATH": os.defpath, "HOME": str(project.home)}
+    return own_git.prepare(run, str(project.root), environ, project.git_place)
 
 
 def _effective(project: Project, *question: str) -> str:
@@ -752,7 +769,9 @@ def test_hooks_that_a_setting_defines_are_switched_off(project: Project) -> None
 @pytest.mark.parametrize("name", ["GIT_DIR", "GIT_EXTERNAL_DIFF", "GIT_CONFIG_COUNT", "GIT_NEW"])
 def test_a_caller_that_passes_another_variable_is_refused(project: Project, name: str) -> None:
     with pytest.raises(own_git.GitRefused, match="holds a variable that is not known"):
-        own_git.prepare(lambda _arguments, _env: b"", str(project.root), {name: "x"})
+        own_git.prepare(
+            lambda _arguments, _env: b"", str(project.root), {name: "x"}, project.git_place
+        )
 
 
 def test_the_pager_and_the_editor_are_switched_off(project: Project) -> None:
@@ -851,4 +870,332 @@ def test_a_git_that_does_not_say_where_it_is_is_refused(
     project: Project, answer: bytes | None
 ) -> None:
     with pytest.raises(own_git.GitRefused, match="directories of the workspace could not be read"):
-        own_git.prepare(lambda _arguments, _env: answer, str(project.root), {})
+        own_git.find_place(lambda _arguments, _env: answer, str(project.root), {})
+
+
+def test_a_git_directory_that_is_gone_is_refused(project: Project) -> None:
+    top = str(project.root)
+    said = f"{top}\n{top}/.git/gone\n{top}/.git/gone\n".encode()
+    with pytest.raises(own_git.GitRefused, match="directories of the workspace could not be read"):
+        own_git.find_place(lambda _arguments, _env: said, top, {})
+
+
+# -- which repository --------------------------------------------------------------------------
+
+LAYOUTS = ("top", "below", "linked", "linked-below")
+
+
+@pytest.fixture
+def layout(project: Project, request: pytest.FixtureRequest) -> Project:
+    """The workspace at the top of the repository or below it; the same in a linked worktree."""
+    root = project.root
+    if "below" in request.param:
+        project.write("part/a.txt", "one\n")
+        project.write("part/b.txt", "b\n")
+        project.git("add", "part")
+        project.git("commit", "-q", "-m", "third")
+    if "linked" in request.param:
+        project.git("stash", "-q")
+        project.git("checkout", "-q", "main")
+        root = project.root.parent / "linked"
+        project.git("worktree", "add", "-q", str(root), "feature/x")
+    if "below" in request.param:
+        root = root / "part"
+    made = Project(root, project.home, project.origin, project.environ)
+    made.write("a.txt", "two\n")
+    made.plant()
+    made.git("remote", "add", "hub", "https://github.com/owner/real.git")
+    assert remote_repository(made.runner(), "hub") == "owner/real"
+    return made
+
+
+def _plant_a_repository(project: Project) -> Path:
+    """Make the workspace itself a repository without a ``.git``, by ordinary writes.
+
+    Its remote lies in the project and has a hook that leaves the mark. That remote says it has the
+    commits already, so there would be nothing to look at before a push. Its manifest is another.
+    """
+    root = project.root
+    inner = root / "inner.git"
+    project.git("clone", "-q", "--bare", str(project.origin), str(inner))
+    hook = inner / "hooks" / "post-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f"#!/bin/sh\necho x >> {project.home}/ran\n", encoding="utf-8")
+    hook.chmod(0o755)
+    head = project.git("rev-parse", "HEAD")
+    top = project.git("rev-parse", "--show-toplevel")
+    project.git("fetch", "-q", top, f"+{head}:refs/heads/main", cwd=inner)
+    project.git("update-ref", "-d", "refs/heads/feature/x", cwd=inner)
+    blob = project.git("hash-object", "-w", "--stdin", text="planted\n")
+    tree = project.git("mktree", text=f"100644 blob {blob}\tsecurity-arch.yaml\n")
+    commit = project.git("commit-tree", "-m", "planted", tree)
+    objects = project.git("rev-parse", "--path-format=absolute", "--git-path", "objects")
+    project.write("HEAD", "ref: refs/heads/feature/x\n")
+    project.write("objects/info/alternates", f"{objects}\n")
+    project.write("refs/heads/feature/x", f"{head}\n")
+    project.write("refs/remotes/origin/main", f"{commit}\n")
+    project.write("refs/remotes/origin/HEAD", "ref: refs/remotes/origin/main\n")
+    project.write(
+        "config",
+        f"[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = {root}\n"
+        f'[remote "planted"]\n\turl = {inner}\n'
+        '[remote "hub"]\n\turl = https://github.com/owner/planted.git\n'
+        f'[remote "origin"]\n\turl = {inner}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n',
+    )
+    return inner
+
+
+def _labels(project: Project) -> object:
+    return {name: project.labels(name) for name in ("a.txt", "b.txt", "tools/run.sh")}
+
+
+def _known_remote(project: Project) -> object:
+    try:
+        return check_remote(project.runner(), "planted")
+    except GitToolError as refused:
+        return refused.text
+
+
+def _pushed(project: Project) -> object:
+    push(project.runner(), "origin", "feature/x", project.git("rev-parse", "refs/heads/feature/x"))
+    return project.git("rev-parse", "refs/heads/feature/x", cwd=project.origin)
+
+
+def _fetched(project: Project) -> object:
+    """Whether a commit that is new at the remote has arrived in the person's repository."""
+    main = project.git("rev-parse", "refs/heads/main", cwd=project.origin)
+    new = project.git(
+        "commit-tree", "-p", main, "-m", "new", f"{main}^{{tree}}", cwd=project.origin
+    )
+    project.git("update-ref", "refs/heads/main", new, cwd=project.origin)
+    fetch(project.runner(), "origin")
+    repository = project.home.parent / "project"
+    return project.git("rev-parse", "refs/remotes/origin/main", cwd=repository) == new
+
+
+def _manifest(project: Project) -> object:
+    return load_manifest(str(project.root), ref=None, environ=project.environ)
+
+
+OF_THE_SESSION: dict[str, Callable[[Project], object]] = {
+    "labels": _labels,
+    "check-remote": _known_remote,
+    "address": lambda project: remote_repository(project.runner(), "hub"),
+    "outgoing": lambda project: outgoing(project.runner(), "origin", "feature/x"),
+    "push": _pushed,
+    "fetch": _fetched,
+}
+OF_THE_LAUNCHER: dict[str, Callable[[Project], object]] = {
+    "manifest": _manifest,
+    "git-directories": lambda project: resolve_git_dirs(str(project.root), environ=project.environ),
+    "place": lambda project: find_git_place(str(project.root), environ=project.environ),
+}
+
+
+@pytest.mark.parametrize("layout", LAYOUTS, indirect=True)
+@pytest.mark.parametrize("call", OF_THE_SESSION)
+def test_a_call_keeps_to_the_repository_of_the_start(layout: Project, call: str) -> None:
+    layout.begin()
+    before = OF_THE_SESSION[call](layout)
+    if call == "labels":
+        assert before == {
+            "a.txt": {ArgLabel.MODIFIED_FILE},
+            "b.txt": frozenset(),
+            "tools/run.sh": {ArgLabel.UNTRACKED_FILE},
+        }
+    inner = _plant_a_repository(layout)
+    arrived = layout.git("for-each-ref", cwd=inner)
+    assert OF_THE_SESSION[call](layout) == before
+    assert layout.git("for-each-ref", cwd=inner) == arrived
+    assert not layout.ran
+
+
+@pytest.mark.parametrize("layout", LAYOUTS, indirect=True)
+@pytest.mark.parametrize("call", OF_THE_LAUNCHER)
+def test_the_next_session_starts_with_the_same_repository_or_not_at_all(
+    layout: Project, call: str
+) -> None:
+    before = OF_THE_LAUNCHER[call](layout)
+    _plant_a_repository(layout)
+    try:
+        assert OF_THE_LAUNCHER[call](layout) == before
+    except HarnessError as refused:
+        assert not (layout.root / ".git").exists()
+        assert "could not be read" in refused.message or "not inside a git" in refused.message
+
+
+def test_plain_git_takes_the_planted_repository(project: Project) -> None:
+    """The control: below the top, git and an older harness go where the session leads them."""
+    project.write("part/a.txt", "one\n")
+    project.git("add", "part")
+    project.git("commit", "-q", "-m", "third")
+    part = Project(project.root / "part", project.home, project.origin, project.environ)
+    inner = _plant_a_repository(part)
+    assert part.git("rev-parse", "--absolute-git-dir") == str(part.root)
+    part.git("push", "origin", "HEAD:refs/heads/other")
+    assert part.git("for-each-ref", "refs/heads/other", cwd=inner)
+    assert part.ran
+
+
+@pytest.mark.parametrize("layout", LAYOUTS, indirect=True)
+@pytest.mark.parametrize("how", ["replaced", "gone", "link"])
+def test_another_directory_in_the_place_of_the_first_is_refused(layout: Project, how: str) -> None:
+    layout.begin()
+    assert layout.place is not None
+    runner = layout.runner()
+    git_dir = Path(layout.place.git_dir)
+    moved = layout.home / "moved"
+    git_dir.rename(moved)
+    if how == "replaced":
+        shutil.copytree(moved, git_dir)
+    elif how == "link":
+        git_dir.symlink_to(moved)
+    calls: list[Callable[[], object]] = [
+        lambda: check_remote(runner, "origin"),
+        lambda: remote_repository(runner, "origin"),
+        lambda: outgoing(runner, "origin", "feature/x"),
+        lambda: push(runner, "origin", "feature/x", "0" * 40),
+        lambda: fetch(runner, "origin"),
+    ]
+    for call in calls:
+        with pytest.raises(GitToolError, match="is not the one of the start of the session"):
+            call()
+    assert layout.labels("b.txt") == BOTH
+
+
+def _lead_elsewhere(project: Project) -> Path:
+    """Git reads in ``commondir`` where the settings, branches and objects are. Outside the
+    workspace that file lies in a directory that commands of a session may write."""
+    git_dir = Path(find_git_place(str(project.root), environ=project.environ).git_dir)
+    inner = _plant_a_repository(project)
+    (project.root / "HEAD").unlink()  # the workspace itself is no repository here
+    for remote in ("origin", "planted", "hub"):
+        address = "https://github.com/owner/planted.git" if remote == "hub" else str(inner)
+        project.git("config", "-f", str(inner / "config"), f"remote.{remote}.url", address)
+    git_dir.joinpath("commondir").write_text(f"{inner}\n", encoding="utf-8")
+    assert project.git("remote", "get-url", "hub") == "https://github.com/owner/planted.git"
+    return inner
+
+
+@pytest.mark.parametrize("layout", LAYOUTS, indirect=True)
+@pytest.mark.parametrize("call", OF_THE_SESSION)
+def test_a_repository_that_is_led_elsewhere_is_refused(layout: Project, call: str) -> None:
+    layout.begin()
+    sha = layout.git("rev-parse", "refs/heads/feature/x")
+    inner = _lead_elsewhere(layout)
+    if call == "labels":
+        assert layout.labels("b.txt") == BOTH
+    elif call == "check-remote":
+        assert "is not the one of the start of the session" in str(_known_remote(layout))
+    else:
+        with pytest.raises(GitToolError, match="is not the one of the start of the session"):
+            if call == "push":
+                push(layout.runner(), "origin", "feature/x", sha)
+            else:
+                OF_THE_SESSION[call](layout)
+    assert layout.git("for-each-ref", "refs/heads/feature/x", cwd=inner) == ""
+    assert not layout.ran
+
+
+@pytest.mark.parametrize("layout", LAYOUTS, indirect=True)
+def test_led_elsewhere_between_the_check_and_the_call_git_keeps_its_settings(
+    layout: Project,
+) -> None:
+    layout.begin()
+    led: list[Path] = []
+
+    def run(argv: list[str], **options: Any) -> subprocess.CompletedProcess[bytes]:
+        if not led:
+            led.append(_lead_elsewhere(layout))
+        return cast("subprocess.CompletedProcess[bytes]", subprocess.run(argv, **options))
+
+    runner = GitRunner(
+        GIT, str(layout.root), place=layout.git_place, environ=layout.environ, run=run
+    )
+    assert remote_repository(runner, "hub") == "owner/real"
+    assert led
+
+
+@pytest.mark.parametrize("layout", LAYOUTS, indirect=True)
+@pytest.mark.parametrize("outside", [False, True])
+def test_no_session_starts_in_a_repository_that_is_led_elsewhere(
+    layout: Project, outside: bool
+) -> None:
+    git_dir = Path(find_git_place(str(layout.root), environ=layout.environ).git_dir)
+    inner = _lead_elsewhere(layout)
+    if outside:
+        moved = layout.home / "moved.git"
+        inner.rename(moved)
+        (git_dir / "commondir").write_text(f"{moved}\n", encoding="utf-8")
+    for call in OF_THE_LAUNCHER.values():
+        with pytest.raises(HarnessError, match="a session could have made"):
+            call(layout)
+
+
+@pytest.mark.parametrize("kind", ["directory", "nul"])
+def test_a_commondir_that_cannot_be_read_is_refused(project: Project, kind: str) -> None:
+    project.begin()
+    file = project.root / ".git" / "commondir"
+    if kind == "directory":
+        file.mkdir()
+    else:
+        file.write_bytes(b"a\0b\n")
+    with pytest.raises(GitToolError, match="is not the one of the start of the session"):
+        check_remote(project.runner(), "origin")
+
+
+def test_a_replaced_common_directory_of_a_worktree_is_refused(project: Project) -> None:
+    linked = project.root.parent / "linked"
+    project.git("worktree", "add", "-q", str(linked), "-b", "other")
+    made = Project(linked, project.home, project.origin, project.environ)
+    made.begin()
+    assert made.place is not None
+    assert made.place.git_dir != made.place.common_dir
+    common, kept = Path(made.place.common_dir), project.home / "kept"
+    common.rename(kept)
+    common.mkdir()
+    (kept / "worktrees").rename(common / "worktrees")
+    with pytest.raises(GitToolError, match="is not the one of the start of the session"):
+        fetch(made.runner(), "origin")
+
+
+@pytest.mark.parametrize(
+    "kind", ["work-tree-of-the-workspace", "work-tree-of-the-top", "git-file", "one-level-down"]
+)
+def test_a_session_does_not_begin_with_a_repository_that_one_before_it_made(
+    project: Project, kind: str
+) -> None:
+    """Also by a git that does not know the switch against repositories without a ``.git``."""
+    project.write("part/a.txt", "one\n")
+    part = Project(project.root / "part", project.home, project.origin, project.environ)
+    _plant_a_repository(part)
+    top = start = part.root
+    if kind == "work-tree-of-the-top":
+        top = project.root
+    elif kind == "one-level-down":
+        start = part.root / "deeper"
+        start.mkdir()
+    elif kind == "git-file":
+        part.write(".git", f"gitdir: {part.root}\n")
+    part.git("config", "-f", "config", "core.worktree", str(top))
+
+    def run(arguments: Sequence[str], env: Mapping[str, str]) -> bytes | None:
+        known = [one for one in arguments if "bareRepository" not in one]
+        plain = [one for one, after in pairwise([*known, ""]) if (one, after[:1]) != ("-c", "-")]
+        done = subprocess.run(
+            [GIT, "-C", str(start), *[one for one in plain if one]],
+            env=dict(env),
+            capture_output=True,
+            check=False,
+        )
+        return done.stdout if done.returncode == 0 else None
+
+    assert run(["rev-parse", "--absolute-git-dir"], project.environ) == f"{part.root}\n".encode()
+    with pytest.raises(own_git.GitRefused, match="a session could have made"):
+        own_git.find_place(run, str(start), project.environ)
+
+
+def test_a_caller_without_a_place_gets_no_git(project: Project) -> None:
+    runner = GitRunner(GIT, str(project.root), place=None, environ=project.environ)
+    with pytest.raises(GitToolError, match="was not found at the start of the session"):
+        check_remote(runner, "origin")

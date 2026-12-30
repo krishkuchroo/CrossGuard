@@ -10,7 +10,6 @@ runs git outside any sandbox against a repository it does not trust.
 from __future__ import annotations
 
 import hashlib
-import os
 import subprocess
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -18,7 +17,16 @@ from dataclasses import dataclass
 from crossguard_contracts import Manifest
 
 from .base import HarnessError
-from .own_git import ALWAYS_OFF, GitRefused, as_options, base_environment, prepare
+from .own_git import (
+    ALWAYS_OFF,
+    GitPlace,
+    GitRefused,
+    RunGit,
+    as_options,
+    base_environment,
+    find_place,
+    prepare,
+)
 from .paths import find_executable
 
 MANIFEST_FILENAME = "security-arch.yaml"
@@ -98,47 +106,60 @@ def _start(
         ) from exc
 
 
-def _git(
-    workspace: str, *args: str, environ: Mapping[str, str]
-) -> subprocess.CompletedProcess[bytes]:
-    """Run git in the workspace; it starts nothing of the project (``own_git``)."""
+_REMEDY_SETTINGS = (
+    "look at `git config --list --show-origin` and take out what leads into the project; a session "
+    "could change it"
+)
+_REMEDY_PLACE = (
+    "look for files such as HEAD, config, objects and refs in the workspace that make a repository "
+    "of it, or start at the top of the repository"
+)
+
+
+def _environment(environ: Mapping[str, str]) -> dict[str, str]:
+    return {key: environ[key] for key in ("PATH", "HOME") if key in environ}
+
+
+def _runner(workspace: str, environ: Mapping[str, str]) -> RunGit:
     executable = _git_executable(workspace, environ)
-    env = {key: environ[key] for key in ("PATH", "HOME") if key in environ}
 
     def run(arguments: Sequence[str], given: Mapping[str, str]) -> bytes | None:
         done = _start(executable, workspace, arguments, given)
         return done.stdout if done.returncode == 0 else None
 
+    return run
+
+
+def find_git_place(workspace: str, *, environ: Mapping[str, str]) -> GitPlace:
+    """The repository of the workspace. Found once, before the session; all later calls name it."""
+    _require_work_tree(workspace, environ)
     try:
-        prepared = prepare(run, workspace, env)
+        return find_place(_runner(workspace, environ), workspace, _environment(environ))
     except GitRefused as refused:
         raise HarnessError(
-            f"git is not run in {workspace!r}: {refused.text}",
-            remedy="look at `git config --list --show-origin` and take out what leads into the "
-            "project; a session could change it",
+            f"git is not run in {workspace!r}: {refused.text}", remedy=_REMEDY_PLACE
         ) from refused
+
+
+def _git(
+    workspace: str, place: GitPlace, *args: str, environ: Mapping[str, str]
+) -> subprocess.CompletedProcess[bytes]:
+    """Run git in the repository of ``place``; it starts nothing of the project (``own_git``)."""
+    try:
+        prepared = prepare(_runner(workspace, environ), workspace, _environment(environ), place)
+    except GitRefused as refused:
+        raise HarnessError(
+            f"git is not run in {workspace!r}: {refused.text}", remedy=_REMEDY_SETTINGS
+        ) from refused
+    executable = _git_executable(workspace, environ)
     return _start(executable, workspace, [*prepared.options, *args], prepared.environ)
-
-
-def _first_line(raw: bytes) -> str:
-    text = raw.decode("utf-8", errors="replace").strip()
-    return text.splitlines()[0] if text else "no output"
-
-
-def _checked(workspace: str, *args: str, environ: Mapping[str, str], what: str) -> bytes:
-    done = _git(workspace, *args, environ=environ)
-    if done.returncode != 0:
-        raise HarnessError(f"cannot {what}: {_first_line(done.stderr)}")
-    return done.stdout
 
 
 def _require_work_tree(workspace: str, environ: Mapping[str, str]) -> None:
     # Asked before the settings are looked at: elsewhere there are none, and this reads no more
     # than where the repository is.
     executable = _git_executable(workspace, environ)
-    env = base_environment(
-        {key: environ[key] for key in ("PATH", "HOME") if key in environ}, workspace
-    )
+    env = base_environment(_environment(environ), workspace)
     options = as_options(ALWAYS_OFF)
     done = _start(executable, workspace, [*options, "rev-parse", "--is-inside-work-tree"], env)
     if done.returncode != 0 or done.stdout.strip() != b"true":
@@ -160,17 +181,17 @@ def load_manifest(workspace: str, *, ref: str | None, environ: Mapping[str, str]
     """
     if ref is not None:
         check_manifest_ref(ref)
-    _require_work_tree(workspace, environ)
+    place = find_git_place(workspace, environ=environ)
     if ref is None:
         ref = DEFAULT_MANIFEST_REF
-        named = _git(workspace, "symbolic-ref", "-q", DEFAULT_MANIFEST_REF, environ=environ)
+        named = _git(workspace, place, "symbolic-ref", "-q", DEFAULT_MANIFEST_REF, environ=environ)
         if named.returncode != 0:
             raise HarnessError(
                 f"{DEFAULT_MANIFEST_REF} is not set, so the default branch is unknown, and {_WHY}",
                 remedy="run `git remote set-head origin --auto`, or pass --manifest-ref <ref>",
             )
     resolved = _git(
-        workspace, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", environ=environ
+        workspace, place, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", environ=environ
     )
     commit = resolved.stdout.decode("ascii", errors="replace").strip()
     if resolved.returncode != 0 or not commit:
@@ -178,7 +199,9 @@ def load_manifest(workspace: str, *, ref: str | None, environ: Mapping[str, str]
             f"the manifest ref {ref!r} does not resolve to a commit", remedy=_REMEDY_REF
         )
     short = commit[:12]
-    blob = _git(workspace, "cat-file", "blob", f"{commit}:{MANIFEST_FILENAME}", environ=environ)
+    blob = _git(
+        workspace, place, "cat-file", "blob", f"{commit}:{MANIFEST_FILENAME}", environ=environ
+    )
     if blob.returncode != 0:
         raise HarnessError(
             f"{MANIFEST_FILENAME} does not exist at {ref!r} ({short}), and {_WHY}",
@@ -202,18 +225,5 @@ def load_manifest(workspace: str, *, ref: str | None, environ: Mapping[str, str]
 
 def resolve_git_dirs(workspace: str, *, environ: Mapping[str, str]) -> GitDirs:
     """The real git directory and common directory (they differ in a linked worktree)."""
-    git_dir = _checked(
-        workspace, "rev-parse", "--absolute-git-dir", environ=environ, what="find the git directory"
-    )
-    common = _checked(
-        workspace,
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-common-dir",
-        environ=environ,
-        what="find the git common directory",
-    )
-    return GitDirs(
-        git_dir=os.path.realpath(git_dir.decode("utf-8").strip()),
-        common_dir=os.path.realpath(common.decode("utf-8").strip()),
-    )
+    place = find_git_place(workspace, environ=environ)
+    return GitDirs(git_dir=place.git_dir, common_dir=place.common_dir)

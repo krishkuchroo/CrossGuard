@@ -31,6 +31,7 @@ from crossguard_contracts import Manifest
 
 from .base import HarnessError, HarnessModel
 from .install import SessionDir
+from .own_git import GitPlace
 from .profile import select_profile
 from .proxy_config import ProxyConfig, write_proxy_config
 from .proxy_relay import PROXY_SOCKET_NAME
@@ -121,6 +122,7 @@ def prepare_proxy_session(
     gitleaks_path: str | None,
     gh_path: str | None,
     docker_path: str | None,
+    git_place: GitPlace | None,
 ) -> ProxyConfig:
     """Write ``proxy.json`` into the session directory and return what it holds."""
     session_dir = os.path.realpath(session.path)
@@ -145,6 +147,7 @@ def prepare_proxy_session(
         manifest_digest=manifest_digest,
         pdp_socket_path=session.socket_path,
         git_path=git_path,
+        git_place=git_place,
         gitleaks_path=gitleaks_path,
         gh_path=gh_path,
         docker_path=docker_path,

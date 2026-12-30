@@ -346,7 +346,7 @@ def git_status_labels(paths: Sequence[str], config: HookConfig) -> frozenset[Arg
         return done.stdout if done.returncode == 0 else None
 
     try:
-        prepared = prepare(run, config.workspace_root, {"PATH": os.defpath})
+        prepared = prepare(run, config.workspace_root, {"PATH": os.defpath}, config.git_place)
     except GitRefused:
         return both
     status = run([*prepared.options, *STATUS_ARGUMENTS], prepared.environ)
@@ -430,6 +430,7 @@ def call_note(event: HookInput, config: HookConfig) -> CallNote:
                 config.workspace_root,
                 directory=directory,
                 git_path=config.git_path,
+                place=config.git_place,
                 environ=os.environ,
                 git_is_closed=config.git_is_closed,
             ),

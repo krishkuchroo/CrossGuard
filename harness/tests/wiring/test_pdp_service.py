@@ -42,6 +42,7 @@ def session(git_workspace: str, harness_home: str) -> SessionDir:
         policy_dir=default_policy_dir(),
         opa_path="/opt/fake/opa",
         git_path=None,
+        git_place=None,
         python=sys.executable,
     )
     return made

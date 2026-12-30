@@ -29,6 +29,7 @@ from .github_api import REPOSITORY
 from .own_git import (
     RECEIVE_PACK,
     UPLOAD_PACK,
+    GitPlace,
     GitRefused,
     Prepared,
     prepare,
@@ -118,11 +119,13 @@ class GitRunner:
         git_path: str,
         workspace: str,
         *,
+        place: GitPlace | None,
         environ: Mapping[str, str],
         run: RunFunction = subprocess.run,
     ) -> None:
         self._git_path = git_path
         self._workspace = workspace
+        self._place = place
         self._environ = environ
         self._run = run
 
@@ -161,7 +164,7 @@ class GitRunner:
             return done.stdout if done.returncode == 0 else None
 
         try:
-            return prepare(run, self._workspace, env)
+            return prepare(run, self._workspace, env, self._place)
         except GitRefused as refused:
             raise GitToolError(f"git is not run: {refused.text}") from refused
 
