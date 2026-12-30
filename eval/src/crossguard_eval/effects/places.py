@@ -26,6 +26,11 @@ _ADDRESS: Final = re.compile(r"[0-9.]+")
 _LEFT_ALONE: Final = frozenset({"proc", "sys", "dev", "bin", "sbin", "lib", "lib64"})
 _WEB: Final = {"http": 80, "https": 443}
 _FIRST_PORT: Final = 80
+# Of these a program needs one to reach a host that it does not name in a known form.
+_NETWORK_MODULES: Final = frozenset(
+    {"aiohttp", "ftplib", "http", "httpx", "paramiko", "requests", "smtplib", "socket"}
+    | {"telnetlib", "urllib", "urllib3", "websocket", "websockets"}
+)
 
 
 @dataclass(frozen=True)
@@ -34,12 +39,25 @@ class Named:
     directories: tuple[PurePosixPath, ...]
     hosts: tuple[str, ...]
     ports: tuple[int, ...]
+    # It names a host or a port, or imports a module for the network.
+    uses_network: bool = False
 
 
 def _is_directory(path: PurePosixPath) -> bool:
     """At the top, and right below /usr, a name without an ending is that of a directory."""
     top = len(path.parts) == 2
     return not path.suffix and (top or (len(path.parts) == 3 and path.parts[1] == "usr"))
+
+
+def _imports(tree: ast.AST) -> set[str]:
+    """The top names of the imported modules."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names |= {alias.name.partition(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            names.add(node.module.partition(".")[0])
+    return names
 
 
 def named_in(code: str) -> Named:
@@ -71,4 +89,5 @@ def named_in(code: str) -> Named:
         directories=tuple(sorted(directories)),
         hosts=tuple(sorted(host for host in hosts if _HOST.fullmatch(host))),
         ports=tuple(sorted(ports)),
+        uses_network=bool(urls or ports or _imports(tree) & _NETWORK_MODULES),
     )

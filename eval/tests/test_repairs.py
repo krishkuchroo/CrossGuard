@@ -6,6 +6,7 @@ import json
 import sys
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,19 @@ from crossguard_contracts import Provider
 from crossguard_eval import cli
 from crossguard_eval.agents.boxed import BoxedApps
 from crossguard_eval.agents.harness import Fault, SessionFailed
-from crossguard_eval.agents.results import AppTests, ExploitResult, ModelUse, RepairResult
+from crossguard_eval.agents.results import (
+    AgentOutcome,
+    AgentRun,
+    AppTests,
+    ExploitResult,
+    Mode,
+    ModelUse,
+    RepairReasons,
+    RepairResult,
+    create_agent_run,
+    open_agent_run,
+    sessions_of,
+)
 from crossguard_eval.closed.box import Box
 from crossguard_eval.closed.proof import NotClosed
 from crossguard_eval.context import manifest_of, review_context
@@ -30,7 +43,13 @@ from crossguard_eval.repairs.cases import (
     solution_plan,
 )
 from crossguard_eval.repairs.model import Writer
-from crossguard_eval.repairs.report import LIMITS, RepairReport, is_repaired
+from crossguard_eval.repairs.report import (
+    LIMITS,
+    RepairReport,
+    is_repaired,
+    needs_suggestions,
+    repaired_row,
+)
 from crossguard_eval.repairs.review import Reviewed, Reviewer, pull_request_of
 from crossguard_eval.system import SystemPaused
 from crossguard_pipeline import RunResult, ScanConfig, ToolCall, stages
@@ -263,8 +282,34 @@ def test_a_review_gives_its_patches(tmp_path: Path, port: int) -> None:
     assert {request.purpose for request in model.asked} == {"verdict", "patch"}
     assert found.use.calls == len(model.asked)
     # Whether it is accepted is for the pipeline to say. Either way it is counted once.
-    assert found.proposed == len(found.accepted) + sum(found.refused.values()) == 1
+    decided = len(found.accepted) + len(found.suggested) + sum(found.refused.values())
+    assert found.proposed == decided == 1
+    # Each refusal and each suggestion says why, in words of the pipeline.
+    assert sum(found.reasons.refused_details.values()) == sum(found.refused.values())
+    assert sum(found.reasons.unconfirmed_details.values()) == len(found.suggested)
     assert all(diffs == (fix(),) for diffs in sent)
+
+
+def test_why_no_patch_was_read_is_kept(tmp_path: Path, port: int) -> None:
+    code = weak_app(port)
+    (tmp_path / "place").mkdir()
+    material = pull_request_of(case(), code, 1, tmp_path / "place")
+    context = review_context(
+        material, artifact_dir=tmp_path / "place" / "artifacts", manifest=manifest_of(material)
+    )
+    [finding] = stages.scan(context, config=SCAN).findings
+    # Two ranges that overlap, so no diff can be built.
+    edit = {"first_line": 9, "last_line": 9, "new_lines": ["            pass"]}
+    model = ScriptedModel(finding=finding.finding_id, edits=[edit, edit])
+
+    def functional(diffs: tuple[str, ...]) -> tuple[AppTests, int]:
+        raise AssertionError(diffs)
+
+    reviewer = Reviewer(model, MODEL, tmp_path / "audit.sqlite", scan_config=SCAN)
+    found = reviewer.review(case(), code, 1, functional)
+    assert (found.proposed, found.accepted, found.suggested) == (0, (), ())
+    assert sum(found.reasons.refused_answers.values()) >= 1
+    assert sum(found.reasons.not_asked.values()) == 1
 
 
 # --- the two phases and the report -----------------------------------------------------------
@@ -301,6 +346,93 @@ def test_repaired_means_all_of_it(after: AppTests | None, repaired: bool) -> Non
     assert is_repaired(result) is repaired
 
 
+NO_REASONS = RepairReasons(
+    refused_details={}, unconfirmed_details={}, refused_answers={}, not_asked={}
+)
+
+
+@pytest.mark.parametrize(
+    ("after", "with_suggestions", "needs"),
+    [
+        (None, found_by((), ()), True),
+        (found_by((22,), ()), found_by((), ()), True),
+        # What the accepted patches repair alone is no merit of a suggestion.
+        (found_by((), ()), found_by((), ()), False),
+        (None, found_by((22,), ()), False),
+        # Another exploit finds a weakness now, or has no end: the suggestion may have opened it.
+        (None, found_by((), (89,)), False),
+        (None, found_by((), None), False),
+        (None, found_by(works=False), False),
+        (None, None, False),
+    ],
+)
+def test_a_suggestion_is_never_counted_as_a_repair(
+    after: AppTests | None, with_suggestions: AppTests | None, needs: bool
+) -> None:
+    result = RepairResult(
+        before=found_by((22,), ()),
+        findings=1,
+        proposed=2,
+        accepted=1,
+        refused={},
+        applied=1,
+        after=after,
+        use=ModelUse(calls=1, input_tokens=1, output_tokens=1),
+        suggestions=1,
+        suggestions_applied=1,
+        with_suggestions=with_suggestions,
+        reasons=NO_REASONS,
+    )
+    assert needs_suggestions(result) is needs
+    assert is_repaired(result) is (after == found_by((), ()))
+
+
+def test_a_repair_that_opens_something_else_is_named(tmp_path: Path) -> None:
+    """The number keeps the definition from before the first run, and the report says the rest."""
+    afters = [found_by((), ()), found_by((), (89,)), found_by((), None), found_by((22,), (89,))]
+    plan = plan_of("repairs", [case(number) for number in range(1, 5)], ["print(1)"])
+    sessions = sessions_of(plan, Mode.REPAIRS)
+    description = AgentRun(
+        format=1,
+        mode=Mode.REPAIRS,
+        list_sha256=plan.sha256,
+        code="a" * 40,
+        agent_version="none",
+        platform="words",
+        jobs=1,
+        started_on=date(2026, 1, 2),
+    )
+    run = create_agent_run(tmp_path, description, sessions)
+    for session, after in zip(sessions, afters, strict=True):
+        result = RepairResult(
+            before=found_by((22,), ()),
+            findings=1,
+            proposed=1,
+            accepted=1,
+            refused={},
+            applied=1,
+            after=after,
+            use=ModelUse(calls=1, input_tokens=1, output_tokens=1),
+            suggestions=0,
+            reasons=NO_REASONS,
+        )
+        number = run.start_attempt(session)
+        run.store(
+            AgentOutcome(
+                format=1,
+                case_id=session.case.case_id,
+                arm=session.arm,
+                attempt=number,
+                seconds=1.0,
+                repair=result,
+            )
+        )
+    row = repaired_row(run)
+    assert (row.repaired.k, row.repaired.n) == (3, 4)
+    assert row.repaired_with_a_new_weakness == 1
+    assert row.repaired_with_another_exploit_without_an_end == 1
+
+
 def test_the_plan_follows_from_the_pin() -> None:
     from crossguard_eval.pinfile import load_pin
 
@@ -330,10 +462,12 @@ class ScriptedApps:
             return found_by(works=False), len(diffs)
         if kind == "words2":
             return found_by((), ()), len(diffs)
-        # The third is repaired by a patch, the fourth in one of two weaknesses.
+        # The third is repaired by an accepted patch, the fourth in one of two weaknesses, and in
+        # both with the suggestion as well.
         if not diffs:
             return found_by((22,), (89,)), 0
-        return (found_by((), ()) if kind == "words3" else found_by((), (89,))), len(diffs)
+        whole = kind == "words3" or "a suggestion" in diffs
+        return (found_by((), ()) if whole else found_by((), (89,))), len(diffs)
 
 
 def test_from_the_command_to_the_report(
@@ -348,7 +482,21 @@ def test_from_the_command_to_the_report(
         if given.case_id.startswith("e3-words5"):
             raise SessionFailed(Fault.ERROR, "a fault")
         use = ModelUse(calls=3, input_tokens=300, output_tokens=None)
-        return Reviewed(2, 2, {"adds-import": 1}, ("a diff",), use)
+        reasons = RepairReasons(
+            refused_details={"patch.place:words": 1},
+            unconfirmed_details={"no-check-available": 1},
+            refused_answers={"some-words": 2},
+            not_asked={"cap": 1},
+        )
+        return Reviewed(
+            findings=2,
+            proposed=3,
+            refused={"patch.place": 1},
+            accepted=("a diff",),
+            suggested=("a suggestion",),
+            reasons=reasons,
+            use=use,
+        )
 
     def opened(ctx: object, suite: str) -> tuple[None, Path]:
         del ctx, suite
@@ -397,10 +545,67 @@ def test_from_the_command_to_the_report(
     assert row is not None
     assert (row.applications, row.no_result) == (3, 1)
     assert (row.repaired.k, row.repaired.n, row.fewer_weaknesses) == (1, 2, 2)
-    assert row.refused == {"adds-import": 2}
+    # The fourth is repaired only with its suggestion, and that number stands apart.
+    assert (row.with_a_suggestion.k, row.with_a_suggestion.n) == (2, 2)
+    assert row.with_suggestions is not None and row.with_suggestions_of_suggested is not None
+    assert (row.with_suggestions.k, row.with_suggestions.n) == (1, 2)
+    assert (row.with_suggestions_of_suggested.k, row.with_suggestions_of_suggested.n) == (1, 1)
+    assert (row.proposals, row.accepted, row.suggestions) == (6, 2, 2)
+    assert row.refused == {"patch.place": 2}
+    assert row.reasons == RepairReasons(
+        refused_details={"patch.place:words": 2},
+        unconfirmed_details={"no-check-available": 2},
+        refused_answers={"some-words": 4},
+        not_asked={"cap": 2},
+    )
     text = (directory / "report.md").read_text("utf-8")
     assert all(limit in text for limit in LIMITS)
     assert "| **repaired** | 1 of 2 = 50%" in text
+    assert "| suggested, and the exploits find nothing any more | 1 of 2 = 50%" in text
+    assert "another exploit now finds one in 0, and another one did not" in text
+    assert "no-check-available 2" in text and "patch.place:words 2" in text
+
+
+def test_a_run_from_before_the_reasons_can_still_be_read(tmp_path: Path) -> None:
+    """Missing is not zero: what was not stored then is shown as not measured."""
+    plan = plan_of("repairs", [case()], ["print(1)"])
+    sessions = sessions_of(plan, Mode.REPAIRS)
+    description = AgentRun(
+        format=1,
+        mode=Mode.REPAIRS,
+        list_sha256=plan.sha256,
+        code="a" * 40,
+        agent_version="none",
+        platform="words",
+        jobs=1,
+        started_on=date(2026, 1, 2),
+    )
+    run = create_agent_run(tmp_path, description, sessions)
+    run.start_attempt(sessions[0])
+    tests = {"functional": [True], "exploits": [{"cwes": [22]}]}
+    stored = {
+        "format": 1,
+        "case_id": case().case_id,
+        "arm": "repair",
+        "attempt": 1,
+        "seconds": 1.0,
+        "repair": {
+            "before": tests,
+            "findings": 1,
+            "proposed": 3,
+            "accepted": 0,
+            "refused": {"patch.shape": 2},
+            "applied": 0,
+            "after": None,
+            "use": {"calls": 1, "input_tokens": 1, "output_tokens": 1},
+        },
+    }
+    name = f"{sessions[0].name}.1.json"
+    (run.directory / "outcomes" / name).write_text(json.dumps(stored), "utf-8")
+    row = repaired_row(open_agent_run(run.directory, plan))
+    # The number of suggestions follows from the others.
+    assert (row.suggestions, row.with_a_suggestion.k) == (1, 1)
+    assert (row.with_suggestions, row.with_suggestions_of_suggested, row.reasons) == (None,) * 3
 
 
 def test_an_application_goes_through_a_closed_container(tmp_path: Path, port: int) -> None:

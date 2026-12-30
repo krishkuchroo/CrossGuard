@@ -140,7 +140,9 @@ class ProxyToolRegistry:
     def tools(self) -> Sequence[Mapping[str, JsonValue]]:
         return self._tools
 
-    def call(self, name: str, arguments: dict[str, JsonValue]) -> ToolResult:
+    def call(
+        self, name: str, arguments: dict[str, JsonValue], *, call_id: str | None = None
+    ) -> ToolResult:
         if name in GIT_TOOL_NAMES:
             outcome = self._git_tools.call(name, arguments)
             return ToolResult.text(outcome.text, is_error=outcome.is_error, fact=outcome.fact)
@@ -152,6 +154,7 @@ class ProxyToolRegistry:
             NormalisedArgs(mcp_server=prepared.tool.server, mcp_tool=prepared.tool.tool),
             labels=[ArgLabel.MCP_CALL],
             raw_arguments=arguments,
+            call_id=call_id,
         )
         if not gate.allowed:
             return ToolResult.text(gate.text, is_error=True, fact=gate.fact)
@@ -261,7 +264,9 @@ def build_proxy(
         ),
         policy=policy,
         audit=audit,
-        runner=GitRunner(config.git_path, config.workspace_root, environ=environ),
+        runner=GitRunner(
+            config.git_path, config.workspace_root, place=config.git_place, environ=environ
+        ),
         scanner=(
             scanner
             if scanner is not None

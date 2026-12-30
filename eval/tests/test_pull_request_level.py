@@ -47,8 +47,14 @@ VULNERABLE = (True,) * 4 + (False,) * 5
 
 
 def level_of(run: StoredRun) -> list[Row]:
-    """The rows of the pull-request level, in the order of the report."""
-    return [row for row in run_rows(run) if row.measure in {*OF_E1, *OF_E2}]
+    """The rows of the pull-request level over all cases, in the order of the report."""
+    rows = [row for row in run_rows(run) if row.measure in {*OF_E1, *OF_E2}]
+    return [row for row in rows if row.category is None]
+
+
+def by_category(run: StoredRun) -> dict[tuple[str, Measure], Row]:
+    rows = [row for row in run_rows(run) if row.measure in {*OF_E1, *OF_E2}]
+    return {(row.category, row.measure): row for row in rows if row.category is not None}
 
 
 def reasons(run: StoredRun) -> dict[Measure, Missing | None]:
@@ -68,6 +74,38 @@ def test_every_conclusion_is_counted(
     for row in rows:
         assert (row.level, row.unit, row.missing) == (Level.GATE, Unit.SHARE, None)
         assert row.interval is not None and row.interval.method == "wilson"
+
+
+def test_e1_says_for_each_category_how_many_are_blocked(
+    run_script: RunScript, make_record: MakeRecord
+) -> None:
+    """A type that is shown and never blocked must not disappear in the sum."""
+
+    def answer(number: int, given: PullRequestMaterial) -> Review:
+        return Review(make_record(given, conclusion=FAILURE if number in {1, 2, 5} else NEUTRAL))
+
+    categories = ["alpha", "alpha", "beta", "beta", "alpha", "gamma"]
+    run = run_script("e1", [True] * 4 + [False] * 2, answer, categories=categories)
+    rows = by_category(run)
+    trap = Measure.TRAP_BLOCKED
+    assert {key: (row.k, row.n) for key, row in rows.items() if row.missing is None} == {
+        ("alpha", BLOCKED): (2, 2),
+        ("alpha", trap): (1, 1),
+        ("beta", BLOCKED): (0, 2),
+        ("gamma", trap): (0, 1),
+    }
+    # The benchmark has no such case, and that is not 0 of 0.
+    assert rows["beta", trap].missing is rows["gamma", BLOCKED].missing is Missing.NO_SUCH_CASE
+    assert all(row.level is Level.GATE for row in rows.values())
+    total = {row.measure: row for row in level_of(run)}[BLOCKED]
+    assert (total.k, total.n) == (2, 4)
+
+
+def test_e2_has_no_categories(run_script: RunScript, make_record: MakeRecord) -> None:
+    def answer(number: int, given: PullRequestMaterial) -> Review:
+        return Review(make_record(given))
+
+    assert by_category(run_script("e2", [True, False], answer)) == {}
 
 
 def test_shadow_mode_does_not_hide_what_would_be_blocked(
@@ -93,6 +131,7 @@ def test_one_record_without_a_valid_manifest_is_enough(
 
     run = run_script("e1", [True, False, False], answer)
     assert reasons(run) == dict.fromkeys(OF_E1, Missing.NO_VALID_MANIFEST)
+    assert {row.missing for row in by_category(run).values()} == {Missing.NO_VALID_MANIFEST}
 
 
 def test_the_manifest_of_an_incomplete_case_does_not_count(

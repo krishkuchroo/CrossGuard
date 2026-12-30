@@ -156,6 +156,22 @@ class McpServer(Contract):
         default_factory=list[str], description="Hosts the container may reach. Empty: no network."
     )
     tools: dict[str, Sha256Hex] = Field(description="Tool name to pinned descriptor hash.")
+    asks_first: list[str] = Field(
+        default_factory=list[str],
+        description=(
+            "Tools of this server that act, for example a browser's click. A person is asked "
+            "before one runs in a session that has read outside content. Each must be in tools."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _asks_first_names_its_own_tools(self) -> Self:
+        if len(set(self.asks_first)) != len(self.asks_first):
+            raise ValueError("asks_first must not repeat a tool")
+        unknown = sorted(set(self.asks_first) - self.tools.keys())
+        if unknown:
+            raise ValueError(f"asks_first names tools that are not in tools: {unknown}")
+        return self
 
 
 class AgentProfile(Contract):

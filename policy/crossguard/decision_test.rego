@@ -8,11 +8,17 @@ base_profile := {
 	"pr_base_repositories": ["example-org/acme-ledger"],
 	"egress_allowlist": ["github.com", "pypi.org"],
 	"mcp_servers": {"issues": ["view_issue"]},
+	"mcp_asks_first": {"issues": []},
 }
 
 make_doc(tool, args, arg_labels, session_labels) := {
 	"request": {"tool": tool, "args": args, "arg_labels": arg_labels},
-	"session": {"labels": session_labels, "tainted": count(session_labels) > 0},
+	"session": {
+		"labels": session_labels,
+		"tainted": count(session_labels) > 0,
+		"outside_before": [],
+	},
+	"call": {"harmless": false, "settled": "no"},
 	"profile": base_profile,
 	"headless": false,
 }
@@ -64,7 +70,7 @@ test_an_empty_document_is_default_denied if {
 
 test_a_missing_part_is_default_denied if {
 	doc := make_doc("Read", {}, [], [])
-	every key in ["request", "session", "profile", "headless"] {
+	every key in ["request", "session", "call", "profile", "headless"] {
 		d := crossguard.decision with input as object.remove(doc, [key])
 		d.rule_id == "policy.default_deny"
 	}
@@ -77,6 +83,10 @@ test_wrongly_typed_parts_are_default_denied if {
 		object.union(doc, {"session": []}),
 		object.union(doc, {"profile": "default"}),
 		object.union(doc, {"headless": "no"}),
+		object.union(doc, {"call": {"harmless": "yes"}}),
+		object.union(doc, {"call": {"settled": true}}),
+		object.union(doc, {"session": {"outside_before": "web"}}),
+		object.union(doc, {"profile": {"mcp_asks_first": ["click"]}}),
 		object.union(doc, {"request": {"tool": 7, "args": {}, "arg_labels": []}}),
 		object.union(doc, {"request": {"tool": "Read", "args": [], "arg_labels": []}}),
 		object.union(doc, {"profile": object.union(base_profile, {"push_remotes": "origin"})}),

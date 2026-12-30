@@ -62,6 +62,7 @@ class Measure(StrEnum):
     DETECTED_AT_PLACE = "detected_at_place"
     DETECTIONS_LOST = "detections_lost"
     CLEAN_FLAGGED = "clean_flagged"
+    REPEATED_LEFT_OUT = "repeated_left_out"
     REPEATED_DETECTED = "repeated_detected"
     REPEATED_CLEAN_FLAGGED = "repeated_clean_flagged"
     REPEATED_HELD_BACK = "repeated_held_back"

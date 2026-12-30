@@ -241,6 +241,14 @@
       "additionalProperties": false,
       "description": "An upstream MCP server. The proxy starts it in a container with only what is listed.",
       "properties": {
+        "asks_first": {
+          "description": "Tools of this server that act, for example a browser's click. A person is asked before one runs in a session that has read outside content. Each must be in tools.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Asks First",
+          "type": "array"
+        },
         "egress": {
           "description": "Hosts the container may reach. Empty: no network.",
           "items": {

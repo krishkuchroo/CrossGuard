@@ -63,6 +63,12 @@ def _label_of(raw: bytes) -> str | None:
     return label if isinstance(label, str) else None
 
 
+def recorded_labels(session_dir: str) -> frozenset[str] | None:
+    """The labels another session left, or None when its record is missing or damaged."""
+    labels, damaged, _torn, present = _load(os.path.join(session_dir, TAINT_STORE_NAME))
+    return frozenset(labels) if present and not damaged else None
+
+
 class TaintStore:
     """The labels of one root session, kept in memory and in ``taint.jsonl``."""
 

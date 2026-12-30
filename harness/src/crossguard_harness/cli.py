@@ -32,7 +32,7 @@ from . import decisions, why
 from .base import HarnessError
 from .claude import ClaudeBinary, check_version_floor, locate_claude
 from .environment import new_root_session, timezone_is_lost
-from .gitsource import LoadedManifest, load_manifest, resolve_git_dirs
+from .gitsource import LoadedManifest, find_git_place, load_manifest, resolve_git_dirs
 from .install import (
     InstallRecord,
     SessionDir,
@@ -51,6 +51,7 @@ from .launch import (
     validate_passthrough,
 )
 from .linux_sandbox import sandbox_advice
+from .own_git import GitPlace
 from .paths import (
     account_home,
     check_workspace_root,
@@ -68,6 +69,7 @@ from .policy_session import (
     check_harness_outside_workspace,
     is_headless,
     prepare_policy_session,
+    resumes_conversation,
 )
 from .probe_session import PLANT_DIRS, HttpsReachability, ScriptedProbeRunner, planted_file
 from .probe_stream import collect_stream
@@ -96,6 +98,7 @@ from .profile import (
     opened_directories,
     read_only_notice,
     select_profile,
+    unmarked_tools_notices,
     writable_directories,
 )
 from .proxy_session import (
@@ -111,7 +114,12 @@ from .sandbox_exec import DEFAULT_TIMEOUT_S, ExecResult, exec_command, run_in_sa
 from .scripted_model import ScriptedModel
 from .session_report import SessionFacts, build_report, check_report_path, write_report
 from .session_temp import SessionTemp, orderly_stop, session_temp, session_temp_reads
-from .settings import compute_digests, write_session_files
+from .settings import (
+    closed_to_commands,
+    compute_digests,
+    render_settings,
+    write_session_files,
+)
 from .system_reads import (
     closed_path_entries,
     closed_programs,
@@ -651,6 +659,8 @@ def _print_report(
     notice = read_only_notice(select_profile(loaded.manifest, profile_name), profile_name)
     if notice is not None:
         say(notice, stream)
+    for line in unmarked_tools_notices(select_profile(loaded.manifest, profile_name)):
+        say(line, stream)
     for line in notices:
         say(line, stream)
     limits = profile.expansion.unenforced_for_new_files
@@ -757,6 +767,15 @@ def _installed(
     return _Installed(claude=claude, loaded=loaded, profile=profile)
 
 
+def _git_is_closed(profile: SandboxProfile, git_place: GitPlace) -> bool:
+    """Read from the settings the session gets, so it follows when the profile opens them."""
+    settings = render_settings(profile)
+    return all(
+        closed_to_commands(settings, directory)
+        for directory in (git_place.git_dir, git_place.common_dir)
+    )
+
+
 def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFacts) -> int:
     if deps.locate_claude is None:
         say("crossguard harness run: no claude locator is configured", deps.stderr)
@@ -809,7 +828,7 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFact
         gitleaks_path = find_executable("gitleaks", path_env=path_env, workspace=where.workspace)
         gh_path = find_executable("gh", path_env=path_env, workspace=where.workspace)
         docker_path = find_executable("docker", path_env=path_env, workspace=where.workspace)
-        git_dirs = resolve_git_dirs(where.workspace, environ=deps.environ)
+        git_place = find_git_place(where.workspace, environ=deps.environ)
         mode = PolicyMode.AUDIT_ONLY if args.audit_only else PolicyMode.ENFORCE
         token = new_root_session()
         ensure_private_dir(where.home)
@@ -827,7 +846,10 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFact
                 policy_dir=policy_dir,
                 opa_path=opa_path,
                 git_path=git_path,
+                git_place=git_place,
                 python=deps.python,
+                resumed=resumes_conversation(passthrough),
+                git_is_closed=_git_is_closed(profile, git_place),
             )
             session_dir = policy.pdp_config.session_dir
             proxy = prepare_proxy_session(
@@ -839,8 +861,9 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFact
                 root_session=token,
                 user_home=where.user_home,
                 harness_home=where.home,
-                git_dir=git_dirs.git_dir,
-                git_common_dir=git_dirs.common_dir,
+                git_dir=git_place.git_dir,
+                git_common_dir=git_place.common_dir,
+                git_place=git_place,
                 git_path=git_path,
                 gitleaks_path=gitleaks_path,
                 gh_path=gh_path,

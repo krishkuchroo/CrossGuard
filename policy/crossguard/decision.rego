@@ -30,11 +30,16 @@ well_formed if {
 	is_object(input.session)
 	is_boolean(input.session.tainted)
 	is_array(input.session.labels)
+	is_array(input.session.outside_before)
+	is_object(input.call)
+	is_boolean(input.call.harmless)
+	is_string(input.call.settled)
 	is_object(input.profile)
 	every key in ["push_remotes", "protected_branches", "pr_base_repositories", "egress_allowlist"] {
 		is_array(input.profile[key])
 	}
 	is_object(input.profile.mcp_servers)
+	is_object(input.profile.mcp_asks_first)
 	is_boolean(input.headless)
 }
 
@@ -43,7 +48,7 @@ default decision := {
 	"decision": "deny",
 	"rule_id": "policy.default_deny",
 	"reason": "the policy document does not have the expected shape",
-	"would_change_if": "the caller sent a document with request, session, profile and headless",
+	"would_change_if": "the caller sent a document with request, session, call, profile and headless",
 }
 
 decision := pick("deny", denies) if {

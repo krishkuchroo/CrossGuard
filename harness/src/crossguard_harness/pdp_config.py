@@ -47,6 +47,8 @@ class PdpConfig(HarnessModel):
     secret_paths: tuple[str, ...] = ()
     protected_files: tuple[str, ...] = ()
     profile_facts: ProfileFacts = Field(default_factory=ProfileFacts)
+    resumed: bool = False
+    """The arguments ask for an earlier conversation."""
 
     @model_validator(mode="after")
     def _absolute_paths(self) -> Self:

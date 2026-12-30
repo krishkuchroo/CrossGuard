@@ -13,6 +13,7 @@ import re
 import threading
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import cast
 
 from .paths import append_private_line
 
@@ -60,7 +61,12 @@ def refused_by_proxy(rule_id: str, event_id: object = None) -> CallFact:
 
 def tool_use_id(params: Mapping[str, object]) -> str | None:
     meta = params.get("_meta")
-    value: object = meta.get(TOOL_USE_ID_KEY) if isinstance(meta, dict) else None  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+    if not isinstance(meta, dict):
+        return None
+    return valid_call_id(cast("dict[str, object]", meta).get(TOOL_USE_ID_KEY))
+
+
+def valid_call_id(value: object) -> str | None:
     return value if isinstance(value, str) and _TOOL_USE_ID.fullmatch(value) else None
 
 

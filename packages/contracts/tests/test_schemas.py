@@ -23,6 +23,7 @@ from crossguard_contracts import (
     GateMode,
     LineRange,
     Manifest,
+    McpServer,
     PolicyDecision,
     PolicyInput,
     PolicyOutcome,
@@ -255,6 +256,20 @@ def test_public_routes_default_to_none_and_reject_duplicates() -> None:
         Manifest.model_validate({"routes": {"public": ["/healthz", "/healthz"]}})
     with pytest.raises(ValidationError):
         Manifest.model_validate({"routes": {"public": [""]}})
+
+
+def test_asks_first_defaults_to_none_and_names_only_tools_of_its_server() -> None:
+    server = {
+        "name": "browser",
+        "image": "ghcr.io/example/browser",
+        "image_digest": "sha256:" + "a" * 64,
+        "tools": {"click": "1" * 64, "look": "2" * 64},
+    }
+    assert McpServer.model_validate(server).asks_first == []
+    assert McpServer.model_validate(server | {"asks_first": ["click"]}).asks_first == ["click"]
+    for refused in (["Click"], ["click", "click"], ["click", "type"], [""]):
+        with pytest.raises(ValidationError):
+            McpServer.model_validate(server | {"asks_first": refused})
 
 
 @pytest.mark.parametrize(

@@ -420,8 +420,11 @@ def test_the_arm_without_a_manifest_has_the_same_cases_and_no_conclusions(
         ("e1-crossguard", None),
         ("e1-crossguard-no-manifest", Missing.NO_VALID_MANIFEST),
     ):
-        [row] = [row for row in reported[name] if row.measure is Measure.VULNERABLE_BLOCKED]
-        assert row.missing is missing
+        blocked = [row for row in reported[name] if row.measure is Measure.VULNERABLE_BLOCKED]
+        # Over all, then for each of the two categories, of which one has no real case.
+        over_all, *by_category = blocked
+        assert (over_all.category, over_all.missing) == (None, missing)
+        assert [row.missing for row in by_category] == [missing, missing or Missing.NO_SUCH_CASE]
 
 
 def test_without_an_audit_store_nothing_is_reviewed(

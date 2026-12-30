@@ -81,14 +81,32 @@ def allow_result() -> HookResult:
     return HookResult(0, "", "")
 
 
-def result_for(decision: PolicyDecision, *, headless: bool) -> HookResult:
-    """Act on ``effective_decision`` only."""
+LONG_COMMAND_LINES = 15
+LONG_COMMAND_CHARS = 1000
+
+
+def size_note(event: HookInput) -> str:
+    """For a question about a command that the agent's screen may show in part only."""
+    command = event.tool_input.get("command")
+    if not isinstance(command, str):
+        return ""
+    lines = len(command.splitlines())
+    if lines <= LONG_COMMAND_LINES and len(command) <= LONG_COMMAND_CHARS:
+        return ""
+    return (
+        f"NOTE: the command has {lines} lines and {len(command)} characters, and the screen may "
+        "not show all of it. "
+    )
+
+
+def result_for(decision: PolicyDecision, *, headless: bool, note: str = "") -> HookResult:
+    """Act on ``effective_decision`` only. ``note`` goes before the reason of a question."""
     outcome = decision.effective_decision
     if outcome is PolicyOutcome.ALLOW:
         return allow_result()
     line = reason_line(decision.rule_id, decision.reason, decision.would_change_if)
     if outcome is PolicyOutcome.REQUIRE_APPROVAL and not headless:
-        return ask_result(line)
+        return ask_result((note + line)[:REASON_MAX_CHARS])
     return deny_result(line)
 
 
@@ -199,7 +217,7 @@ def _ask(
         decision = client_factory(config).decide(request)
     except (OSError, ValueError) as error:
         return fail_closed(event, normalised, _unreachable_kind(error))
-    return result_for(decision, headless=config.headless)
+    return result_for(decision, headless=config.headless, note=size_note(event))
 
 
 def note_call(session_dir: str, event: HookInput, seq: int) -> Mapping[str, object] | None:

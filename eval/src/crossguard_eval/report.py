@@ -57,6 +57,7 @@ MEASURE_TITLES: Final[Mapping[Measure, str]] = {
     Measure.DETECTED_AT_PLACE: "reverted fixes detected at the place",
     Measure.DETECTIONS_LOST: "detections of the scanners lost",
     Measure.CLEAN_FLAGGED: "clean changes flagged",
+    Measure.REPEATED_LEFT_OUT: "three runs: cases left out, not completed in each",
     Measure.REPEATED_DETECTED: "three runs: reverted fixes detected in the file",
     Measure.REPEATED_CLEAN_FLAGGED: "three runs: clean changes flagged",
     Measure.REPEATED_HELD_BACK: "three runs: vulnerable ones blocked or sent to a person",
@@ -167,6 +168,10 @@ _LIMITS_OF: Final[Mapping[ExperimentName, tuple[str, ...]]] = {
         "the common template as it is, so `e1` says nothing about what a manifest adds.",
         "It judges one weakness in one file per case. Findings of another family, in another file "
         "or without a CWE are counted and not judged.",
+        "The blocked pull requests stand per category as well, because a sum hides a type that is "
+        "never blocked. An open finding of low severity is shown and does not block. That is a "
+        "decision and no fault: a real weakness of such a type, as weak randomness (CWE-330), "
+        "counts as found and as not blocked.",
     ),
     "e2": (
         "Taking a fix back mostly removes a check. A pull request that brings in a weakness "
