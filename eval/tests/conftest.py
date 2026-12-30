@@ -783,11 +783,17 @@ def run_script(tmp_path: Path, e1_cases: MakeE1Cases, make_scripted: MakeScripte
         answer: Callable[[int, PullRequestMaterial], Review],
         *,
         selected: int | None = None,
+        categories: Sequence[str] = (),
         **identity: Any,
     ) -> StoredRun:
         numbered = list(enumerate(vulnerable, start=1))
         if experiment == "e1":
-            cases = e1_cases([(number, "alpha", real, 89) for number, real in numbered])
+            cases = e1_cases(
+                [
+                    (number, categories[number - 1] if categories else "alpha", real, 89)
+                    for number, real in numbered
+                ]
+            )
         else:
             planned = tuple(_e2_case(number, each) for number, each in numbered)
             cases = ExperimentCases("e2", "cve", "a" * 40, planned)

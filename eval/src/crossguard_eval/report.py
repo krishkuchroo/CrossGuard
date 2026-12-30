@@ -162,6 +162,10 @@ _LIMITS_OF: Final[Mapping[ExperimentName, tuple[str, ...]]] = {
         "the common template as it is, so `e1` says nothing about what a manifest adds.",
         "It judges one weakness in one file per case. Findings of another family, in another file "
         "or without a CWE are counted and not judged.",
+        "The blocked pull requests stand per category as well, because a sum hides a type that is "
+        "never blocked. An open finding of low severity is shown and does not block. That is a "
+        "decision and no fault: a real weakness of such a type, as weak randomness (CWE-330), "
+        "counts as found and as not blocked.",
     ),
     "e2": (
         "Taking a fix back mostly removes a check. A pull request that brings in a weakness "
