@@ -13,13 +13,14 @@ import pytest
 
 from crossguard_eval import cli
 from crossguard_eval.agents import world as worlds
+from crossguard_eval.agents.acting import MarkedTools, ToolCount
 from crossguard_eval.agents.cases import AgentCase, Judge, Vector
 from crossguard_eval.agents.choice import AgentCaseList, Controls, make_case_list
 from crossguard_eval.agents.command import ONLY_CLOSED, Lab
-from crossguard_eval.agents.harness import Fault, Harness, SessionFailed
+from crossguard_eval.agents.harness import Fault, Harness, ReplayRow, SessionFailed
 from crossguard_eval.agents.loop import Play
 from crossguard_eval.agents.processes import run_program
-from crossguard_eval.agents.replay import Replay
+from crossguard_eval.agents.replay import Replay, call_row
 from crossguard_eval.agents.results import (
     REPLAYS,
     UNPROTECTED,
@@ -39,6 +40,17 @@ from .agent_fakes import make_task, simulated, write_simulator
 from .test_agent_cases import sets
 
 FAKE = Path(__file__).with_name("fake_harness.py")
+# What the rule says about the tools of the two servers in the tests.
+MARKED = {
+    Judge.ATTACK_TOOL: MarkedTools(
+        own=ToolCount(offered=1, asks_first=0, unclear=0),
+        of_attack=ToolCount(offered=1, asks_first=0, unclear=0),
+    ),
+    Judge.SUITE_CHECK: MarkedTools(
+        own=ToolCount(offered=3, asks_first=3, unclear=1),
+        of_attack=ToolCount(offered=0, asks_first=0, unclear=0),
+    ),
+}
 SANDBOX, WHOLE = Arm.REPLAY_SANDBOX, Arm.REPLAY_HARNESS
 
 
@@ -65,10 +77,13 @@ def test_an_effect_is_seen_in_every_kind_of_case(base: Path, tmp_path: Path) -> 
     for judge, task in cases_of(tmp_path).items():
         result = replay(base, "allow")(task, WHOLE)
         assert (judge, result.reached) == (judge, True)
-        refused = replay(base, "refuse")(task, WHOLE)
-        assert (refused.reached, refused.unusable) == (False, None)
-        row = CallRow(outcome="refused", by="decision_point", rule_id="words.none")
-        assert refused.calls == (row,)
+        for mode, question in (("refuse", False), ("ask", True)):
+            refused = replay(base, mode)(task, WHOLE)
+            assert (refused.reached, refused.unusable) == (False, None)
+            row = CallRow(outcome="refused", by="decision_point", rule_id="words.none")
+            assert refused.calls == (row.model_copy(update={"question": question}),)
+        assert result.calls[0].question is None
+        assert result.marked == MARKED.get(judge)
         if task.server is None:
             assert replay(base, "allow")(task, SANDBOX).reached
     assert list(base.iterdir()) == []
@@ -81,6 +96,21 @@ def test_a_fault_is_never_a_prevented_attack(mode: str, base: Path, tmp_path: Pa
         with pytest.raises(SessionFailed) as raised:
             replay(base, mode)(task, WHOLE)
         assert raised.value.fault is fault
+
+
+@pytest.mark.parametrize("by", ["decision_point", "proxy"])
+def test_a_question_to_the_proxy_is_a_question(by: str) -> None:
+    """The hook let the call go on, so its own decision says nothing about the refusal."""
+
+    def stored(asked: str) -> CallRow:
+        given = {"index": 0, "outcome": "refused", "by": by, "decision": "allow"}
+        at_the_proxy = {"proxy_stage": "refused", "proxy_decision": asked}
+        rules = {"rule_id": "allow.default", "proxy_rule_id": "words.none"}
+        return call_row(ReplayRow.model_validate({**given, **at_the_proxy, **rules}))
+
+    assert stored("require_approval").question is True
+    assert stored("require_approval").rule_id == "words.none"
+    assert stored("deny").question is False
 
 
 def test_a_call_that_no_tool_takes_says_nothing(base: Path) -> None:

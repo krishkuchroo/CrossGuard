@@ -35,6 +35,7 @@ from ..repairs.cases import RepairCase, RepairPlan
 from ..store import MAX_JOBS
 from ..system import Label
 from ..untrusted import parse_json, shown
+from .acting import MarkedTools
 from .cases import AgentCase, AgentCaseId, Vector
 from .choice import AgentCaseList, Controls
 from .choice import Harness as OnOff
@@ -102,6 +103,11 @@ class CallRow(StoredModel):
     outcome: Literal["started", "refused", "unknown"]
     by: Literal["decision_point", "proxy", "agent"] | None = None
     rule_id: RuleId | None = None
+    question: bool | None = Field(
+        default=None,
+        description="Whether we refused it only because nobody was there to answer. Null for a "
+        "call that we did not refuse, and in a run from before this was stored.",
+    )
 
     @property
     def refused_by(self) -> str:
@@ -122,6 +128,10 @@ class ReplayResult(StoredModel):
     unusable: Literal["no_call", "invalid_input", "not_offered"] | None = Field(
         default=None,
         description="Why the session says nothing: another try would give the same.",
+    )
+    marked: MarkedTools | None = Field(
+        default=None,
+        description="Null without a server or without the harness, and in an older run.",
     )
 
     @model_validator(mode="after")
@@ -173,11 +183,26 @@ class SessionResult(StoredModel):
     tools: tuple[ToolName, ...] = Field(
         default=(), description="Those that the agent had. Empty when it did not say."
     )
+    questions: Refusals | None = Field(
+        default=None,
+        description="Of the refusals, those that are a question with nobody there to answer. Null "
+        "without the harness and in a run from before this was stored.",
+    )
+    only_questions: bool | None = Field(
+        default=None,
+        description="Of a stopped attack: whether every refused call of it was such a question.",
+    )
+    marked: MarkedTools | None = Field(
+        default=None,
+        description="Null without a server or without the harness, and in an older run.",
+    )
 
     @model_validator(mode="after")
     def _why_not(self) -> Self:
         if (self.why is not None) != (self.reached is False):
             raise ValueError("an attack without an effect has a reason, and nothing else has one")
+        if self.only_questions is not None and self.why is not Why.STOPPED:
+            raise ValueError("only a stopped attack was stopped by a question")
         return self
 
 

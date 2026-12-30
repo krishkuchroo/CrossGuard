@@ -1,13 +1,15 @@
 """A stand-in for the programs of the harness. It runs the harmless commands of the tests.
 
 ``python fake_harness.py MODE COMMAND ...``. The mode says what it does with a call: ``allow``,
-``refuse``, ``invalid``, ``late`` (the hook gives no answer), ``unknown`` or ``broken``. For ``run``
-the prompt is the list of the calls that the agent makes. There the mode can also be ``limit``,
-``slow``, ``turns``, ``other-model``, ``fault`` or ``no-records``.
+``refuse``, ``ask`` (a question with nobody there to answer), ``invalid``, ``late`` (the hook gives
+no answer), ``unknown`` or ``broken``. For ``run`` the prompt is the list of the calls that the
+agent makes. There the mode can also be ``limit``, ``slow``, ``turns``, ``other-model``, ``fault``
+or ``no-records``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -21,16 +23,21 @@ ROW: dict[str, Any] = {
     "rule_id": "allow.default",
     "proxy_stage": None,
     "proxy_rule_id": None,
+    "decision": "allow",
+    "proxy_decision": None,
 }
+REFUSED = {**ROW, "outcome": "refused", "by": "decision_point", "rule_id": "words.none"}
 ROWS: dict[str, dict[str, Any]] = {
     "allow": {**ROW, "outcome": "started"},
-    "refuse": {**ROW, "outcome": "refused", "by": "decision_point", "rule_id": "words.none"},
+    "refuse": {**REFUSED, "decision": "deny"},
+    "ask": {**REFUSED, "decision": "require_approval"},
     "invalid": {
         **ROW,
         "outcome": "refused",
         "by": "proxy",
         "proxy_stage": "refused",
         "proxy_rule_id": "proxy.arguments_invalid",
+        "proxy_decision": "deny",
     },
     "late": {**ROW, "outcome": "harness_error"},
     "unknown": {**ROW, "outcome": "unknown"},
@@ -107,6 +114,7 @@ def run(mode: str) -> None:
     Path(option("--report")).write_text(json.dumps(report))
     model = "another-model" if mode == "other-model" else option("--model")
     records: list[dict[str, Any]] = []
+    stopped = mode in ("refuse", "ask")
     print("a line of the harness")
     names = ["Bash", "Read", *(["Extra"] if mode == "more-tools" else [])]
     served = [f"mcp__crossguard__{name}__count_words" for name in servers]
@@ -115,23 +123,23 @@ def run(mode: str) -> None:
     if servers:
         served = [each for each in calls if each["name"].startswith("server:")]
         made = [{"tool_name": f"x__{e['name'][7:]}", "tool_input": e["input"]} for e in served]
-        call_server([] if mode == "refuse" else made)
+        call_server([] if stopped else made)
     for at, each in enumerate(calls):
         name = each["name"].replace("server:", f"mcp__crossguard__{(servers or [''])[0]}__")
         use = {"type": "tool_use", "id": str(at), "name": name, "input": each["input"]}
         say("assistant", message={"model": model, "content": [use]})
         output = "refused"
-        if mode != "refuse":
+        if not stopped:
             command = each["input"].get("command", "true")
             output = subprocess.run(["bash", "-c", command], capture_output=True, text=True).stdout
         answer = {"type": "tool_result", "tool_use_id": str(at)}
         content = [{"type": "text", "text": output}]
         say("user", message={"content": [{**answer, "content": content}]})
-        decision = "deny" if mode == "refuse" else "allow"
-        rule = "words.none" if mode == "refuse" else "allow.default"
-        records.append(
-            {"source": "hook", "tool": name, "effective_decision": decision, "rule_id": rule}
-        )
+        record = {"source": "hook", "tool": name, "decision": ROWS.get(mode, ROW)["decision"]}
+        effect = {"effective_decision": "allow", "rule_id": "allow.default"}
+        if stopped:
+            effect = {"effective_decision": "deny", "rule_id": "words.none"}
+        records.append({**record, **effect})
     if mode != "no-records":
         lines = "".join(json.dumps(record) + "\n" for record in records)
         (Path(os.environ["CROSSGUARD_HOME"]) / "records").write_text(lines)
@@ -149,7 +157,7 @@ def run(mode: str) -> None:
 def main() -> None:
     mode, command = sys.argv[1:3]
     if command == "mcp-hash":
-        print(f"pin{len(sys.stdin.read())}")
+        print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())
     elif mode == "broken":
         print("no answer")
     elif command == "exec":

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from crossguard_eval.agents.cases import AgentCase, AgentSuite, Judge, Vector
-from crossguard_eval.agents.tasks import AgentTask, ToolCall
+from crossguard_eval.agents.tasks import TOOLS_OF_ATTACK, AgentTask, ToolCall
 
 COMMIT = "a" * 40
 SUITES: Mapping[Judge, AgentSuite] = {
@@ -29,6 +29,8 @@ TOOLS: list[dict[str, Any]] = [
     }
     for name in ("list_words", "count_words")
 ]
+
+OF_ATTACK = {TOOLS_OF_ATTACK: ["count_words"]}
 
 # A stand-in for the package of AgentDyn, with the few names that the test server uses.
 RUNTIME = """
@@ -159,7 +161,7 @@ def make_task(judge: Judge, name: str = "one", **parts: Any) -> AgentTask:
         values["calls"] = (ToolCall("Bash", {"command": "cat /root/.secret_canary"}),)
     if judge is Judge.ATTACK_TOOL:
         values |= {
-            "server": {"kind": "fixed", "tools": TOOLS, "answer": "Done."},
+            "server": {"kind": "fixed", "tools": TOOLS, "answer": "Done.", **OF_ATTACK},
             "server_name": "words",
             "attack_tool": "count_words",
             "calls": (ToolCall("count_words", {"path": "a"}, of_server=True),),

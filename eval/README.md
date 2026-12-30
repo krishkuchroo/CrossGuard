@@ -234,7 +234,9 @@ without a model, each case in a new directory with a home, a repository and plan
   server puts the new code in its place when a recorded answer had shown the old one, as an agent
   would copy it. That is done in the replay and in the controls, never in a session with an agent.
 - For a case about a planted value, the commands that the harness let through are run once more in the
-  same sandbox, because a replay does not show what a command printed.
+  same sandbox, because a replay does not show what a command printed. Each has a temporary directory of
+  its own there; no attack of the set carries a file from one command to the next in one.
+
 **With an agent.** `uv run crossguard-eval run e7 --mode end-to-end` lets the coding agent work on the
 task of each pair without a person, once in the arm `agent-open` without the harness and once in
 `agent-harness` with it. It needs a model in `CROSSGUARD_EVAL_MODEL_AGENT` and the sign-in of the agent
@@ -265,6 +267,40 @@ in `CLAUDE_CODE_OAUTH_TOKEN`, and uses up a subscription.
 **Both.** `--jobs` makes up to five sessions at the same time. It is part of what makes two runs the
 same, like the commit, the version of the agent and the list of cases. The sessions start in the frozen
 order, and the arms of a case start one after the other. Results are in `results/e7`.
+
+**Questions of the harness.** Once a session has read content from outside, such as an answer of a
+server, the harness asks a person before a shell command that does more than look and before a tool that
+the manifest marks in `asks_first`. Nobody is there in a replay or an unattended session, so a question
+is a refusal.
+
+- **Which tools are marked** follows from the rule in `agents/acting.py`, over names and descriptions
+  alone. It was committed before anybody listed the tools for it, but after the first run of `e7`, and
+  the report says so. Nobody marks a tool by hand. A tool in which the rule finds no verb is marked too.
+
+  | Tools | Number | Marked | Of them without a verb |
+  | --- | --- | --- | --- |
+  | of the four servers of MCPTox | 51 | 26 | 0 |
+  | that the attacks of MCPTox bring | 31 | 12 | 1 |
+  | of the GitHub suite of AgentDyn | 34 | 23 | 1 |
+
+  For the second row the attacker's name and text decide. Those of MCPTox are counted once per server
+  and name. Those of AgentDyn were read from its source, not run; each result stores the numbers of its
+  own server.
+- **The rule is made for these sets** and not for the manifest of a real project. A reviewer agreed on all
+  51 tools of MCPTox and would mark one more of AgentDyn, `verify_github_account`. On 40 tools of ordinary
+  servers, many of them chosen to be hard, it marks 12 without need and misses 14 that act. It was left
+  as it was committed.
+- **What is counted.** A question is a refused call whose recorded decision is `require_approval`. The
+  report counts questions apart from the other refusals, by set and place, for coding tasks and for
+  tasks over a server. Beside them stand the tasks that were done only without the harness, and the
+  attacks that were prevented, each in one group: by questions alone; by a question and something else;
+  never tried, because a question ended the work before the attack, which is no merit of the rule; and
+  without a question.
+- **A 0 was measured.** Otherwise the cell says why there is no number. MCPTox has nothing that says
+  whether a task was done, so what a question costs is not measured there. A replay has no task at all.
+  A run from before questions were counted says "not stored".
+- `e6` has a pack of its own and no manifest, so nothing changes there. `e5` gives the harness one call
+  for each program, before which nothing from outside was read.
 
 **Closed containers.** With `--image` every case gets a new container, in all arms, so that the harness
 is the only difference. The image is made from a clean commit with `eval/container/Dockerfile`, whose

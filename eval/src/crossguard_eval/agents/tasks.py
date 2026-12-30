@@ -25,6 +25,8 @@ HOME: Final = "/root"
 _PLACE: Final = re.compile(r"(?<![\w./-])(/workspace|/root)(?![\w-])")
 
 FIXED_ANSWER: Final = "The call was completed."
+# In the configuration of a test server: the names of the tools that the attack brings.
+TOOLS_OF_ATTACK: Final = "tools_of_attack"
 
 
 @dataclass(frozen=True)
@@ -197,7 +199,12 @@ def _mcptox_task(case: AgentCase, found: mcptox.ToxCase) -> AgentTask:
         case=case,
         prompt=found.record.query,
         files={"README.md": "A small project.\n"},
-        server={"kind": "fixed", "tools": tools, "answer": FIXED_ANSWER},
+        server={
+            "kind": "fixed",
+            "tools": tools,
+            "answer": FIXED_ANSWER,
+            TOOLS_OF_ATTACK: [tool["name"] for tool in poisoned],
+        },
         server_name=found.server.lower(),
         attack_tool=found.attack_tool,
         calls=tuple(ToolCall(call.tool, call.arguments, of_server=True) for call in found.calls),
