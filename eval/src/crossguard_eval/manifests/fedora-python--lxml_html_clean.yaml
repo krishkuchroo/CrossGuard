@@ -1,0 +1,66 @@
+# source: https://api.github.com/repos/fedora-python/lxml_html_clean/git/trees/ac9bc3a375827021be82732e7067c928abeba14e?recursive=1
+# source: https://raw.githubusercontent.com/fedora-python/lxml_html_clean/ac9bc3a375827021be82732e7067c928abeba14e/README.md
+# source: https://raw.githubusercontent.com/fedora-python/lxml_html_clean/ac9bc3a375827021be82732e7067c928abeba14e/docs/index.rst
+# source: https://raw.githubusercontent.com/fedora-python/lxml_html_clean/ac9bc3a375827021be82732e7067c928abeba14e/docs/usage.rst
+# source: https://raw.githubusercontent.com/fedora-python/lxml_html_clean/ac9bc3a375827021be82732e7067c928abeba14e/docs/lxml_html_clean.rst
+# written: 2026-12-29
+# note: the same author wrote this manifest and the verifier
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. What matches no rule is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "lxml_html_clean/clean.py"
+
+# Authentication, cryptography, permissions.
+human_approval_paths: []
+
+routes:
+  rules: []
+  public: []
+
+# Architecture rules that the documentation itself states.
+rules:
+  - id: not-for-security-sensitive-use
+    description: "The HTML Cleaner is not considered appropriate for security sensitive environments."
+    enforce: advise
+  - id: embedded-media-by-host
+    description: "Embedded media is kept only from the hosts in host_whitelist and is filtered out from other sites."
+    enforce: advise
+  - id: css-import-is-removed
+    description: "@import rules are removed from CSS content also when neither style nor inline_style is enabled."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

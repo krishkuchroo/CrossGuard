@@ -1,0 +1,69 @@
+# source: https://api.github.com/repos/tox-dev/filelock/git/trees/c427c56c6df5f95f5cf0ff9c075f76a775df1a0d?recursive=1
+# source: https://raw.githubusercontent.com/tox-dev/filelock/c427c56c6df5f95f5cf0ff9c075f76a775df1a0d/README.md
+# source: https://raw.githubusercontent.com/tox-dev/filelock/c427c56c6df5f95f5cf0ff9c075f76a775df1a0d/docs/index.rst
+# source: https://raw.githubusercontent.com/tox-dev/filelock/c427c56c6df5f95f5cf0ff9c075f76a775df1a0d/docs/concepts.rst
+# source: https://raw.githubusercontent.com/tox-dev/filelock/c427c56c6df5f95f5cf0ff9c075f76a775df1a0d/docs/how-to.rst
+# written: 2026-12-29
+# note: the same author wrote this manifest and the verifier
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. What matches no rule is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+  - pattern: "tasks/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "src/filelock/_strict.py"
+  - "src/filelock/_read_write.py"
+
+# Authentication, cryptography, permissions.
+human_approval_paths: []
+
+routes:
+  rules: []
+  public: []
+
+# Architecture rules that the documentation itself states.
+rules:
+  - id: strict-participants-use-strict-locks
+    description: "Every participant of a strict lock must use StrictSoftFileLock or AsyncStrictSoftFileLock."
+    enforce: block
+  - id: strict-locks-do-not-infer-death
+    description: "A strict lock does not infer that an owner died; an orphaned, damaged or newer claim blocks entry."
+    enforce: advise
+  - id: native-lock-file-remains
+    description: "On Unix the lock file remains after release, so that contenders do not coordinate through different inodes."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

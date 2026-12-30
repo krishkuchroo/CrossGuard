@@ -1,0 +1,62 @@
+# source: https://api.github.com/repos/python-semver/python-semver/git/trees/a4b7d337b1eb699ad4bad532a4b3fc68f8ec2408?recursive=1
+# source: https://raw.githubusercontent.com/python-semver/python-semver/a4b7d337b1eb699ad4bad532a4b3fc68f8ec2408/README.rst
+# source: https://raw.githubusercontent.com/python-semver/python-semver/a4b7d337b1eb699ad4bad532a4b3fc68f8ec2408/docs/api.rst
+# source: https://raw.githubusercontent.com/python-semver/python-semver/a4b7d337b1eb699ad4bad532a4b3fc68f8ec2408/docs/usage/check-valid-semver-version.rst
+# source: https://raw.githubusercontent.com/python-semver/python-semver/a4b7d337b1eb699ad4bad532a4b3fc68f8ec2408/docs/usage/parse-version-string.rst
+# written: 2026-12-29
+# note: the same author wrote this manifest and the verifier
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. What matches no rule is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths: []
+
+# Authentication, cryptography, permissions.
+human_approval_paths: []
+
+routes:
+  rules: []
+  public: []
+
+# Architecture rules that the documentation itself states.
+rules:
+  - id: parse-follows-the-specification
+    description: "By default a version string has to follow the semver specification; only optional_minor_and_patch=True allows missing parts."
+    enforce: advise
+  - id: bump-returns-a-new-version
+    description: "The bump functions leave the original object untouched and return a new Version."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

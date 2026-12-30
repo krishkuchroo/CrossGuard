@@ -1,0 +1,73 @@
+# source: https://api.github.com/repos/pdm-project/pdm/git/trees/c7e0cd571bfedc16bd80c7a116afe6569550da17?recursive=1
+# source: https://raw.githubusercontent.com/pdm-project/pdm/c7e0cd571bfedc16bd80c7a116afe6569550da17/README.md
+# source: https://raw.githubusercontent.com/pdm-project/pdm/c7e0cd571bfedc16bd80c7a116afe6569550da17/docs/usage/config.md
+# source: https://raw.githubusercontent.com/pdm-project/pdm/c7e0cd571bfedc16bd80c7a116afe6569550da17/docs/usage/lockfile.md
+# source: https://raw.githubusercontent.com/pdm-project/pdm/c7e0cd571bfedc16bd80c7a116afe6569550da17/docs/usage/publish.md
+# written: 2026-12-29
+# note: the same author wrote this manifest and the verifier
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. What matches no rule is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+  - pattern: "tasks/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "src/pdm/models/auth.py"
+  - "src/pdm/models/session.py"
+  - "src/pdm/project/config.py"
+  - "src/pdm/cli/commands/publish/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "src/pdm/models/auth.py"
+  - "src/pdm/cli/commands/publish/**"
+
+routes:
+  rules: []
+  public: []
+
+# Architecture rules that the documentation itself states.
+rules:
+  - id: passwords-go-to-keyring
+    description: "When keyring is available, passwords are stored in and read from the keyring instead of the config file."
+    enforce: advise
+  - id: frozen-lockfile-is-not-written
+    description: "With --frozen-lockfile the lock file is not written."
+    enforce: advise
+  - id: lock-file-records-hashes
+    description: "The lock file contains the file names and hashes of the packages."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

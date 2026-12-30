@@ -140,7 +140,6 @@ def test_every_project_of_the_cve_set_has_a_manifest() -> None:
     manifests_for((entry.repo for entry in selection.cases), default_manifests_dir())
 
 
-@pytest.mark.xfail(strict=True, reason="somebody who does not see the advisories writes them")
 def test_every_project_of_the_set_after_the_cutoff_has_a_manifest() -> None:
     selection = load_lock(suite=AFTER_CUTOFF).selection
     assert selection is not None

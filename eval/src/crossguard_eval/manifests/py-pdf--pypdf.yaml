@@ -1,0 +1,75 @@
+# source: https://api.github.com/repos/py-pdf/pypdf/git/trees/7b6722efae9aac10d6e34c42e53eb3dafb11e8b4?recursive=1
+# source: https://raw.githubusercontent.com/py-pdf/pypdf/7b6722efae9aac10d6e34c42e53eb3dafb11e8b4/README.md
+# source: https://raw.githubusercontent.com/py-pdf/pypdf/7b6722efae9aac10d6e34c42e53eb3dafb11e8b4/docs/user/encryption-decryption.md
+# source: https://raw.githubusercontent.com/py-pdf/pypdf/7b6722efae9aac10d6e34c42e53eb3dafb11e8b4/docs/user/robustness.md
+# source: https://raw.githubusercontent.com/py-pdf/pypdf/7b6722efae9aac10d6e34c42e53eb3dafb11e8b4/docs/user/handle-attachments.md
+# source: https://raw.githubusercontent.com/py-pdf/pypdf/7b6722efae9aac10d6e34c42e53eb3dafb11e8b4/docs/dev/pypdf-parsing.md
+# source: https://raw.githubusercontent.com/py-pdf/pypdf/7b6722efae9aac10d6e34c42e53eb3dafb11e8b4/docs/dev/testing.md
+# written: 2026-12-29
+# note: the same author wrote this manifest and the verifier
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. What matches no rule is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+  - pattern: "resources/**"
+    surface: test
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "pypdf/_encryption.py"
+  - "pypdf/_crypt_providers/**"
+  - "pypdf/_reader.py"
+  - "pypdf/filters.py"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "pypdf/_encryption.py"
+  - "pypdf/_crypt_providers/**"
+
+routes:
+  rules: []
+  public: []
+
+# Architecture rules that the documentation itself states.
+rules:
+  - id: aes-instead-of-rc4
+    description: "RC4 is insecure and the default only for compatibility; AES algorithms should be used for encryption."
+    enforce: advise
+  - id: strict-raises
+    description: "With strict=True a PDF that does not follow the specification raises an exception; with strict=False a warning is logged."
+    enforce: advise
+  - id: attachment-names-are-foreign-input
+    description: "Attachment names can contain arbitrary characters and are to be sanitized before they are used to write to the disk."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

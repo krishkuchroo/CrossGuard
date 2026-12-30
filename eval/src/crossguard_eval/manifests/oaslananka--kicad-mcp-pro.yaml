@@ -1,0 +1,93 @@
+# source: https://api.github.com/repos/oaslananka/kicad-mcp-pro/git/trees/227cdb736d3c1272b61599379d4378bcfc0eea62?recursive=1
+# source: https://raw.githubusercontent.com/oaslananka/kicad-mcp-pro/227cdb736d3c1272b61599379d4378bcfc0eea62/README.md
+# source: https://raw.githubusercontent.com/oaslananka/kicad-mcp-pro/227cdb736d3c1272b61599379d4378bcfc0eea62/ARCHITECTURE.md
+# source: https://raw.githubusercontent.com/oaslananka/kicad-mcp-pro/227cdb736d3c1272b61599379d4378bcfc0eea62/apps/cloud/README.md
+# source: https://raw.githubusercontent.com/oaslananka/kicad-mcp-pro/227cdb736d3c1272b61599379d4378bcfc0eea62/docs/configuration.md
+# source: https://raw.githubusercontent.com/oaslananka/kicad-mcp-pro/227cdb736d3c1272b61599379d4378bcfc0eea62/docs/deployment/http-mode.md
+# source: https://raw.githubusercontent.com/oaslananka/kicad-mcp-pro/227cdb736d3c1272b61599379d4378bcfc0eea62/docs/explanation/architecture.md
+# written: 2026-12-29
+# note: the same author wrote this manifest and the verifier
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. What matches no rule is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+  - pattern: "test-fixtures/**"
+    surface: test
+  - pattern: "fuzz/**"
+    surface: test
+  - pattern: "apps/cloud/test/**"
+    surface: test
+  - pattern: "apps/cloud/bench/**"
+    surface: tooling
+  - pattern: "benchmarks/**"
+    surface: tooling
+  - pattern: "evals/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "src/kicad_mcp/server.py"
+  - "src/kicad_mcp/web/**"
+  - "src/kicad_mcp/wellknown.py"
+  - "src/kicad_mcp/discovery.py"
+  - "src/kicad_mcp/path_safety.py"
+  - "src/kicad_mcp/credentials/**"
+  - "src/kicad_mcp/cloud_*.py"
+  - "apps/cloud/src/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "src/kicad_mcp/credentials/**"
+  - "src/kicad_mcp/cloud_pair_keys.py"
+  - "apps/cloud/src/auth.ts"
+  - "apps/cloud/src/identity.ts"
+  - "apps/cloud/src/consent.ts"
+  - "apps/cloud/src/grants.ts"
+
+routes:
+  rules: []
+  public: []
+
+# Architecture rules that the documentation itself states.
+rules:
+  - id: workspace-root-contains-artifacts
+    description: "When KICAD_MCP_WORKSPACE_ROOT is set, project artifact reads and writes must stay under that root."
+    enforce: block
+  - id: no-plain-http-beyond-loopback
+    description: "A bearer token alone is not sufficient for a non-loopback HTTP bind; the server fails closed without an explicit HTTP boundary."
+    enforce: advise
+  - id: kicad-access-behind-the-adapter-seam
+    description: "Everything that can break when KiCad changes lives in the adapter seam; domain logic talks to its typed interfaces."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies: []
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []

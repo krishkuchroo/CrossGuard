@@ -1,0 +1,74 @@
+# source: https://api.github.com/repos/mvantellingen/python-zeep/git/trees/4c92cfafab8304f7200cad5a944ff0c0db936406?recursive=1
+# source: https://raw.githubusercontent.com/mvantellingen/python-zeep/4c92cfafab8304f7200cad5a944ff0c0db936406/README.md
+# source: https://raw.githubusercontent.com/mvantellingen/python-zeep/4c92cfafab8304f7200cad5a944ff0c0db936406/docs/api.rst
+# source: https://raw.githubusercontent.com/mvantellingen/python-zeep/4c92cfafab8304f7200cad5a944ff0c0db936406/docs/client.rst
+# source: https://raw.githubusercontent.com/mvantellingen/python-zeep/4c92cfafab8304f7200cad5a944ff0c0db936406/docs/internals_wsdl.rst
+# source: https://raw.githubusercontent.com/mvantellingen/python-zeep/4c92cfafab8304f7200cad5a944ff0c0db936406/docs/settings.rst
+# source: https://raw.githubusercontent.com/mvantellingen/python-zeep/4c92cfafab8304f7200cad5a944ff0c0db936406/docs/transport.rst
+# source: https://raw.githubusercontent.com/mvantellingen/python-zeep/4c92cfafab8304f7200cad5a944ff0c0db936406/docs/wsse.rst
+# written: 2026-12-29
+# note: the same author wrote this manifest and the verifier
+
+schema_version: "1"
+
+# Where tests, documentation, examples and tooling live. What matches no rule is production.
+surfaces:
+  - pattern: "tests/**"
+    surface: test
+  - pattern: "test/**"
+    surface: test
+  - pattern: "docs/**"
+    surface: docs
+  - pattern: "doc/**"
+    surface: docs
+  - pattern: "examples/**"
+    surface: docs
+  - pattern: "scripts/**"
+    surface: tooling
+  - pattern: "tools/**"
+    surface: tooling
+  - pattern: ".github/**"
+    surface: tooling
+  - pattern: "benchmark/**"
+    surface: tooling
+
+# Packages whose documented purpose is security-relevant.
+sensitive_paths:
+  - "src/zeep/wsse/**"
+  - "src/zeep/transports.py"
+  - "src/zeep/loader.py"
+  - "src/zeep/wsdl/**"
+
+# Authentication, cryptography, permissions.
+human_approval_paths:
+  - "src/zeep/wsse/**"
+
+routes:
+  rules: []
+  public: []
+
+# Architecture rules that the documentation itself states.
+rules:
+  - id: tls-verification-stays-on
+    description: "Disabling TLS verification is not recommended and should be done for testing purposes only."
+    enforce: advise
+  - id: connection-options-through-transport
+    description: "Cache, timeout and TLS verification are changed through an instance of the Transport class."
+    enforce: advise
+
+# Functions that the documentation names as the way to escape, sanitise or authenticate.
+trust_anchors:
+  trusted_sanitizers: []
+  auth_dependencies:
+    - "zeep.wsse.username.UsernameToken"
+    - "zeep.wsse.signature.Signature"
+
+# The defaults of the contract, the same for every project.
+gate:
+  mode: enforce
+  auto_dismiss:
+    low: [c1]
+    medium: [c1]
+    high: [c1, c2, c3]
+    critical: [c1, c2, c3]
+  waiver_approvers: []
