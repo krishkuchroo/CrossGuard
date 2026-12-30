@@ -266,6 +266,56 @@ What the code does today:
 - **Policy pack** (`policy/`, Rego, evaluated by `opa eval`): see `policy/README.md`. `opa` 1.x
   must be on `PATH`; `run` finds it only on entries outside the workspace.
 
+## The harness's own git
+
+The harness runs git in the workspace itself, outside the sandbox and with the rights of the person:
+
+| Who | Call | When |
+| --- | --- | --- |
+| launcher | `rev-parse` (three times), `symbolic-ref`, `cat-file blob` | `init`, `run`, `exec`, `replay`: where the repository is, and the manifest of the default branch |
+| hook | `config --list`, `status` | each `Read`, `Grep` and `Glob`: whether the file is tracked and unchanged |
+| proxy | `remote`, `remote get-url`, `rev-parse`, `cat-file -e`, `merge-base`, `log` (twice) | `git_push`, `git_fetch`, `open_pull_request` |
+| proxy, with the person's credentials | `ls-remote`, `fetch`, `push` | the same |
+
+Git starts programs that its settings name. No session can write `.git`, but a setting that is there already
+can name a script of the project (`filter.x.clean = sh tools/x.sh`) or include a file of the project, and
+those a session can write. So every one of these calls goes through `own_git.py`. It reads the settings right
+before the call and then:
+
+- **switches off**, by option or environment: file monitor, hooks, filters, pager, editor, signatures,
+  converters and external diffs, a look into submodules, clean-up in the background, redirects, and of the
+  repository's own settings its proxy, a disabled certificate check, `credential.helper`,
+  `core.sshCommand`, `core.askPass` and `remote.*.uploadpack` and `receivepack`. **The person's own helper, ssh
+  command, proxy and rules for addresses stay in use.**
+- **refuses**, with the reason: settings or objects that come from a directory of the project; a program or a
+  file for the connection that lies in the project, also when the person's own settings or variables name it; a
+  remote whose address is in the project, is not `https`, `http`, `ssh` or a path, or is sent to another host
+  by a setting of the repository; `fetch.bundleURI`; `remote.*.uploadpack` in a partial clone.
+- leaves out every directory of the project from `PATH`, and passes no `GIT_*` variable but the person's
+  `GIT_SSH_COMMAND`, `GIT_SSH` and `GIT_ASKPASS`.
+
+**Which repository it is, the launcher finds once, before the session.** Every later call names that git
+directory and work tree and sets `safe.bareRepository=explicit`, so git never searches. This matters when
+the workspace lies below the top of its repository: a session that writes `HEAD`, `config`, `objects` and
+`refs` into the workspace has made a repository of it, with settings of its own, and git takes the nearest
+one. Before each call the harness looks whether the git directory and the common directory are the same ones
+(device and number) and whether the file `commondir` still leads from the one to the other; if not, it
+refuses. No session starts when the git directory lies in the workspace and is not the `.git` at its top,
+when there is no `.git` at the top, or when a linked worktree is not one of the repository it names.
+
+`commondir` is looked at right before git starts. If it changes in between, git still takes settings, hooks
+and objects from the right repository, and only the branches from the other one.
+
+When the hook's git is refused, the file counts as untracked and changed, so the session counts as tainted.
+The launcher does not start then. A `git_fetch` or `git_push` that fails says which settings of the repository
+were not used. A repository that needs such a setting, for example a helper of its own, needs it in the
+person's settings instead. `git://` addresses do not work, nor does a remote that answers with a redirect,
+such as one that was renamed: write its new address.
+
+`harness/tests/test_own_git.py` makes every call in repositories with such settings, and shows for each that
+plain git starts the program. The agent runs git by itself too, which is not under the harness's control. In
+unattended sessions and in a short interactive one with 2.1.353 it started none of these programs.
+
 ## MCP proxy and git tools
 
 What the code does today:

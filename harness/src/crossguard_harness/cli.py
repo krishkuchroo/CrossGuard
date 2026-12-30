@@ -32,7 +32,7 @@ from . import decisions, why
 from .base import HarnessError
 from .claude import ClaudeBinary, check_version_floor, locate_claude
 from .environment import new_root_session, timezone_is_lost
-from .gitsource import LoadedManifest, load_manifest, resolve_git_dirs
+from .gitsource import LoadedManifest, find_git_place, load_manifest, resolve_git_dirs
 from .install import (
     InstallRecord,
     SessionDir,
@@ -809,7 +809,7 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFact
         gitleaks_path = find_executable("gitleaks", path_env=path_env, workspace=where.workspace)
         gh_path = find_executable("gh", path_env=path_env, workspace=where.workspace)
         docker_path = find_executable("docker", path_env=path_env, workspace=where.workspace)
-        git_dirs = resolve_git_dirs(where.workspace, environ=deps.environ)
+        git_place = find_git_place(where.workspace, environ=deps.environ)
         mode = PolicyMode.AUDIT_ONLY if args.audit_only else PolicyMode.ENFORCE
         token = new_root_session()
         ensure_private_dir(where.home)
@@ -827,6 +827,7 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFact
                 policy_dir=policy_dir,
                 opa_path=opa_path,
                 git_path=git_path,
+                git_place=git_place,
                 python=deps.python,
             )
             session_dir = policy.pdp_config.session_dir
@@ -839,8 +840,9 @@ def _run_command(args: argparse.Namespace, deps: HarnessDeps, facts: SessionFact
                 root_session=token,
                 user_home=where.user_home,
                 harness_home=where.home,
-                git_dir=git_dirs.git_dir,
-                git_common_dir=git_dirs.common_dir,
+                git_dir=git_place.git_dir,
+                git_common_dir=git_place.common_dir,
+                git_place=git_place,
                 git_path=git_path,
                 gitleaks_path=gitleaks_path,
                 gh_path=gh_path,

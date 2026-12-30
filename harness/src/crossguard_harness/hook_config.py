@@ -16,6 +16,7 @@ from typing import Annotated, Literal, Self
 from pydantic import Field, ValidationError, model_validator
 
 from .base import HarnessError, HarnessModel
+from .own_git import GitPlace
 from .paths import write_private_file
 
 HOOK_CONFIG_NAME = "hook.json"
@@ -41,6 +42,8 @@ class HookConfig(HarnessModel):
     protected_files: tuple[str, ...] = ()
     egress_allowlist: tuple[str, ...] = ()
     git_path: str | None = None
+    git_place: GitPlace | None = None
+    """The repository, as the launcher found it. Without it the hook runs no git."""
 
     @model_validator(mode="after")
     def _absolute_paths(self) -> Self:

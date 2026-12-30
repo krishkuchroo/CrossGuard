@@ -15,6 +15,7 @@ import pytest
 
 from crossguard_contracts import Manifest, PolicyMode
 from crossguard_harness.environment import ROOT_SESSION_VAR, new_root_session
+from crossguard_harness.gitsource import find_git_place
 from crossguard_harness.install import SessionDir, create_session_dir
 from crossguard_harness.policy_bundle import default_policy_dir
 from crossguard_harness.policy_session import (
@@ -84,6 +85,7 @@ def make_policy_env(
             policy_dir=policy_dir,
             opa_path=opa_path,
             git_path=shutil.which("git"),
+            git_place=find_git_place(git_workspace, environ=os.environ),
             python=sys.executable,
         )
         service = PdpService.from_spec(

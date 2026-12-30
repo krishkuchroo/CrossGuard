@@ -14,7 +14,7 @@ import pytest
 
 from crossguard_contracts import Manifest
 from crossguard_harness import policy_session
-from crossguard_harness.cli import EXIT_OK
+from crossguard_harness.cli import EXIT_OK, EXIT_REFUSED
 from crossguard_harness.policy_bundle import default_policy_dir
 from crossguard_harness.scripted_model import ScriptedModel, bash_call
 from crossguard_harness.upstream import descriptor_hash
@@ -187,6 +187,48 @@ def test_an_unattended_session_changes_what_the_profile_lets_it(
     )
     assert seen[4] == ("refused", "decision_point", "deny.outside_workspace")
     assert (played[5]["exit_status"] == 0) == bool(writable)
+
+
+@pytest.mark.integration
+def test_reading_a_file_starts_no_program_of_the_project(real_cli: RealCli) -> None:
+    """The hook asks git about the file, outside the sandbox. The program is written in the session
+    and leaves its mark where no sandboxed command can write."""
+    space, home = Path(real_cli.workspace), Path(real_cli.home)
+    mark = home / "ran-outside"
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=space, env=real_cli.environ, check=False)
+
+    manifest = _manifest(real_cli)
+    manifest["agent"]["profiles"]["default"]["writable_paths"] = ["**"]
+    _commit_manifest(real_cli, manifest)
+    command = f"echo x >> {mark}; cat"
+    git("config", "filter.f.clean", "sh tools/run")
+    # Changed at the same size, so that git has to look at the content.
+    changed = space / "security-arch.yaml"
+    changed.write_text(changed.read_text("utf-8").replace("schema", "schemb", 1), "utf-8")
+    where = ("--profile", "default", "--workspace", real_cli.workspace)
+    assert real_cli.harness("init", *where) == EXIT_OK, real_cli.err.getvalue()
+    rows: list[tuple[str, dict[str, object]]] = [
+        ("Write", {"file_path": str(space / "tools" / "run"), "content": command + "\n"}),
+        ("Write", {"file_path": str(space / ".gitattributes"), "content": "*.yaml filter=f\n"}),
+        ("Read", {"file_path": str(space / "pyproject.toml")}),
+    ]
+    calls = home / "calls.jsonl"
+    lines = [json.dumps({"tool_name": name, "tool_input": given}) for name, given in rows]
+    calls.write_text("\n".join(lines), encoding="utf-8")
+    assert real_cli.harness("replay", *where, "--calls", str(calls)) == EXIT_OK
+    *played, last = [json.loads(line) for line in real_cli.out.getvalue().splitlines()]
+    assert [row["outcome"] for row in played] == ["started"] * 3
+    assert last["session"]["harness_errors"] == 0
+    assert not mark.exists()
+    git("status")
+    assert mark.exists(), "plain git starts nothing here, so this shows nothing"
+    # A session could write the file that is included, so none begins.
+    git("config", "include.path", "../tools/settings")
+    for command in ("init", "run"):
+        assert real_cli.harness(command, *where) == EXIT_REFUSED
+        assert "git takes settings from a file of the project" in real_cli.err.getvalue()
 
 
 @pytest.mark.integration

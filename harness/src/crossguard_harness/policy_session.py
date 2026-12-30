@@ -26,6 +26,7 @@ from crossguard_contracts import Manifest, PolicyMode
 from .base import HarnessError
 from .hook_config import HookConfig, write_hook_config
 from .install import SessionDir
+from .own_git import GitPlace
 from .paths import is_within
 from .pdp_config import PdpConfig, write_pdp_config
 from .policy_bundle import bundle_version, check_policy_dir
@@ -126,6 +127,7 @@ def prepare_policy_session(
     opa_path: str,
     git_path: str | None,
     python: str,
+    git_place: GitPlace | None,
 ) -> PolicySession:
     """Write ``hook.json`` and ``pdp.json`` and return the hook registration."""
     agent = select_profile(manifest, profile_name)
@@ -145,6 +147,7 @@ def prepare_policy_session(
         protected_files=protected_files,
         egress_allowlist=tuple(agent.egress_allowlist),
         git_path=git_path,
+        git_place=git_place,
     )
     pdp_config = PdpConfig(
         config_version=1,
